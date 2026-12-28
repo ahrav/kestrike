@@ -1272,15 +1272,17 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
 #[path = "gate_served_tests.rs"]
 mod served;
 
-/// Under a stated rate the serving gate derives the shape from the queue its driver grants and holds the start
-/// to it. The volume ends 16,000 operations a second, 800 in half the Report deadline of 100 ms, so the queue
-/// binds: 64 commands give 46 reads and a table of 64, and 192 give 128 reads and a table of 192, each worked by
-/// hand in the rule's own cases. A start composed for one queue is refused over the other by its first member,
-/// and so is one that kept the `ebs` shape. A volume of 100 operations a second ends 5 commands in that time and
-/// is refused by the bound, under the 16 of the `ebs` shape. With no rate stated the same drivers hold the `ebs`
-/// shape at each queue.
+/// Under a stated rate the serving gate holds a start to the shape its kind's queue of 192 gives and returns
+/// the shape the start attaches with. The volume ends 16,000 operations a second, 800 in half the Report
+/// deadline of 100 ms, so the queue binds: 128 reads in a table of 192. A driver that keeps 192 commands
+/// returns that shape. One that keeps 64 returns 46 reads in a table of 64, and one that keeps 48 returns 34 in
+/// 48, each worked by hand in the rule's own cases, with the buffers of the asked shape. A start composed for
+/// the lower counts, and one that kept the `ebs` shape, are refused by their first member: the storage holds
+/// what the start asked. A driver of 15 commands is refused under the 16 of the `ebs` table. A volume of 100
+/// operations a second ends 5 commands in that time and is refused by the bound. With no rate stated the same
+/// drivers hold the `ebs` shape at each queue.
 #[test]
-fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_stated_rate() {
+fn the_serving_gate_holds_a_start_to_the_shape_it_asked_and_returns_the_counts_its_driver_keeps() {
     let gate = HostGate::serving();
     let registry = shared_table(Vec::new());
     let limits = crate::storage::ReservationLimits::new(8, 2, 100_000, 100_000);
@@ -1292,6 +1294,7 @@ fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_
         operations: Some(16_000),
         bytes: None,
         clients: 2,
+        extents: 1,
         open_writes: None,
     };
     let shape = |reads, table_depth| AttachShape {
@@ -1300,33 +1303,41 @@ fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_
         table_depth,
         ..EBS
     };
-    let (small, large) = (shape(46, 64), shape(128, 192));
-    let arena = arena(262_144, 262_144);
-    let departs = |held, shape| {
-        Err(ShapeRefusal::Departs {
-            member: ShapeMember::ReadOps,
-            held,
-            shape,
-        })
+    let (asked, arena) = (shape(128, 192), arena(262_144, 262_144));
+    let kept = |queue, held: AttachShape| {
+        let admitted = gate.admit(
+            &storage_of(held),
+            &arena,
+            &driver(queue),
+            held.table_depth,
+            &io2,
+        );
+        admitted.map(|shaped| shaped.map(|shaped| (shaped.shape, shaped.read_buffers, shaped.puts)))
     };
-    for (queue, held, expected) in [
-        (64, small, Ok(())),
-        (192, large, Ok(())),
-        (192, small, departs(46, 128)),
-        (64, large, departs(128, 46)),
-        (192, EBS, departs(8, 128)),
-    ] {
-        let admitted = gate
-            .admit(
-                &storage_of(held),
-                &arena,
-                &driver(queue),
-                held.table_depth,
-                &io2,
-            )
-            .map(drop);
-        assert_eq!(admitted, expected, "{held:?} over a queue of {queue}");
+    assert_eq!(kept(192, asked), Ok(Some((asked, 256, 32))));
+    assert_eq!(kept(64, asked), Ok(Some((shape(46, 64), 256, 15))));
+    assert_eq!(kept(48, asked), Ok(Some((shape(34, 48), 256, 11))));
+    let departs = |held, shape| ShapeRefusal::Departs {
+        member: ShapeMember::ReadOps,
+        held,
+        shape,
+    };
+    for queue in [64, 192] {
+        assert_eq!(
+            kept(queue, shape(46, 64)),
+            Err(departs(46, 128)),
+            "a queue of {queue}"
+        );
+        assert_eq!(kept(queue, EBS), Err(departs(8, 128)), "a queue of {queue}");
     }
+    assert_eq!(
+        kept(15, asked),
+        Err(ShapeRefusal::BelowToday {
+            member: ShapeMember::TableDepth,
+            derived: 15,
+            today: 16,
+        })
+    );
     let slow = HostGrant {
         operations: Some(100),
         ..io2
@@ -1341,14 +1352,12 @@ fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_
     );
     for queue in [64, 192] {
         let unstated = HostGrant::UNSTATED;
+        let admitted = gate.admit(&storage_of(EBS), &arena, &driver(queue), 16, &unstated);
         assert_eq!(
-            gate.admit(&storage_of(EBS), &arena, &driver(queue), 16, &unstated)
-                .map(drop),
-            Ok(())
+            admitted.map(|shaped| shaped.map(|shaped| shaped.shape)),
+            Ok(Some(EBS))
         );
-        let raised = gate
-            .admit(&storage_of(large), &arena, &driver(queue), 192, &unstated)
-            .map(drop);
-        assert_eq!(raised, departs(128, 8), "a queue of {queue}");
+        let raised = gate.admit(&storage_of(asked), &arena, &driver(queue), 192, &unstated);
+        assert_eq!(raised.map(drop), Err(departs(128, 8)), "a queue of {queue}");
     }
 }

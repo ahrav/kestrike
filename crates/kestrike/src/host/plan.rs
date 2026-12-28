@@ -18,12 +18,12 @@
 //!   PUTs. With no rate stated the result is the kind's shape and counts of [`AttachShape::granted`], so such
 //!   a plan holds what it held before the rule. The layout's entries, slots and delta blocks follow the three
 //!   sizing keys and [`SPARE`] alone, so a volume's layout is one at every grant and rate.
-//! - PLANNED-TWICE: [`Plan::granted`] is [`Plan::of`] with the queue a driver answered in the place of its
-//!   kind's. The two plans of one configuration hold the same pools, since every pool follows the byte grants,
-//!   the buffer length and the reservation limits and none follows the queue: a start whose driver grants
-//!   fewer commands than it asked plans again, keeps its arena, and builds its storage and its caps from the
-//!   second plan, ahead of its attach and of every command that changes the device. The serving gate holds
-//!   either plan to the shape its driver's own answer gives.
+//! - LOWERED-FROM-THE-PLAN: the plan asks the driver for its table ([`Plan::spdk`]). Where the driver keeps
+//!   fewer commands, the serving start derives the rule again under the driver's answer and starts the owner
+//!   under [`lowered`], the plan's configuration with the request counts of that lower shape. The plan's
+//!   storage, index and arena stand: every pool follows the byte grants, the buffer length and the reservation
+//!   limits and none follows the queue, and the storage's and the index's counts stand at or above the lower
+//!   ones.
 //! - BUILT-BEFORE-ACCESS: [`Plan::of`] takes a configuration and a CPU set and holds no disk, store or port, so
 //!   each of its refusals returns before any device, store or port access. [`recovery_cpus`] reads the calling
 //!   thread's affinity and its current CPU, and nothing else of the host. The plan keeps the port, the clients'
@@ -544,13 +544,43 @@ impl Requests {
     fn session(&self) -> u32 {
         self.session_gets + self.peer_puts
     }
+
+    /// `config` with every count that follows the GETs and the PUTs set from these: the table's slots, a
+    /// client's share and its PUT places, a session's slots, the reply ring, the PUT caps and the followers.
+    fn counted(&self, config: OwnerConfig) -> OwnerConfig {
+        OwnerConfig {
+            caps: Caps {
+                slots: self.session(),
+                ..config.caps
+            },
+            serve: ServeConfig {
+                slots: self.session(),
+                replies: self.slots(),
+                ..config.serve
+            },
+            request_slots: self.slots(),
+            peer_requests: self.peer_gets + self.peer_puts,
+            peer_put_reserve: self.peer_puts,
+            put: PutConfig {
+                puts: self.puts,
+                peer_puts: self.peer_puts,
+                ..config.put
+            },
+            follow: FollowConfig {
+                followers: self.gets,
+                peer_followers: self.session_gets,
+                ..config.follow
+            },
+            ..config
+        }
+    }
 }
 
 fn owner(endpoint: u32, requests: &Requests) -> OwnerConfig {
-    OwnerConfig {
+    requests.counted(OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: requests.session(),
+            slots: 0,
             window: WINDOW,
         },
         serve: ServeConfig {
@@ -559,23 +589,23 @@ fn owner(endpoint: u32, requests: &Requests) -> OwnerConfig {
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: requests.session(),
-            replies: requests.slots(),
+            slots: 0,
+            replies: 0,
             max_wait_us: 30_000_000,
         },
         batch: 16,
         lookup_retries: 3,
         lookup_work: 1024,
-        request_slots: requests.slots(),
-        peer_requests: requests.peer_gets + requests.peer_puts,
+        request_slots: 0,
+        peer_requests: 0,
         get_reserve: 1,
         peer_get_reserve: 1,
-        peer_put_reserve: requests.peer_puts,
+        peer_put_reserve: 0,
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: requests.puts,
-            peer_puts: requests.peer_puts,
+            puts: 0,
+            peer_puts: 0,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
@@ -586,12 +616,19 @@ fn owner(endpoint: u32, requests: &Requests) -> OwnerConfig {
             publish_work: 1 << 12,
         },
         follow: FollowConfig {
-            followers: requests.gets,
+            followers: 0,
             fill_followers: 2,
-            peer_followers: requests.session_gets,
+            peer_followers: 0,
             wake: 4,
         },
-    }
+    })
+}
+
+/// `config` with the request counts of `shaped` for `clients` clients in the place of its own
+/// (LOWERED-FROM-THE-PLAN). The serving start calls it where its driver keeps fewer commands than the plan
+/// asked, with the shape its gate derived under the driver's answer.
+pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> OwnerConfig {
+    Requests::of(shaped, clients).counted(config)
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
@@ -760,32 +797,6 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        Self::planned(config, recovery, mapped, None)
-    }
-
-    /// The plan of `config` for a driver that keeps `queue` commands accepted at once: [`Plan::of`] with the
-    /// driver's own answer in the place of its kind's expected queue (PLANNED-TWICE). A start whose driver
-    /// grants fewer commands than the plan of [`Plan::of`] asks plans again here, from
-    /// `Disk::geometry().queue_depth`, ahead of its attach.
-    ///
-    /// # Errors
-    ///
-    /// As [`Plan::of`].
-    pub fn granted(
-        config: &Config,
-        recovery: CpuSet,
-        mapped: Option<&NvmeBinding>,
-        queue: u32,
-    ) -> Result<Self, Refused> {
-        Self::planned(config, recovery, mapped, Some(queue))
-    }
-
-    fn planned(
-        config: &Config,
-        recovery: CpuSet,
-        mapped: Option<&NvmeBinding>,
-        queue: Option<u32>,
-    ) -> Result<Self, Refused> {
         // A plan with no mapped entry is a shared volume's, whose kind is `ebs`.
         let kind = mapped.map_or(DeviceKind::Ebs, |entry| entry.kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
@@ -801,13 +812,11 @@ impl Plan {
             operations: config.volume_iops,
             bytes: config.volume_bytes_per_sec,
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
+            // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
+            extents: 1,
             open_writes: OPEN_WRITES,
         };
-        let expected = DriverGrant::expected(kind, report);
-        let driver = DriverGrant {
-            queue: queue.unwrap_or(expected.queue),
-            ..expected
-        };
+        let driver = DriverGrant::expected(kind, report);
         let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)
             .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
         let shape = shaped.shape;

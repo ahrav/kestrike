@@ -1352,6 +1352,8 @@ pub use tables::{SlotIndex, SlotState, TableInventory};
 pub(crate) use volume::Coded;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counted;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Counts;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

@@ -572,22 +572,20 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     assert_eq!(listed.map(|config| config.put), Ok(vec![12, 11, 12]));
 }
 
-/// The two rates of the volume are each optional. A file states either, both or neither, and each stated rate
-/// loads as the count the file holds, up to the widest value of its type. A rate of zero, a rate that is no
-/// count and a rate stated twice are each refused by the key's name: a loader that read an absent key or a zero
-/// as a rate would hand the plan a volume that completes nothing.
+/// The two rates of the volume are stated together or left out together. A file with neither loads as it did,
+/// and one with both loads each as the count it holds, up to the widest value of its type, and changes no
+/// other field. One rate without the other is refused by both keys: a loader that took one alone would bind
+/// the owner's table by half of what the volume guarantees. A rate of zero, a rate that is no count and a rate
+/// stated twice are each refused by the key's name: a loader that read a zero as a rate would hand the plan a
+/// volume that completes nothing.
 #[test]
-fn each_rate_of_the_volume_is_optional_and_a_stated_one_is_a_count_above_zero() {
+fn the_two_rates_of_the_volume_are_stated_together_and_each_is_a_count_above_zero() {
     let rates =
         |text: &str| parse(text).map(|config| (config.volume_iops, config.volume_bytes_per_sec));
+    let field = Key::Field;
     assert_eq!(rates(VALID), Ok((None, None)));
-    let operations = and("volume_iops=16000");
-    assert_eq!(rates(&operations), Ok((Some(16_000), None)));
-    let bytes = and("volume_bytes_per_sec=131072000");
-    assert_eq!(rates(&bytes), Ok((None, Some(131_072_000))));
-    let both = format!("{operations}volume_bytes_per_sec=18446744073709551615\n");
+    let both = and("volume_iops=16000\nvolume_bytes_per_sec=18446744073709551615");
     assert_eq!(rates(&both), Ok((Some(16_000), Some(u64::MAX))));
-    // The stated rates change no other field.
     let stated = parse(&both).expect("both rates");
     let unstated = Config {
         volume_iops: None,
@@ -595,17 +593,23 @@ fn each_rate_of_the_volume_is_optional_and_a_stated_one_is_a_count_above_zero() 
         ..stated
     };
     assert_eq!(Ok(unstated), parse(VALID));
-    let field = Key::Field;
-    for key in ["volume_iops", "volume_bytes_per_sec"] {
+    let alone = ConfigError::Rates([field("volume_iops"), field("volume_bytes_per_sec")]);
+    for line in ["volume_iops=16000", "volume_bytes_per_sec=131072000"] {
+        assert_eq!(rates(&and(line)), Err(alone.clone()), "{line}");
+    }
+    for (key, other) in [
+        ("volume_iops", "volume_bytes_per_sec"),
+        ("volume_bytes_per_sec", "volume_iops"),
+    ] {
         for value in ["0", "", "-1", "1.5", "16k", "18446744073709551616"] {
-            let refused = rates(&and(&format!("{key}={value}")));
+            let refused = rates(&and(&format!("{key}={value}\n{other}=1")));
             assert_eq!(
                 refused,
                 Err(ConfigError::Value(field(key))),
                 "{key}={value}"
             );
         }
-        let twice = and(&format!("{key}=1\n{key}=1"));
+        let twice = and(&format!("{key}=1\n{key}=1\n{other}=1"));
         assert_eq!(
             rates(&twice),
             Err(ConfigError::Repeated(field(key))),

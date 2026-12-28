@@ -16,9 +16,9 @@
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
 //!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition, each value's
 //!   type and the ceiling on the clients, [`CLIENTS_MAX`].
-//! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, may each
-//!   be absent, and a file that holds one holds a count above zero. An absent key is read as no statement, never
-//!   as a rate.
+//! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, are
+//!   absent together or present together, each a count above zero. An absent pair is read as no statement,
+//!   never as a rate, and one key without the other is refused by both keys.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -267,6 +267,8 @@ pub enum ConfigError {
     /// [`Periods::new`] refused the values of these keys: the four periods, under the bounds of the six keys
     /// behind them.
     Periods(&'static [Key], PeriodRefusal),
+    /// The file states one of these two rates of the volume without the other.
+    Rates([Key; 2]),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -318,6 +320,7 @@ pub struct Config {
     /// The operations the volume is stated to complete in a second, from the optional key `volume_iops`: the
     /// rate the volume is provisioned for, as the control plane states it where it creates the volume. The plan
     /// derives the owner's command table from it, and takes it as a lower bound on what the volume completes.
+    /// The loader gives both rates or neither.
     pub volume_iops: Option<u64>,
     /// The bytes the volume is stated to transfer in a second, from the optional key `volume_bytes_per_sec`.
     pub volume_bytes_per_sec: Option<u64>,
@@ -356,8 +359,12 @@ const FIELDS: [&str; 23] = [
 ];
 
 /// The keys a file may leave out, in the order [`Config::parse`] reads them: the two rates stated of the volume.
-/// A file that holds neither plans the owner as one of this format planned it before the keys stood.
+/// A file holds both or neither. One that holds neither plans the owner as one of this format planned it
+/// before the keys stood.
 const OPTIONAL: [&str; 2] = ["volume_iops", "volume_bytes_per_sec"];
+
+/// The two keys of the volume's rate, which a file states together.
+const RATES: [Key; 2] = [Key::Field(OPTIONAL[0]), Key::Field(OPTIONAL[1])];
 
 /// The two keys [`ReservationLimits::agrees_with`] compares between the limits and the bounds.
 const AGREED: [Key; 2] = [
@@ -556,9 +563,9 @@ impl Config {
     /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`] whose number fits 32 bits (a wider
     /// number names no client, and its line is `Unknown`), `Value` for a value that is no text, or `Repeated`;
     /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
-    /// clients behind `port`; `Value` for a rate of the volume that is present and no count above zero; then
-    /// `Limits`, `Bounds` and `Periods` from the constructors, each with the keys it was handed. No file returns
-    /// `Disagree`.
+    /// clients behind `port`; `Value` for a rate of the volume that is present and no count above zero, then
+    /// `Rates` for one rate without the other; then `Limits`, `Bounds` and `Periods` from the constructors,
+    /// each with the keys it was handed. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
@@ -622,6 +629,11 @@ impl Config {
             std::array::from_fn(|index| (OPTIONAL[index], optional[index]));
         let volume_iops = rate(volume_iops)?;
         let volume_bytes_per_sec = rate(volume_bytes_per_sec)?;
+        // The bound on the command table takes the lesser of the two rates, so one without the other would
+        // bind the table by half of what the volume guarantees.
+        if volume_iops.is_some() != volume_bytes_per_sec.is_some() {
+            return Err(ConfigError::Rates(RATES));
+        }
         let limits = ReservationLimits::new(
             registrant_max,
             RESERVATION_COMMANDS,

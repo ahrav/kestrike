@@ -137,6 +137,7 @@ fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
         operations,
         bytes,
         clients: 2,
+        extents: 1,
         open_writes: None,
     }
 }
@@ -356,38 +357,33 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant()
     assert_eq!(unstated.open_writes, 13);
 }
 
-/// The open writes of a result, lent read slots counted, each worked by hand. The io2 row lends its 61 writes
-/// the metadata slot and 127 of its 128 read slots: 189 of its 192 slots. The gp3 row's 5 + 1 + 16 = 22 stand
-/// in its table of 25, and by its operations alone 36 + 1 + 110 = 147 in 150. A volume of 3,700 operations a
-/// second ends 185 commands in half the deadline: 128 reads and 54 writes beside the three other slots, so
-/// 54 + 1 + 127 = 182 open writes, inside the bound that holds the table. A caller's bound of 46 holds 46 and
-/// changes no other member; with no rate stated a bound of 6 holds 6 and one of 46 leaves the 13 of the `ebs`
-/// shape. A bound of zero is refused, since a PUT needs one write. A local drive keeps its read slots: 47 + 1
-/// and 160 + 1.
+/// The open writes of a result, lent read slots counted, each worked by hand. A PUT of one extent writes one
+/// command of 262,144 bytes, so the io2 row's 32 PUTs hold 32 writes open of the 189 its lending would give
+/// them, and the gp3 row's 5 PUTs hold 5 of 22. A caller's bound of 20 holds 20 and changes no other member.
+/// With no rate stated the `ebs` shape keeps the 13 its lending gives, a bound of 6 holds 6 and one of 46
+/// leaves 13. A bound of zero is refused, since a PUT needs one write. A local drive writes an extent in two
+/// commands of 131,072 bytes and keeps its read slots: its 32 PUTs would hold 64 writes, of which the lending
+/// gives 47 + 1 on a queue of 192 and 64 of 160 + 1 on one of 896.
 #[test]
-fn the_open_writes_are_what_the_lending_gives_under_the_report_bound_and_the_caller_s_own() {
+fn the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_caller_s_bound() {
     let open = |host: &HostGrant| ebs(192, host).map(|shaped| shaped.open_writes);
     let io2 = host(Some(16_000), None);
-    assert_eq!(open(&io2), Ok(189));
-    assert_eq!(open(&host(Some(3_000), Some(125 * MIB))), Ok(22));
-    assert_eq!(open(&host(Some(3_000), None)), Ok(147));
-    let bounded = host(Some(3_700), None);
-    let shaped = ebs(192, &bounded).expect("a volume of 3,700 operations a second");
-    assert_eq!(row(&shaped), [185, 128, 54, 0, 128, 32]);
-    assert_eq!(shaped.open_writes, 182);
+    assert_eq!(open(&io2), Ok(32));
+    assert_eq!(open(&host(Some(3_000), Some(125 * MIB))), Ok(5));
     let capped = |host: HostGrant, most| HostGrant {
         open_writes: Some(most),
         ..host
     };
-    let held = ebs(192, &capped(io2, 46)).expect("a bound of 46");
+    let held = ebs(192, &capped(io2, 20)).expect("a bound of 20");
     let free = ebs(192, &io2).expect("no bound");
     assert_eq!(
         held,
         Shaped {
-            open_writes: 46,
+            open_writes: 20,
             ..free
         }
     );
+    assert_eq!(open(&capped(io2, 46)), Ok(32));
     assert_eq!(open(&capped(HostGrant::UNSTATED, 6)), Ok(6));
     assert_eq!(open(&capped(HostGrant::UNSTATED, 46)), Ok(13));
     for host in [io2, HostGrant::UNSTATED] {
@@ -411,16 +407,100 @@ fn the_open_writes_are_what_the_lending_gives_under_the_report_bound_and_the_cal
         );
         derived.map(|shaped| shaped.open_writes)
     };
-    assert_eq!((local(192), local(896)), (Ok(48), Ok(161)));
+    assert_eq!((local(192), local(896)), (Ok(48), Ok(64)));
+}
+
+/// The read-ahead follows the extents of the largest object the host admits. An object of one extent of
+/// 262,144 bytes is one command on `ebs`, so a read holds none ahead and two buffers back a GET: 128 GETs of
+/// 256 buffers. An object of eight extents is eight commands, so a read holds seven ahead, nine buffers back a
+/// GET, and the 256 buffers back 28 GETs that hold 142 of the 189 slots the table leaves, the 47 others the
+/// writes'. Thirty-two extents hold the same seven, the most a read holds ahead.
+#[test]
+fn the_read_ahead_follows_the_extents_of_the_largest_object_up_to_seven_commands() {
+    let of = |extents| {
+        let host = HostGrant {
+            extents,
+            ..host(Some(16_000), None)
+        };
+        let shaped = ebs(192, &host).expect("an io2 volume");
+        (row(&shaped), shaped.shape.read_ops)
+    };
+    assert_eq!(of(1), ([192, 128, 61, 0, 128, 32], 128));
+    assert_eq!(of(0), of(1), "no extent counts as one");
+    assert_eq!(of(8), ([192, 142, 47, 7, 28, 32], 28));
+    assert_eq!(of(32), of(8));
+}
+
+/// The counts go down alone under a smaller queue. Over seeded pairs of queues of one grant, each count of the
+/// shape under the smaller queue stands at or under its count under the larger, and the buffers, the buffer
+/// length and the read-ahead are the same. So a storage and an arena built for the larger hold the smaller.
+#[test]
+fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() {
+    let mut stream = SplitMix64::new(0x10E5_C0DE);
+    let mut lowered = 0_u32;
+    for _ in 0..100_000 {
+        let kind = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd][stream.below(3) as usize];
+        let report = (stream.below(2) == 0).then_some(ReportShare {
+            commands: 2,
+            deadline_us: 1 + stream.below(200_000),
+        });
+        let host = HostGrant {
+            read_bytes: stream.below(256 * MIB),
+            write_bytes: stream.below(64 * MIB),
+            operations: Some(1 + stream.below(300_000)),
+            bytes: None,
+            clients: stream.below(8) as u16,
+            extents: 1 + stream.below(3) as u32,
+            open_writes: None,
+        };
+        let (large, small) = (stream.below(1_100) as u32, stream.below(1_100) as u32);
+        let (large, small) = (large.max(small), large.min(small));
+        let transfer = [262_144, 131_072][stream.below(2) as usize];
+        let at = |queue| {
+            let (facts, driver) = (following(kind), driver(queue, transfer, report));
+            AttachShape::derive_by(Some(&facts), Some(kind), &driver, CHUNK, &host)
+        };
+        let (Ok(asked), Ok(kept)) = (at(large), at(small)) else {
+            continue;
+        };
+        lowered += u32::from(kept != asked);
+        let (above, below) = (asked.shape, kept.shape);
+        let same = |shape: AttachShape| {
+            (
+                shape.buffer_bytes,
+                shape.read_ahead,
+                shape.metadata_commands,
+            )
+        };
+        assert_eq!(same(below), same(above), "{small} under {large}: {host:?}");
+        assert_eq!(
+            (kept.read_buffers, kept.write_buffers),
+            (asked.read_buffers, asked.write_buffers)
+        );
+        let counts = [
+            (below.read_ops, above.read_ops),
+            (below.read_commands, above.read_commands),
+            (u32::from(below.table_depth), u32::from(above.table_depth)),
+            (kept.write_commands, asked.write_commands),
+            (kept.gets, asked.gets),
+            (kept.puts, asked.puts),
+            (kept.open_writes, asked.open_writes),
+        ];
+        assert!(
+            counts.iter().all(|(lower, upper)| lower <= upper),
+            "{kept:?} under {asked:?}"
+        );
+    }
+    assert!(lowered > 10_000, "{lowered} pairs lowered a count");
 }
 
 /// Over seeded grants of every kind's row, with and without Reports: a result's shares sum to its table, which
 /// fits the queue and the Report bound; the writes hold a command for each client, as far as the write buffers
 /// back one; the read buffers back each GET
 /// with two buffers and one for each command ahead; each PUT has a write command and a write buffer beside the
-/// commands' own; the PUTs stop at 32; the open writes stand between one and what the kind's lending gives, under
-/// the Report bound and the caller's own; and no member stands under the shape the kind is granted today. A
-/// refusal names a bound or a member that is under that shape's.
+/// commands' own; the PUTs stop at 32; the open writes stand between one and the commands the PUTs write, under
+/// what the kind's lending gives and the caller's own bound; and no member stands under the shape the kind is
+/// granted today. A refusal names a bound or a member that is under that shape's.
 #[test]
 fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_below_today() {
     let mut stream = SplitMix64::new(0x5EED_0F5A_4B1E);
@@ -440,6 +520,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             operations: (stream.below(4) > 0).then(|| 1 + stream.below(300_000)),
             bytes: (stream.below(4) == 0).then(|| 1 + stream.below(8_000 * MIB)),
             clients: stream.below(40) as u16,
+            extents: stream.below(5) as u32,
             open_writes: (stream.below(4) == 0).then(|| stream.below(300) as u32),
         };
         let today =
@@ -536,17 +617,13 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             DeviceKind::Nvme | DeviceKind::Hdd => 0,
         };
         let lending = shaped.write_commands + shape.metadata_commands + lent;
+        // An object writes the commands of one extent for each of its extents.
+        let commands = (262_144 / shape.buffer_bytes) * host.extents.max(1);
+        let put = shaped.puts.saturating_mul(commands);
         assert!(
-            (1..=lending.min(most)).contains(&shaped.open_writes),
+            (1..=lending.min(most).min(put)).contains(&shaped.open_writes),
             "{context}"
         );
-        if let (Some(report), Some(operations)) = (report, host.operations) {
-            let ended = report.deadline_us * operations;
-            assert!(
-                u64::from(shaped.open_writes) * 2_000_000 <= ended,
-                "{context}"
-            );
-        }
         let floor = today.shape;
         assert_eq!(
             (

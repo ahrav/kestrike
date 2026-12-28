@@ -14,6 +14,10 @@
 //!   and from that grant, and holds the other three to it. A refusal yields [`Exit::Fault`] and returns the
 //!   driver in [`Custody::Driver`]. Behind the attach the bring-up holds the volume to the open writes of the
 //!   derived shape (`Volume::bound_open_writes`), ahead of the owner's start and so of the first fill.
+//! - LOWER-COUNTS: where the driver keeps fewer commands than the start asked, the gate returns the shape of
+//!   the driver's own queue. [`bring_up`] attaches with that shape's table depth and read share, and starts the
+//!   owner under the plan's configuration lowered to that shape's GETs and PUTs. The storage, the arena and the
+//!   index stand as the start built them: each of their counts is at or above the lower one.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -96,7 +100,7 @@ use crate::net::{
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Disk, EngineBudget, FormatId, HostGrant, Labeled, LoadCause,
+    AuthorityReport, Basis, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled, LoadCause,
     LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
     RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
@@ -975,8 +979,22 @@ where
             resume_unwind(payload)
         }
     };
-    let shaped = match admitted {
-        Ok(shaped) => shaped,
+    // The counts the attach holds the volume to: the storage's own, or those of the gate's shape, which stand
+    // under them where the driver keeps fewer commands than the start asked. The owner's configuration takes
+    // the same lower counts in the place of the plan's.
+    let counted = admitted.and_then(|shaped| match shaped {
+        None => Ok((None, Counts::of(storage, depth), config)),
+        Some(shaped) => {
+            let counts = Counts::under(storage, &shaped.shape)?;
+            let config = match shaped.shape.table_depth < depth {
+                true => super::plan::lowered(config, &shaped, keys.principals.len()),
+                false => config,
+            };
+            Ok((Some(shaped), counts, config))
+        }
+    });
+    let (shaped, counts, config) = match counted {
+        Ok(counted) => counted,
         Err(refused) => {
             let refused = fault(
                 format!("attach shape: {refused:?}"),
@@ -992,12 +1010,14 @@ where
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
-        let later = Volume::shape_ahead(storage, arena, &disk, depth)
+        let later = Volume::shape_ahead(storage, arena, &disk, counts.depth())
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
         let later = later.unwrap_or(0).saturating_add(budget.later());
         let budget = (&mut *budget, later);
-        Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+        Volume::attach_lent(
+            storage, arena, disk, clock, &mut lent, &counts, tick, budget,
+        )
     }));
     let mut volume = match attached {
         Ok(Ok(volume)) => volume,
