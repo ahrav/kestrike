@@ -469,6 +469,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// whether each unit's bytes match its staged bytes.
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
+        staged.returned();
         if let UnitDone::Read { slot, unit, count } = done {
             let read = &self.metadata.copies.unit_bytes[..count as usize * UNIT_LEN];
             let (units, _) = read.as_chunks::<UNIT_LEN>();

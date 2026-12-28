@@ -12,6 +12,18 @@ struct Passes {
     abandoned: u64,
     refused: u64,
     roll_due: bool,
+    /// Turns of the duties, and writes of the metadata area's slot units and delta region that were submitted, while
+    /// the device held a unit write's completion.
+    held: (u32, u32),
+}
+
+/// What the device does with the first unit write of one pass.
+#[derive(Clone, Copy)]
+enum Unit {
+    /// Fails it with a kernel error.
+    Failed,
+    /// Holds its completion through this many turns of the duties.
+    Held(u32),
 }
 
 fn slot_unit(start: u64) -> bool {
@@ -19,11 +31,16 @@ fn slot_unit(start: u64) -> bool {
     (FIRST_SLOT_UNIT..layout().units - region()).contains(&unit)
 }
 
-fn passes(reach: Reach, failing: Option<u32>, ended: impl Fn(&Passes) -> bool) -> Passes {
+fn metadata_unit(start: u64) -> bool {
+    (FIRST_SLOT_UNIT..layout().units).contains(&(start / IO_UNIT as u64))
+}
+
+fn passes(reach: Reach, failing: Option<(u32, Unit)>, ended: impl Fn(&Passes) -> bool) -> Passes {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(NEVER));
         let (mut seen, mut reached) = (Passes::default(), false);
         let (faulting, done) = (Cell::new(false), Cell::new(false));
+        let (held, release, behind) = (Cell::new(None), Cell::new(false), Cell::new(0_u32));
         let mut turns = 0_u32;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
@@ -34,12 +51,31 @@ fn passes(reach: Reach, failing: Option<u32>, ended: impl Fn(&Passes) -> bool) -
                         device,
                         ..
                     } = *event
-                        && faulting.get()
-                        && slot_unit(device.start())
+                        && metadata_unit(device.start())
                     {
-                        let status = Fault::Status(DeviceStatus::Kernel(-5));
-                        rounds.control.try_fault(token, status).unwrap();
+                        behind.set(behind.get() + u32::from(held.get().is_some()));
+                        match failing {
+                            Some((_, unit)) if faulting.get() && slot_unit(device.start()) => {
+                                match unit {
+                                    Unit::Failed => {
+                                        let status = Fault::Status(DeviceStatus::Kernel(-5));
+                                        rounds.control.try_fault(token, status).unwrap();
+                                    }
+                                    Unit::Held(_) if held.get().is_none() && !release.get() => {
+                                        rounds.control.try_hold(token).unwrap();
+                                        held.set(Some(token));
+                                    }
+                                    Unit::Held(_) => {}
+                                }
+                            }
+                            _ => {}
+                        }
                     }
+                }
+                if release.get()
+                    && let Some(token) = held.take()
+                {
+                    rounds.control.release(token);
                 }
                 rounds.control.clear_capture();
                 if done.get() {
@@ -62,7 +98,11 @@ fn passes(reach: Reach, failing: Option<u32>, ended: impl Fn(&Passes) -> bool) -
                     seen.staged.push(stage);
                 }
                 let counter = pass_stage(&duties).map(|(counter, _)| counter);
-                faulting.set(counter.is_some() && counter == failing);
+                faulting.set(counter.is_some() && counter == failing.map(|(pass, _)| pass));
+                seen.held = (seen.held.0 + u32::from(held.get().is_some()), behind.get());
+                if let Some((_, Unit::Held(turns))) = failing {
+                    release.set(seen.held.0 >= turns);
+                }
                 seen.roll_due = duties.roll_due();
                 let capture = duties.capture.as_mut().unwrap();
                 (seen.published, seen.abandoned) = (capture.published, capture.abandoned);
@@ -101,7 +141,9 @@ fn a_tenure_of_single_reach_stages_a_slot_it_left_and_one_of_shared_reach_stages
 #[test]
 fn a_pass_abandoned_behind_a_failed_unit_write_leaves_each_slot_one_stage_for_the_rest_of_the_tenure()
  {
-    let seen = passes(Reach::Instance, Some(3), |seen| seen.roll_due);
+    let seen = passes(Reach::Instance, Some((3, Unit::Failed)), |seen| {
+        seen.roll_due
+    });
     assert_eq!(
         slots(&seen),
         [1, 0, 1, 2],
@@ -114,4 +156,21 @@ fn a_pass_abandoned_behind_a_failed_unit_write_leaves_each_slot_one_stage_for_th
         "{seen:?}"
     );
     assert!(seen.refused >= 1, "{seen:?}");
+}
+
+#[test]
+fn a_tenure_stages_no_slot_and_writes_no_unit_or_block_while_a_unit_write_s_completion_is_out() {
+    let held = Some((3, Unit::Held(5_000)));
+    let seen = passes(Reach::Instance, held, |seen| seen.published == 3);
+    assert_eq!(
+        slots(&seen),
+        [1, 0, 1],
+        "the third pass takes slot 1 again, and no pass stages a slot while its write is out: {seen:?}"
+    );
+    assert_eq!(
+        (seen.published, seen.abandoned, seen.held),
+        (3, 0, (5_000, 0)),
+        "through 5,000 turns with the completion out the pass holds its stage and the tenure submits no write \
+         of a slot unit or a delta block; the pass publishes behind the completion: {seen:?}"
+    );
 }

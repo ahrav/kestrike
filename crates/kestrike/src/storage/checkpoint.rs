@@ -377,6 +377,7 @@ impl PossiblyNamed {
             if staged.exposed {
                 self.quarantine(staged.slot);
             }
+            self.strayed |= staged.out;
         }
     }
 
@@ -460,6 +461,8 @@ pub struct StagedCheckpoint {
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
+    /// A unit write was staged and the stage has not taken its command's result.
+    out: bool,
     /// A Publish of the stage was submitted, which consumed the reservation.
     published: bool,
 }
@@ -546,6 +549,7 @@ impl StagedCheckpoint {
                 verified,
                 units,
                 exposed: false,
+                out: false,
                 published: false,
             }),
             Err(refusal) => Err((refusal, reservation)),
@@ -615,6 +619,7 @@ impl StagedCheckpoint {
             verified,
             units,
             exposed: false,
+            out: false,
             published: false,
         })
     }
@@ -651,6 +656,7 @@ impl StagedCheckpoint {
             verified: vec![false; units.len()],
             units,
             exposed: false,
+            out: false,
             published: false,
         }
     }
@@ -684,8 +690,13 @@ impl StagedCheckpoint {
 
     /// Records that a write of unit `unit` was staged: the slot is exposed and the unit awaits its read-back.
     pub(crate) fn wrote(&mut self, unit: u32) {
-        self.exposed = true;
+        (self.exposed, self.out) = (true, true);
         self.verified[unit as usize] = false;
+    }
+
+    /// Records that the staged unit command returned its result.
+    pub(crate) fn returned(&mut self) {
+        self.out = false;
     }
 
     /// Takes the read-back of unit `unit` of slot `slot`, which returned `read`: a unit of this stage's slot is
