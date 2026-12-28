@@ -436,6 +436,8 @@ is compared with the volume's record in a store. A record of the kind ebs that h
 owner whose serving clock stands at 0 under a window with no end, which sends the three commands of its attach
 gate and no Report behind them: a run of the start form, the composed measure and the measure of io2. The kinds
 nvme and hdd send no Report, renew their window by reads of their shard record, and hold no serving.
+The record that the merge writes for a run's units is the exception: it holds no serving whichever owner its
+units ran, and each unit's own record shows which.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
