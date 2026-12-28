@@ -2,9 +2,11 @@ use std::fs;
 use std::sync::LazyLock;
 
 use super::*;
+use crate::heap::limited;
+use crate::hit_gate::test_support::UNFIT_LIMIT;
 use crate::json;
 use crate::measurement_frame::bound::texts;
-use crate::measurement_frame::test_support::{Opens, counts, items, members};
+use crate::measurement_frame::test_support::{Opens, counts, items, members, padded_key};
 use crate::paths::tests::Scratch;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -701,6 +703,69 @@ fn a_cell_key_with_a_lone_surrogate_is_no_cell_identity_where_the_script_cites_i
         found,
         Value::Array(vec![Value::Null, Value::String(problem)])
     );
+}
+
+/// The decode of a cited cell's key that finds no room is the marked refusal, which ends the
+/// report, and no citation problem, with which the report would go on to a receipt. The cited
+/// receipt holds the recorded entry under a key padded past the limit, and its own read and parse
+/// fit under the limit, so the refusal is the decode's. With room the padded key gives the
+/// recorded citation under that key and the digest of the new bytes.
+#[test]
+fn a_cited_cell_key_that_finds_no_room_is_a_refusal_and_no_citation_problem() {
+    let row = named("cited", CITED);
+    let field = |holder: &str, key: &str| match member(members(member(row, holder)), key) {
+        Value::String(text) => text.to_string(),
+        other => panic!("the row's {holder} holds a text under {key}, not {other:?}"),
+    };
+    let (plain, data) = (field("target", "cell"), field("file", "data"));
+    let padded = padded_key(&plain);
+    let Ok(Value::Object(mut receipt)) = json::parse(&data) else {
+        panic!("the recorded receipt is an object");
+    };
+    let Some(Value::Object(cells)) = receipt.get_mut("cells") else {
+        panic!("the recorded receipt holds its cells");
+    };
+    let entry = cells.remove(&plain).expect("the cells hold the cited cell");
+    cells.insert(padded.as_str(), entry);
+    let bytes = json::line(&Value::Object(receipt)).into_bytes();
+    let sha256 = crate::python::hexdigest(&bytes);
+    let scratch = Scratch::new("verdict-unfit");
+    let path = scratch.0.join("cited.json");
+    fs::write(&path, &bytes).expect("the receipt is written");
+    let mut reference = Object::new();
+    reference.insert(
+        "path",
+        string(path.to_str().expect("the scratch path is UTF-8")),
+    );
+    reference.insert("sha256", string(&sha256));
+    let reference = Value::Object(reference);
+    let mut target = Object::new();
+    target.insert("receipt", reference.clone());
+    target.insert("cell", string(&padded));
+    let target = Value::Object(target);
+    let [Value::Object(recorded), Value::Null] = items(member(row, "result")) else {
+        panic!("the row records a citation");
+    };
+    let mut citation = recorded.clone();
+    citation.insert("receipt_sha256", string(&sha256));
+    citation.insert("cell", string(&padded));
+    assert!(
+        cited(&target) == Ok(Ok(citation)),
+        "with room the padded key gives the recorded citation under its key and digest"
+    );
+    let fits = limited(UNFIT_LIMIT, || {
+        let read = evidence_problem(&reference, &Text::from("target receipt"));
+        matches!(read, Ok(Ok(data)) if parse(&data, &Text::from("the target receipt")).is_ok())
+    });
+    assert!(fits, "the receipt's read and parse fit under the limit");
+    match limited(UNFIT_LIMIT, || cited(&target)) {
+        Err(refusal) => assert!(
+            refusal == Refusal::unfit(),
+            "the refusal is the marked fault with no sentence"
+        ),
+        Ok(Ok(_)) => panic!("a citation where the key's decode finds no room"),
+        Ok(Err(_)) => panic!("a citation problem where the key's decode finds no room"),
+    }
 }
 
 const FAULTS: [(&str, &str, &str); 77] = [

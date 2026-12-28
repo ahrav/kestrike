@@ -8,10 +8,12 @@ use std::io::Write;
 use std::sync::LazyLock;
 
 use super::{Context, admit};
-use crate::hit_gate::Kind;
+use crate::heap::limited;
+use crate::hit_gate::test_support::UNFIT_LIMIT;
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::evidence_problem;
-use crate::measurement_frame::test_support::{Opens, counts};
+use crate::measurement_frame::test_support::{Opens, counts, padded_key};
 use crate::paths::tests::Scratch;
 use crate::sizing_worksheet::receipt_shape;
 use crate::text::Text;
@@ -749,6 +751,58 @@ fn a_read_that_faults_names_the_input_and_faults_again_in_the_same_context() {
             admit(&name, entry, &documents.scenario, &mut context).expect_err("the read faults");
         assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
         assert_eq!(refusal.sentence().to_string(), sentence);
+    }
+}
+
+/// The decode of a measured value's cell key that finds no room is the marked refusal of `admit`,
+/// with no sentence and so no name of the input, where an empty map in its place would give a
+/// missing value. The recorded value names a key padded past the limit, over a copy of its cell in
+/// the receipt; with room it is admitted with the recorded value and conditions.
+#[test]
+fn a_cell_key_that_finds_no_room_is_refused_with_no_sentence_and_no_missing_value() {
+    let measured = row("measured");
+    let mut documents = Documents::of(measured);
+    let padded = padded_key(detection_key());
+    let Value::Object(receipt) = &mut documents.receipt else {
+        panic!("the recorded receipt is an object");
+    };
+    let Some(Value::Object(cells)) = receipt.get_mut("cells") else {
+        panic!("the recorded receipt holds its cells");
+    };
+    let cell = member(cells, detection_key()).clone();
+    cells.insert(padded.as_str(), cell);
+    let path = json::parse(r#"["values", "detection", 0, "cell"]"#).expect("a path");
+    documents.put(array(&path), Value::String(Text::from(padded)));
+    let files = Files::new();
+    let values = files.localized(&documents.values);
+    let mut context = Context::new(
+        &documents.frame,
+        object(&documents.inputs),
+        &values,
+        Ok(object(&documents.receipt)),
+        None,
+    );
+    let name = Text::from("detection");
+    let entry = object(&documents.inputs)
+        .get("detection")
+        .expect("the worksheet holds detection");
+    let whole =
+        admit(&name, entry, &documents.scenario, &mut context).map(|(value, conditions)| {
+            let scrubbed = conditions.iter().map(|sentence| files.scrubbed(sentence));
+            (value, scrubbed.collect())
+        });
+    assert!(
+        outcomes(vec![whole]) == expected(measured),
+        "with room the padded key admits the recorded value and conditions"
+    );
+    match limited(UNFIT_LIMIT, || {
+        admit(&name, entry, &documents.scenario, &mut context)
+    }) {
+        Err(refusal) => assert!(
+            refusal == Refusal::unfit(),
+            "the refusal is the marked fault with no sentence"
+        ),
+        Ok(_) => panic!("an outcome where the key's decode finds no room"),
     }
 }
 

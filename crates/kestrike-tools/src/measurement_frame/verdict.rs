@@ -168,27 +168,39 @@ pub(super) struct Term {
     pub(super) words: [Text; 3],
 }
 
-/// `term` reads the term that the cell key `cell` names. It returns `None` for a key whose
+/// `term` reads the term that the cell key `cell` names. It returns `Ok(None)` for a key whose
 /// [`identity_values`] are empty, whose `class`, `field` or `stratum` is no [`text()`], or whose class
-/// is none of [`CLASSES`].
+/// is none of [`CLASSES`]. The term's words and campaign are the decoded key's own values, moved
+/// out of it.
 ///
 /// `term` is the one test of a key that a target may cite. [`cited`] applies it to the cell its
 /// target names in the receipt it read and gives a citation problem for a key with no term. A report
 /// applies it to the cell of the campaign's own target, with no file read, for the words that
 /// [`campaign_id`](super::campaign_id) takes. Dropping the parsed key recurses through its levels, as
 /// [`identity_values`] states.
-pub(super) fn term(cell: &Text) -> Option<Term> {
-    let named = identity_values(cell);
-    let word = |name: &str| match named.get(name) {
-        Some(found @ Value::String(word)) if text(found) => Some(word.clone()),
+///
+/// # Errors
+///
+/// `term` returns the [`Refusal::unfit`] of [`identity_values`] unchanged for a key whose decode
+/// fails a reservation; [`cited`] and a report return that refusal as their own error.
+pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
+    let mut named = identity_values(cell)?;
+    let mut word = |name: &str| match named.remove(name).filter(text) {
+        Some(Value::String(word)) => Some(word),
         _ => None,
     };
-    let words = [word("class")?, word("field")?, word("stratum")?];
-    if !CLASSES.iter().any(|(class, _)| words[0] == *class) {
-        return None;
+    let (Some(class), Some(field), Some(stratum)) = (word("class"), word("field"), word("stratum"))
+    else {
+        return Ok(None);
+    };
+    if !CLASSES.iter().any(|(known, _)| class == *known) {
+        return Ok(None);
     }
-    let campaign = named.get("campaign").cloned().unwrap_or(Value::Null);
-    Some(Term { campaign, words })
+    let campaign = named.remove("campaign").unwrap_or(Value::Null);
+    Ok(Some(Term {
+        campaign,
+        words: [class, field, stratum],
+    }))
 }
 
 /// `cited` resolves the cell that `target` cites in the receipt it names. `Ok(Ok(citation))` holds the
@@ -217,7 +229,9 @@ pub(super) fn term(cell: &Text) -> Option<Term> {
 ///
 /// `cited` returns a fault when a non-null `target` is not an object, a lookup of `receipt` or `cell`
 /// finds the key missing, or the `cell` lookup yields a list or an object. `cited` propagates faults
-/// from [`evidence_problem`] and [`parse()`].
+/// from [`evidence_problem`] and [`parse()`]. Where the decode of the cited cell's key fails a
+/// reservation, `cited` returns the [`Refusal::unfit`] of `term` as its outer error, which ends the
+/// caller's report.
 pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
     if matches!(target, Value::Null) {
         return Ok(Err(Text::from(NO_TARGET)));
@@ -262,7 +276,7 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
     let Some(entry) = cells.get_text(cell) else {
         return Ok(Err(text!("the target receipt holds no cell ", cell)));
     };
-    let Some(named) = term(cell) else {
+    let Some(named) = term(cell)? else {
         return Ok(Err(text!("the target cell ", cell, " is no cell identity")));
     };
     let judged = matches!(entry, Value::Object(entry)

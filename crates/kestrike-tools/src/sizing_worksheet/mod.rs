@@ -171,7 +171,8 @@
 //! command exits 120; the `--output` write compares its text with that limit before its first byte
 //! and refuses a longer text. The command refuses the read if it cannot reserve the file buffer.
 //! If the parser cannot reserve memory for the inputs file, the worksheet or the comparison
-//! receipt, or the output writer cannot reserve memory for the output text, the command prints
+//! receipt, the decode of a measured value's cell key cannot reserve memory, or the output writer
+//! cannot reserve memory for the output text, the command prints
 //! `sizing-worksheet: refused: ` on standard error and exits 2. An allocation that fails in a copy
 //! the evaluation makes ends the process: the standard library writes
 //! `memory allocation of N bytes failed` on standard error and raises `SIGABRT`, apart from the

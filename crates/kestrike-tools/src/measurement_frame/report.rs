@@ -127,7 +127,11 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// fault of `lane` among them, becomes that gate cell's reason in
 /// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's key
 /// that names a term and whose field or stratum holds a lone surrogate, under a policy pin above
-/// `LAST_TARGETLESS`. `report` faults
+/// `LAST_TARGETLESS`. Among them too is the [`Refusal::unfit`] of [`identity_values`], the marked
+/// fault with an empty sentence that the read of a campaign file gives, where the decode of a cell
+/// key fails a reservation: of the target's key under a policy pin above `LAST_TARGETLESS`, ahead of
+/// the id and of every receipt behind it, a `retained` one included; of the cited cell's key in
+/// [`cited`]; and of a judged cell's key in [`columns`] and in the sizing hand-off. `report` faults
 /// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in
@@ -465,7 +469,7 @@ fn report_with(
     );
     let named = match fields.get("target") {
         Some(Value::Object(target)) if targeted => match target.get("cell") {
-            Some(Value::String(cell)) => term(cell),
+            Some(Value::String(cell)) => term(cell)?,
             _ => None,
         },
         _ => None,
@@ -669,7 +673,7 @@ fn report_with(
     )?;
     let mut sizing_cells = Vec::new();
     for (identity, _) in cells.iter() {
-        let field = identity_values(identity)
+        let field = identity_values(identity)?
             .get("field")
             .cloned()
             .ok_or_else(|| Refusal::fault(text!("the cell key ", identity, " holds no field")))?;

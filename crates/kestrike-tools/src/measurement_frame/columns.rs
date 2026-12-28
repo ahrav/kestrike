@@ -6,27 +6,38 @@ use super::vocabulary::{CLASSES, EVIDENCE, IDENTITY, string};
 use crate::hit_gate::{Refusal, worst};
 use crate::json::{self, Object, Value};
 use crate::python::{equal, str_of, type_name};
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 
 /// `identity_values` maps each name of [`IDENTITY`] to its value in the cell key `key`, in the order
-/// of [`IDENTITY`]. The map is empty if `key` contains a lone surrogate, [`json::parse`] fails, or the
-/// parsed value is anything other than an array of length `IDENTITY.len()`.
+/// of [`IDENTITY`]. The map is empty if `key` contains a lone surrogate, [`json::try_parse`] refuses
+/// the text, or the parsed value is anything other than an array of length `IDENTITY.len()`.
 ///
-/// [`json::parse`] tracks open containers on the heap and refuses nesting past [`json::MAX_DEPTH`]
-/// levels, but dropping a parsed value recurses through its levels and can overflow a small thread
-/// stack on a key nested near that bound.
+/// [`json::try_parse`] tracks open containers on the heap and refuses nesting past
+/// [`json::MAX_DEPTH`] levels, but dropping a parsed value recurses through its levels and can
+/// overflow a small thread stack on a key nested near that bound.
+///
+/// # Errors
+///
+/// `identity_values` returns [`Refusal::unfit`], the marked fault with an empty sentence that the
+/// read of a campaign file gives, where a reservation of the reader, of a name or of the map fails.
+/// A failed reservation outranks a syntax error later in the text: the reader stops at the
+/// reservation, and `identity_values` returns the refusal.
 #[must_use = "identity_values only computes the map"]
-pub fn identity_values(key: &Text) -> Object {
+pub fn identity_values(key: &Text) -> Result<Object, Refusal> {
     let mut values = Object::new();
-    let Some(Ok(Value::Array(named))) = key.to_str().map(json::parse) else {
-        return values;
+    let Some(spelled) = key.to_str() else {
+        return Ok(values);
+    };
+    let Ok(Value::Array(named)) = json::try_parse(spelled)? else {
+        return Ok(values);
     };
     if named.len() == IDENTITY.len() {
         for (name, value) in IDENTITY.iter().zip(named) {
-            values.insert(*name, value);
+            let name = try_text!(*name).map_err(|_| Refusal::unfit())?;
+            values.try_insert(name, value)?;
         }
     }
-    values
+    Ok(values)
 }
 
 /// `columns` returns, for each kind of [`EVIDENCE`] in order, an object of `header`, `label` and
@@ -55,7 +66,8 @@ pub fn identity_values(key: &Text) -> Object {
 /// `columns` returns [`Refusal::fault`] for a key that [`identity_values`] maps to an empty object,
 /// for a key's `evidence` or `class` that is an array or an object, for an entry that fills a row and
 /// holds no `verdict`, or when the frame, header, entry, or platform row lacks a required member or
-/// supplies a value of the wrong type.
+/// supplies a value of the wrong type. It returns the [`Refusal::unfit`] of [`identity_values`]
+/// unchanged for a key whose decode fails a reservation.
 pub fn columns(
     frame: &Value,
     header: &Value,
@@ -174,7 +186,7 @@ fn unrun(
 }
 
 fn fill(out: &mut Object, key: &Text, cell: &Value) -> Result<(), Refusal> {
-    let values = identity_values(key);
+    let values = identity_values(key)?;
     let value = |name: &str| {
         values
             .get(name)

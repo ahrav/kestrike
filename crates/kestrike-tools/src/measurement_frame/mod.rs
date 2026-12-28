@@ -219,7 +219,10 @@
 //!   alone and names it in a reason of the receipt where the campaign's own `campaign` differs.
 //!   Where
 //!   the field or the stratum of a key that adds its parts holds a lone surrogate, which has no
-//!   UTF-8 form, `report` exits 2 with that fault on standard error and writes no receipt.
+//!   UTF-8 form, `report` exits 2 with that fault on standard error and writes no receipt. Where
+//!   the decode of a cell key fails a reservation of memory, `report` also exits 2 and writes no
+//!   receipt, with the empty sentence of a campaign file whose read fails one: of the target's key
+//!   under a pin above version 6, of a cited cell's key, and of a judged cell's key.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its
 //!   keys must exactly match the frame's conditional header keys, and a value off its type or the
 //!   frame's envelope, or a rate off the qualification's offered rate, is a reason of the receipt
