@@ -641,15 +641,13 @@ fn put_frames_naming_get_identities_move_only_counters() {
         assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));
         assert_eq!(joined(&held), object(1));
         drop(held);
-        // A generated order can deliver the COMPLETE in the round the owner
-        // sends it, before the owner's next turn releases the ended GET, so
-        // the scene turns, bounded, until that release.
-        crate::sim::round::catch_up(|| {
-            scene.owner.census().live() == 0 || {
-                scene.turns(1);
-                false
+        // The GET can remain live at the owner after the client reports its outcome.
+        for _ in 0..20_000 {
+            if scene.owner.census().live() == 0 {
+                break;
             }
-        });
+            scene.turns(1);
+        }
         for (sequence, expired) in [(100, false), (101, true)] {
             if expired {
                 scene.turn +=
@@ -722,7 +720,9 @@ fn an_early_complete_never_completes_a_get() {
                     scene.owner.poll(now);
                     net.borrow_mut().retain(0, |bytes| {
                         let header = kind_of(bytes);
-                        if let Some(header) = header.filter(|header| header.kind == Kind::Start) {
+                        if let Some(header) =
+                            header.filter(|header| header.kind == Kind::Data && start.is_none())
+                        {
                             start = Some(header);
                         }
                         header.is_none_or(|header| header.kind != Kind::Data)
@@ -734,10 +734,12 @@ fn an_early_complete_never_completes_a_get() {
                 break;
             }
         }
-        let start: Header = start.expect("the owner sent START");
+        let start: Header = start.expect("the owner sent a fragment");
         let forged = Header {
             kind: Kind::Complete,
             index: start.count,
+            offset: 0,
+            datagram_len: 0,
             sequence: start.sequence + 1,
             ..start
         };

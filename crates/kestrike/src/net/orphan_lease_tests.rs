@@ -49,6 +49,7 @@ fn handed_out<'p>(
     client: &mut Fetcher<'p>,
     pool: &'p PacketPool<'_>,
     crc: Crc32c,
+    count: u32,
 ) -> Result<(RequestId, Header, Vec<FragmentLease<'p>>), String> {
     let id = client
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
@@ -59,7 +60,7 @@ fn handed_out<'p>(
         get = get.or((ask.header.request == wire).then_some(ask.header));
         true
     });
-    let total = u64::from(FRAGMENTS) * FRAGMENT as u64;
+    let total = u64::from(count) * FRAGMENT as u64;
     let start = start_for(&get.ok_or("the core sends the GET")?, total);
     client.start(SESSION, &start, 0);
     for index in 0..FRAGMENTS {
@@ -85,21 +86,14 @@ fn readings() -> Result<Vec<u32>, String> {
     let mut seen = Vec::new();
     let mut first = client(&releases, 2, WINDOW, BOXES);
 
-    let (a, start, mut held) = handed_out(&mut first, &pool, crc)?;
+    let (a, _, mut held) = handed_out(&mut first, &pool, crc, FRAGMENTS)?;
     drop(held.pop());
     drop(held.pop());
     seen.push(first.reserved());
-    first.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: FRAGMENTS,
-            ..start
-        },
-    );
+    first.poll(0, 4, |_| true);
     if first.outcome(a) != Some(Outcome::Complete) {
         return Err(format!(
-            "the COMPLETE decides request A: {:?}",
+            "the last fragment decides request A: {:?}",
             first.outcome(a)
         ));
     }
@@ -112,7 +106,7 @@ fn readings() -> Result<Vec<u32>, String> {
     drop(held.pop());
     seen.push(first.reserved());
 
-    let (b, _, mut held) = handed_out(&mut first, &pool, crc)?;
+    let (b, _, mut held) = handed_out(&mut first, &pool, crc, FRAGMENTS + 1)?;
     drop(held.pop());
     seen.push(first.reserved());
     if first.outcome(b).is_some() {

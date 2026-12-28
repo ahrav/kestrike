@@ -1836,7 +1836,7 @@ impl FetchCore<'_> {
             };
             if fetch.outcome.is_some() {
                 assert_eq!(timer, None, "decided slot {slot} carries a timer");
-                due |= fetch.cancel_due.is_some();
+                due |= fetch.cancel_due.is_some() || fetch.final_ack_due();
                 continue;
             }
             let at = fetch.timer(retry_us);
