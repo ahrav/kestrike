@@ -1101,6 +1101,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         };
         self.received += len as u64;
         self.stated += len as u64;
+        #[cfg(test)]
+        LENT.set((LENT.get().0, LENT.get().1 + 1));
         let received = self.received - extent.offset;
         if at + len as u64 == cut.end(layout, index)
             && flush(
@@ -1222,6 +1224,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     self.check = chunk;
                 }
                 self.stated += len as u64;
+                #[cfg(test)]
+                LENT.set((LENT.get().0 + len, LENT.get().1));
                 Ok(())
             }
             Err(refusal) => Err((piece, refusal)),
@@ -1823,6 +1827,8 @@ thread_local! {
     /// Runs once after a fill's extent is claimed and before its shard gate attempt, so a test can close admission where only the read under the shard gate can catch it.
     pub(crate) static INTERPOSE_BEFORE_REVALIDATION: std::cell::Cell<Option<fn(&std::sync::atomic::AtomicBool)>> =
         const { std::cell::Cell::new(None) };
+    /// The payload bytes this thread's fills copied from lent pieces, and the lent pieces they took in place.
+    pub(crate) static LENT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// Verifies the decision against the live storage: the storage is live, the lengths lay out under its caps, the decision was made for those lengths under its record format, admission is open, and the volume's readiness admits a fill. Returns the pool and root, the geometry and both lengths.

@@ -13,7 +13,7 @@ use super::publish_tests::{TRIES, budget, index_config, storage_config, storage_
 use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, framing};
 use super::remove::{InvalidateError, Invalidation};
 use super::volume_fixture::arena_with;
-pub(crate) use super::writable::INTERPOSE_BEFORE_REVALIDATION;
+pub(crate) use super::writable::{INTERPOSE_BEFORE_REVALIDATION, LENT};
 pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at, try_reserve_version};
 use crate::index::IndexConfig;
 use crate::index::Key;
