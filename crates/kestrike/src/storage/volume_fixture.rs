@@ -1119,7 +1119,10 @@ pub(crate) fn settle<D: super::device::Disk>(
         out.clear();
         if control.outstanding() == 0 {
             step(volume, control, &mut out);
-            return;
+            out.clear();
+            if control.outstanding() == 0 {
+                return;
+            }
         }
     }
     panic!("the device kept a command\n{}", control.describe());
