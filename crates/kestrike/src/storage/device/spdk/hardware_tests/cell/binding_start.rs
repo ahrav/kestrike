@@ -2339,6 +2339,10 @@ pub(crate) fn paced(_kind: &str) -> u64 {
     0
 }
 
+pub(crate) fn share(_kind: &str) -> Option<crate::storage::HostShare> {
+    None
+}
+
 pub(crate) fn events<D: crate::storage::Disk>(
     _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> usize {

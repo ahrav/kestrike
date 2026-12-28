@@ -359,7 +359,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind)?;
+    plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind, clock)?;
     journal_laid(journal, &mut plan, (&composed.workload.kind, end))?;
     let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
     if let Some(turn) = &turn {
@@ -932,6 +932,7 @@ fn measured(var: Var<'_>) -> i32 {
         journal,
         bodies: (super::cell::arrival::Word::Whole, None),
         gets_in_flight: plan.shape.values().gets,
+        recovery_share: plan.shape.recovery_share().ok(),
     };
     let mut ended = cell_ended(
         (&inputs, kind_word),

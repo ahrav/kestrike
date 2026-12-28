@@ -404,7 +404,14 @@ impl Shape {
             None => crate::storage::test_volume_with(payload, units, slots),
         };
         volume.nodes = super::shape::mask_of(self.node())?;
+        if let Some(share) = self.record.as_ref().and_then(Record::share) {
+            volume.recovery.io = share;
+        }
         Ok(volume)
+    }
+
+    pub(crate) fn recovery_share(&self) -> Result<crate::storage::HostShare, String> {
+        Ok(self.fixture(IO_UNIT, 1, 1)?.recovery.io)
     }
 
     pub(super) fn plan(

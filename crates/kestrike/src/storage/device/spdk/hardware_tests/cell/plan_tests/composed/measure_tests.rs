@@ -444,7 +444,7 @@ fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_
         if word == "ebs" {
             assert_eq!((gets, puts, product.write_buffers), (8, 4, Some(8)));
         }
-        let retired = (u64::from(gets) + 1) * 64;
+        let retired = (u64::from(gets.max(puts)) + 1) * 64;
         let text = WORKLOAD
             .replace(members[0], &format!("\"kind\": \"{word}\""))
             .replace(members[1], &format!("\"concurrency\": {gets}"))
@@ -1252,4 +1252,57 @@ fn the_composed_measure_probes_with_the_admitted_serial_and_reads_sysfs_counts_a
     );
     assert_eq!(tokens.matches(count).count(), 1, "the count's reader");
     assert_eq!(tokens.matches("shown_attribute").count(), 0);
+}
+
+#[test]
+fn a_composed_run_under_the_shipped_clock_takes_the_recovery_share_of_its_kind_s_plan() {
+    use super::cell::shape::Record;
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let gets = Record::selected("ebs").unwrap().unwrap().values().read_ops;
+    let changes = [
+        (
+            "\"kind\": \"made-composed\"",
+            "\"kind\": \"ebs\"".to_owned(),
+        ),
+        ("\"concurrency\": 2", format!("\"concurrency\": {gets}")),
+        (
+            "\"retired_units\": 150",
+            format!("\"retired_units\": {}", (u64::from(gets) + 1) * 64),
+        ),
+    ];
+    let mut text = WORKLOAD.to_owned();
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replace(from, &to);
+    }
+    let workload = scratch.path().join("ebs-share.json");
+    std::fs::write(&workload, text).unwrap();
+    let check = |clock: &str| {
+        let changes = [
+            ("WORKLOAD", workload.to_str().unwrap()),
+            ("CLOCK", clock),
+            ("TURN", "plan"),
+            ("CLASS", "characterization"),
+        ];
+        let changed = given(&whole, &changes);
+        let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+        let shape = read
+            .unwrap_or_else(|why| panic!("{clock}: {why}"))
+            .plan
+            .shape;
+        let stated = shape.record.as_ref().and_then(Record::share);
+        (stated, shape.recovery_share().unwrap())
+    };
+    let (stated, stored) = check("segment");
+    assert_eq!(
+        stated,
+        Some(stored),
+        "the shape record states the share its storage takes"
+    );
+    let planned = (stored.bytes, stored.interval);
+    assert_eq!(planned, (67_108_864, 1_000_000), "the plan's share of ebs");
+    let (stated, fixture) = check("scripted");
+    assert_eq!(stated, None, "the scripted clock keeps the fixture's share");
+    assert_ne!(fixture, stored, "the fixture's share is no plan's");
 }

@@ -140,6 +140,7 @@ pub(crate) struct Attached {
     pub(crate) journal: Word,
     /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
     pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
+    pub(crate) recovery_share: Option<crate::storage::HostShare>,
 }
 
 impl Attached {
@@ -160,6 +161,7 @@ impl Attached {
             gets_in_flight: None,
             journal: Word::Closed,
             bodies: (super::arrival::Word::Whole, None),
+            recovery_share: None,
         }
     }
 
@@ -408,6 +410,9 @@ fn ended_with(
     record["concurrency"] = json!(slots);
     let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
     record["fills_in_flight"] = json!(fills);
+    if let Some(share) = attached.recovery_share {
+        record["recovery_share"] = super::shape::share_json(share);
+    }
     if let Some(gets) = attached.gets_in_flight {
         record["bounds"] = json!({"gets": gets, "fills": fills});
         record["in_flight"] = json!(ran.map_or_else(Default::default, placed));

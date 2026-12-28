@@ -503,7 +503,7 @@ fn drive_under<'a>(
     drive_with(rig, dir, tenure, (seed, &shape().classes), requests)
 }
 
-fn drive_with<'a>(
+pub(super) fn drive_with<'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
     tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,

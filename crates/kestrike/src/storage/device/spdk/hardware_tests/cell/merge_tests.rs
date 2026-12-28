@@ -2420,7 +2420,11 @@ fn an_owner_cpu_at_the_driver_s_bound_or_a_recovery_count_outside_the_set_is_ref
 
 #[test]
 fn a_unit_whose_arena_or_storage_lies_off_the_node_of_its_owner_s_cpu_is_refused() {
-    let unnamed = "cell-identity or cell-record names no device or owner CPU";
+    let unnamed = format!("cell-record {}", super::merge::OFF_NODE);
+    assert_eq!(
+        unnamed,
+        "cell-record states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none"
+    );
     let placed = |node: Value, arena: u64, storage: u64| json!({"owner": 0, "recovery": 1, "node": node, "arena_node": arena, "storage_node": storage});
     for cpus in [
         placed(json!(1), 0, 1),
@@ -2428,8 +2432,14 @@ fn a_unit_whose_arena_or_storage_lies_off_the_node_of_its_owner_s_cpu_is_refused
         placed(Value::Null, 1, 1),
     ] {
         let refusal = form_refused("cpus", cpus.clone());
-        assert!(refusal.ends_with(unnamed), "{cpus}: {refusal}");
+        assert!(refusal.ends_with(&unnamed), "{cpus}: {refusal}");
     }
+    let bound = u64::from(spdk_sys::RTE_MAX_LCORE);
+    let both =
+        json!({"owner": bound, "recovery": 1, "node": 1, "arena_node": 0, "storage_node": 0});
+    let refusal = form_refused("cpus", both);
+    let counted = "cell-identity or cell-record names no device or owner CPU";
+    assert!(refusal.ends_with(counted), "{refusal}");
     for cpus in [placed(json!(1), 1, 1), placed(Value::Null, 0, 0)] {
         let mut pair = Pair::golden();
         set(&mut pair, 0, "cpus", cpus.clone());
@@ -4368,7 +4378,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 25);
+    assert_eq!(keys_of(&unitless).len(), 26);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -4488,13 +4498,14 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         let stated = match *key {
             "shape" => shape("a", 0),
             "pool_bytes" => json!(1_u64 << 31),
+            "recovery_share" => json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1}),
             _ => stated.clone(),
         };
         assert!(!stated.is_null(), "{key}");
         let mut record = unitless.clone();
         record[*key] = stated;
         changed.push((format!("no unit beside a stated {key}"), record));
-        if !["shape", "pool_bytes"].contains(key) {
+        if !["shape", "pool_bytes", "recovery_share"].contains(key) {
             let mut record = merged.clone();
             record[*key] = Value::Null;
             changed.push((format!("units beside a null {key}"), record));
@@ -7812,6 +7823,48 @@ fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
         (&json!(32), &json!(2))
     );
     drop(filling);
+    let plan = json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1});
+    let fixture = json!({"bytes": 1_u64 << 40, "interval": 1, "owners": 1});
+    let unstated = Pair::golden();
+    assert_eq!(unstated.records[0].get("recovery_share"), None);
+    let (exit, record) = unstated.merged(None);
+    assert_eq!(
+        (exit, &record["recovery_share"]),
+        (0, &Value::Null),
+        "{record}"
+    );
+    drop(unstated);
+    let mut shared = Pair::golden();
+    set(&mut shared, 1, "recovery_share", plan.clone());
+    let refusal = refused(&shared, None);
+    assert!(
+        refusal.contains("differs from unit 1 in recovery_share"),
+        "a share beside a record that states none: {refusal}"
+    );
+    set(&mut shared, 0, "recovery_share", fixture);
+    let refusal = refused(&shared, None);
+    assert!(
+        refusal.contains("differs from unit 1 in recovery_share"),
+        "two shares: {refusal}"
+    );
+    set(&mut shared, 0, "recovery_share", plan.clone());
+    let (exit, record) = shared.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["recovery_share"], plan);
+    drop(shared);
+    for share in [
+        Value::Null,
+        json!(1),
+        json!({"bytes": 0, "interval": 1, "owners": 1}),
+        json!({"bytes": 1, "interval": 0, "owners": 1}),
+        json!({"bytes": 1, "interval": 1, "owners": 0}),
+        json!({"bytes": 1, "interval": 1, "owners": 129}),
+        json!({"bytes": 1, "interval": 1}),
+        json!({"bytes": 1, "interval": 1, "owners": 1, "other": 1}),
+    ] {
+        let refusal = form_refused("recovery_share", share.clone());
+        assert!(refusal.ends_with(other), "{share}: {refusal}");
+    }
     let refusal = form_refused("fills_in_flight", json!(0));
     assert!(refusal.ends_with(other), "no fill in flight: {refusal}");
     let refusal = form_refused("fills_in_flight", Value::Null);

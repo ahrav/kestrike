@@ -541,7 +541,11 @@ fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_r
     std::fs::write(&path, &kinded).unwrap();
     let read = checked(&[]).unwrap();
     let selected = Record::selected("ebs").unwrap().expect("the product's shape");
-    assert_eq!(read.plan.shape.record.as_ref(), Some(&selected));
+    let paced = super::measure::paced(selected.clone(), "ebs", Provider::Segment);
+    assert!(paced.share().is_some(), "the plan's share");
+    assert_eq!(read.plan.shape.record.as_ref(), Some(&paced));
+    let scripted = checked(&[("CLOCK", "scripted")]).unwrap();
+    assert_eq!(scripted.plan.shape.record.as_ref(), Some(&selected));
     assert_eq!(read.plan.shape.concurrency, asked, "the workload's own count");
     assert!(asked < selected.values().read_ops);
     assert_eq!(read.shape, None, "no file was read");
@@ -789,5 +793,116 @@ fn a_draw_whose_last_opener_returned_behind_the_limit_is_cut() {
     let clocks = Clocks::over(open, stepping_ticks()).until(late);
     let cut = clocks.draw(1).expect_err("the limit passed inside the first opening");
     assert_eq!(cut.what, "limit");
+}
+
+#[test]
+fn under_the_shipped_clock_a_measure_s_storage_takes_the_recovery_share_of_its_kind_s_plan() {
+    use super::measure::paced;
+    use super::owner::Shape;
+    use super::shape::Record;
+    let fixture = crate::storage::test_volume_with(1 << 20, 64, 4).recovery.io;
+    let stored = |record: Record| {
+        let shape = Shape {
+            record: Some(record),
+            ..super::owner_tests::shape()
+        };
+        let stated = shape.recovery_share().unwrap();
+        let storage = shape.storage(false).unwrap_or_else(|why| panic!("{why}"));
+        (stated, storage.recovery.io)
+    };
+    for word in ["ebs", "nvme", "hdd"] {
+        let product = binding::stored_share(word).expect(word);
+        assert_ne!(product, fixture, "{word}: the plan's share and the fixture's");
+        assert_eq!(binding::share(word), Some(product), "{word}");
+        let record = Record::selected(word).unwrap().expect(word);
+        assert_eq!(record.share(), None, "{word}: a selected record");
+        let shipped = paced(record.clone(), word, Provider::Segment);
+        assert_eq!(stored(shipped), (product, product), "{word}: the shipped clock");
+        let scripted = paced(record.clone(), word, Provider::Scripted);
+        assert_eq!(stored(scripted), (fixture, fixture), "{word}: the scripted clock");
+        assert_eq!(stored(record), (fixture, fixture), "{word}: no share");
+    }
+    assert_eq!(binding::share("made"), None);
+    assert_eq!(binding::stored_share("made"), None);
+    let unkinded = Record::selected("ebs").unwrap().expect("ebs");
+    assert_eq!(paced(unkinded, "made", Provider::Segment).share(), None);
+}
+
+#[test]
+fn a_checkpoint_over_the_simulated_device_takes_the_time_its_bytes_ask_of_the_share_and_less_under_a_share_that_never_binds()
+ {
+    use super::clocked::Clocked;
+    use super::ops::{Class, Op, Outcome, Request};
+    use super::owner::{Shape, Storages, clean_stop, open, zero};
+    use super::shape::Record;
+    use crate::storage::HostShare;
+    const KEYS: u64 = 2000;
+    const TURN_NS: u64 = 1_000_000;
+    let members = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let record = Record::parse(members.as_bytes()).unwrap();
+    let tight = HostShare {
+        bytes: 32_768,
+        interval: 1_000_000,
+        owners: 1,
+    };
+    let classes = vec![Class {
+        metadata: 64,
+        body: 4096,
+    }];
+    let spent = |share: Option<HostShare>| {
+        let shape = Shape {
+            keys: KEYS,
+            classes: classes.clone(),
+            record: Some(record.clone().shared(share)),
+            ..super::owner_tests::shape()
+        };
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        zero(&mut rig, dir, &shape, &mut || Ok(())).unwrap();
+        let storages = Storages::default();
+        let (opened, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{opened:?}"));
+        let fill = |key| Request {
+            op: Op::Fill,
+            key,
+            version: 1,
+            class: 0,
+        };
+        let fills: Vec<Request> = (0..KEYS).map(fill).collect();
+        let filled = (6, classes.as_slice());
+        let outcomes = super::owner_tests::drive_with(&mut rig, dir, &mut tenure, filled, &fills);
+        assert!(outcomes.iter().all(|outcome| *outcome == Outcome::Acked));
+        let tick = Rc::new(Cell::new(FIRST_TICK_NS));
+        let ticks = {
+            let tick = tick.clone();
+            Box::new(move || {
+                tick.set(tick.get() + TURN_NS);
+                Some(tick.get())
+            })
+        };
+        let unopened: Opener = Box::new(|_| Err("this rig attaches under no provider".to_owned()));
+        let clocks = Clocks::over(unopened, ticks);
+        let began = tick.get();
+        let mut clocked = Clocked::over(&mut rig, &clocks);
+        let file = clean_stop(&mut clocked, tenure, &mut || Ok(()));
+        let file = file.unwrap_or_else(|cut| panic!("{cut:?}"));
+        (u64::from(file.captured.named.units), (tick.get() - began) / 1_000)
+    };
+    let (units, paced_us) = spent(Some(tight));
+    let (same, free_us) = spent(None);
+    assert_eq!(units, same, "one checkpoint under both shares");
+    let bytes = units * 4096;
+    assert!(bytes >= 4 * tight.bytes, "{units} units");
+    let asked_us = (bytes - tight.bytes) * tight.interval / tight.bytes;
+    assert!(
+        paced_us >= asked_us,
+        "{units} units took {paced_us} us under the share, which asks {asked_us}"
+    );
+    assert!(
+        free_us < asked_us,
+        "{units} units took {free_us} us under the fixture's share, which never binds"
+    );
 }
 }

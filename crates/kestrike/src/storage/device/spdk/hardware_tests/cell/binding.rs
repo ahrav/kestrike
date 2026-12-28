@@ -2292,6 +2292,17 @@ pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
     Some((u32::try_from(batch).ok()?, copy_bytes))
 }
 
+pub(crate) fn share(kind: &str) -> Option<crate::storage::HostShare> {
+    DeviceKind::parse(kind).map(|kind| crate::host::plan::sizing::share(&plan_of(kind)))
+}
+
+#[cfg(test)]
+pub(crate) fn stored_share(kind: &str) -> Option<crate::storage::HostShare> {
+    let plan = plan_of(DeviceKind::parse(kind)?);
+    let storage = plan.storage(TestPlatform::heap(4096)).ok()?;
+    Some(storage.recovery.io)
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }

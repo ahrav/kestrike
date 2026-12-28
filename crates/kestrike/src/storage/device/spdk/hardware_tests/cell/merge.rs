@@ -87,14 +87,16 @@ above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of 
 store of memory, a journal_opening and journal_phases for the phases that ran, beside closed none of the three,
 bodies of the word whole alone or of the word fragments beside the edges compare with the members the rules
 below admit, bounds of the words one count or of a gets above 0 and the fills of fills_in_flight beside the
-class characterization, and a shape that is
+class characterization, a recovery_share of null, which reads as not stated, or of bytes, an interval and
+owners above 0 with at most 128 owners, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the thirteen members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
-samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
-count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
+samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner, a recovery
+count and, where the record states them, a node, an arena_node and a storage_node that the rules below admit,
+a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm and, in unit 1 and where phases stand in every unit,
 under the record's compare, and hugepages of null or of an arena, a share and a
 free count that the rules below admit beside no shape and, beside a shape, in unit 1 and where phases stand in
@@ -173,6 +175,7 @@ share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
 pool_bytes beside the whole compare or none beside edges, a concurrency or a fills_in_flight of 0, a
+recovery_share of null, of bytes, an interval or owners of 0, or of more than 128 owners, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
 clock, which the measure command refuses beside it; a journal_opening whose region_blocks stand outside the
@@ -189,7 +192,9 @@ whole bodies or none beside fragments,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
 gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
-lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
+lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; an arena_node or a
+storage_node other than the memory node its cpus state, which reads 0 where they state none; hugepages with an
+arena of 0,
 above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
 above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
@@ -204,9 +209,10 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening, bodies or bounds, where
-a unit that states no bounds, having run its serving phases under the workload's one count, differs from one
-that states them,
+in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening, bodies, bounds or
+recovery_share, where a unit that states no bounds, having run its serving phases under the workload's one
+count, differs from one that states them, and where a unit's record that holds no recovery_share reads as not
+stated and a recovery_share of null is refused,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -268,7 +274,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 19] = [
+pub(crate) const COMPARED: [&str; 20] = [
     "form",
     "run",
     "cycle",
@@ -288,6 +294,7 @@ pub(crate) const COMPARED: [&str; 19] = [
     "journal",
     "bodies",
     "bounds",
+    "recovery_share",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
@@ -569,6 +576,7 @@ fn unitless(mut record: Value) -> Value {
     fields.entry("fills_in_flight").or_insert(Value::Null);
     fields.entry("bodies").or_insert(Value::Null);
     fields.entry("bounds").or_insert(Value::Null);
+    fields.entry("recovery_share").or_insert(Value::Null);
     record
 }
 
@@ -673,6 +681,11 @@ where
     T: Deserialize<'de>,
 {
     Keyed::deserialize(source).map(|Keyed(value)| Some(value))
+}
+
+/// With `default` and `deserialize_with = "paced"`, the derive decodes a missing key to `None`; `paced` rejects an explicit `null`.
+fn paced<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Shared>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
@@ -967,6 +980,21 @@ pub(crate) struct Generated {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Shared {
+    bytes: u64,
+    interval: u64,
+    owners: u32,
+}
+
+fn shared(share: Option<&Keyed<Shared>>) -> bool {
+    let most = crate::storage::recovery::io_share::MAX_OWNERS;
+    share.is_none_or(|Keyed(share)| {
+        share.bytes > 0 && share.interval > 0 && (1..=most).contains(&share.owners)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pages {
     share: u64,
     arena: u64,
@@ -1074,6 +1102,8 @@ struct Record {
     concurrency: Option<u32>,
     #[serde(deserialize_with = "stated")]
     fills_in_flight: Option<u32>,
+    #[serde(default, deserialize_with = "paced")]
+    recovery_share: Option<Keyed<Shared>>,
     phases: Vec<String>,
     journal: String,
     bodies: Bodied,
@@ -1344,6 +1374,8 @@ struct Merged {
     bodies: Option<Bodied>,
     #[serde(deserialize_with = "stated")]
     bounds: Option<Counts>,
+    #[serde(deserialize_with = "stated")]
+    recovery_share: Option<Keyed<Shared>>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
@@ -1413,6 +1445,7 @@ impl Merged {
                 self.journal.is_none(),
                 self.bodies.is_none(),
                 self.bounds.is_none(),
+                self.recovery_share.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
@@ -1429,7 +1462,8 @@ impl Merged {
             && (self.bodies.as_ref().zip(self.compare.as_deref()))
                 .is_some_and(|(bodies, compare)| bodies.held(compare))
             && (self.bounds.as_ref().zip(self.class.as_deref()))
-                .is_some_and(|(bounds, class)| bounds.held(class, self.fills_in_flight));
+                .is_some_and(|(bounds, class)| bounds.held(class, self.fills_in_flight))
+            && shared(self.recovery_share.as_ref());
         if !owned {
             return false;
         }
@@ -1653,13 +1687,22 @@ impl Pages {
     }
 }
 
+pub(crate) const OFF_NODE: &str = "states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none";
+
 impl Owned {
-    fn admitted(&self) -> bool {
+    fn counted(&self) -> bool {
         let owner = self.owner < u64::from(spdk_sys::RTE_MAX_LCORE);
+        owner && (1..MAX_CPUS as u64).contains(&self.recovery)
+    }
+
+    fn placed(&self) -> bool {
         let node = self.node.unwrap_or(0);
         let placed = [self.arena_node, self.storage_node];
-        let placed = placed.iter().flatten().all(|stated| *stated == node);
-        owner && placed && (1..MAX_CPUS as u64).contains(&self.recovery)
+        placed.iter().flatten().all(|stated| *stated == node)
+    }
+
+    fn admitted(&self) -> bool {
+        self.counted() && self.placed()
     }
 }
 
@@ -1835,6 +1878,7 @@ impl Record {
             && drawn(&self.compare, self.pool_bytes)
             && self.concurrency.is_some_and(|slots| slots > 0)
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
+            && shared(self.recovery_share.as_ref())
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),
@@ -1963,10 +2007,13 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     }
     let Keyed(cpus) = read.cpus;
     let device = device_named(&identity.serial, &identity.namespace);
-    if !(device && cpus.admitted()) {
+    if !(device && cpus.counted()) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
+    }
+    if !cpus.placed() {
+        return Err(format!("{RECORD} {OFF_NODE}"));
     }
     let listed = Listed {
         dir: given.to_owned(),

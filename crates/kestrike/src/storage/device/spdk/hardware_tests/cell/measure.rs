@@ -221,10 +221,14 @@ fn recorded(path: &Path) -> Result<Record, String> {
     Record::parse(&bytes)
 }
 
-pub(crate) fn shaped(named: Option<&Path>, kind: &str) -> Result<Option<Record>, String> {
+pub(crate) fn shaped(
+    named: Option<&Path>,
+    kind: &str,
+    clock: Provider,
+) -> Result<Option<Record>, String> {
     match named {
         Some(path) => recorded(path).map(Some),
-        None => Record::selected(kind),
+        None => Ok(Record::selected(kind)?.map(|record| paced(record, kind, clock))),
     }
 }
 
@@ -3096,7 +3100,7 @@ pub(crate) fn checked_over(
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     plan.shape.record = match arena {
-        Arena::Cell => shaped(inputs.shape.as_deref(), &workload.kind)?,
+        Arena::Cell => shaped(inputs.shape.as_deref(), &workload.kind, clock)?,
         #[cfg(test)]
         Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
@@ -3448,6 +3452,13 @@ pub(crate) const SEALED_FILLS: &str = "unset beside the classes candidate, basel
 
 pub(crate) const FILLS_SHAPED: &str =
     "a count beside a shape record or a workload of a kind the product selects a shape for";
+
+pub(crate) fn paced(record: Record, kind: &str, clock: Provider) -> Record {
+    match clock {
+        Provider::Segment => record.shared(binding::share(kind)),
+        Provider::Scripted => record,
+    }
+}
 
 pub(crate) fn fills_of(
     word: Option<u32>,
@@ -3924,6 +3935,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 arrival.map_or(arrival::Word::Whole, |_| arrival::Word::Fragments),
                 arrived,
             ),
+            recovery_share: plan.shape.recovery_share().ok(),
         },
     );
     let locked = sealing.is_some();
