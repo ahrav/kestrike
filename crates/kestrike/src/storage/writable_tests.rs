@@ -2275,6 +2275,133 @@ fn a_fill_that_ends_with_a_piece_owed_sends_no_header_and_keeps_its_units_to_the
 }
 
 #[test]
+fn a_copied_piece_under_4_096_bytes_is_held_to_its_stated_checksum_and_a_difference_refutes_its_fill()
+ {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Short {
+        Altered,
+        FalseTag,
+        True,
+    }
+    let crc = Crc32c::detect();
+    let rows = [
+        (20_000_usize, false, Short::Altered),
+        (20_000, true, Short::Altered),
+        (20_000, true, Short::FalseTag),
+        (20_000, true, Short::True),
+        (3_000, false, Short::Altered),
+        (3_000, true, Short::FalseTag),
+        (3_000, false, Short::True),
+    ];
+    for (row, (len, ahead, short)) in rows.into_iter().enumerate() {
+        let storage = wide(2, 8);
+        let buffers = arena_with(8, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        dev.volume.lend_ahead(ahead);
+        let payload = bytes(len, 41 + row as u64);
+        let k = key(1);
+        let mut fill = reserve(&storage, &k, 0, len).unwrap();
+        let locator = locator_of(&storage, &fill);
+        let fresh = extent(&storage, &dev.control, locator);
+        let first = fill.lends(&dev.volume).unwrap();
+        let fragments = cut(len, first);
+        let (last, earlier) = fragments.split_last().unwrap();
+        let said = format!("{len} bytes, ahead {ahead}, {short:?}");
+        assert!(
+            last.len() < 4096 && earlier.iter().all(|range| range.len() >= 4096),
+            "premise: {said}: the last fragment alone is shorter than 4,096 bytes: {fragments:?}"
+        );
+        let mut lent = Vec::new();
+        for range in earlier {
+            let fragment = &payload[range.clone()];
+            let placed = (IO_UNIT, crc.checksum(fragment));
+            lent.push(lend_stated(&mut dev, &buffers, &mut fill, fragment, placed));
+        }
+        assert!(counted(&mut fill, &payload, earlier), "{said}");
+        let before = super::volume_fixture::writes(&dev.control);
+        let stated = crc.checksum(&payload[last.clone()]);
+        let mut arrived = payload[last.clone()].to_vec();
+        if short == Short::Altered {
+            arrived[17] ^= 0x40;
+        }
+        let mut packet = buffers
+            .acquire(super::device::PoolKind::ReadResponse)
+            .unwrap();
+        packet.bytes_mut()[IO_UNIT..IO_UNIT + arrived.len()].copy_from_slice(&arrived);
+        let piece = packet.source(IO_UNIT..IO_UNIT + arrived.len()).unwrap();
+        let piece = piece.hold().unwrap();
+        let offered = fill.lend(&mut dev.volume, piece, stated, &mut ample_io());
+        let place = last.start as u64;
+        let pass = crc.checksum(&arrived);
+        if short == Short::True {
+            assert!(offered.is_ok(), "{said}: the fill takes the piece");
+            assert!(fill.verified(place, pass), "{said}");
+            assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+            settle(&mut dev.volume, &dev.control);
+            assert!(fill.is_ready(&dev.volume), "{said}");
+            let built = record_bytes(&storage, k, fill.id(), dev.volume.session(), &[], &payload);
+            assert!(
+                extent(&storage, &dev.control, locator) == built,
+                "{said}: the extent holds the record the header encoder builds"
+            );
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert!(dev.read(&lease) == payload, "{said}");
+            drop((lease, lent, packet));
+            retire_all(&storage, &[k]);
+            continue;
+        }
+        if short == Short::Altered {
+            assert_eq!(
+                offered.err().map(|(_, refusal)| refusal),
+                Some(ReceiveError::Refuted),
+                "{said}: the bytes that arrived fold to another crc32c than the word stated for them"
+            );
+            assert!(!packet.device_held(), "{said}: the piece came back");
+        } else {
+            assert!(offered.is_ok(), "{said}: the fill takes the piece");
+            fill.refuted();
+        }
+        assert!(
+            !fill.verified(place, pass) && !fill.verified(place, stated),
+            "{said}: the fill counts the piece under neither crc32c"
+        );
+        assert_eq!(
+            fill.receive(&mut dev.volume, &[], &mut ample_io()),
+            Err(ReceiveError::Refuted),
+            "{said}"
+        );
+        settle(&mut dev.volume, &dev.control);
+        let sent = super::volume_fixture::writes(&dev.control) - before;
+        assert!(
+            sent == 0 || (ahead && len > BUFFER as usize),
+            "{said}: {sent} commands left behind the short piece"
+        );
+        let stored = extent(&storage, &dev.control, locator);
+        assert!(
+            stored[..IO_UNIT] == fresh[..IO_UNIT] && !fill.is_ready(&dev.volume),
+            "{said}: the header's unit is unwritten"
+        );
+        assert_eq!(
+            fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .err(),
+            Some(FillPublishError::Incomplete),
+            "{said}"
+        );
+        settle(&mut dev.volume, &dev.control);
+        let mut reader = storage.register().unwrap();
+        assert_eq!(
+            lookup(&mut reader, &k, RETRIES).err(),
+            Some(super::LookupError::Missing),
+            "{said}: no read finds the object"
+        );
+        drop((reader, lent, packet));
+        service(&storage);
+    }
+}
+
+#[test]
 fn a_place_counts_once_in_the_order_of_the_lends_and_no_other_verdict_releases_the_header() {
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
