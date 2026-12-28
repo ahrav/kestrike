@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use super::cell::binding::{Records, attach};

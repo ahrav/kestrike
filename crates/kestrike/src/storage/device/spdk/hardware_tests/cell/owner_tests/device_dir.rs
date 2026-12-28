@@ -6,14 +6,6 @@ use std::rc::Rc;
 
 use super::*;
 
-fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort_unstable();
-    names
-}
-
 fn authorization(file: &OwnerFile) -> String {
     let record = owner::Authorization {
         serial: super::super::sim::SERIAL.to_owned(),
@@ -76,7 +68,7 @@ fn an_open_reads_the_authorization_of_the_directory_it_admitted_behind_an_exchan
     let storages = Storages::default();
     let (record, mut tenure) = opened(&mut rig, dir, &storages);
     assert!(!exchange.armed.get(), "premise: the exchange ran");
-    assert_eq!(names(&rig.device_path), [""; 0], "premise: the impostor");
+    assert_eq!(named(&rig.device_path), [""; 0], "premise: the impostor");
     let read = (record.open, record.reason_code.as_str(), record.fallback);
     assert_eq!(read, (Opened::Warm, "Open", false));
     let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
@@ -97,7 +89,7 @@ fn a_zeroing_removes_the_authorization_of_the_directory_it_admitted_and_leaves_t
     exchange.armed.set(true);
     zero(&mut rig, dir, &shape()).unwrap();
     assert!(!exchange.armed.get(), "premise: the exchange ran");
-    assert_eq!(names(&exchange.aside), [""; 0], "the admitted directory");
+    assert_eq!(named(&exchange.aside), [""; 0], "the admitted directory");
     let kept = state::read(&rig.device_path, &name).unwrap();
     assert_eq!(kept, Some(line), "the impostor at the path");
 }
@@ -125,7 +117,7 @@ fn a_warm_tenure_s_first_invalidation_removes_the_authorization_of_the_directory
         &[request(Op::Invalidate, KEYS + 5)],
     );
     assert_eq!(invalidated, [Outcome::Acked]);
-    assert_eq!(names(&exchange.aside), [""; 0], "the held directory");
+    assert_eq!(named(&exchange.aside), [""; 0], "the held directory");
     let kept = state::read(&rig.device_path, &name).unwrap();
     assert_eq!(kept, Some(line), "the impostor at the path");
     stop(&mut rig, tenure).unwrap();
@@ -144,19 +136,19 @@ fn a_clean_stop_writes_the_authorization_into_the_directory_it_admitted_and_none
     let storages = Storages::default();
     let (record, mut tenure) = opened(&mut rig, dir, &storages);
     assert_eq!((record.open, record.fallback), (Opened::Warm, false));
-    drive(
-        &mut rig,
-        dir,
-        &mut tenure,
-        &[request(Op::Invalidate, KEYS + 5)],
-    );
-    assert_eq!(names(&rig.device_path), [""; 0], "premise: revoked");
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
+    let standing = named(&rig.device_path);
+    assert_eq!(standing, std::slice::from_ref(&name), "premise: it stands");
+    state::publish(&exchange.impostor, &name, b"the impostor's\n").unwrap();
     exchange.armed.set(true);
     let file = clean_stop(&mut rig, tenure).unwrap();
     assert!(!exchange.armed.get(), "premise: the exchange ran");
-    assert_eq!(names(&rig.device_path), [""; 0], "the impostor at the path");
+    let kept = state::read(&rig.device_path, &name).unwrap();
+    assert_eq!(kept.as_deref(), Some("the impostor's\n"), "the impostor");
     let written = state::read(&exchange.aside, &name).unwrap();
     assert_eq!(written, Some(authorization(&file)));
+    std::fs::remove_file(rig.device_path.join(&name)).unwrap();
 
     exchange.undo(&rig.device_path);
     let storages = Storages::default();
@@ -183,7 +175,7 @@ fn a_clean_stop_behind_an_open_that_found_no_directory_makes_one_and_writes_thro
     exchange.armed.set(true);
     let file = clean_stop(&mut rig, tenure).unwrap();
     assert!(!exchange.armed.get(), "premise: the exchange ran");
-    assert_eq!(names(&rig.device_path), [""; 0], "the impostor at the path");
+    assert_eq!(named(&rig.device_path), [""; 0], "the impostor at the path");
     let written = state::read(&exchange.aside, &name).unwrap();
     assert_eq!(written, Some(authorization(&file)));
 
@@ -263,8 +255,11 @@ fn a_directory_moved_away_between_the_open_and_the_clean_stop_cuts_the_stop_ahea
             private(&rig.device_path);
         }
         let whole = rig.media.borrow().to_vec();
+        let scope = state::read(dir, state::SCOPE).unwrap();
+        assert!(scope.is_some(), "premise: a scope line stands");
         let cut = clean_stop(&mut rig, tenure).unwrap_err();
         assert_eq!(cut.what, "device-directory moved", "{replaced}");
+        assert_eq!(state::read(dir, state::SCOPE).unwrap(), scope, "{replaced}");
         assert!(!rig.attached(), "{replaced}: the stop shuts its volume");
         assert!(rig.media.borrow()[..] == whole[..], "{replaced}: no write");
         let owner = state::read(dir, state::OWNER).unwrap();
@@ -272,8 +267,114 @@ fn a_directory_moved_away_between_the_open_and_the_clean_stop_cuts_the_stop_ahea
         let moved = state::read(&aside, &name).unwrap();
         assert_eq!(moved, Some(authorization(&file)), "{replaced}");
         match replaced {
-            true => assert_eq!(names(&rig.device_path), [""; 0]),
+            true => assert_eq!(named(&rig.device_path), [""; 0]),
             false => assert!(std::fs::symlink_metadata(&rig.device_path).is_err()),
         }
     }
+}
+
+#[test]
+fn the_hold_refuses_a_spelling_that_continues_past_the_directory_s_name() {
+    use super::super::binding::DeviceDir;
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let target = scratch.path().join("target");
+    private(&target);
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let held = |path: &Path| match DeviceDir::open(path) {
+        Ok(held) => Ok(held.is_some()),
+        Err(error) => Err(error.kind()),
+    };
+    assert_eq!(held(&target), Ok(true));
+    assert_eq!(held(&scratch.path().join("absent")), Ok(false));
+    assert_eq!(held(&link), Err(ErrorKind::NotADirectory));
+    for spelled in ["link/", "link/.", "target/", "absent/", "target/.."] {
+        let path = format!("{}/{spelled}", scratch.path().display());
+        let refused = held(Path::new(&path));
+        assert_eq!(refused, Err(ErrorKind::InvalidInput), "{spelled}");
+    }
+}
+
+#[test]
+fn a_held_directory_whose_mode_changes_behind_the_open_refuses_the_first_invalidation() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let file = stopped_clean_in(&mut rig, dir);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let mode = |bits| std::fs::set_permissions(&device, std::fs::Permissions::from_mode(bits));
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    mode(0o755).unwrap();
+    let invalidation = [request(Op::Invalidate, KEYS + 5)];
+    let refused = drive(&mut rig, dir, &mut tenure, &invalidation);
+    mode(0o700).unwrap();
+    assert_eq!(refused, [Outcome::Error]);
+    let standing = state::read(&device, &name).unwrap();
+    assert_eq!(standing, Some(authorization(&file)), "the authorization");
+    let owner = state::read(dir, state::OWNER).unwrap();
+    assert_eq!(owner, Some(file.line()), "the owner file");
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_held_directory_whose_mode_changes_behind_the_stop_s_admission_takes_no_authorization() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    stopped_clean_in(&mut rig, dir);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let mode = |bits| std::fs::set_permissions(&device, std::fs::Permissions::from_mode(bits));
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let scope = state::read(dir, state::SCOPE).unwrap();
+    let mut gates = 0;
+    let mut gate = || {
+        gates += 1;
+        if gates == 2 {
+            mode(0o755).unwrap();
+        }
+        Ok(())
+    };
+    let cut = owner::clean_stop(&mut rig, tenure, &mut gate).unwrap_err();
+    mode(0o700).unwrap();
+    assert!(gates >= 2, "premise: the gate of the unit writes ran");
+    assert_eq!(cut.what, "owner-authorization InvalidData");
+    assert_eq!(named(&device), [""; 0], "no authorization");
+    assert_eq!(state::read(&device, &name).unwrap(), None);
+    assert_eq!(
+        state::read(dir, state::OWNER).unwrap(),
+        None,
+        "no owner file"
+    );
+    assert_eq!(state::read(dir, state::SCOPE).unwrap(), scope, "the scope");
+}
+
+#[test]
+fn a_cold_open_removes_the_authorization_of_the_directory_it_admitted_and_leaves_the_impostor_s() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let file = stopped_clean_in(&mut rig, dir);
+    let (name, line) = (owner::entry(rig.serial()), authorization(&file));
+    state::remove(dir, state::OWNER).unwrap();
+    let exchange = exchange(&mut rig);
+    state::publish(&exchange.impostor, &name, line.as_bytes()).unwrap();
+    exchange.armed.set(true);
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert!(!exchange.armed.get(), "premise: the exchange ran");
+    assert_eq!((record.open, record.fallback), (Opened::Cold, false));
+    assert_eq!(named(&exchange.aside), [""; 0], "the admitted directory");
+    let kept = state::read(&rig.device_path, &name).unwrap();
+    assert_eq!(kept, Some(line), "the impostor at the path");
+    stop(&mut rig, tenure).unwrap();
 }

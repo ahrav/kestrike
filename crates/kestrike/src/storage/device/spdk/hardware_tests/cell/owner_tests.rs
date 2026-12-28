@@ -1335,6 +1335,7 @@ fn the_owner_file_line_of_a_fixed_value_is_one_literal() {
         r#""format_id":1512366075204170929049582354406559215,"#,
         r#""format_id":"","#,
         r#""format_id":null,"#,
+        r#""format_id":"00000000000000000000000000000000","#,
     ] {
         assert_eq!(
             OwnerFile::parse(&with.replace(format, other)),
@@ -10950,6 +10951,7 @@ fn an_owner_line_that_states_no_format_id_opens_cold_once_and_warm_behind_the_ne
     };
     authorized_owned(&rig, dir, earlier.line(), shape().bytes);
 
+    let (sessions, stops) = (rig.sessions(), rig.stops);
     let storages = Storages::default();
     let (record, mut tenure) = opened(&mut rig, dir, &storages);
     let read = (record.open, record.reason_code.as_str(), record.fallback);
@@ -10957,6 +10959,8 @@ fn an_owner_line_that_states_no_format_id_opens_cold_once_and_warm_behind_the_ne
         true => assert_eq!(read, (Opened::Cold, "Unauthorized", true)),
         false => assert_eq!(read, (Opened::Warm, "Open", false)),
     }
+    let attached = (rig.sessions(), rig.stops, rig.attached());
+    assert_eq!(attached, (sessions + 1, stops, true), "one attach");
     drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
     let later = clean_stop(&mut rig, tenure).unwrap();
     assert_eq!(later.format.is_some(), compared);
@@ -10967,6 +10971,75 @@ fn an_owner_line_that_states_no_format_id_opens_cold_once_and_warm_behind_the_ne
     let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
     assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
     stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn an_owner_line_whose_format_id_differs_from_the_root_blocks_in_one_byte_opens_cold_as_other_device()
+ {
+    let compared = super::binding::FORMAT_IDS;
+    for byte in [0, 15] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let file = stopped_clean_in(&mut rig, dir);
+        if let Some(format) = file.format {
+            let id = format.to_be_bytes();
+            let unit = crate::storage::IO_UNIT;
+            let media = rig.media.borrow();
+            for slot in [&media[..unit], &media[unit..2 * unit]] {
+                let stored = slot.windows(id.len()).any(|window| window == id);
+                assert!(stored, "a root block holds the line's 16 bytes in order");
+            }
+        }
+        let drawn = 0x0123_4567_89ab_cdef_0011_2233_4455_6677;
+        let mut other = file.format.unwrap_or(drawn).to_be_bytes();
+        other[byte] ^= 1;
+        let stated = OwnerFile {
+            format: Some(u128::from_be_bytes(other)),
+            ..file
+        };
+        authorized_owned(&rig, dir, stated.line(), shape().bytes);
+        let storages = Storages::default();
+        let (record, tenure) = opened(&mut rig, dir, &storages);
+        let read = (record.open, record.reason_code.as_str(), record.fallback);
+        match compared {
+            true => assert_eq!(read, (Opened::Cold, "OtherDevice", true), "{byte}"),
+            false => assert_eq!(read, (Opened::Warm, "Open", false), "{byte}"),
+        }
+        stop(&mut rig, tenure).unwrap();
+    }
+}
+
+#[test]
+fn a_clean_stop_refused_at_the_authorization_s_staging_name_names_the_device_directory_by_its_path()
+{
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let file = stopped_clean_in(&mut rig, dir);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
+    let staging = device.join(format!("{name}.tmp"));
+    std::fs::write(&staging, b"another").unwrap();
+    let cut = clean_stop(&mut rig, tenure).unwrap_err();
+    let text = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => "File exists (os error 17)".to_owned(),
+        false => format!(
+            "the staging name \"{name}.tmp\" in {} holds an entry this write did not make: a file of 7 \
+             bytes, where the write removes an empty file alone; the write leaves that entry and the \
+             record as they stand",
+            device.display()
+        ),
+    };
+    assert_eq!(cut, Cut::new(format!("owner-file AlreadyExists: {text}")));
+    assert_eq!(std::fs::read(&staging).unwrap(), b"another");
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
 }
 
 #[test]
@@ -11603,11 +11676,15 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "An open, a clean stop and a zeroing each open the device directory once, with no link followed at its name, read its type, owner and mode on that descriptor, and read, remove and write the line through it",
         "The open's descriptor lives as long as its tenure, and the tenure's first fill or invalidation revokes the line through it",
         "A device directory that is moved away between two tenures takes its line along, and the next open goes cold (Unauthorized)",
+        "A directory that was moved away or replaced must not be put back once a tenure or a zeroing ran without it: that tenure or zeroing revoked nothing in it, and the line it kept would name an owner file of an earlier tenure again",
+        "The holds cover an exchange during one open, clean stop, zeroing or tenure, and no time between two tenures",
         "One that is moved away or replaced between a tenure's open and its clean stop cuts the stop (`device-directory moved`) ahead of the owner file's retirement and of the checkpoint's writes: the owner file, its scope line and the line stay as they stood, and the stop writes no line elsewhere",
         "A clean stop makes the device directory only where its tenure's open found none and none stands at the stop",
         "Another ID, or a device that holds none, shuts the warm volume and opens cold as the fallback with the reason OtherDevice, on a volume of the kind ebs as on nvme and hdd, whose root gate answers that word for another label",
         "An owner line without the ID, as an earlier build wrote it, opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID",
         "A build of the binding file's start form writes no ID and compares none; it loads a line that states one by the line's digest, which holds the ID",
+        "A load that its root gate or its checkpoint refuses keeps that refusal's reason, whatever ID its volume read",
+        "A build ahead of the ID reads a line that states one as no canonical owner line and opens cold as the fallback with the reason OwnerFile",
         "Every build that runs a tenure on the device must hold the authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first directory's next open then attempts a warm load behind it; the load's own checks of the session and of the checkpoint it reads from the medium decide whether that open is warm",
         "A creator tries the lock up to 100 times and pauses 10 ms between a try that finds it held and the next; where the hundredth try still finds it held, the clean stop is cut with `owner-authorization WouldBlock`",
         "A device directory that is a symbolic link, or that holds an entry that is itself a directory, is refused the same way (device-directory)",

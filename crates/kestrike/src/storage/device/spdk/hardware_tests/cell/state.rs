@@ -675,8 +675,6 @@ pub(crate) fn made_private_by(
     install: Install<'_>,
     pause: &mut dyn FnMut(),
 ) -> io::Result<()> {
-    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
-    let parent = parent.unwrap_or(Path::new("."));
     if !held_private(dir)? {
         let lock = lock_file(dir, fs::metadata("/proc/self")?.uid())?;
         locked_by(&lock, pause)?;
@@ -688,11 +686,16 @@ pub(crate) fn made_private_by(
         built?;
         released?;
     }
-    fs::File::open(parent)?.sync_all()?;
+    sync_parent(dir)?;
     match held_private(dir)? {
         true => Ok(()),
         false => Err(io::ErrorKind::NotFound.into()),
     }
+}
+
+pub(crate) fn sync_parent(dir: &Path) -> io::Result<()> {
+    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
+    fs::File::open(parent.unwrap_or(Path::new(".")))?.sync_all()
 }
 
 const LOCK_TRIES: u32 = 100;

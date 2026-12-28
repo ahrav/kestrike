@@ -212,7 +212,10 @@ followed at its name, read its type, owner and mode on that descriptor, and read
 through it. The open's descriptor lives as long as its tenure, and the tenure's first fill or invalidation
 revokes the line through it. A directory put at /var/lib/kestrike-cell behind such an open answers no read and
 takes no removal and no write of that open, stop or zeroing. A device directory that is moved away between two
-tenures takes its line along, and the next open goes cold (Unauthorized). One that is moved away or replaced
+tenures takes its line along, and the next open goes cold (Unauthorized). A directory that was moved away or
+replaced must not be put back once a tenure or a zeroing ran without it: that tenure or zeroing revoked nothing
+in it, and the line it kept would name an owner file of an earlier tenure again. The holds cover an exchange
+during one open, clean stop, zeroing or tenure, and no time between two tenures. One that is moved away or replaced
 between a tenure's open and its clean stop cuts the stop (`device-directory moved`) ahead of the owner file's
 retirement and of the checkpoint's writes: the owner file, its scope line and the line stay as they stood, and
 the stop writes no line elsewhere. A run cut there ends with exit 1 and that cut in RECORD: the rows of load,
@@ -233,7 +236,9 @@ of the volume wrote the line, and so which run, since each measured run zeroes i
 the checkpoint state which tenure of that format. An owner line without the ID, as an earlier build wrote it,
 opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID. A build of
 the binding file's start form writes no ID and compares none; it loads a line that states one by the line's
-digest, which holds the ID. The first clean stop creates the device
+digest, which holds the ID. A load that its root gate or its checkpoint refuses keeps that refusal's reason,
+whatever ID its volume read. A build ahead of the ID reads a line that states one as no canonical owner line
+and opens cold as the fallback with the reason OwnerFile. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,

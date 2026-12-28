@@ -743,11 +743,22 @@ pub(crate) fn held_device(dir: &Path) -> Result<Option<DeviceDir>, Refused> {
     Ok(Some(held))
 }
 
+fn private_hold(device: &DeviceDir) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let user = std::fs::metadata("/proc/self")?.uid();
+    match state::private(&device.metadata()?, user) {
+        true => Ok(()),
+        false => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
 /// `revoke` retires `serial`'s authorization at `entry(serial)` of the held device directory through [`state::retire`]. It treats `None` for `device` and `NotFound` from the entry's metadata lookup as successful revocation.
 pub(crate) fn revoke(device: Option<&DeviceDir>, serial: &str) -> std::io::Result<()> {
-    let Some(device) = device.map(DeviceDir::path) else {
+    let Some(device) = device else {
         return Ok(());
     };
+    private_hold(device)?;
+    let device = device.path();
     let entry = entry(serial);
     match std::fs::symlink_metadata(device.join(&entry)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1060,7 +1071,8 @@ impl OwnerFile {
         };
         let activated = crate::storage::recovery::Session::is_activated(file.session);
         let agreed = file.session == file.captured.named.session;
-        (activated && agreed && file.nonce != 0 && file.line() == text).then_some(file)
+        let drawn = file.nonce != 0 && file.format != Some(0);
+        (activated && agreed && drawn && file.line() == text).then_some(file)
     }
 }
 
@@ -1424,9 +1436,11 @@ pub(super) fn authorized(
         reason: Some(format!("authorization {:?}", error.kind())),
         ..Refused::new("owner-file")
     };
-    let Some(device) = device.map(DeviceDir::path) else {
+    let Some(device) = device else {
         return Ok(false);
     };
+    private_hold(device).map_err(failed)?;
+    let device = device.path();
     let limit = state::AUTHORIZATION_LIMIT;
     let bytes = state::read_bounded(&device, &entry(serial), limit).map_err(failed)?;
     let expected = Authorization {
@@ -1456,13 +1470,17 @@ pub(super) fn authorize<'a, R: CellRig<'a>>(
     }
     let failed = |error: std::io::Error| custody_cut("owner-authorization", &error);
     let device = match device {
-        Some(device) => device,
+        Some(device) => {
+            state::sync_parent(path).map_err(failed)?;
+            device
+        }
         None => {
             state::made_private(path).map_err(failed)?;
             let (_, made) = rig.device_dir().map_err(Cut::from)?;
             made.ok_or_else(|| failed(std::io::ErrorKind::NotFound.into()))?
         }
     };
+    private_hold(&device).map_err(failed)?;
     let published = state::publish(&device.path(), &entry(serial), record.as_bytes());
     published.map_err(|error| spelled(failed(error), Some(&device), path))
 }
@@ -1472,7 +1490,10 @@ fn spelled(cut: Cut, device: Option<&DeviceDir>, path: &Path) -> Cut {
     let Some(held) = device.map(DeviceDir::path) else {
         return cut;
     };
-    let (held, path) = (held.display().to_string(), path.display().to_string());
+    let (held, path) = (
+        format!(" in {} ", held.display()),
+        format!(" in {} ", path.display()),
+    );
     Cut {
         what: cut.what.replace(&held, &path),
         ..cut
@@ -1766,8 +1787,9 @@ fn checkpoint<'a, R: CellRig<'a>>(
         return Err(Cut::new(format!("owner-file {} bytes", line.len())));
     }
     let scope = bound(rig, (shape.bytes, &line))?;
-    let retired = retire_owner((device.as_ref(), rig.serial()), dir);
-    retired.map_err(|error| spelled(failed(error), device.as_ref(), &path))?;
+    let revoked = revoke(device.as_ref(), rig.serial());
+    revoked.map_err(|error| spelled(failed(error), device.as_ref(), &path))?;
+    state::retire(dir, state::OWNER).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
     let units = stage.units().len() as u32;
     let mut unit = 0;

@@ -5424,6 +5424,67 @@ fn a_view_of_process_one_that_differs_from_the_caller_s_or_cannot_be_read_refuse
     }
 }
 
+#[test]
+fn the_admission_lists_and_returns_the_directory_it_held_behind_an_exchange_at_its_name() {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    use std::os::unix::fs::MetadataExt;
+    for inner_in_held in [true, false] {
+        let scratch = super::commands_tests::private_scratch();
+        let device = scratch.path().join("device");
+        let (aside, impostor) = (
+            scratch.path().join("aside"),
+            scratch.path().join("impostor"),
+        );
+        made(&device);
+        made(&impostor);
+        let held = std::fs::metadata(&device).unwrap().ino();
+        made(&match inner_in_held {
+            true => device.join("inner"),
+            false => impostor.join("inner"),
+        });
+        let (exchanged, named) = (Cell::new(false), Cell::new(0));
+        let viewed = |path: &Path| {
+            if path.starts_with("/proc/thread-self/fd") && !exchanged.replace(true) {
+                std::fs::rename(&device, &aside).unwrap();
+                std::fs::rename(&impostor, &device).unwrap();
+            }
+            if path == device {
+                named.set(named.get() + 1);
+            }
+            Ok((7, 11, 1))
+        };
+        let admitted = admitted_device_dir(&device, own_uid(), &viewed);
+        assert!(exchanged.get(), "premise: the exchange ran");
+        assert_eq!(named.get(), 0, "no view of the name on the caller's side");
+        match (inner_in_held, admitted) {
+            (true, Err(refused)) => assert_eq!(Err(refused), refusal("entry directory")),
+            (false, Ok((_, Some(hold)))) => assert_eq!(hold.metadata().unwrap().ino(), held),
+            (_, other) => panic!("{inner_in_held}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_differing_view_of_process_one_refuses_ahead_of_the_directory_s_owner_and_mode() {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    let scratch = super::commands_tests::private_scratch();
+    let device = scratch.path().join("device");
+    made(&device);
+    std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let apart = |path: &Path| match path == Path::new("/proc/1/ns/mnt") {
+        true => Ok((4, 9, 3)),
+        false => Ok((7, 11, 1)),
+    };
+    let admitted = admitted_device_dir(&device, own_uid(), &apart).map(|(dir, _)| dir);
+    assert_eq!(admitted, refusal("mount view"));
+    let same = |_: &Path| Ok((7, 11, 1));
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
+    let reason = format!("owner {} mode 755", own_uid());
+    assert_eq!(admitted, refusal(&reason));
+}
+
 /// `Spdk::device_dir` checks `/var/lib/kestrike-cell` with `admitted_device_dir`, UID 0 and `device::viewed`. The rig returns `/var/lib/kestrike-cell` when `/proc/1/ns/mnt` and `/proc/thread-self/ns/mnt` have matching link text, `mount view` when their text differs, and `host view <kind>` when reading `/proc/1/ns/mnt` fails.
 #[test]
 fn the_bound_rig_holds_var_lib_kestrike_cell_to_root_s_rule_and_admits_it_where_the_real_reader_sees_process_one_s_views()

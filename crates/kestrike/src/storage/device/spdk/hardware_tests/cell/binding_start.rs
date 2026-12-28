@@ -2170,6 +2170,10 @@ pub(crate) struct DeviceDir(File);
 impl DeviceDir {
     /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
     pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let name = dir.file_name();
+        if !name.is_some_and(|name| dir.as_os_str().as_bytes().ends_with(name.as_bytes())) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         match (OpenOptions::new().read(true).custom_flags(flags)).open(dir) {
             Ok(held) => Ok(Some(Self(held))),
@@ -2184,7 +2188,7 @@ impl DeviceDir {
 
     /// The returned path resolves to the held directory while `self` lives.
     pub(crate) fn path(&self) -> PathBuf {
-        Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+        descriptor_path(&self.0)
     }
 }
 

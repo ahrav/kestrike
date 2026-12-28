@@ -714,6 +714,15 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         );
     }
 
+    let private = held_device.remoded(0o755);
+    let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+    let shared = format!("device-directory owner {user} mode 755");
+    assert_eq!(
+        refused(&mut rig, dir.path(), &mut admitted),
+        undrawn(&shared, false)
+    );
+    held_device.held.set_permissions(private).unwrap();
+
     for cap in [plan.shape.bytes - 4096, plan.shape.bytes + 4096] {
         rig.cap = Some(cap);
         let capacity = format!("shape capacity {cap}");

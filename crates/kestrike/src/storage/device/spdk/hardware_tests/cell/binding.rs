@@ -2065,9 +2065,8 @@ pub(crate) struct DeviceDir(bind::HeldDirectory);
 impl DeviceDir {
     /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
     pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
-        let (parent, name) = bind::HeldDirectory::split(dir)?;
-        let parent = bind::HeldDirectory::open(parent);
-        match parent.and_then(|parent| parent.subdirectory(name)) {
+        let parent = bind::HeldDirectory::containing(dir);
+        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {
             Ok(held) => Ok(Some(Self(held))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),

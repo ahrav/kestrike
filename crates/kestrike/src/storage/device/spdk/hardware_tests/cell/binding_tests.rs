@@ -2941,13 +2941,15 @@ const REPLACEMENTS: [(&str, &str, &str); 80] = [
     (
         DEVICE,
         concat!(
-            "        let (parent, name) = bind::Held",
-            "Directory::split(dir)?;\n",
             "        let parent = bind::Held",
-            "Directory::open(parent);\n",
-            "        match parent.and_then(|parent| parent.subdirectory(name)) {\n",
+            "Directory::containing(dir);\n",
+            "        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {\n",
         ),
         concat!(
+            "        let name = dir.file_name();\n",
+            "        if !name.is_some_and(|name| dir.as_os_str().as_bytes().ends_with(name.as_bytes())) {\n",
+            "            return Err(io::ErrorKind::InvalidInput.into());\n",
+            "        }\n",
             "        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;\n",
             "        match (OpenOptions::new().read(true).custom_flags(flags)).open(dir) {\n",
         ),
@@ -2955,7 +2957,7 @@ const REPLACEMENTS: [(&str, &str, &str); 80] = [
     (
         DEVICE,
         "        self.0.anchored()\n",
-        "        Path::new(\"/proc/thread-self/fd\").join(self.0.as_raw_fd().to_string())\n",
+        "        descriptor_path(&self.0)\n",
     ),
     (
         FORMAT_ID,

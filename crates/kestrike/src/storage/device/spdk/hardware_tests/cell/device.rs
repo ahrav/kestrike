@@ -107,7 +107,7 @@ pub(crate) fn mount_id(file: &std::fs::File) -> std::io::Result<u64> {
     Ok(found.stx_mnt_id)
 }
 
-/// `dir` must exactly match its absolute parent joined with its file name; a trailing separator produces a `parent` refusal. The parent must pass [`private_state_dir`] for `owner`. A symbolic link produces `view <kind>` with the error kind from `viewed(dir)`, or `InvalidData` if `viewed(dir)` succeeds. The caller and process 1 must agree on the device number, inode number, and mount ID of the mount namespace, root, parent, and device directory. For an existing directory, admission checks identity and lists entries through the held descriptor; an immediate subdirectory produces `entry directory`. For an absent directory, process 1's lookup must return `NotFound`.
+/// `dir` must exactly match its absolute parent joined with its file name; a trailing separator produces a `parent` refusal. The parent must pass [`private_state_dir`] for `owner`. A symbolic link produces `view <kind>` with the error kind from `viewed(dir)`, or `InvalidData` if `viewed(dir)` succeeds. The caller and process 1 must agree on the device number, inode number, and mount ID of the mount namespace, root, parent, and device directory. An existing directory is held through [`held_device`] after the first three comparisons, which refuses a directory that the process's user does not own or whose mode differs from 0700 with `owner <uid> mode <mode>`; `owner` governs the parent chain alone. For an existing directory, admission checks identity and lists entries through the held descriptor; an immediate subdirectory produces `entry directory`. For an absent directory, process 1's lookup must return `NotFound`. Every refusal carries the code `device-directory`.
 pub(crate) fn admitted_device_dir<'d>(
     dir: &'d Path,
     owner: u32,
@@ -135,39 +135,35 @@ pub(crate) fn admitted_device_dir<'d>(
         }
         _ => {}
     }
-    let held = held_device(dir)?;
-    let anchored = held.as_ref().map(DeviceDir::path);
     let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
-    let pairs = [
-        (
-            Some(Path::new("/proc/thread-self/ns/mnt")),
-            Path::new("/proc/1/ns/mnt").to_owned(),
-            false,
-        ),
-        (
-            Some(Path::new("/proc/thread-self/root")),
-            Path::new(HOST_ROOT).to_owned(),
-            false,
-        ),
-        (Some(parent), host.clone(), false),
-        (anchored.as_deref(), host.join(name), true),
-    ];
     let standing = |path: &Path, absent: bool| match viewed(path) {
         Ok(view) => Ok(Some(view)),
         Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.kind()),
     };
-    for (caller, host, absent) in &pairs {
+    let compared = |caller: Option<&Path>, host: &Path, absent: bool| {
         let seen = match caller {
             Some(caller) => standing(caller, false).map_err(view)?,
             None => None,
         };
-        let hosted = standing(host, *absent);
+        let hosted = standing(host, absent);
         let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
-        if seen != hosted {
-            return Err(refused("mount view".to_owned()));
+        match seen == hosted {
+            true => Ok(()),
+            false => Err(refused("mount view".to_owned())),
         }
-    }
+    };
+    let (namespace, root) = ("/proc/thread-self/ns/mnt", "/proc/thread-self/root");
+    compared(
+        Some(Path::new(namespace)),
+        Path::new("/proc/1/ns/mnt"),
+        false,
+    )?;
+    compared(Some(Path::new(root)), Path::new(HOST_ROOT), false)?;
+    compared(Some(parent), &host, false)?;
+    let held = held_device(dir)?;
+    let anchored = held.as_ref().map(DeviceDir::path);
+    compared(anchored.as_deref(), &host.join(name), true)?;
     if let Some(anchored) = &anchored {
         for entry in std::fs::read_dir(anchored).map_err(|error| view(error.kind()))? {
             let kind = entry.and_then(|entry| entry.file_type());
