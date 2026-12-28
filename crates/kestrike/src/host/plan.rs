@@ -128,7 +128,7 @@
 //! not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
-//! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
+//! bounds' margins, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
 //! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
 //! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
@@ -140,10 +140,8 @@
 //! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
 //! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
 //! and its tenure then holds the region's blocks again from the predecessor's end, as far as the shard's
-//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again. A
-//! sizing of 256 keys or fewer therefore holds four changes a key of one client in one tenure that does not
-//! roll. A larger sizing, the lab configuration's 1,024 keys among them, takes 1,027 such changes a tenure, and
-//! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
+//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again.
+//! The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
 //!
 //! What the terms cost, and what stands open:
@@ -245,12 +243,11 @@ const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncer
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
 /// The most delta blocks a layout asks, ahead of those three. A warm attach charges the start's budget
-/// ([`BUDGET`]) the storage's replay bound for each block between the record's cut and the end of its last
-/// suffix, and a tenure that fills its region behind its last publication leaves all of them, so the region
+/// ([`BUDGET`]) the storage's replay bound, so the region
 /// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.
-const JOURNAL_MAX: u64 = 1024;
+const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
@@ -264,6 +261,7 @@ const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; 
     unused";
 /// The length of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
+const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
 /// The bytes of read-response buffers and of receive-write buffers the plan's host grants an owner. The rule
 /// takes them for a volume that states a rate; with none stated it keeps the 64 and the 8 buffers of the
@@ -449,25 +447,32 @@ fn capture(slots: usize) -> CaptureConfig {
     }
 }
 
-/// The input bytes beyond the guard and the output bytes that fund a warm load's read windows: one [`READ_LEN`]
-/// of input, whatever the attach shape's buffer length, and 24 output bytes for each. A warm load reads its
-/// checkpoint and its suffixes in windows of one maintenance buffer, so these fund `READ_LEN / buffer_bytes`
-/// reads outstanding at once, one of 262,144 bytes and two of 131,072.
+/// The read windows the plan funds for a warm load at the attach shape's `buffer_bytes`: those of one
+/// [`READ_LEN`], and no fewer than [`WARM_READS`]. A warm load reads its checkpoint and its suffixes in windows
+/// of one maintenance buffer and keeps a read outstanding for each funded window.
 ///
-/// The arena's maintenance pool holds more buffers than these fund: one for each of the 16 reads a warm load
-/// keeps outstanding at the most ([`AttachShape::maintenance`]). Sixteen funded windows of 262,144 bytes would
-/// charge 104,857,600 bytes to the start's budget, which a start at the coverage ceiling does not hold, so the
-/// plan funds one `READ_LEN` and the pool's other buffers stand free through a planned owner's warm load.
-const FUNDED: (usize, usize) = (READ_LEN as usize, READ_LEN as usize * 24);
+/// The arena's maintenance pool holds more buffers than these: one for each of the 16 reads a warm load keeps
+/// outstanding at the most ([`AttachShape::maintenance`]). Sixteen funded windows of 262,144 bytes would charge
+/// 104,857,600 bytes to the start's budget, which a start at the coverage ceiling does not hold, so the plan
+/// funds these windows alone and the pool's other buffers, fourteen of 262,144 bytes, stand free through a
+/// planned owner's warm load.
+fn warm_windows(buffer_bytes: u32) -> usize {
+    (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
+}
 
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
-/// of the warm load's funded read windows ([`FUNDED`]), and for its guard, which holds a bit for each slot and
+/// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
 /// each payload unit in words of 64.
 ///
 /// # Errors
 ///
 /// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the keys that lower each.
-fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits, String> {
+fn recovery(
+    cpus: CpuSet,
+    slots: usize,
+    payload: usize,
+    buffer_bytes: u32,
+) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8))
         .filter(|&guard| guard <= GUARD_LIMIT);
@@ -481,7 +486,7 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let (funded, output_bytes) = FUNDED;
+    let (funded, output_bytes) = windows(buffer_bytes);
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
@@ -495,6 +500,14 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
             owners: 1,
         },
     })
+}
+
+/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's [`warm_windows`] of
+/// `buffer_bytes` each.
+fn windows(buffer_bytes: u32) -> (usize, usize) {
+    let window = (buffer_bytes as usize).min(READ_LEN as usize);
+    let funded = warm_windows(buffer_bytes) * window;
+    (funded, funded.saturating_mul(24))
 }
 
 /// The request counts an owner's endpoint takes from a shape's GETs and PUTs.
@@ -868,7 +881,8 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload).map_err(&sizing)?,
+            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
+                .map_err(&sizing)?,
         };
         let storage = StorageConfig {
             page_size: 4096,
@@ -1046,11 +1060,12 @@ impl Plan {
     /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
     /// budget's size.
     pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
+        let run_units = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
             bounds: SUFFIX,
             periods,
-            capture: Some((self.capture, EngineBudget::new(BUDGET))),
+            capture: Some((self.capture, EngineBudget::new(BUDGET), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
@@ -1157,7 +1172,11 @@ impl Plan {
             let (recorded, planned) = (volume.layout, self.layout);
             let way = match self.keys_of(&recorded) {
                 Some(keys) => format!("a `keys_max` of {keys} plans the recorded layout"),
-                None => "no `keys_max` plans the recorded layout at this `object_bytes`".to_owned(),
+                None => format!(
+                    "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {} \
+                     blocks",
+                    crate::failover::records::delta_blocks(&recorded)
+                ),
             };
             return Err(format!(
                 "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"

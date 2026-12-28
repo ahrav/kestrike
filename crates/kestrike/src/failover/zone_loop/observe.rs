@@ -238,6 +238,21 @@ pub struct ShardView {
     pub records: Result<Option<ShardRecords>, Source>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The survey holds a pending volume-loss receipt, or holds zero pending receipts.
+    Outside,
+    /// The receipt's cause names another owner than the shard record, or page 0 reads [`PageZero::Fenced`].
+    Ended,
+    /// The page read failed, the store holds zero bytes for page 0, the page reads [`PageZero::Unjudged`], or the
+    /// survey skipped the read.
+    Unread,
+    /// Page 0 reads [`PageZero::Sealed`].
+    Sealed,
+    /// Page 0 reads [`PageZero::Unfenced`].
+    Unfenced,
+}
+
 impl ShardView {
     /// A failed read, or an absent shard record under a census slot of `census`. An absent record with no census
     /// slot is a read shard that has not started.
@@ -535,6 +550,25 @@ fn exit_read(
 impl ShardRecords {
     pub(crate) fn page(&self) -> Option<PageZero> {
         self.page_zero.and_then(Result::ok)
+    }
+
+    pub(crate) fn exit(&self) -> Exit {
+        let pending = self.record.reach == Reach::Shared
+            && created_generation(&self.record, self.receipt.as_ref());
+        let Some(receipt) =
+            (self.receipt.as_ref()).filter(|held| pending && held.cause != Cause::Loss)
+        else {
+            return Exit::Outside;
+        };
+        if !receipt.cause.names(&self.record) {
+            return Exit::Ended;
+        }
+        match self.page_zero {
+            Some(Ok(PageZero::Fenced)) => Exit::Ended,
+            Some(Ok(PageZero::Sealed)) => Exit::Sealed,
+            Some(Ok(PageZero::Unfenced)) => Exit::Unfenced,
+            Some(Ok(PageZero::Unjudged) | Err(_)) | None => Exit::Unread,
+        }
     }
 }
 
@@ -1109,12 +1143,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let pending = created(&record, receipt.as_ref()).filter(|id| !named(id));
         let replacement = pending.map(|id| self.volume(id)).transpose()?;
         let page_zero = match exit_read(&self.bounds, (&record, &active), receipt.as_ref(), lost) {
-            true => match present(self.read::<CoveragePage>(Key::Page(shard, 0))) {
-                Ok(page) => page.map(|page| Ok(PageZero::read(page.fence, &record))),
-                Err(Source::Store(
-                    error @ (StoreError::Unavailable | StoreError::Unknown | StoreError::Codec(_)),
-                )) => Some(Err(error)),
-                Err(source) => return Err(source),
+            true => match self.read::<CoveragePage>(Key::Page(shard, 0)) {
+                Ok(page) => Some(Ok(PageZero::judge(page.value(), &record))),
+                Err(
+                    error @ (StoreError::Unavailable
+                    | StoreError::Unknown
+                    | StoreError::Codec(_)
+                    | StoreError::Absent),
+                ) => Some(Err(error)),
+                Err(error) => return Err(Source::Store(error)),
             },
             false => None,
         };
@@ -1199,7 +1236,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     && self.volumes.error_views(record.active, tick) > Some(0))
                 || (record.reach == Reach::Shared
                     && created_generation(record, records.receipt.as_ref()))
-                || records.page_zero.is_some()
+                || records.page() == Some(PageZero::Unfenced)
         });
         let (lookup, unnamed) = match needed {
             true => {

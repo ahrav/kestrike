@@ -2062,7 +2062,7 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((captured, EngineBudget::unlimited())),
+            capture: Some((captured, EngineBudget::unlimited(), 1)),
             roll: None,
             requests: None,
             status_us: Some(STATUS_US),
