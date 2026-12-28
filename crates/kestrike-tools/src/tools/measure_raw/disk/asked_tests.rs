@@ -66,6 +66,11 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
         ),
         (
             Word::Condition,
+            format!("{made} --drive"),
+            "\"--condition\" takes a value",
+        ),
+        (
+            Word::Condition,
             format!("{made} fresh --depth 4"),
             "condition takes no --depth",
         ),

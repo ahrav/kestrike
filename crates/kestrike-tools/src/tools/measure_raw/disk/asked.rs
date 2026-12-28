@@ -208,7 +208,8 @@ macro_rules! usage {
 --drive names a whole NVMe block device and the serial that the kernel reports for it. ITS DATA IS
 LOST. Ahead of its first write the command refuses another serial or none, a serial that two
 controllers report or whose controller holds several namespaces, a partition, a path that is no
-block device, a drive that does not open for writing and one whose queue/iostats is not 1.
+block device, a drive that is read-only or takes no blocks of 4 KiB, and one whose queue/iostats is
+not 1.
 The command opens the drive once, holds it with O_EXCL and a flock until it ends, and hands fio that
 open drive, so a path that moves meanwhile leads fio to no other. O_EXCL refuses a drive that is
 mounted or that another program opened with O_EXCL. It does not refuse a program that opens the
@@ -218,7 +219,7 @@ drive that moved more or that has requests in flight behind fio. fio's own count
 every disk, so foreign reads up to that many can pass. The flock keeps udev from reading the drive
 behind each run. Behind each run the command reads the drive's identity and length again.
   --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB;
-                 the whole drive without it. Each queue takes an equal part of it in whole
+                 without it the whole drive but a last part under 1 MiB. Each queue takes an equal part of it in whole
                  requests, region_bytes, and what is left over is not used
   --cpus LIST    processors, as 0-3,8; each queue is one fio job on a processor of its own.
                  Several drives take equal parts of LIST in the order of --drive
@@ -240,12 +241,13 @@ Conditions, made by the command:
             "Each run of fio has its own seconds and 30 more, then a kill and no second try. A run that writes
 the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHUP, the limit and a
 refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
-steps of the condition hold no refused or cut step, which changed the drive all the same. A stop
+steps of the condition hold no refused or cut step, which can have changed the drive all the same.
+A stop
 ahead of the record's making leaves none. A SIGKILL of the command leaves fio to its own end. An
 empty record is that of a command that was killed or could not write it.
 processor_percent is one queue's mean share of its processor, in user and system time. The record
-states the entries of a device queue; the device holds one request fewer, and the rest wait in the
-kernel. The latency figures are fio's lat_ns, from ahead of a request's submit to its completion. A
+states the entries of a device queue; the device holds at most one request fewer, and the rest wait
+in the kernel. The latency figures are fio's lat_ns, from ahead of a request's submit to its completion. A
 write is direct; the record holds the drive's write-cache report, and the command flushes nothing.
 Exit 0 behind a whole record, 1 for a refusal, 2 for a command line of another form."
         )

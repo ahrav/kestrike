@@ -3,9 +3,10 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
@@ -59,7 +60,7 @@ fn stated<T: ToString>(value: Option<T>) -> String {
 
 impl Command<'_> {
     fn span(&self, drive: &Drive) -> u64 {
-        self.asked.span.unwrap_or(drive.bytes)
+        self.asked.span.unwrap_or(drive.bytes / MIB * MIB)
     }
 
     fn cpus(&self, at: usize) -> &[u32] {
@@ -165,14 +166,15 @@ impl Command<'_> {
         let mut arguments = vec!["--output-format=json+".to_owned()];
         arguments.extend(jobs.iter().flat_map(Job::arguments));
         let own_s = jobs.iter().find_map(|job| job.timed);
-        let own_s = own_s.map(|(warm, seconds)| Duration::from_secs(warm + seconds) + SLACK);
+        let own_s = own_s.map(|(warm, seconds)| Duration::from_secs(warm + seconds));
         let before = self.sectors()?;
         if self.behind.take().is_some_and(|behind| behind != before) {
             return foreign("between two runs of fio".to_owned());
         }
         let (reaped, begun) = (own()?, Instant::now());
-        let output = self.ended(&arguments, own_s)?;
-        let (elapsed, spent, after) = (begun.elapsed(), own()?, self.sectors()?);
+        let output = self.ended(&arguments, own_s.map(|own| own + SLACK))?;
+        let elapsed = (self.host.clock)(begun, own_s.unwrap_or_default());
+        let (spent, after) = (own()?, self.sectors()?);
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
             let first = said.lines().next().unwrap_or_default();
@@ -405,18 +407,23 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let named = |error: io::Error| format!("--record {:?}: {error}", asked.record);
     let parent = asked.record.parent();
     let parent = parent.filter(|parent| !parent.as_os_str().is_empty());
-    let directory = File::open(parent.unwrap_or(Path::new("."))).map_err(named)?;
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .open(parent.unwrap_or(Path::new(".")))
+        .map_err(named)?;
     directory.sync_all().map_err(named)?;
-    let record = measure_judge::fresh(&asked.record, false).map_err(named)?;
+    let name = asked.record.file_name();
+    let name = name.ok_or_else(|| named(io::ErrorKind::InvalidFilename.into()))?;
+    let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
+    let record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
     let mut log = Log::default();
     let worked = command.worked(&mut log);
     let text = command.text(&head, &log, worked.as_ref().err());
     let written = kept(&record, &directory, &asked.record, &text).map_err(|error| {
-        let emptied = worked.is_err() || record.set_len(0).is_ok();
-        let left = if emptied {
-            ""
-        } else {
-            ", and it may still read exit 0"
+        let left = match record.set_len(0) {
+            Ok(()) => "",
+            Err(_) => ", and what it holds is no record",
         };
         format!("{}{left}", named(error))
     });

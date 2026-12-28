@@ -34,7 +34,7 @@ group() {
   [ -z "$options" ] && return
   local flight=$((held[iodepth] * held[numjobs])) reads=0 writes=0 trims=0
   unit=${held[bs]:-8192} span=$((${held[runtime]:-1} * 1000))
-  latency=$((unit + flight))
+  latency=$((unit + flight + 100 * ${#groups[@]}))
   [ "$flight" -gt "${cap:-4}" ] && flight=${cap:-4}
   local all=$((flight * span))
   [ -z "${held[runtime]}" ] && all=$((held[size] / unit * held[numjobs]))
@@ -49,7 +49,8 @@ group() {
   groups+=("{\"groupid\": ${#groups[@]}, \"error\": ${error:-0}, \"job options\": {${options%, }},
     $(side read $reads 0), $(side write $writes 1), $(side trim $trims 0),
     \"job_runtime\": $((span * held[numjobs])), \"usr_cpu\": 1.5, \"sys_cpu\": 2.0,
-    \"iodepth_level\": {\"1\": 60.5, \"2\": 39.5}}")
+    \"sync\": {\"total_ios\": 0}, \"iodepth_level\": {\"1\": 60.5, \"2\": 39.5, \"4\": 0.0, \"8\": 0.0,
+    \"16\": 0.0, \"32\": 0.0, \">=64\": 0.0}}")
 }
 for word in "${@:2}"; do
   key=${word%%=*} value=${word#*=}
@@ -106,6 +107,7 @@ impl Cell {
                 Ok([own.next().unwrap_or(0), own.next().unwrap_or(0)])
             },
             program: measure_judge::kernel_form,
+            clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
         };
         let cell = Cell { scratch, host };
         cell.write("sys/devices/virtual/dmi/id/product_name", "made.large\n");
@@ -129,6 +131,8 @@ impl Cell {
             cell.fact(minor, "queue/discard_max_bytes", "4096\n");
             cell.fact(minor, "stat", STAT);
             cell.fact(minor, "queue/iostats", "1\n");
+            cell.fact(minor, "queue/logical_block_size", "512\n");
+            cell.fact(minor, "ro", "0\n");
             cell.fact(minor, "device/sqsize", "0\n");
         }
         cell
@@ -208,7 +212,7 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 17] = [
+    let cases: [(Edit, &str); 19] = [
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
@@ -253,6 +257,11 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
             |cell| cell.fact(0, "queue/iostats", "0\n"),
             "its queue/iostats reads 0 and not 1",
         ),
+        (|cell| cell.fact(0, "ro", "1\n"), "its ro reads 1 and not 0"),
+        (
+            |cell| cell.fact(0, "queue/logical_block_size", "8192\n"),
+            "takes blocks of 8192 bytes",
+        ),
         (
             |cell| cell.host.hold = held_elsewhere,
             "is mounted or held open exclusively",
@@ -291,6 +300,36 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
         assert_eq!(cell.starts(), 0, "{cause}");
         assert!(!cell.at("record").exists(), "{cause}");
     }
+}
+
+#[test]
+fn a_shape_or_a_record_s_place_that_cannot_serve_writes_no_drive() {
+    let cell = Cell::new("measure-raw-place");
+    let line = |shape: &str| format!("{} --condition fresh {COMMON} {shape}", cell.drive(0));
+    let queues = line("--load random-read --size 4096 --depth 1 --queues 3");
+    let refusal = cell.run(Word::Point, &queues).expect_err("two processors");
+    assert!(
+        refusal.contains("2 processors for its 3 queues"),
+        "{refusal}"
+    );
+    let pipe = std::ffi::CString::new(cell.at("pipe").into_os_string().into_encoded_bytes());
+    let pipe = pipe.expect("no NUL in the path");
+    // SAFETY: `pipe` is a NUL-terminated string that lives until `mkfifo` returns.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    for (parent, cause) in [("pipe", "Not a directory"), ("absent", "No such file")] {
+        let record = cell.at(parent).join("record");
+        let rest = format!(
+            "--fio {} --record {}",
+            cell.at("fio").display(),
+            record.display()
+        );
+        let line = format!("{} {rest}", line(POINT));
+        let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+        let asked = asked::read(Word::Point, &args).expect("the line reads");
+        let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err(cause);
+        assert!(refusal.contains(cause), "{refusal}");
+    }
+    assert_eq!(cell.starts(), 0);
 }
 
 #[test]
@@ -393,12 +432,18 @@ stat=$dir/sys/dev/block/259:1/stat
         ("rungs.1.read.ran_ms", Value::Integer(10_000)),
         ("rungs.1.read.requests_per_s", Value::Integer(1_900)),
         ("rungs.1.write.requests_per_s", Value::Integer(100)),
-        ("rungs.1.read.p50_ns", Value::Integer(12_290)),
-        ("rungs.1.read.p90_ns", Value::Integer(12_300)),
-        ("rungs.1.read.p99_ns", Value::Integer(12_310)),
-        ("rungs.1.write.p50_ns", Value::Integer(12_291)),
-        ("rungs.1.write.p90_ns", Value::Integer(12_301)),
-        ("rungs.1.write.p99_ns", Value::Integer(12_311)),
+        ("rungs.0.read.p50_ns", Value::Integer(12_290)),
+        ("rungs.1.read.p50_ns", Value::Integer(12_390)),
+        ("rungs.0.read.p90_ns", Value::Integer(12_300)),
+        ("rungs.1.read.p90_ns", Value::Integer(12_400)),
+        ("rungs.0.read.p99_ns", Value::Integer(12_310)),
+        ("rungs.1.read.p99_ns", Value::Integer(12_410)),
+        ("rungs.0.write.p50_ns", Value::Integer(12_291)),
+        ("rungs.1.write.p50_ns", Value::Integer(12_391)),
+        ("rungs.0.write.p90_ns", Value::Integer(12_301)),
+        ("rungs.1.write.p90_ns", Value::Integer(12_401)),
+        ("rungs.0.write.p99_ns", Value::Integer(12_311)),
+        ("rungs.1.write.p99_ns", Value::Integer(12_411)),
         (
             "rungs.1.processor_percent",
             Value::Decimal("3.50".to_owned()),
@@ -413,21 +458,35 @@ stat=$dir/sys/dev/block/259:1/stat
 
 #[test]
 fn a_load_of_one_side_states_the_other_as_null_on_a_drive_that_takes_no_discard() {
-    for (load, word, asked, other) in [
-        ("random-read", "randread", "read", "write"),
-        ("sequential-write", "write", "write", "read"),
+    for (load, asked, other, condition, ran) in [
+        (
+            "random-read",
+            "read",
+            "write",
+            "as-found",
+            &["randread"][..],
+        ),
+        (
+            "sequential-write",
+            "write",
+            "read",
+            "preconditioned",
+            &["write"; 3],
+        ),
     ] {
         let cell = Cell::new("measure-raw-side");
         cell.write("behavior", NOTED);
         cell.fact(0, "queue/discard_max_bytes", "0\n");
-        let shape = "--size 4096 --depth 2 --queues 1 --condition preconditioned";
-        let line = format!("{} {COMMON} --load {load} {shape}", cell.drive(0));
+        let shape = "--size 4096 --depth 2 --queues 1";
+        let mut line = format!("{} {COMMON} --load {load} {shape}", cell.drive(0));
+        if condition != "as-found" {
+            line = format!("{line} --condition {condition}");
+        }
         cell.run(Word::Point, &line).expect(load);
-        assert_eq!(
-            given(&kept(&cell, "words"), "--rw="),
-            ["write", "write", word]
-        );
+        assert_eq!(given(&kept(&cell, "words"), "--rw="), ran);
         let record = cell.record();
+        assert_eq!(*of(&record, "condition.name"), text(condition));
+        assert_eq!(items(of(&record, "condition.steps")).len(), ran.len() - 1);
         let rung = of(&record, "rungs.0");
         assert_eq!(*of(rung, other), Value::Null, "{load}");
         assert_eq!(
@@ -651,6 +710,12 @@ fn a_condition_is_made_by_the_command_in_its_order_on_every_drive() {
                 .collect::<Vec<_>>(),
             paths
         );
+        let record = cell.record();
+        assert_eq!(*of(&record, "word"), text("condition"));
+        assert_eq!(*of(&record, "exit"), Value::Integer(0));
+        assert_eq!(*of(&record, "condition.name"), text(condition));
+        assert_eq!(items(of(&record, "condition.steps")).len(), 2);
+        assert!(items(of(&record, "rungs")).is_empty());
         ["--rw=", "--bs=", "--size="].map(|key| given(&words, key))
     };
     let (drive, span, block) = ("1073741824", "2097152", "131072");

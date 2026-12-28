@@ -4783,11 +4783,11 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
   `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
   condition asked. `steps` holds each step of the condition that was taken; one that was refused or
-  cut changed the drive too and is not there. A point holds its rates, the count of requests and the
-  milliseconds behind them, the p50, p90 and p99 of the reads and of the writes from ahead of the
-  submit, a queue's share of its processor and fio's own depth levels. A point of N queues ran on
-  the first N processors of its drive's part of `cpus`, each over `region_bytes`. `exit` is 1 and
-  `refusal` holds the cause where the command ended early.
+  cut can have changed the drive too and is not there. A point holds its rates, the count of
+  requests and the milliseconds behind them, the p50, p90 and p99 of the reads and of the writes
+  from ahead of the submit, a queue's share of its processor and fio's own depth levels. A point of
+  N queues ran on the first N processors of its drive's part of `cpus`, each over `region_bytes`.
+  `exit` is 1 and `refusal` holds the cause where the command ended early.
 
 ## The tool lane-supervise
 
