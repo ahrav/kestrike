@@ -369,6 +369,28 @@ impl Composed {
     }
 }
 
+/// The plan's walk is a value of the device kind: ten checkpoint units' entries a turn on an instance NVMe drive
+/// and one unit's on a volume and on a rotating disk.
+#[test]
+fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other_device() {
+    let config = configured();
+    let walk = |entry: Option<NvmeBinding>| {
+        let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
+        let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), config.periods);
+        let (_, _, (_, walk_slots)) = serving.capture.expect("the plan gives a capture policy");
+        walk_slots
+    };
+    assert_eq!(walk(Some(mapped(DeviceKind::Nvme))), 410);
+    for entry in [
+        None,
+        Some(mapped(DeviceKind::Ebs)),
+        Some(mapped(DeviceKind::Hdd)),
+        Some(direct_hdd()),
+    ] {
+        assert_eq!(walk(entry.clone()), 41, "{entry:?}");
+    }
+}
+
 #[test]
 fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
     let ebs = AttachShape {
@@ -1373,6 +1395,10 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
 }
 
+thread_local! {
+    static MAINTAIN_TIMES: Cell<usize> = const { Cell::new(1) };
+}
+
 fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>>(
     duties: &mut Duties<'_, S, L, TestPlatform>,
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
@@ -1781,6 +1807,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         owner_ends.push(owner_end);
         nets.push(net);
     }
+    let caps = crate::net::OwnerConfig {
+        maintain_work: caps.maintain_work * MAINTAIN_TIMES.get(),
+        ..caps
+    };
     let endpoint = Endpoint {
         config: caps,
         keys: Keys {
@@ -1878,11 +1908,12 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             if stepping.store_us > 0 && !stepping.threaded {
                 duties.inline_lane().defer();
             }
-            if let Some((config, headroom, run_units)) = capture {
+            if let Some((config, headroom, (run_units, walk_slots))) = capture {
                 let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
                 let policy = policy.expect("the start's budget holds the policy's side list");
                 let run_units = stepping.pass_run.unwrap_or(run_units);
                 let policy = policy.in_runs(run_units).expect("the plan's run");
+                let policy = policy.walking(walk_slots).expect("the plan's walk");
                 (duties.set_capturing(policy, headroom))
                     .expect("the duties take the plan's policy");
             }
@@ -2075,10 +2106,20 @@ fn single_reach_tenure(
 }
 
 fn single_reach_tenure_on(
-    (kind, facts): (DeviceKind, AttachFacts),
+    device: (DeviceKind, AttachFacts),
     plan: &Plan,
     bytes: u64,
     volume: &Volume,
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> Exit {
+    single_reach_serving(device, plan, (bytes, volume), (2, None), script)
+}
+
+fn single_reach_serving(
+    (kind, facts): (DeviceKind, AttachFacts),
+    plan: &Plan,
+    (bytes, volume): (u64, &Volume),
+    serving: (usize, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
     let _assumed = assume_label(kind);
@@ -2117,7 +2158,7 @@ fn single_reach_tenure_on(
         plan,
         &storage,
         acquired,
-        (2, None),
+        serving,
         script,
         |_, _, storage| {
             let client = StoreClient::open(volume.store.clone(), MemLog::default());
@@ -2767,6 +2808,9 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
 
 #[path = "plan_roll_tests.rs"]
 mod roll;
+
+#[path = "plan_ring_tests.rs"]
+mod ring;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];

@@ -223,7 +223,9 @@ polling CPU of its own, and no more than 2 hosts read a whole zone that way.
 ## How a tenure ends
 
 A roll is a planned restart of the owner, which ends its tenure. Two things
-make a roll due:
+make a roll due on a shard of shared reach, and on a shard of single reach
+once a write of the tenure's metadata area ended without a completion that
+the device posted:
 
 - **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
   tenure publishes each checkpoint into a slot it has not named before. A
@@ -337,13 +339,28 @@ So the delta blocks bound what an owner takes in the long run:
   changes at the pace of its device and its store, and each 16,355 blocks
   end a tenure in a restart, which fences every page of the shard's
   coverage again.
-- **On a shard of single reach** a tenure's blocks are all the owner
+- **On a shard of single reach** a tenure takes each delta block and each
+  checkpoint slot again once its own settled checkpoint no longer needs it,
+  so neither the blocks nor the slots end the tenure. A checkpoint pass is
+  due 32 blocks ahead of the last block the settled cut allows, and the
+  settled publication of that pass gives the tenure the region's blocks
+  above its cut. This rests on the premise COMPLETED-LANDS-NO-LATER of
+  [the storage assumptions](storage-assumptions.md), and it ends for a
+  tenure with the first write of its metadata area that ends without a
+  completion the device posted: that tenure holds each block and each slot
+  once from there on, and its roll is due 32 blocks ahead of its last
+  block, 50 seconds or more behind its open. Such a tenure's blocks are all
+  the owner
   records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
   10 of those changes a second. Past that pace the tenure reaches its last
   block, and until its roll each PUT ends failed and each removal that
-  needs a record is refused.
+  needs a record is refused. On the plan's simulated device a tenure of 64 keys, one of 256
+  and one of 1,024 took 200 changes a second, a block each, through 2,072,
+  3,081 and 6,099 blocks with no change refused and no roll
+  (`host::plan::tests::ring`). No device ran for these figures, and a pass
+  beside fills at a drive's pace is not in them.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding, which the

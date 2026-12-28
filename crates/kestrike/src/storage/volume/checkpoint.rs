@@ -443,6 +443,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn fail_unmapped_unit(&mut self) {
         self.metadata.turn = Turn::Journal;
         let unwound = std::mem::take(&mut self.metadata.unit_unwound);
+        if unwound {
+            self.journal_words.stray();
+        }
         let ends = unwound
             || self.metadata.commands[JOURNAL]
                 .as_ref()
@@ -470,6 +473,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// whether each unit's bytes match its staged bytes.
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
+        staged.returned();
         if let UnitDone::Read { slot, unit, count } = done {
             let read = &self.metadata.copies.unit_bytes[..count as usize * UNIT_LEN];
             let (units, _) = read.as_chunks::<UNIT_LEN>();
@@ -535,6 +539,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut capture = found.settle();
         let log = &mut capture.suffix;
+        if self.journal_words.strayed() {
+            log.strayed();
+        }
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {

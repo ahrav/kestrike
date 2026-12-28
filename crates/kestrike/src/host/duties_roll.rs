@@ -947,7 +947,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     let seal = roll.seal;
                     let position = owner.storage().with_suffix_counted(|log| {
                         if seal {
-                            log.seal_cut();
+                            log.seal();
                         }
                         Position {
                             pending: !log.idle(),

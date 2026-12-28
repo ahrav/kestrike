@@ -2878,3 +2878,78 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_re
     );
     assert_eq!(late.record.owner, target, "the transfer committed");
 }
+
+#[test]
+fn a_roll_that_resumes_behind_its_seal_leaves_its_pass_s_cut_to_the_next_step() {
+    use super::step_tests::{fill, step_duties_on, tick_fills, versioned};
+    reset();
+    let (below, above, left, resumed) = staged_over(warm_volume_certified(0), |mut stage| {
+        let store = stage.store.clone();
+        let policy = Some(policy_every(NEVER));
+        let mut duties =
+            step_duties_on(&stage, store.clone(), policy, 1 << 40).rolling(deadline(), 0);
+        let storage = stage.storage;
+        let paid = || storage.with_suffix(|log| log.paid()).ok();
+        let (mut at, mut filling, mut turn) = (0_u8, None, 0_u32);
+        let (mut below, mut above, mut left) = (None, None, None);
+        let (mut armed, mut resumed, mut stepped) = (false, None::<u32>, false);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                tick_fills(storage, now);
+                let running = (duties.capture.as_ref())
+                    .is_some_and(|capture| !matches!(capture.pass, Pass::Idle));
+                match at {
+                    _ if duties.open() != super::Open::Opened => {}
+                    0 => {
+                        let object = versioned(21, 1);
+                        if let Some(filled) = fill(owner, storage, &mut filling, (21, &object)) {
+                            assert_eq!(filled, Ok(()), "the FILL ahead of the roll");
+                            at = 1;
+                        }
+                    }
+                    1 => (duties.roll_due, at) = (true, 2),
+                    2 if running => {
+                        below = paid();
+                        assert_eq!(invalidated(owner, 21), Ok(true));
+                        above = paid().zip(below).map(|(all, below)| all - below);
+                        at = 3;
+                    }
+                    _ => {}
+                }
+                let exit = duties.turn(owner, now);
+                if !armed && duties.roll_sealed() {
+                    store.schedule(Arm::Unavailable);
+                    armed = true;
+                }
+                if armed && resumed.is_none() && !duties.roll_active() {
+                    (resumed, duties.step_at) = (Some(turn), 0);
+                }
+                let stepping = duties.stepping;
+                stepped |= resumed.is_some_and(|resumed| resumed < turn) && stepping;
+                if stepped && !stepping {
+                    left = paid();
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                exit.or((left.is_some() || turn > 6_000).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        (below, above, left, resumed_reason())
+    });
+    assert_eq!(resumed, Some(Resume::Store), "premise: the roll resumed");
+    assert!(
+        below.is_some_and(|below| below > 0),
+        "premise: the log counted the FILL's bytes below the pass's cut: {below:?}"
+    );
+    assert_eq!(
+        above,
+        Some(73),
+        "premise: one REMOVE of 73 bytes above the cut"
+    );
+    assert_eq!(
+        left, above,
+        "the step behind the resume releases the bytes below the cut of the roll's publication"
+    );
+}

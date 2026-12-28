@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use super::{
-    LAB, Plan, Round, Stepping, Volume, configured, get, journal_at_rest, planned, put,
+    LAB, Plan, Round, Stepping, Volume, configured, get, journal_at_rest, planned, put, tenure,
     tenure_by_margin, tenure_under,
 };
 use crate::failover::planned::ExitKind;
@@ -299,6 +299,39 @@ fn a_power_cut_behind_the_resumed_roll_s_publication_restarts_warm_on_every_publ
         .map(|&(n, version)| (Fetched::Complete, object(n, version)))
         .collect();
     assert!(served == expected, "a published object is not served");
+}
+
+#[test]
+fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_sooner() {
+    const ROOM: u64 = 4_087_460 / 73;
+    roll_tests::reset();
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    designate(&volume.store, Some(d_host()));
+    let (mut taken, mut rounds, mut open) = (0_u64, 0_u64, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && super::opened(&volume);
+            return;
+        }
+        for _ in 0..8 {
+            let appended = round.storage.probe_append(round.now * 1_000);
+            taken += u64::from(matches!(appended, Some(Ok(_))));
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    assert!(
+        (3 * ROOM..=4 * ROOM).contains(&taken),
+        "{taken} REMOVEs of 73 bytes: four checkpoint slots give four rooms of {ROOM} at the most"
+    );
 }
 
 const MARGIN: u64 = 32;

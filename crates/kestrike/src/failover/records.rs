@@ -44,7 +44,7 @@
 //!   clearing the standby and the designation naming one,
 //!   changes the named checkpoint and its cut only to a checkpoint with a strictly later `(session, capture)` and a
 //!   cut not lower, and drops from its ancestry only the leading suffixes that end at or below the new cut. Every
-//!   kept suffix keeps its session, start and end and raises only its certified end; only a last kept suffix of the
+//!   kept suffix keeps its session and end and raises only its certified end; only a last kept suffix of the
 //!   record's current session `g·2^32 + 2E` extends its end, and an appended suffix is of the current session and
 //!   lies after every prior suffix, or continues a dropped suffix of that session from its end, and starts at or
 //!   after the prior cut when the prior record holds no suffix. A deposed tenure
@@ -228,8 +228,8 @@ pub enum SuccessorRule {
     Checkpoint,
     /// The store namespace changed.
     Namespace,
-    /// The ancestry broke the shard rule of SUCCESSOR-RULES: a suffix ending above the new cut keeps its session,
-    /// start and end and may raise its certified end. The last kept suffix may extend its end when its session is
+    /// The ancestry broke the shard rule of SUCCESSOR-RULES: a suffix ending above the new cut keeps its session
+    /// and end and may raise its certified end. The last kept suffix may extend its end when its session is
     /// the current one. At most one suffix is appended: it is of the current session, ends above the new cut and
     /// starts at or after the end of every prior suffix, or at or after the prior cut when the prior record holds no
     /// suffix, with a session above every prior suffix or, after a cut that drops every prior suffix, the last one's
@@ -379,7 +379,8 @@ impl Ancestry {
     /// Whether `self` is an ancestry SUCCESSOR-RULES admits after `prior` under the new cut `cut`, for a record whose
     /// current session is `current` and whose prior cut is `floor`. The suffixes of `prior` ending at or below `cut`
     /// are dropped; the rest are kept and lead `self`, and at most one suffix of `self` follows them, since every
-    /// appended suffix is of `current` and sessions rise strictly. That suffix is of `current`, ends above `cut` and
+    /// appended suffix is of `current` and sessions rise strictly. The last kept suffix, when it is of `current`,
+    /// may start at `cut`. An appended suffix is of `current`, ends above `cut` and
     /// starts at or after the end of the last kept suffix of `self`, of the last suffix of `prior` when the cut drops
     /// every one, or at or after `floor` when `prior` holds none. The decoder checks the order within each chain
     /// (BOUNDED-MANIFEST).
@@ -395,11 +396,17 @@ impl Ancestry {
             .zip(kept)
             .enumerate()
             .all(|(at, (new, old))| {
-                let extended = Some(at) == last && new.session == current && new.end > old.end;
+                let own_last = Some(at) == last && new.session == current;
+                let extended = own_last && new.end > old.end;
+                let raised = own_last
+                    && new.start == cut
+                    && cut > old.start.max(floor)
+                    && new.start <= new.certified;
                 let followed = kept[at + 1..]
                     .iter()
                     .any(|later| later.session != old.session);
-                (new.session, new.start) == (old.session, old.start)
+                new.session == old.session
+                    && (new.start == old.start || raised)
                     && new.certified >= old.certified
                     && (!followed || new.certified <= old.certified.max(cut))
                     && (new.end == old.end || extended)
@@ -3384,7 +3391,7 @@ mod tests {
     }
 
     /// The checkpoint moves only to a strictly later `(session, capture)` with a cut not lower, and the ancestry
-    /// drops only the leading suffixes the new cut subsumes, keeps every other suffix's session, start and end,
+    /// drops only the leading suffixes the new cut subsumes, keeps every other suffix's session and end,
     /// raises a kept suffix's certified end past the new cut only if every later suffix belongs to the kept suffix's
     /// session, extends only a last suffix of the current session `g·2^32 + 2E`,
     /// and appends only a suffix of the current session after every prior suffix, which may continue the current
@@ -3445,6 +3452,15 @@ mod tests {
                 "the last suffix certifies in place",
                 ShardRecord {
                     ancestry: chain(&[suffix(8, 90, 140, 140), suffix(10, 140, 160, 160)]),
+                    ..shard
+                },
+            ),
+            (
+                "a later checkpoint inside the tenure's own suffix starts that suffix at its cut",
+                ShardRecord {
+                    checkpoint: Some(later),
+                    cut: 150,
+                    ancestry: chain(&[suffix(10, 150, 150, 160)]),
                     ..shard
                 },
             ),
@@ -3590,6 +3606,16 @@ mod tests {
             ..covered
         };
         let refused_writes = [
+            (
+                "a deposed session starts its suffix at a later cut",
+                deposed,
+                ShardRecord {
+                    checkpoint: Some(later),
+                    cut: 150,
+                    ancestry: chain(&[suffix(10, 150, 150, 160)]),
+                    ..deposed
+                },
+            ),
             (
                 "a deposed session extends its end",
                 deposed,
