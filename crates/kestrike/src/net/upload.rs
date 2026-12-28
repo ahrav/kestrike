@@ -88,6 +88,8 @@ use super::slot_index::{Marks, Timers};
 
 const PARKED: u8 = 1;
 const ARMED: u8 = 2;
+/// `UNRESTED` marks a table slot with no filed tag.
+const UNRESTED: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
@@ -232,6 +234,15 @@ impl Upload {
 
     fn undecided(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    fn rests(&self) -> bool {
+        self.undecided() && !self.cancelled && self.phase != Phase::Authority
+    }
+
+    fn seen(&self) -> (Option<UploadOutcome>, bool, bool) {
+        let granted = matches!(self.phase, Phase::Ready | Phase::Received);
+        (self.outcome, self.phase == Phase::Authority, granted)
     }
 
     fn decide(&mut self, outcome: UploadOutcome) {
@@ -414,6 +425,7 @@ impl<'a> SourceSlot<'a> {
 /// - The event that leaves a held slot unneeded, a receipt past its fragment or its upload's decision or cancel, frees it unless a device still reads it, which sets the `PARKED` bit of `pending` until a later release frees it.
 /// - `timers` holds, by table slot, the time `tick` next acts on each undecided upload, and no timer elsewhere.
 /// - `marked` names every upload with a control frame due, and `data` every upload that may hold a due fragment below its grant.
+/// - [`rest`](UploadCore::rest) stores the caller's tag in `rested` at the upload's table slot. The core moves the tag to `woken` on the first subsequent upload change caused by a reply, timer, send refusal, or session end. [`drain_rested`](UploadCore::drain_rested) returns the queued tags and clears `woken`.
 pub struct UploadCore<'a> {
     config: UploadConfig,
     /// The release board of the namespace the core was built from, and that namespace's number on it.
@@ -439,6 +451,10 @@ pub struct UploadCore<'a> {
     runnable: Box<[u16]>,
     /// The `PARKED` bit in `pending` signals that device references or staged frames may keep upload slots from being reclaimed. `tick` retries release until it reclaims those slots.
     pending: u8,
+    /// `rested[slot]` is the tag filed for the upload in table slot `slot`, or [`UNRESTED`].
+    rested: Box<[u32]>,
+    /// `woken` queues moved tags until [`drain_rested`](UploadCore::drain_rested) returns them.
+    woken: Vec<u32>,
     /// RESULT frames an upload accepted and decided on.
     #[cfg(test)]
     results: u64,
@@ -451,12 +467,15 @@ impl<'a> UploadCore<'a> {
         self.results
     }
 
-    /// Bytes a core over a table of `slots` request slots charges: a live index entry, a runnable entry, a timer and two due bits for each slot.
+    /// `charge` budgets one live index entry, one runnable entry, one timer, two due bits, one filed tag, and one woken tag per request slot.
     pub fn charge(slots: u32) -> usize {
-        2 * slots as usize * size_of::<u16>() + Timers::charge(slots) + 2 * Marks::charge(slots)
+        2 * slots as usize * size_of::<u16>()
+            + 2 * slots as usize * size_of::<u32>()
+            + Timers::charge(slots)
+            + 2 * Marks::charge(slots)
     }
 
-    /// `new` charges `budget` [`charge`](Self::charge) bytes, for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core.
+    /// `new` charges `budget` [`charge`](Self::charge) bytes.
     ///
     /// # Errors
     ///
@@ -499,6 +518,8 @@ impl<'a> UploadCore<'a> {
             data_cursor: 0,
             runnable: vec![0; table as usize].into_boxed_slice(),
             pending: 0,
+            rested: vec![UNRESTED; table as usize].into_boxed_slice(),
+            woken: Vec::with_capacity(table as usize),
             #[cfg(test)]
             results: 0,
         })
@@ -622,6 +643,7 @@ impl<'a> UploadCore<'a> {
                 outcome: None,
             })
         })?;
+        self.rested[usize::from(id.slot())] = UNRESTED;
         let at = self.live.partition_point(|&slot| slot < id.slot());
         self.live.insert(at, id.slot());
         // A new upload's BEGIN is due, so `tick` acts on it next at its deadline.
@@ -811,8 +833,41 @@ impl<'a> UploadCore<'a> {
         } else {
             upload.decide(UploadOutcome::NotStarted);
         }
+        self.touch(slot);
         self.timers.set(usize::from(slot), upload.timer());
         self.pending |= PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
+    }
+
+    /// On success, `rest` replaces the upload's pending tag. The next `touch` for that slot queues the tag for `drain_rested`.
+    pub fn rest(&mut self, requests: &ClientRequests<'_>, id: RequestId, tag: u32) -> bool {
+        self.check_pair(requests);
+        let files = tag != UNRESTED && requests.upload(id).is_some_and(Upload::rests);
+        if files {
+            self.rested[usize::from(id.slot())] = tag;
+        }
+        files
+    }
+
+    pub fn drain_rested(&mut self, mut each: impl FnMut(u32)) {
+        for tag in self.woken.drain(..) {
+            each(tag);
+        }
+    }
+
+    #[inline]
+    fn touch(&mut self, slot: u16) {
+        let tag = std::mem::replace(&mut self.rested[usize::from(slot)], UNRESTED);
+        if tag != UNRESTED {
+            self.woken.push(tag);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle(&self, requests: &ClientRequests<'_>, id: RequestId, supplied: u32) -> bool {
+        requests.upload(id).is_some_and(|upload| {
+            let full = upload.shape.is_some_and(|shape| supplied >= shape.count());
+            upload.rests() && (upload.phase != Phase::Ready || full)
+        })
     }
 
     /// Lets `close` release an upload whose outcome is `Unknown`; false for any other outcome.
@@ -1038,6 +1093,7 @@ impl<'a> UploadCore<'a> {
         if !send(upload.epoch, header, at as u16, source) {
             // The frames this turn staged before the refusal still read the upload's slots, so their release waits for the next tick.
             upload.decide(upload.uncertain());
+            self.touch(slot);
             self.timers.set(usize::from(slot), upload.timer());
             self.pending |= PARKED * u8::from(upload.first.is_some());
             return false;
@@ -1114,6 +1170,7 @@ impl<'a> UploadCore<'a> {
         };
         let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
+        let seen = upload.seen();
         let mut follows = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
@@ -1232,6 +1289,9 @@ impl<'a> UploadCore<'a> {
                 PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
         }
         self.mark_data(id.slot(), upload);
+        if upload.seen() != seen {
+            self.touch(id.slot());
+        }
         if follows {
             Self::follow(requests, session, header);
         }
@@ -1327,6 +1387,7 @@ impl<'a> UploadCore<'a> {
                 }
             }
             if !upload.undecided() {
+                self.touch(slot as u16);
                 self.pending |=
                     PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
             }
@@ -1359,6 +1420,7 @@ impl<'a> UploadCore<'a> {
     /// Decides `upload`, in table slot `slot`, as its possible send makes it, `Unknown` or `NotStarted`, and frees the slots it held.
     fn end(&mut self, slot: u16, upload: &mut Upload) {
         upload.decide(upload.uncertain());
+        self.touch(slot);
         self.timers.set(usize::from(slot), upload.timer());
         self.pending |= PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
     }
