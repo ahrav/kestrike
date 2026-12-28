@@ -14,6 +14,7 @@ use super::commands::pending;
 use super::disk_tests::{OWN, roomy};
 use super::form::Form;
 use super::records::{ASK, Ask, Ended, Pending};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The state directory of a cycle whose first tenure filled the pattern and stopped clean, with the last answer its
@@ -212,6 +213,31 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
     assert_eq!((run(&Some).0, number()), (0, Some(u64::MAX)));
     let (exit, out, _) = run(&Some);
     assert_eq!((exit, out.as_str(), number()), (1, "", Some(u64::MAX)));
+}
+
+/// The record of a running stream can be visible behind a rename that no sync made durable. The command syncs the state
+/// directory behind its read of the record: it prints the line where that sync is done, and ends with 1 and no line
+/// where it fails. A command that took the visible record for the answer would print the line in the second run.
+#[test]
+fn pending_prints_no_line_ahead_of_its_own_sync_of_the_state_directory() {
+    let (cycle, idle) = idle();
+    let mut answer = idle;
+    let mut run = |outcomes: &[(RecordStep, Scripted)]| {
+        let given = [answer.clone()];
+        let ran = || answering(&cycle, &given, Some);
+        let ((exit, out, _), reached) = scripted_run(outcomes, |_| {}, ran);
+        let last = Record::read(cycle.dir(), cycle.base(), 1).unwrap();
+        answer.ask = last.unwrap().ask;
+        let syncs = |(step, _): &&(RecordStep, _)| *step == RecordStep::DirectorySync;
+        (exit, out, reached.iter().filter(syncs).count())
+    };
+    let (exit, out, syncs) = run(&[]);
+    assert_eq!(exit, 0, "{out}");
+    // The two asks, the two records that answer them, and the command's own.
+    assert_eq!(syncs, 5);
+    let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); 4];
+    outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    assert_eq!(run(&outcomes), (1, String::new(), 5));
 }
 
 /// A workload in the state directory is refused with 2 ahead of each ask, whatever its bytes: the disk's record takes

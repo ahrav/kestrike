@@ -94,7 +94,8 @@ impl Asked {
     /// the standing ask's and the last answer's, so no record that stands answers it, also where one of the two is
     /// lost. One command at a time asks a start.
     ///
-    /// A record of this ask answers it only while its stream runs.
+    /// A record of this ask answers it only while its stream runs. The command syncs the state directory ahead of its
+    /// return, since a record is visible behind its rename also where the owner's own sync of the directory failed.
     fn ask(&self, (clock, pause): Timing<'_>) -> Result<Pending, Cut> {
         let base = &self.exercise.base;
         let (dir, ordinal) = (base.state.as_path(), self.ordinal);
@@ -139,7 +140,11 @@ impl Asked {
                 continue;
             };
             if record.of == of && record.ended.is_none() && record.first > 0 {
-                return Ok(record);
+                let synced = state::sync_directory(dir);
+                let unsynced = |error: std::io::Error| {
+                    unmet(format!("the state directory's sync: {:?}", error.kind()))
+                };
+                return synced.map(|()| record).map_err(unsynced);
             }
             return Err(unmet(format!(
                 "{} states no running stream for ask {number}",

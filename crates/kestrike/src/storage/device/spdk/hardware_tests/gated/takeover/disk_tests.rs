@@ -30,6 +30,7 @@ use super::form::{EXTENTS, Form, UNIT};
 use super::form_tests::accepted;
 use super::records::{ASK, Act, Ask, Of};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
 use crate::failover::identity::Exhid;
@@ -1308,6 +1309,32 @@ fn the_buffer_of_an_unended_write_stays_out_of_its_pool_behind_an_unproven_stop(
     let outstanding = ended["outstanding"].as_u64().unwrap();
     assert!(outstanding > 0, "{ended}");
     assert_eq!(u64::from(whole - free(&arena)), outstanding);
+}
+
+/// A record is visible behind its rename also where the sync of its directory then fails. The disk publishes nothing
+/// behind that failure, so the record of a running stream stands past the hand-back and the tenure's end tells of it.
+/// A disk that took the visible record for a confirmed one would replace it at the hand-back.
+#[test]
+fn a_record_whose_directory_sync_failed_is_the_disk_s_last() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let inner = Handle::default();
+    let desk = armed(&setup, 0);
+    let mut disk = Recorder::new(inner, Rc::clone(&desk), &arena, Kept::default());
+    asks(&setup.state, 1);
+    passed(&mut disk);
+    desk.borrow_mut().turned();
+    picked(&mut disk, 8);
+    let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    scripted_run(&failing, |_| {}, || desk.borrow_mut().turned());
+    let record = standing(&setup).unwrap();
+    assert_eq!(
+        (&record["ask"], &record["ended"]),
+        (&json!(1), &Value::Null)
+    );
+    drop(disk.returned());
+    assert_eq!(standing(&setup), Some(record));
+    assert!(desk.borrow().unconfirmed);
 }
 
 /// A disk that cannot confirm a record says so in its tenure's end, so the owner publishes no clean one. The record
