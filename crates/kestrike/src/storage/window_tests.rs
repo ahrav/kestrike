@@ -513,7 +513,7 @@ fn a_new_object_stays_new_while_evictions_in_flight_stand_for_the_low_unit_mark(
     assert_eq!(
         runs(&storage),
         (3, 2, 4),
-        "two units in flight stand for the low mark and two for the kept run"
+        "two units in flight stand for the low mark, and the window waits on its own two"
     );
     drop(protected);
     drop(pinned);
@@ -1317,10 +1317,52 @@ fn a_kept_run_short_beside_units_in_flight_that_the_low_unit_mark_needs_opens_a_
     assert_eq!(
         runs(&storage),
         (5, 1, 7),
-        "the window's two units in flight stand for the kept run, and the window waits for them"
+        "the window waits on its two victims in flight and names no other"
     );
     drop(protected);
     drop(pinned);
     assert_eq!(evicted_by(&storage, 60), 0);
     assert_eq!(runs(&storage), (12, 4, 0), "units 10 to 13 are one run");
+}
+
+#[test]
+fn a_victim_of_the_low_unit_mark_that_overshoots_it_stands_for_no_unit_of_the_kept_run() {
+    let storage = storage_capped(
+        UNITS,
+        Some(watermarks(6, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+    );
+    let mut at = 0;
+    for (n, units) in (1..=16u8).zip([2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1]) {
+        let id = publish(&storage, key(n), u64::MAX, &resident(units));
+        assert_eq!(held_units(&storage, id), (at, units as u32));
+        at += units as u64;
+    }
+    free(&storage, &[7, 8]);
+    assert_eq!(runs(&storage), (5, 3, 0), "units 12 to 14, 30 and 31");
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    assert_eq!(
+        (evicted_by(&storage, 20), missing(&storage, 1..=1)),
+        (1, vec![1]),
+        "premise: five free units stand under a low-unit mark of six, and the hand takes the oldest object"
+    );
+    assert_eq!(
+        runs(&storage),
+        (5, 3, 2),
+        "premise: the victim's two units pass the mark by one"
+    );
+    refuse_four(&storage);
+    assert_eq!(
+        (evicted_by(&storage, 60), storage.maintain_totals().placed),
+        (1, 1),
+        "the unit in flight past the low-unit mark makes no run, so a window opens: the one at unit 11 \
+         holds one object beside the three free units"
+    );
+    assert_eq!(missing(&storage, 1..=16), [1, 6, 7, 8]);
+    assert_eq!(runs(&storage), (5, 3, 4));
+    drop(protected);
+    drop(pinned);
+    assert_eq!(evicted_by(&storage, 60), 0);
+    assert_eq!(runs(&storage), (9, 5, 0), "units 10 to 14 are one run");
 }

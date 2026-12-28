@@ -77,17 +77,15 @@
 //! before the root gate with nothing debited and no cursor moved.
 //!
 //! Headroom, in units: a step evicts at most one victim, when the domain has a
-//! member and `low_short` holds (LOW-UNITS), `longest_run + run_credit < kept_run`
+//! member and `low_short` holds (LOW-UNITS), `longest_run < kept_run`
 //! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
-//! (FREE-SLOTS). `run_credit` is `in_flight_units` minus the units LOW-UNITS
-//! takes to reach `low_units`, saturating at zero.
+//! (FREE-SLOTS).
 //! When `policy_keeps_runs` returns true, `low_short` uses `placeable_units`
 //! as its free-unit baseline.
 //! Held capacity never counts as headroom, promised units count as held,
-//! and in-flight evictions count as headroom. While grace is blocked,
-//! eviction stops when LOW-UNITS and KEPT-RUN both meet their thresholds
-//! after crediting in-flight units and `free_slots + filling_slots +
-//! in_flight` reaches `min_free_slots`.
+//! and in-flight evictions count as headroom for LOW-UNITS and FREE-SLOTS.
+//! While grace is blocked, eviction stops when `longest_run >= kept_run` and
+//! LOW-UNITS and FREE-SLOTS both meet their thresholds with in-flight credit.
 //!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
 //! storage's tables and lives in memory alone. Three operations raise it
@@ -385,15 +383,11 @@ impl DomainReport {
     /// The `low_units` check treats units promised to builders as consumed and credits units that in-flight evictions
     /// will return.
     fn low_short(&self) -> bool {
-        self.counted() + self.in_flight_units < self.low_units
-    }
-
-    fn counted(&self) -> u64 {
         let free = match self.policy_keeps_runs() {
             true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
             false => self.free_units,
         };
-        free.saturating_sub(self.escrow_units)
+        free.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
     }
 
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
@@ -404,15 +398,9 @@ impl DomainReport {
                 && self.free_units <= payload_units / 32)
     }
 
-    /// KEPT-RUN receives the in-flight units left after LOW-UNITS takes its share to reach `low_units`.
-    fn run_credit(&self) -> u64 {
-        let owed = self.low_units.saturating_sub(self.counted());
-        self.in_flight_units.saturating_sub(owed)
-    }
-
     /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.
     fn units_short(&self) -> bool {
-        self.low_short() || self.longest_run + self.run_credit() < self.kept_run
+        self.low_short() || self.longest_run < self.kept_run
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
