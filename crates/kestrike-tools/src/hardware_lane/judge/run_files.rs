@@ -297,10 +297,12 @@ struct Events {
 ///    these reads, is a defect here.
 /// 8. Behind every recorded case, the role's own end: the log's events of kind `end` that carry
 ///    the section's `episode`, `profile` and `role`. One must stand behind the first line that
-///    holds the last recorded case's `end`; no event of kind `start` of that episode, profile and
-///    role may stand between that line and the first such `end` event; and the `status` of that
-///    event must be the integer 0, the code by which the lane ends a role it credits. Python's
-///    `==` does not decide here: `false` and `0.0` are other statuses.
+///    holds the last recorded case's `end`; the first lines that hold the recorded cases' `end`
+///    events must stand in the receipt's order, with no such `end` event between two of them; no
+///    event of kind `start` of that episode, profile and role may stand between the last of
+///    those lines and the first such `end` event behind it; and the `status` of that event, the
+///    role's code when the lane appends the event, must be the integer 0. Python's `==` does not
+///    decide here: `false` and `0.0` are other statuses.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -331,18 +333,20 @@ pub(super) fn defect(
                 events: events(run, section),
             };
             let claims = &mut judgment.claims;
+            let mut places = Vec::new();
             let found = cases
                 .iter()
-                .find_map(|case| case_defect(&held, case, claims));
+                .find_map(|case| case_defect(&held, case, claims, &mut places));
             match (found, held.events) {
+                (Some(defect), _) => Some(defect),
+                (None, Err(unread)) => Some(unread),
                 (None, Ok(events)) => {
-                    let found = end_defect(&events, cases);
+                    let found = end_defect(&events, &places);
                     if found.is_none() {
                         judgment.whole.push(Whole::of(named.clone(), cases, events));
                     }
                     found
                 }
-                (found, _) => found,
             }
         }
         _ => Some(Text::from("the receipt records no case")),
@@ -626,8 +630,14 @@ fn identity(run: &Path) -> Result<(u64, u64), String> {
 
 /// The first defect of the recorded case `case` among what `held` holds its receipt to and the
 /// claims `claims` of the judgment's earlier cases, as [`defect`] orders them. A case whose two
-/// transcripts open claims them.
-fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
+/// transcripts open claims them, and one whose recorded exit event stands in the log adds the
+/// place of the first line that holds it to `at`.
+fn case_defect(
+    held: &Held,
+    case: &Value,
+    claims: &mut Claims,
+    at: &mut Vec<usize>,
+) -> Option<Text> {
     let run = held.run;
     let entry = shape::object(case).ok();
     let id = keyed(entry, "id");
@@ -729,6 +739,7 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
             log
         ));
     };
+    at.push(*ended);
     let mut declared = held.declared.iter();
     let declared = declared.find(|case| equal(member(case, "id"), id));
     let declared = declared.and_then(|case| shape::object(case).ok());
@@ -804,20 +815,30 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
     None
 }
 
-/// The defect of the role's own end among `events`, behind the recorded cases `cases`, as item 8
-/// of [`defect`] states it, and none where the lane ended the role with the status 0.
-fn end_defect(events: &Events, cases: &[Value]) -> Option<Text> {
+/// The defect of the role's own end among `events`, behind the recorded cases whose exit events
+/// stand at `places`, in the receipt's order, as item 8 of [`defect`] states it, and none where
+/// the lane ended the role with the status 0.
+fn end_defect(events: &Events, places: &[usize]) -> Option<Text> {
     let log = &events.log;
-    let last = cases.last().map(|case| member(case, "end"));
-    let exit = last.and_then(|last| events.exits.iter().find(|(_, event)| equal(event, last)));
-    let end = exit.and_then(|(exit, _)| events.ends.iter().find(|(at, _)| exit < at));
-    let Some(((exit, _), (at, end))) = exit.zip(end) else {
+    let exit = places.last();
+    let end = exit.and_then(|exit| events.ends.iter().find(|(at, _)| exit < at));
+    let Some((exit, (at, end))) = exit.zip(end) else {
         return Some(text!(
             "the observer's log ",
             log,
             " holds no end event of the role behind its last case's exit event"
         ));
     };
+    let ended = |from, to| events.ends.iter().any(|(at, _)| from < *at && *at < to);
+    let mut pairs = places.windows(2);
+    if pairs.any(|pair| pair[0] >= pair[1] || ended(pair[0], pair[1])) {
+        return Some(text!(
+            "the observer's log ",
+            log,
+            " does not hold the exit events of the receipt's cases in their order within one run \
+             of the role"
+        ));
+    }
     let mut starts = events.starts.iter();
     if starts.any(|(started, _)| exit < started && started < at) {
         return Some(text!(
