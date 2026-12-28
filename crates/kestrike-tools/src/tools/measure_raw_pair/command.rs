@@ -407,10 +407,10 @@ the large object's body size. A held read is no row, stands at no position and e
 unpaired is null or, where the volume's open part holds another count of rows than the positions its
 run holds, an object of reason, the word row-count, and the two counts, volume_rows and positions: no
 row is then paired, each row leaves out every position it counts and each figure is null. lines
-refuses a volume's file of another count ahead of the record, so a record that it writes states null
-there. The reads of a run that wrote nothing ran with no write beside them, so a pair of such a run
-states figures of another run than a pair whose volume's file holds every row, in the hits' rows as
-well: the volume's header names the arm under reads_only, and the figures of the two are never pooled.
+refuses a volume's file of another count ahead of the record, so a record that it writes states
+unpaired as null. The reads of a run that wrote nothing ran with no write beside them, so a pair of such
+a run states figures of another run than a pair whose volume's file holds every row, in the hits' rows
+as well: the volume's header names the arm under reads_only, and the figures of the two are never pooled.
 A sum is taken whole, in 128 bits, 16 bytes for each paired position of a row while the row is
 ranked, in a list that can hold up to twice its sums while it grows. FILE is
 synced ahead of the

@@ -1232,8 +1232,8 @@ fn a_volume_s_open_part_of_another_count_of_rows_than_its_positions_pairs_no_row
 /// since the cases' reader takes no number above 64 bits.
 #[test]
 fn a_paired_sum_that_passes_64_bits_is_stated_whole() {
-    let held = |which| read(which, &held_back(which, 1 << 63)).expect("the long waits are read");
-    let member = super::paired(&workload(), &held(Which::Volume), &held(Which::Wire));
+    let late = |which| read(which, &held_back(which, 1 << 63)).expect("the long waits are read");
+    let member = super::paired(&workload(), &late(Which::Volume), &late(Which::Wire));
     let median = "\"hit-latency-p50\":{\"us\":18446744073709558884,\"paired\":2211,\"left_out\":0}";
     assert!(member.unwrap().contains(median));
 }

@@ -630,9 +630,11 @@ mod on_files {
             "an object of reason, the word row-count, and the two counts, volume_rows and positions",
             "each row leaves out every position it counts and each figure is null",
             "lines refuses a volume's file of another count ahead of the record, so a record that it \
-             writes states null there",
-            "the volume's header names the arm under reads_only, and the figures of the two are never \
-             pooled",
+             writes states unpaired as null",
+            "The reads of a run that wrote nothing ran with no write beside them, so a pair of such a \
+             run states figures of another run than a pair whose volume's file holds every row, in the \
+             hits' rows as well: the volume's header names the arm under reads_only, and the figures \
+             of the two are never pooled",
         ] {
             assert!(usage().contains(sentence), "the usage states: {sentence}");
         }
