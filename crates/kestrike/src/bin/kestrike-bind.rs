@@ -1100,7 +1100,8 @@ fn bind_slip(
                  its devices; the bind reads neither its contents nor its boot"
             ),
             format!(
-                "a release of a record of this boot restores every device the record names, so \
+                "a release of a record of this boot restores every device the record names, except a \
+                 controller whose PCI function has left the host, which it skips, so \
                  compare the record with the devices this bind meant, as RB-bind-volume step 3 \
                  states for a volume of kind ebs and with the owner of the host's bindings for any \
                  other bind, and keep every other bind, release and client start off the \
@@ -2491,6 +2492,9 @@ fn released_line(
 fn verdict(released: Released) -> String {
     match released {
         Released::Restored => "released".to_owned(),
+        Released::Skipped { bdf } => format!(
+            "skipped the controller {bdf}, whose PCI function has left the host, and removed the record"
+        ),
         Released::Cleared { boot } => format!("cleared the record of the earlier boot {boot}"),
     }
 }
@@ -4714,7 +4718,7 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "a release of a record of this boot restores every device the record names, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
+                "a release of a record of this boot restores every device the record names, except a controller whose PCI function has left the host, which it skips, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "make a release or a bind below only where no hosted client ran on this boot of the host, as the Entry conditions of RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, release nothing, leave the file in place and escalate with this output to the owner of the host's bindings;",
@@ -6572,7 +6576,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 36] = [
+    const OWN: [(&str, &str); 37] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -6676,6 +6680,10 @@ mod tests {
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
         ("`bound`", "format!(\"bound {mappings:?}\")"),
         ("`released`", "\"released\".to_owned()"),
+        (
+            "`skipped the controller <address>, whose PCI function has left the host, and removed the record`",
+            "\"skipped the controller {bdf}, whose PCI function has left the host, and removed the record\"",
+        ),
         (
             "`cleared the record of the earlier boot <boot>`",
             "format!(\"cleared the record of the earlier boot {boot}\")",
@@ -7119,15 +7127,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0() {
-        const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+    fn verdict_printed(id: &str, released: Released) -> (Option<i32>, Option<String>, String) {
         if std::env::var_os(REPORT_CHILD).is_some() {
-            let boot = EARLIER.to_owned();
-            let cleared = Ok(verdict(Released::Cleared { boot }));
             let unread = EniClasses::default();
             let status = reported(
-                cleared,
+                Ok(verdict(released)),
                 [""; 0],
                 vec![],
                 &release_request(&[]),
@@ -7136,15 +7140,22 @@ mod tests {
             );
             std::process::exit(i32::from(status))
         }
-        let id =
-            "tests::a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0";
         let (reader, writer) = pipe();
-        let (status, stdout) = child(id, "cleared", writer);
+        let (status, stdout) = child(id, "verdict", writer);
         let mut errors = String::new();
         std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
         let verdict_line = stdout.rsplit_once(" ... ").map(|(_, line)| line.to_owned());
+        (status.code(), verdict_line, errors)
+    }
+
+    #[test]
+    fn a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0() {
+        const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+        let id =
+            "tests::a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0";
+        let boot = EARLIER.to_owned();
         assert_eq!(
-            (status.code(), verdict_line, errors),
+            verdict_printed(id, Released::Cleared { boot }),
             (
                 Some(0),
                 Some(format!(
@@ -7152,9 +7163,22 @@ mod tests {
                 )),
                 String::new()
             ),
-            "(the status, standard output behind the harness's own words, standard error): {stdout}"
+            "(the status, standard output behind the harness's own words, standard error)"
         );
         assert_eq!(verdict(Released::Restored), "released");
+    }
+
+    #[test]
+    fn a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0()
+     {
+        let id = "tests::a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0";
+        let bdf = "0000:00:1f.0".to_owned();
+        let line = "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n";
+        assert_eq!(
+            verdict_printed(id, Released::Skipped { bdf }),
+            (Some(0), Some(line.to_owned()), String::new()),
+            "(the status, standard output behind the harness's own words, standard error)"
+        );
     }
 
     #[test]

@@ -341,7 +341,7 @@
    "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
    "document": "crates/kestrike/src/native/hosted.rs",
    "region": [{"after": "Step::Start(kind, words) => {"}, {"before": "crate::soak::limits_as_errors()"}],
-   "in": ["if let Err(error) = crate::soak::core_bounded() {\n                return failed(format_args!(\"the core limit: {error}\"));"]
+   "in": ["if let Err(error) = crate::soak::core_bounded() {\n                return refused(format_args!(\"the core limit: {error}\"));"]
   },
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",

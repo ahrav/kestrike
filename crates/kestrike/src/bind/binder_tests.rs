@@ -6650,7 +6650,9 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
 #[test]
 fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
     let file = format!("sys/bus/pci/devices/{BDF}/driver_override");
-    for text in [" nvme\n", "nvme \n", " \n"] {
+    let beyond = format!("{}\n", "n".repeat(65_536));
+    for text in [" nvme\n", "nvme \n", " \n", &beyond] {
+        let shown = &text[..text.len().min(8)];
         let fixture = Fixture::new(4096);
         fixture.file(&file, text);
         let binder = new_binder(&fixture);
@@ -6662,11 +6664,12 @@ fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
                     "driver_override"
                 )))
             ),
-            "{text:?}: {refused:?}"
+            "{shown:?}: {refused:?}"
         );
-        assert!(untouched(&binder), "{text:?}");
-        assert!(!mappings_path(&fixture.state_dir()).exists(), "{text:?}");
-        assert_eq!(fs::read_to_string(fixture.root.join(&file)).unwrap(), text);
+        assert!(untouched(&binder), "{shown:?}");
+        assert!(!mappings_path(&fixture.state_dir()).exists(), "{shown:?}");
+        let left = fs::read_to_string(fixture.root.join(&file)).unwrap();
+        assert!(left == text, "{shown:?}: the override's bytes changed");
     }
     let fixture = Fixture::new(4096);
     fixture.file(&file, "nvme\n");
@@ -7786,6 +7789,26 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
         matches!(over_a_link, Err(BindError::Mappings(_))),
         "a link at the record's name is a refusal of the read: {over_a_link:?}"
     );
+}
+
+/// The state directory starts empty. With either `nfs` or `unreadable_type`, `release_found` returns the owner
+/// lock's `PermissionDenied` and the directory stays empty.
+#[test]
+fn a_release_of_a_vacant_directory_on_a_refused_file_system_answers_the_lock_s_refusal() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    for reader in [nfs as super::binder::TypeReader, unreadable_type] {
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        let found = binder.release_found(&[]).0;
+        super::binder::STAND_IN_TYPE.set(None);
+        let denied = io::ErrorKind::PermissionDenied;
+        assert!(
+            matches!(&found, Err(BindError::Lock(error)) if error.kind() == denied),
+            "{found:?}"
+        );
+    }
+    let entries = fs::read_dir(fixture.state_dir()).unwrap().count();
+    assert_eq!(entries, 0, "the entries behind both refusals");
 }
 
 /// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the

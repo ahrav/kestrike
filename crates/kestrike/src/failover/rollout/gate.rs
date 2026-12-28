@@ -628,7 +628,8 @@ pub enum Reason {
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
     /// A renewed tenure's warm load ended refused, or reports slot damage, a suffix whose first hole is damage, or
-    /// omitted entries. The final entry of a hold on a `collided` or `metadata-failed` load
+    /// omitted entries; or the tenure counts a read defect, or opened cold where the record named a checkpoint at
+    /// the action's admission. The final entry of a hold on a `collided` or `metadata-failed` load
     /// ([`VolumeEntry::held_unrefused_load`]) grades none of these, whatever its account reports.
     LoadDamage,
     /// The reconciler's store client raised a regression alarm.
