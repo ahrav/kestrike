@@ -42,12 +42,10 @@ pub(crate) struct ExtentRoot {
     pub(super) held_units: u64,
     /// The first `hold_count` entries identify the held runs.
     pub(super) holds: [HeldRun; HOLD_LIMIT],
-    /// Best-fit volumes set `cursor` to [`BEST_FIT`]. On address-ordered volumes, `cursor` is 0, the unit after the last placement, or the start of the free run that a return joined at `cursor`. For a nonzero address-order `cursor`, unit `cursor - 1` is taken.
+    pub(super) places: u64,
+    /// The unit where [`ExtentAllocator::next_fit`] starts its search.
     pub(super) cursor: u64,
 }
-
-/// `BEST_FIT` is the [`ExtentRoot::cursor`] of a best-fit volume; it exceeds every unit a volume holds.
-pub(super) const BEST_FIT: u64 = u64::MAX;
 
 impl Default for ExtentRoot {
     fn default() -> Self {
@@ -64,7 +62,8 @@ impl Default for ExtentRoot {
             holds: [HeldRun::default(); HOLD_LIMIT],
             hold_count: 0,
             held_units: 0,
-            cursor: BEST_FIT,
+            places: 0,
+            cursor: 0,
         }
     }
 }
@@ -334,7 +333,8 @@ impl<'t> ExtentAllocator<'t> {
             holds: [HeldRun::default(); HOLD_LIMIT],
             hold_count: 0,
             held_units: 0,
-            cursor: BEST_FIT,
+            places: 0,
+            cursor: 0,
         };
         let mut allocator = Self::attach(root, space, nodes);
         allocator.index_init(capacity);
@@ -450,11 +450,11 @@ impl<'t> ExtentAllocator<'t> {
         totals: (usize, usize),
     ) -> bool {
         let shape = Self::shape_of(root);
-        let ordered = root.cursor != BEST_FIT;
+        let places = root.places;
         match Self::restored_runs(shape, (root, space, nodes), held, totals) {
             Ok(mut allocator) => {
-                if ordered {
-                    allocator.place_in_order();
+                if places != 0 {
+                    allocator.place_in_order(places);
                 }
                 true
             }
@@ -463,8 +463,14 @@ impl<'t> ExtentAllocator<'t> {
     }
 
     /// `place_in_order` enables address-ordered placement. The cursor starts at the lowest start address among the longest free runs, or at unit 0 when every unit is taken. Reservations select the lowest fitting run at or after the cursor, wrapping to the lowest fitting run in the volume if needed.
-    pub(crate) fn place_in_order(&mut self) {
-        self.root.cursor = self.longest_run_at().map_or(0, |(start, _)| start);
+    pub(crate) fn place_in_order(&mut self, places: u64) {
+        assert_eq!(places, 1, "the allocator keeps one cursor");
+        self.root.places = places;
+        self.root.cursor = match self.longest_free_run() {
+            0 => 0,
+            longest => self.first_fit(longest).unwrap_or(0),
+        };
+        self.work = 0;
     }
 
     /// The payload units, metadata units, index capacity and charge a prior [`init`](Self::init) set on `root`.
@@ -666,7 +672,7 @@ impl<'t> ExtentAllocator<'t> {
         if self.longest_run() < n {
             return None;
         }
-        if self.root.cursor != BEST_FIT {
+        if self.root.places != 0 {
             return self.next_fit(n);
         }
         if let Some(found) = self.index_best_fit(n) {
@@ -928,6 +934,13 @@ impl<'t> ExtentAllocator<'t> {
     }
 }
 
+impl ExtentRoot {
+    #[inline(always)]
+    pub(crate) fn places(&self) -> u64 {
+        self.places
+    }
+}
+
 #[cfg(test)]
 impl ExtentAllocator<'_> {
     /// Sets the ledger's free term to `free` bytes and returns the term it replaced, for a plant whose reservations the ledger refuses while the bitmap still holds a free run.
@@ -1003,7 +1016,7 @@ impl ExtentAllocator<'_> {
 
     /// The cursor of an address-ordered volume, or `None` on a best-fit volume.
     pub(crate) fn cursor(&self) -> Option<u64> {
-        (self.root.cursor != BEST_FIT).then_some(self.root.cursor)
+        (self.root.places != 0).then_some(self.root.cursor)
     }
 
     /// Asserts the module's invariants: the ledger against the set bits, the placeable count against the free runs, the clear tail, every summary against the bitmap, the index's tree shape and entries, and an index that holds every free run while nothing was dropped.
@@ -1059,7 +1072,7 @@ impl ExtentAllocator<'_> {
             );
         }
         let cursor = self.root.cursor;
-        if cursor != BEST_FIT {
+        if self.root.places != 0 {
             assert!(
                 cursor <= self.root.payload_units,
                 "an address-order cursor stays within the volume"
