@@ -31,6 +31,36 @@ const ROW_KEY: usize = 2 * UNIT_LEN + HEADER + 8 + 4 * 96;
 /// session's epoch.
 const HEADER_EPOCH: usize = 56;
 
+/// Bit 0 at `ROW_MARK` stores the read mark of the atomic slot's second entry.
+const ROW_MARK: usize = ROW_KEY + 74;
+
+/// The loader exposes the recorded hand only when the hand's session matches `checkpoint.session`.
+#[test]
+fn an_atomic_slot_that_records_a_hand_under_each_session_and_a_read_mark_is_accepted_and_agrees() {
+    let stored = &GENERATIONS[0];
+    let Format::Slot(checkpoint) = stored.format else {
+        unreachable!("the first generation is a slot");
+    };
+    for session in [0, checkpoint.session, checkpoint.session + 2] {
+        let mut image = stored.bytes.to_vec();
+        image[STATED] |= STATES_HAND as u8;
+        image[HAND_SLOT] = 9;
+        image[HAND_SESSION].copy_from_slice(&session.to_le_bytes());
+        image[ROW_MARK] |= 1;
+        let image = sealed(sealed(image, 0), 2);
+        let load = stored.loaded(checkpoint, &image);
+        let at = format!("session {session:#x}");
+        assert_eq!(accepted(&load), Some(stored.entries.clone()), "{at}");
+        let marked: Vec<usize> = (0..stored.entries.len())
+            .filter(|&entry| marks(&load)[entry])
+            .collect();
+        assert_eq!(marked, [1], "{at}");
+        let hand = (session == checkpoint.session).then_some(9);
+        assert_eq!(load.hand, hand, "{at}");
+        assert_eq!(stored.judged(&image), Ok(true), "{at}");
+    }
+}
+
 /// `bytes` with every checksum of unit `at` computed again.
 fn sealed(mut bytes: Vec<u8>, at: usize) -> Vec<u8> {
     let unit = &mut bytes.as_chunks_mut().0[at];
@@ -272,8 +302,7 @@ fn a_nonzero_spare_table_entry_is_the_one_difference_an_accepted_unit_may_hold()
     }
 }
 
-/// Each byte of each stored generation is edited alone, in its lowest bit and in its highest. A byte of a stored
-/// checksum is edited under the two other checksums computed again, so that its unit fails that one checksum. Every
+/// The test recomputes the other two checksums so only the edited checksum fails. Every
 /// other byte is edited under its unit's three checksums computed again, so the edit lies behind every checksum: in
 /// the header's identity and lengths, in a sealed unit's write identities, in a count, a form, a reserved byte, a
 /// part's header or a record's body. The judge agrees with each image. In each generation some load installs an edited
@@ -289,7 +318,7 @@ fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_a
             // The stored checksum that holds the byte, where one does, stays as the edit leaves it.
             let within = place % UNIT_LEN;
             let stale = |&(field, _): &(usize, Checksum)| (field..field + 4).contains(&within);
-            for bit in [0x01, 0x80] {
+            for bit in [0x01, 0x02, 0x80] {
                 let mut image = stored.bytes.to_vec();
                 image[place] ^= bit;
                 let unit = &mut image.as_chunks_mut().0[place / UNIT_LEN];

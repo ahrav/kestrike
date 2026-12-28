@@ -609,7 +609,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 (capture.ceiling_ends_hold, capture.waits_ceiling) = (false, false);
                 capture.start_at = 0;
                 capture.looked = None;
-                let cut = std::mem::take(&mut capture.spare);
+                let mut cut = std::mem::take(&mut capture.spare);
+                cut.hand_at(started.hand);
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
                     counter: started.counter,
@@ -1308,11 +1309,11 @@ pub(super) fn walk_turn<P: Platform>(
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit_marked(counter, UNIT_ENTRIES as usize, |entry| {
-        copied = copied && cut.push(entry, &budget).is_ok();
+    let visited = storage.capture_walk(counter, UNIT_ENTRIES as usize, |entry, visited| {
+        copied = copied && cut.push_marked(entry, visited, &budget).is_ok();
     });
     match visited {
-        // `copied` turns false only inside the sink, which `capture_visit_marked` runs for an unabandoned pass.
+        // `copied` turns false only inside the sink, which `capture_walk` runs for an unabandoned pass.
         _ if !copied => Walked::Abandoned {
             cut,
             side_list: false,

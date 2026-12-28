@@ -2861,6 +2861,165 @@ fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular
     );
 }
 
+/// Popular-key GETs come due every `every` rounds and cycle through `popular` keys.
+struct Popular {
+    popular: u32,
+    every: u64,
+    gap: u64,
+    rolls: bool,
+    through: bool,
+}
+
+fn popular_reads(cell: &Popular) -> (u64, u64) {
+    use crate::failover::takeover::tests::designate;
+    const TENURES: (usize, usize) = (6, 8);
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    if cell.rolls {
+        designate(&volume.store, Host::new(9));
+    }
+    let object = vec![0x5A_u8; 1024];
+    let (mut clock, mut due, mut next, mut unread) = (0_u64, 0_u64, 0_u32, 1_u32 << 21);
+    let mut owed = std::collections::VecDeque::new();
+    let (mut reads, mut missing) = (0_u64, 0_u64);
+    for turn in 0..TENURES.0 + TENURES.1 {
+        let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
+        let (mut fetch, mut upload, mut refill) = (None, None, None);
+        let (mut getting, mut putting) = (None::<u32>, None::<u32>);
+        let (mut rest, mut held, mut cut) = (0_u64, 0_u64, None::<Volume>);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            (rounds, clock) = (rounds + 1, clock + 1);
+            open = open || matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true));
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            if cut.is_some() {
+                return;
+            }
+            let ending = refused >= 2 && !cell.rolls;
+            let resting = ending || (cell.rolls && refused > 0 && !cell.through);
+            let reader = &mut round.clients[1];
+            if let Some(index) = putting {
+                let key = (turning_key(index), 0);
+                match put(reader, &mut refill, key, &object, round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => putting = None,
+                    Some(_) => {
+                        owed.push_front(index);
+                        (putting, held) = (None, rounds + 600);
+                    }
+                }
+            } else if let Some(index) = getting {
+                if let Some((outcome, _)) = get(reader, &mut fetch, turning_key(index), round.now) {
+                    getting = None;
+                    let counted = u64::from(turn >= TENURES.0);
+                    match outcome {
+                        Fetched::Complete => reads += counted,
+                        Fetched::Missing => {
+                            (reads, missing) = (reads + counted, missing + counted);
+                            owed.push_back(index);
+                        }
+                        _ => {}
+                    }
+                }
+            } else if resting {
+            } else if open && refused == 0 && rounds >= held && !owed.is_empty() {
+                putting = owed.pop_front();
+            } else if clock >= due {
+                (due, next, getting) = (due + cell.every, next + 1, Some(next % cell.popular));
+            }
+            if ending {
+                if getting.is_none() && putting.is_none() && journal_at_rest(round) {
+                    round.control.cut(7);
+                    cut = Some(volume.copied());
+                    round.stop.store(true, Ordering::Relaxed);
+                }
+            } else if !open || (cell.rolls && refused > 0) {
+            } else if rest > 0 {
+                rest -= 1;
+            } else {
+                let key = (turning_key(unread), 0);
+                match put(&mut round.clients[0], &mut upload, key, &object, round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => {
+                        (unread, refused, rest) = (unread + 1, 0, cell.gap);
+                    }
+                    Some(_) => (refused, rest) = (refused + 1, 600),
+                }
+            }
+        };
+        let role = match turn {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        let held = (role, &volume);
+        let (exit, _) = tenure(&plan, config.volume_bytes, held, (2, true), script);
+        match cell.rolls {
+            true => assert_eq!(exit, Exit::Rerun(Rerun::Planned), "tenure {turn}"),
+            false => volume = cut.expect("the power was cut at the journal's bound"),
+        }
+    }
+    (reads, missing)
+}
+
+#[test]
+fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures()
+{
+    for (popular, every) in [(1024, 10), (256, 80)] {
+        let cell = Popular {
+            popular,
+            every,
+            gap: 0,
+            rolls: true,
+            through: false,
+        };
+        let (reads, missing) = popular_reads(&cell);
+        assert!(
+            reads >= 900 && missing == 0,
+            "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
+        );
+    }
+}
+
+#[test]
+fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set() {
+    for (popular, every) in [(256, 80), (1024, 20)] {
+        let cell = Popular {
+            popular,
+            every,
+            gap: 0,
+            rolls: true,
+            through: true,
+        };
+        let (reads, missing) = popular_reads(&cell);
+        assert!(
+            reads >= 900 && 50 * missing <= reads,
+            "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
+        );
+    }
+}
+
+#[test]
+fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set() {
+    let cell = Popular {
+        popular: 1024,
+        every: 50,
+        gap: 40,
+        rolls: false,
+        through: false,
+    };
+    let (reads, missing) = popular_reads(&cell);
+    assert!(
+        reads >= 5_000 && 5 * missing <= reads,
+        "{missing} of {reads} reads ended Missing"
+    );
+}
+
 /// The stream targets one owner. `payload` counts `IO_UNIT`s of payload capacity, and `requests` counts GETs.
 struct Mix {
     payload: u64,

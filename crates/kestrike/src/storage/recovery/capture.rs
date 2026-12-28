@@ -191,6 +191,14 @@ pub struct CaptureEpoch(pub(crate) u64);
 pub struct CaptureStarted {
     pub counter: u32,
     pub t0: u64,
+    /// `hand` identifies the eviction hand at the snapshot cut.
+    pub hand: CutHand,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CutHand {
+    pub slot: u32,
+    pub swept: bool,
 }
 // One in-flight pass. `saved` is the side list of removed, unvisited snapshot members and holds at most `cap` entries.
 #[derive(Debug)]

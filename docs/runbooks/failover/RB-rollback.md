@@ -88,31 +88,39 @@ against the store, before it compares, and ends as well where the range of a rec
 format out.
 
 The checkpoint unit's write range holds every version a build's captures give a slot, as the shard record's
-does (the same table). A slot of version 2 is one whose unit 0 states the index key pair of its writer. A build
-of this revision declares reads of checkpoint unit versions 0 to 2 and writes of version 2: each capture states
+does (the same table). A slot of version 2 is one whose unit 0 states the index key pair of its writer. A slot of
+version 3 is one whose unit 0 also states the eviction hand, and the first row of each of its members holds that
+member's read mark. A build
+of this revision declares reads of checkpoint unit versions 0 to 3 and writes of version 3: each capture states
 the index key pair of its storage, the pair the storage opened warm from or the pair it drew
-(`Storage::capture_key_pair` of the cache storage). A build that reads version 2 and states no pair that its
-storage drew declares writes of versions 0 to 2: a storage that opened warm from a slot that states a pair keeps
-that pair and states it again in each checkpoint it writes. The gate refuses an artifact that reads checkpoint unit
-versions 0 to 1 while a present build declares writes of version 2, a build of this revision among them, as
+(`Storage::capture_key_pair` of the cache storage), and the eviction hand that its start read
+(`CaptureStarted::hand`). It loads a slot of version 2 warm, with every read mark clear and its eviction list
+started at the slot that its writer session draws. The gate refuses an artifact that reads checkpoint unit
+versions 0 to 2 while a present build declares writes of version 3, a build of this revision among them, as
 the target and as the present build
-(`failover::rollout::tests::gate::the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_1_alone`),
+(`failover::rollout::tests::gate::the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_2_alone`),
 and that refusal rests on the declared ranges alone: the comparison reads no volume, so it stands also where no
-slot of the zone states a pair. So the floor of a rollback behind a build of this revision is an artifact whose
-declared row for the checkpoint unit reads version 2: an artifact that reads through version 1 alone refuses a
-slot that states a pair at unit 0's content check and loads nothing from it. The floor is a build of the last
-commit of the change that brought the read of version 2, or of a later commit: a build that reads version 2 under
-a row that declares writes of version 0 alone keeps a stated pair that its row leaves out. The comparison reads formats and not the index's chain depth. Above 14,336 object slots the floor is a build whose plan gives the index two overflow links: a build with one link can end every start `Held` with `metadata-failed` over a checkpoint that states its writer's key pair, and serves the shard again only by a roll forward.
+slot of the zone states a hand. So the floor of a rollback behind a build of this revision is an artifact whose
+declared row for the checkpoint unit reads version 3: an artifact that reads through version 2 alone refuses a
+slot that states a hand at unit 0's content check and loads nothing from it. Where the conditions of
+[the cold fallback](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) hold, that artifact's
+refusing tenure drops the checkpoint and its next incarnation opens cold. The floor is a build of the commit
+that brought version 3, or of a later commit: no build reads version 3 and writes an earlier version. Between
+builds that read through version 2 alone, the floor of the keyed form stands: a build that reads version 2 and
+states no pair that its storage drew declares writes of versions 0 to 2, since a storage that opened warm from a
+slot that states a pair keeps that pair and states it again in each checkpoint it writes, and the gate refuses an
+artifact that reads checkpoint unit versions 0 to 1 beside a build that declares writes of version 2.
+The comparison reads formats and not the index's chain depth. Above 14,336 object slots the floor is a build whose plan gives the index two overflow links: a build with one link can end every start `Held` with `metadata-failed` over a checkpoint that states its writer's key pair, and serves the shard again only by a roll forward.
 
 A start below that floor can cost the volume it opens its whole warm set, and it reads as another fault. An
 emergency return begins with a build at or above the floor: an artifact below it reads a slot of the later
 version as a stale write, and its cold fallback drops the checkpoint as it drops one.
 Such a start comes by a road around the gate's refusal: a host started from an older image, a host moved
 outside the gate, or a return of every host to such an artifact over kept volumes. The warm load of an artifact
-that reads through version 1 alone, over a slot that states a pair, ends `entries.metadata` `unloadable` with
+that reads through version 2 alone, over a slot that states a hand, ends `entries.metadata` `unloadable` with
 `entries.load_refusal` `stale-write` and, where its report carries the field, `entries.load_cause` `saved`.
 Those labels name a stale write in the saved
-state, and here they say nothing of the device either way: such an artifact refuses every slot that states a pair, a
+state, and here they say nothing of the device either way: such an artifact refuses every slot that states a hand, a
 whole one among them, and a start of a build at or above the floor reads whether the slot is whole. An entry
 that reads `unloadable` with them shows that no clear committed: the shard record still names the
 checkpoint. Let that artifact start no more over the volume and start a build at or above the floor. No run

@@ -1299,8 +1299,8 @@ pub(crate) use recovery::checkpoint::{
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::{
     KEPT_VERSION as CHECKPOINT_KEPT_VERSION, KEYED_VERSION as CHECKPOINT_KEYED_VERSION,
-    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
-    WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
+    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, MARKED_VERSION as CHECKPOINT_MARKED_VERSION,
+    WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM, WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta::{

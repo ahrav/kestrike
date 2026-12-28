@@ -67,7 +67,7 @@ mod capture;
 #[cfg(test)]
 pub(crate) use capture::NO_SIDE_CAP;
 pub use capture::{
-    Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutIntact, SideCap,
+    Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutHand, CutIntact, SideCap,
     SideMark, Unvisited,
 };
 mod capture_policy;
@@ -134,6 +134,8 @@ pub(crate) mod look;
 mod persisted;
 #[cfg(test)]
 mod persisted_tests;
+#[cfg(test)]
+mod read_mark_tests;
 mod root;
 #[cfg(test)]
 mod root_tests;

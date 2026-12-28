@@ -598,10 +598,10 @@ fn word(payload: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(payload[at..at + 8].try_into().unwrap())
 }
 
-const UNIT_0: [Change; 8] = [
+const UNIT_0: [Change; 11] = [
     ("form 2", |payload| payload[20] = 2),
     ("a form word above 1", |payload| payload[23] = 1),
-    ("a key pair word above 1", |payload| payload.push(2)),
+    ("a stated-parts word above 3", |payload| payload.push(4)),
     ("a byte after a zero key pair word", |payload| {
         payload.resize(32, 0);
         payload.push(1);
@@ -609,6 +609,21 @@ const UNIT_0: [Change; 8] = [
     ("a byte after the key pair", |payload| {
         payload.push(1);
         payload.resize(48, 0);
+        payload.push(1);
+    }),
+    ("a hand's session behind a clear hand bit", |payload| {
+        payload.push(1);
+        payload.resize(56, 0);
+        payload.push(1);
+    }),
+    ("a hand's slot past 32 bits", |payload| {
+        payload.push(2);
+        payload.resize(52, 0);
+        payload.push(1);
+    }),
+    ("a byte after the hand", |payload| {
+        payload.push(3);
+        payload.resize(64, 0);
         payload.push(1);
     }),
     ("rows that need more units", |payload| set(payload, 0, 163)),

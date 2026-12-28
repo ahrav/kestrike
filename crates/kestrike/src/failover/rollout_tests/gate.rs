@@ -919,22 +919,57 @@ fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet, FormatSet) {
     )
 }
 
+fn keyed_build(current: FormatSet) -> FormatSet {
+    let version = crate::storage::CHECKPOINT_KEYED_VERSION;
+    let keyed = Versions {
+        reads: (0, version),
+        writes: (version, version),
+    };
+    with_row(current, Family::CheckpointUnit, keyed)
+}
+
 #[test]
-fn this_build_declares_writes_of_checkpoint_version_2_and_stands_beside_its_reader_alone() {
+fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each_build_whose_reads_end_below_3()
+ {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 2), (2, 2)));
+    assert_eq!((versions.reads, versions.writes), ((0, 3), (3, 3)));
     let (form_0, both_forms, reader) = checkpoint_builds(current);
+    let keyed = keyed_build(current);
     let (present, target) = (
         FormatRefusal::PresentReads(forms),
         FormatRefusal::TargetReads(forms),
     );
     for (what, old, new, expected) in [
-        ("this build over its reader", reader, current, Ok(())),
         (
-            "this build rolled back to its reader",
+            "this build over the keyed build",
+            keyed,
             current,
+            Err(present),
+        ),
+        (
+            "this build rolled back to the keyed build",
+            current,
+            keyed,
+            Err(target),
+        ),
+        (
+            "this build over the keyed form's reader",
+            reader,
+            current,
+            Err(present),
+        ),
+        (
+            "this build rolled back to the keyed form's reader",
+            current,
+            reader,
+            Err(target),
+        ),
+        ("the keyed build over its reader", reader, keyed, Ok(())),
+        (
+            "the keyed build rolled back to its reader",
+            keyed,
             reader,
             Ok(()),
         ),
@@ -995,7 +1030,7 @@ fn this_build_declares_writes_of_checkpoint_version_2_and_stands_beside_its_read
 fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 2));
+    assert_eq!(current.versions(forms).reads, (0, 3));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
@@ -1373,18 +1408,53 @@ fn an_installed_wave_reads_a_later_host_s_build_by_the_kind_of_the_command_that_
 }
 
 #[test]
-fn the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_1_alone()
+fn the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_2_alone()
  {
     let current = FormatSet::current();
     let (form_0, both_forms, reader) = checkpoint_builds(current);
+    let keyed = keyed_build(current);
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
     for (what, command, present, target, expected) in [
-        ("onto this build over its reader", onto, reader, current, ok),
         (
-            "back from this build to its reader",
+            "onto this build over the keyed build",
+            onto,
+            keyed,
+            current,
+            no,
+        ),
+        (
+            "back from this build to the keyed build",
             back,
             current,
+            keyed,
+            no,
+        ),
+        (
+            "onto this build over the keyed form's reader",
+            onto,
+            reader,
+            current,
+            no,
+        ),
+        (
+            "back from this build to the keyed form's reader",
+            back,
+            current,
+            reader,
+            no,
+        ),
+        (
+            "onto the keyed build over its reader",
+            onto,
+            reader,
+            keyed,
+            ok,
+        ),
+        (
+            "back from the keyed build to its reader",
+            back,
+            keyed,
             reader,
             ok,
         ),
@@ -1524,16 +1594,17 @@ fn the_gate_starts_no_host_on_a_build_of_today_behind_this_build_where_it_cannot
 }
 
 #[test]
-fn the_gate_starts_no_host_on_this_build_beside_a_host_whose_build_it_cannot_hold_to_version_2() {
+fn the_gate_starts_no_host_on_this_build_beside_a_host_whose_build_it_cannot_hold_to_version_3() {
     const TODAY: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
-    let (_, today, reader) = checkpoint_builds(current);
+    let (_, today, _) = checkpoint_builds(current);
+    let reader = current;
     type Change = fn(&mut World, &mut Release);
     type Row = (&'static str, Change, Decision, Option<(State, Reason)>);
     let held = Some((State::Held, Reason::Stale));
     let rows: [Row; 7] = [
         (
-            "every host reports the reader",
+            "every host reports a build of this form",
             |_, _| {},
             Decision::Accepted,
             None,
@@ -1610,7 +1681,8 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
  {
     const TODAY: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
-    let (_, today, reader) = checkpoint_builds(current);
+    let (_, today, _) = checkpoint_builds(current);
+    let reader = current;
     let (mut gate, mut world) = (gate(), solo());
     world.hosts.get_mut(&host(4)).unwrap().reported = false;
     let mut release = release(2, NEW);
@@ -1679,7 +1751,8 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::CheckpointUnit,
             (
                 crate::storage::CHECKPOINT_WRITTEN_VERSION,
-                crate::storage::CHECKPOINT_KEPT_VERSION,
+                (crate::storage::CHECKPOINT_WRITTEN_VERSION)
+                    .max(crate::storage::CHECKPOINT_KEPT_VERSION),
             ),
         ),
         (
@@ -1710,7 +1783,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
-            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_KEYED_VERSION),
+            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_MARKED_VERSION),
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
