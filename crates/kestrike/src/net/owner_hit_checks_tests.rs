@@ -129,6 +129,8 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let cpu = permitted.cpus().last().expect("a permitted CPU");
     let mut budget = EngineBudget::new(1 << 20);
+    let plain = owner.start_bytes().expect("the owner's charges");
+    let mut charged = Vec::new();
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
     let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
@@ -138,6 +140,12 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             .check_bodies_on(&[cpu], &mut budget)
             .expect("the checking thread starts");
         assert_eq!(owner.body_check_threads(), 1);
+        let ring = budget.used();
+        assert!(
+            ring > 0,
+            "the first start charges the ring of a hit's chunks"
+        );
+        assert_eq!(owner.start_bytes(), Some(plain + ring));
         let before = owner.volume_report();
         let (now, wait) = (turn * 100, 600_000_000);
         let id = client
@@ -168,5 +176,10 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             "the owner folded {folded} bytes with the thread's fold {threads_fold}"
         );
         assert_eq!(owner.staged_digests(), (0b1101, 0b0010));
+        charged.push(ring);
     }
+    assert_eq!(
+        charged[0], charged[1],
+        "the second start charges no second ring"
+    );
 }

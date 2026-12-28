@@ -337,6 +337,7 @@ pub struct OwnerCharges {
     pub(crate) wire_slots: usize,
     pub(crate) serve: usize,
     pub(crate) put: usize,
+    pub(crate) hit_checks: usize,
 }
 
 impl OwnerCharges {
@@ -351,6 +352,10 @@ impl OwnerCharges {
         ]
         .into_iter()
         .try_fold(self.keys, usize::checked_add)
+    }
+
+    pub fn total_checking_hits(&self) -> Option<usize> {
+        self.total()?.checked_add(self.hit_checks)
     }
 }
 
@@ -1983,6 +1988,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?.checked_add(
                 Checker::<NicHold<'a>, Place>::charge(checks_capacity(&config.put), peer_count)?,
             )?,
+            hit_checks: shape.hit_checks().unwrap_or(0),
         })
     }
 
@@ -5392,7 +5398,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn start_bytes(&self) -> Option<usize> {
         let peers = u16::try_from(self.ownership.len()).ok()?;
-        Self::charges(&self.config, &self.volume, peers)?.total()
+        let charges = Self::charges(&self.config, &self.volume, peers)?;
+        match self.checks.threads() {
+            0 => charges.total(),
+            _ => charges.total_checking_hits(),
+        }
     }
 
     pub(crate) fn admit_reserving(
