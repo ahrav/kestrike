@@ -379,6 +379,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     turn: usize,
+    held: Option<HeldRead>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
     /// The picks with room in their sink that remain before the next removal-flag read.
@@ -503,6 +504,16 @@ impl Drop for Custody<'_> {
 
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
     SubmitRefusal { reason, code }
+}
+
+#[derive(Clone, Copy)]
+struct HeldRead {
+    index: u32,
+    pair: usize,
+    lba: u64,
+    count: u32,
+    payload: *mut c_void,
+    end: u64,
 }
 
 /// Whether `memory` lies in the arena backing at `base` with `extent` bytes:
@@ -1584,6 +1595,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ns: configured.ns,
             pairs: configured.pairs,
             turn: 0,
+            held: None,
             pci: configured.pci,
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
@@ -1989,6 +2001,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 .map(|handle| NonNull::new(handle).unwrap())
                 .collect(),
             turn: 0,
+            held: None,
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(Slots::over(limits.depth, pairs, limits.commands)),
@@ -2757,11 +2770,22 @@ impl<N: Native> SpdkDisk<'_, N> {
             device.start() >> limits.sector_shift,
             device.byte_len() >> limits.sector_shift,
         );
+        let payload = memory.addr().as_ptr().cast::<c_void>();
+        if !write && self.facts.kind == DeviceKind::Nvme {
+            let read = HeldRead {
+                index,
+                pair: placed,
+                lba,
+                count,
+                payload,
+                end: device.end(),
+            };
+            return self.issue_read(read, device.start());
+        }
         let Some(slots) = &self.slots else {
             unreachable!("slots live until the driver detaches")
         };
         let arg = slots.context(index);
-        let payload = memory.addr().as_ptr().cast::<c_void>();
         let (ns, qpair) = (self.ns.as_ptr(), self.pairs[placed].as_ptr());
         // SAFETY: the caller keeps `memory` exclusive to the device until the terminal or a proven stop; the context and staging outlive the command.
         let rc = self.outside_poll(|| unsafe {
@@ -2777,6 +2801,10 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
             return Ok(());
         }
+        Err(self.refused_native(index, rc))
+    }
+
+    fn refused_native(&mut self, index: u32, rc: i32) -> SubmitRefusal {
         self.staging().refuse(index);
         let (reason, gone) = refusal_for(rc);
         if gone {
@@ -2787,7 +2815,49 @@ impl<N: Native> SpdkDisk<'_, N> {
         } else {
             RefusalReason::DeviceGone
         };
-        Err(refusal(reason, Some(-rc)))
+        refusal(reason, Some(-rc))
+    }
+
+    fn issue_read(&mut self, read: HeldRead, start: u64) -> Result<(), SubmitRefusal> {
+        let behind = (self.held).filter(|held| held.end == start && held.pair == read.pair);
+        if behind.is_none() {
+            self.submit_held();
+            if self.state != State::Running {
+                self.staging().refuse(read.index);
+                return Err(self.gone_refusal());
+            }
+            self.staging().keep_read(read.index, (start, read.end));
+            self.held = Some(read);
+            return Ok(());
+        }
+        let rc = self.native_read(read);
+        if rc != 0 {
+            return Err(self.refused_native(read.index, rc));
+        }
+        self.staging().keep_read(read.index, (start, read.end));
+        self.submit_held();
+        Ok(())
+    }
+
+    fn submit_held(&mut self) {
+        let Some(held) = (self.held.take()).filter(|_| self.state == State::Running) else {
+            return;
+        };
+        let rc = self.native_read(held);
+        if rc != 0 {
+            self.failed(ControllerEvent::Reset, Some(-rc));
+        }
+    }
+
+    fn native_read(&mut self, read: HeldRead) -> i32 {
+        let Some(slots) = &self.slots else {
+            unreachable!("slots live until the driver detaches")
+        };
+        let arg = slots.context(read.index);
+        let (ns, qpair) = (self.ns.as_ptr(), self.pairs[read.pair].as_ptr());
+        let (payload, lba, count) = (read.payload, read.lba, read.count);
+        let done: sys::spdk_nvme_cmd_cb = Some(staging::complete);
+        self.outside_poll(|| unsafe { N::read(ns, qpair, payload, lba, count, done, arg) })
     }
 
     /// Delivers certified staged terminals, at most the sink's remaining room.
@@ -3042,17 +3112,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         if rc == 0 {
             return Ok(());
         }
-        self.staging().refuse(index);
-        let (reason, gone) = refusal_for(rc);
-        if gone {
-            self.failed(ControllerEvent::Reset, Some(-rc));
-        }
-        let reason = if self.state == State::Running {
-            reason
-        } else {
-            RefusalReason::DeviceGone
-        };
-        Err(refusal(reason, Some(-rc)))
+        Err(self.refused_native(index, rc))
     }
 
     unsafe fn submit_read(
@@ -3085,6 +3145,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         } else {
             self.picks_to_removal_read -= 1;
         }
+        self.submit_held();
         if self.staging().certified() > 0 {
             self.deliver(sink);
         }
@@ -3183,6 +3244,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.
         (self.pairs.iter()).for_each(|pair| _ = unsafe { N::free_io_qpair(pair.as_ptr()) });
         self.staging().discard();
+        self.held = None;
         self.state = State::Stopped;
         self.abandon_statistics();
         self.statistics.stop();
