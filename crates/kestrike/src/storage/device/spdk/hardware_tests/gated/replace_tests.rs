@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::super::cell::channel::Replied;
-use super::super::cell::exercise::{Ended, end_record, record_name, start_record};
+use super::super::cell::exercise::{Ended, end_record, open_record, record_name, start_record};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Header, Ledger, Line};
 use super::super::cell::measure::{Device, Stopped};
 use super::super::cell::ops::{Op, Request};
-use super::super::cell::owner::Opened;
+use super::super::cell::owner::{OpenRecord, Opened};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::record::{Binding as Step, IDENTITY, identity};
 use super::super::cell::rules::{Answer, Case, Event, Opening};
@@ -761,7 +761,7 @@ fn a_provider_that_answers_another_volume_than_the_spare_or_lists_another_layout
 #[test]
 fn the_change_is_refused_with_nothing_written_short_of_a_clean_stop_and_a_handed_back_device() {
     type Short = fn(&mut Cell);
-    let rows: [(Short, &str); 12] = [
+    let rows: [(Short, &str); 13] = [
         (
             |cell| cell.lodge("end", 1, end_record(&cell.base, 1, Ended::Failed)),
             "cell-end.1 states no clean stop",
@@ -776,6 +776,26 @@ fn the_change_is_refused_with_nothing_written_short_of_a_clean_stop_and_a_handed
         ),
         (
             |cell| cell.started(2),
+            "cell-open.2 states no accepted open of the gated owner",
+        ),
+        (
+            |cell| {
+                let fixture = OpenRecord {
+                    open: Opened::Warm,
+                    reason_code: "Open".to_owned(),
+                    reason: None,
+                    generation: Some(4),
+                    session: Some((4 << 32) + 2),
+                    owner_file: true,
+                    fallback: false,
+                    unproven: false,
+                    stop: None,
+                    cut: None,
+                };
+                cell.started(2);
+                cell.lodge("open", 2, open_record(&cell.base, 2, &fixture));
+                cell.lodge("end", 2, end_record(&cell.base, 2, Ended::Clean));
+            },
             "cell-open.2 states no accepted open of the gated owner",
         ),
         (
@@ -825,7 +845,7 @@ fn the_change_is_refused_with_nothing_written_short_of_a_clean_stop_and_a_handed
                 let line = identity(&later, &serial(&cell.ahead_volume()), NODES.0);
                 state::publish(&cell.base.state, IDENTITY, line.as_bytes()).unwrap();
             },
-            "of another run, cycle, size or device",
+            "of another run, cycle or size",
         ),
         (
             |cell| {
@@ -1427,10 +1447,10 @@ fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refu
 #[test]
 fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_start_refuses_the_spare()
  {
-    use super::super::cell::binding::{shard_held, superseded};
+    use super::super::cell::binding::shard_held;
     use super::super::cell::exercise::tenure_record;
     use super::super::cell::measure::{Unclaimed, admitted_by};
-    use super::super::cell::replace::{Store, succeeded_by};
+    use super::super::cell::replace::slotted;
     let rows = [
         (
             "authority.tmp",
@@ -1441,7 +1461,7 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         (
             "cell-generation.2.tmp",
             "cell-generation.2",
-            "an entry stands at the staging name of cell-generation.2",
+            "the device's kind states no volume ahead of its bind",
             "is not that of",
         ),
         (
@@ -1484,21 +1504,11 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         assert!(refused, "{staging}: {admitted:?}");
 
         let before = held(&cell);
-        let store = Store {
-            held: &shard_held,
-            superseded: &superseded,
-        };
+        let read = || shard_held(&cell.setup.lock);
         let ended = std::cell::Cell::new(None);
         let probed = Ok(spare_device(&cell));
         let given = (&cell.base, Event::Replace);
-        let unstarted = succeeded_by(
-            probed,
-            given,
-            (None, None),
-            &cell.setup.lock,
-            &ended,
-            &store,
-        );
+        let unstarted = slotted(probed, given, (true, None), &read, &ended);
         let (exit, told) = ended.take().expect("the start's act ends the start");
         assert!(unstarted.is_err() && exit == 2, "{staging}: {told}");
         assert!(told.contains(started), "{staging}: {told}");
@@ -1799,7 +1809,7 @@ fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_ce
             identity: identity.clone().filter(|_| known),
             probe: &probe,
             node: &|_| Ok(NODES.0.to_owned()),
-            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            root: &|_, _, _| Ok(vec![0; ROOT_BYTES]),
             clock: &|| Some(1),
             wait: &|_| {},
         };
@@ -1965,7 +1975,7 @@ fn replace_runs_to_exit_0_with_its_generation_line_and_exit_1_where_the_line_doe
             identity: Some(cell.host.clone()),
             probe: &|_: &Base, _: &OwnerLock| Ok(device.clone()),
             node: &|_| Ok(NODES.0.to_owned()),
-            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            root: &|_, _, _| Ok(vec![0; ROOT_BYTES]),
             clock: &|| Some(now.get()),
             wait: &|us| now.set(now.get() + us),
         };

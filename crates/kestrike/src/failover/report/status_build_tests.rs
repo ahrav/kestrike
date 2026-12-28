@@ -85,6 +85,7 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         entry: entry(number, 0),
         verdict,
         answered: true,
+        read: true,
         report: report.map(std::sync::Arc::new),
         advanced_us: None,
         preceded_us: None,
@@ -180,14 +181,18 @@ fn build_fed(
     bounds: &Bounds,
     now_us: u64,
 ) -> ZonePart {
-    build_classed(hosts, shards, &[], memory, bounds, now_us).0
+    build_classed(hosts, shards, none(), memory, bounds, now_us).0
+}
+
+fn none() -> PageReads {
+    PageReads::default()
 }
 
 /// The part [`build_fed`] builds, beside the class `Builder::shard` returned for each of `shards`, in their order.
 fn build_classed(
     hosts: &[(&HostView, bool)],
     shards: &[(ShardStatus, Option<ShardRecords>)],
-    page_zero: &[(Shard, Target)],
+    page_zero: PageReads,
     memory: &mut Memory,
     bounds: &Bounds,
     now_us: u64,
@@ -204,7 +209,7 @@ fn build_classed(
     };
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
-    builder.page_zero(page_zero.iter().copied().collect());
+    builder.page_zero(page_zero);
     let classes = (shards.iter())
         .map(|(row, records)| builder.shard(row, records.as_ref(), false))
         .collect();
@@ -335,7 +340,7 @@ fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];
         let (part, returned) =
-            build_classed(&fed, &shards, &[], &mut Memory::default(), &wide(), 5);
+            build_classed(&fed, &shards, none(), &mut Memory::default(), &wide(), 5);
         let mut counted = [0; CLASSES.len()];
         counted[at_code(CLASSES, expected)] = 1;
         assert_eq!(part.classes, counted, "{state:?}, records read: {read}");
@@ -369,7 +374,7 @@ fn the_class_a_shard_returns_is_its_own_tick_s_under_a_memory_that_holds_another
         let records = entries.map(|entries| records(1, v3(), entries));
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];
-        let (part, returned) = build_classed(&fed, &shards, &[], &mut memory, &wide(), now_us);
+        let (part, returned) = build_classed(&fed, &shards, none(), &mut memory, &wide(), now_us);
         let mut counted = [0; CLASSES.len()];
         counted[at_code(CLASSES, expected)] = 1;
         assert_eq!(part.classes, counted, "{state:?} at {now_us}");
@@ -403,7 +408,7 @@ fn each_shard_of_one_build_returns_the_class_the_part_counts_for_it() {
         (row(5, ShardState::Initial, None), None),
     ];
     let fed = [(&host, false)];
-    let (part, returned) = build_classed(&fed, &shards, &[], &mut Memory::default(), &wide(), 5);
+    let (part, returned) = build_classed(&fed, &shards, none(), &mut Memory::default(), &wide(), 5);
     let expected = [
         Class::Blocked,
         Class::Served,
@@ -1535,21 +1540,24 @@ fn a_receipt_counts_only_at_a_later_generation_than_its_record() {
         build(&[], &shards, &mut Memory::default(), &wide(), 5).receipts
     };
     assert_eq!(counted(true, false), [1, 0, 0, 0]);
-    assert_eq!(counted(true, true), [1, 0, 0, 1]);
+    assert_eq!(counted(true, true), [0, 0, 0, 1]);
     assert_eq!(counted(false, false), [0, 0, 0, 0]);
     assert_eq!(counted(false, true), [0, 0, 0, 0]);
-    let in_phase = |phase: crate::failover::loss::Phase| {
+    let in_phase = |phase: crate::failover::loss::Phase, held: bool| {
         let mut records = records(1, v3(), vec![]);
         let mut receipt = crate::failover::loss::tests::receipt();
         receipt.phase = phase;
+        receipt.held = held;
         records.receipt = Some(receipt);
         let shards = [(row(1, ShardState::Protected, None), Some(records))];
         build(&[], &shards, &mut Memory::default(), &wide(), 5).receipts
     };
     use crate::failover::loss::Phase as ReceiptPhase;
-    assert_eq!(in_phase(ReceiptPhase::Issued), [0, 1, 0, 0]);
+    assert_eq!(in_phase(ReceiptPhase::Issued, false), [0, 1, 0, 0]);
+    assert_eq!(in_phase(ReceiptPhase::Issued, true), [0, 0, 0, 1]);
     let created = ReceiptPhase::Created(v3().volume);
-    assert_eq!(in_phase(created), [0, 0, 1, 0]);
+    assert_eq!(in_phase(created, false), [0, 0, 1, 0]);
+    assert_eq!(in_phase(created, true), [0, 0, 0, 1]);
 }
 
 /// An enrollment that holds no census slot reads `enrolling` only on a tick whose plan admitted its reservation;
@@ -2328,7 +2336,7 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
                 r.judgement.health = Some(Health::Lost);
                 r.receipt = Some(own_receipt(r, ReceiptPhase::Open, true));
             },
-            ([1, 0, 0, 1], 0),
+            ([0, 0, 0, 1], 0),
         ),
         (
             "a shard with no candidate",
@@ -2906,13 +2914,26 @@ fn an_alarm_that_flaps_each_tick_begins_once_and_one_behind_thirty_clear_ticks_b
     assert_eq!(pages(&|_| false), 0);
 }
 
+fn unfenced_part(
+    hosts: &[HostView],
+    shards: &[(ShardStatus, Option<ShardRecords>)],
+    (page_zero, unlisted, unread): (&[(Shard, Target)], bool, bool),
+) -> ZonePart {
+    let fed: Vec<(&HostView, bool)> = hosts.iter().map(|view| (view, false)).collect();
+    let reads = PageReads {
+        unfenced: page_zero.iter().copied().collect(),
+        unlisted,
+        unread,
+    };
+    build_classed(&fed, shards, reads, &mut Memory::default(), &wide(), 5).0
+}
+
 fn unfenced_counts(
     hosts: &[HostView],
     shards: &[(ShardStatus, Option<ShardRecords>)],
     page_zero: &[(Shard, Target)],
 ) -> (u32, u32) {
-    let fed: Vec<(&HostView, bool)> = hosts.iter().map(|view| (view, false)).collect();
-    let (part, _) = build_classed(&fed, shards, page_zero, &mut Memory::default(), &wide(), 5);
+    let part = unfenced_part(hosts, shards, (page_zero, false, false));
     (
         part.owners_lost_unfenced,
         part.owners_lost_unfenced_replaced,
@@ -3063,6 +3084,63 @@ fn a_record_past_e_0_counts_unfenced_only_at_the_target_the_builder_took_for_its
     }
     for cold in COLD {
         assert_eq!(count(cold, &lost, &[(shard(1), read)]), 0, "{cold:?}");
+    }
+}
+
+#[test]
+fn a_lost_owner_past_e_0_with_no_page_read_reads_false_the_flag_of_the_read_its_actuation_lacked() {
+    let enrolling = ShardState::Enrolling {
+        need: Need::Fresh,
+        phase: EnrollPhase::Reserved,
+        host: host(13),
+    };
+    let read = (shard(1), Target::of(&at_attempt(1, 1).record));
+    type Lacked = (bool, bool);
+    let built = |state, verdict, attempts, page_zero: &[(Shard, Target)], lacked: Lacked| {
+        let shards = [(row(1, state, Some(0)), Some(at_attempt(1, attempts)))];
+        let reads = (page_zero, lacked.0, lacked.1);
+        let part = unfenced_part(&[host_view(11, verdict, None)], &shards, reads);
+        let flags = part.flags;
+        (part.owners_lost_unfenced, (flags.volumes, flags.store))
+    };
+    let lost = HostEvidence::Lost;
+    let whole = (true, true);
+    for (lacked, flags) in [
+        ((true, false), (false, true)),
+        ((false, true), (true, false)),
+        ((true, true), (false, false)),
+        ((false, false), whole),
+    ] {
+        assert_eq!(
+            built(enrolling, lost, 1, &[], lacked),
+            (0, flags),
+            "{lacked:?}"
+        );
+        for blocked in BLOCKED {
+            let held = built(blocked, lost, 1, &[], lacked);
+            assert_eq!(held, (0, flags), "{blocked:?}: {lacked:?}");
+        }
+    }
+    let neither = (true, true);
+    assert_eq!(
+        built(enrolling, lost, 1, &[read], neither),
+        (1, whole),
+        "a page read"
+    );
+    assert_eq!(built(enrolling, lost, 0, &[], neither), (1, whole), "E = 0");
+    for verdict in [
+        HostEvidence::Live,
+        HostEvidence::Unknown,
+        HostEvidence::Conflict,
+    ] {
+        assert_eq!(
+            built(enrolling, verdict, 1, &[], neither),
+            (0, whole),
+            "{verdict:?}"
+        );
+    }
+    for cold in COLD {
+        assert_eq!(built(cold, lost, 1, &[], neither), (0, whole), "{cold:?}");
     }
 }
 

@@ -6,11 +6,15 @@ use std::io;
 use std::rc::Rc;
 
 use kestrike::failover::attachments::Unlisted;
+use kestrike::failover::records::Namespace;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
+use kestrike::net::ownership::Shard;
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
+use kestrike::storage::store::{Item, Key, Store, Version, Write};
 
-use super::{Failures, Marks, NoReports, Refused, Sources};
+use super::{Failures, Marks, NoReports, Noted, Refused, Sources};
 
 const ZONE: Zone = Zone(1);
 const READ_DEADLINE_US: u64 = 10_000_000;
@@ -157,4 +161,132 @@ fn a_clock_reading_that_fails_at_a_listing_s_mark_reads_late_at_every_bound() {
         (false, false),
         "the tick behind a failed reading"
     );
+}
+
+struct Short(usize);
+
+impl Exchange for Short {
+    fn get(&mut self, _: &str) -> Result<Option<Item>, Fault> {
+        Ok(None)
+    }
+
+    fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+        Err(Fault::Transport)
+    }
+
+    fn limit(&self, key: &str) -> usize {
+        self.0 - key.len()
+    }
+
+    fn namespace(&self) -> Namespace {
+        Namespace::new([7; 16]).unwrap()
+    }
+}
+
+#[test]
+fn the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_for_the_key() {
+    let clock: Clock = Box::new(|| Ok(7));
+    let noted = Noted::new(Short(1_000), &Failures::default(), &Marks::new(clock));
+    let page = Key::Page(Shard::new(7).unwrap(), 10);
+    assert_eq!(Dynamo(noted).limit(&page), 1_000 - "page#7#10".len());
+}
+
+struct Answers(Vec<Result<Option<Item>, Fault>>);
+
+impl Exchange for Answers {
+    fn get(&mut self, _: &str) -> Result<Option<Item>, Fault> {
+        self.0.remove(0)
+    }
+
+    fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+        Err(Fault::Unsent)
+    }
+
+    fn namespace(&self) -> Namespace {
+        unreachable!("the case reads through `get` alone")
+    }
+}
+
+#[test]
+fn a_store_line_names_the_first_read_whose_fault_differs_from_the_first_failed_read_s() {
+    let failures = Failures::default();
+    let marks = Marks::new(|| Ok(0));
+    let throttled = || {
+        let code = "com.amazonaws.dynamodb.v20120810#ThrottlingException";
+        Err(Fault::Error(code.to_owned()))
+    };
+    let denied = "com.amazonaws.dynamodb.v20120810#AccessDeniedException";
+    let answers = vec![
+        Err(Fault::Transport),
+        Ok(None),
+        throttled(),
+        Err(Fault::Error(denied.to_owned())),
+    ];
+    let mut store = Noted::new(Answers(answers), &failures, &marks);
+    for key in ["shard#1", "shard#1", "shard#2", "shard#3"] {
+        let _ = store.get(key);
+    }
+    let failed = failures.take();
+    let lines: Vec<String> = failed.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        lines,
+        [
+            "store: GetItem of shard#1 returned Transport; 3 reads of this source failed in the tick; the first \
+             with another fault: GetItem of shard#2 returned ThrottlingException"
+        ]
+    );
+    assert_eq!(failed[0].fault, None);
+    let alone = Failures::default();
+    let mut store = Noted::new(Answers(vec![throttled(), throttled()]), &alone, &marks);
+    for key in ["shard#1", "shard#2"] {
+        let _ = store.get(key);
+    }
+    let lines: Vec<String> = alone.take().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        lines,
+        [
+            "store: GetItem of shard#1 returned ThrottlingException; 2 reads of this source failed in the tick"
+        ]
+    );
+}
+
+#[test]
+fn the_sources_count_a_tick_s_time_from_the_reading_ahead_of_its_take_to_a_reading_at_the_call() {
+    let mut sources = tick(3, 40, 500);
+    assert_eq!(
+        sources.spent_us(),
+        Some(3),
+        "3 us behind the take, with no reading kept between"
+    );
+    sources.instances(ZONE).unwrap();
+    assert_eq!(
+        sources.spent_us(),
+        Some(43),
+        "3 us ahead of the listing and 40 us in it"
+    );
+    sources.volumes(ZONE).unwrap();
+    assert_eq!(sources.spent_us(), Some(543));
+    let now = Rc::clone(&sources.volumes.now);
+    now.set(now.get() + 4);
+    assert_eq!(
+        sources.spent_us(),
+        Some(547),
+        "4 us of standstill behind the last kept reading"
+    );
+    assert_eq!(sources.spent_us(), Some(547), "the call keeps no reading");
+    sources.marks.mark().unwrap();
+    assert_eq!(sources.marks.take(), Ok(500), "the longest kept gap");
+    assert_eq!(sources.spent_us(), Some(0), "the next tick's take");
+    let unread = Marks::new(|| Ok(7));
+    assert_eq!(unread.spent(), None, "no reading and no take");
+    let fails = Cell::new(false);
+    let failing = Marks::new(|| match fails.get() {
+        true => Err(io::Error::other("no reading")),
+        false => Ok(7),
+    });
+    failing.mark().unwrap();
+    let _ = failing.take();
+    assert_eq!(failing.spent(), Some(0));
+    fails.set(true);
+    assert_eq!(failing.spent(), None, "a clock that fails");
 }

@@ -12,7 +12,9 @@
 //! at most its byte bound, and the run reaches its total deadline 30
 //! seconds after spawn. A run that prints several listings in one process
 //! may be given a standard-output bound of its own in the place of the
-//! envelope's ([`Running::within`]). A read of standard output that fails
+//! envelope's ([`Running::within`]), and a run that repeats a listing run
+//! the first run's deadline in the place of its own
+//! ([`Running::ending_by`]). A read of standard output that fails
 //! with an error no retry clears ends the run with that error, since the
 //! bytes read ahead of it are no complete output: the run first sends the
 //! tool its kill, where a signal reaches it, and awaits its reap for up to
@@ -25,7 +27,11 @@
 //! prints on its standard error, ahead of an exit with status 0, that the
 //! kernel flagged a listing as interrupted, that a dump ended early and
 //! that a reply reached it cut short, and a listing beside any text there
-//! may lack an entry. A tool past either bound is killed, then awaited for
+//! may lack an entry. The kernel flags no listing of routes or of rules,
+//! so a read of one is a settled listing run
+//! ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)),
+//! which runs the program again until two runs in a row agree and hold
+//! each line of the runs before them. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
@@ -82,7 +88,7 @@
 //! that others wait for. The capture of an ENI's
 //! network state finishes each program it has fed and leaves no fed
 //! program to that drop; a capture that refuses ahead of its feed leaves
-//! both of its listing runs to theirs. Behind a failed
+//! each of its listing runs to theirs. Behind a failed
 //! read of standard output, a failed `poll` or `fcntl` of the capture and
 //! an error of the wait for the exit, the run awaits the tool it killed in `poll` on
 //! the confirmed descriptor, as a stop does. Where that wait cannot be
@@ -236,9 +242,10 @@ impl Stopped {
     }
 }
 
-/// A started tool, its spawn time and the input it was fed; a refused run
+/// A started tool, its run's deadline and the input it was fed; a refused run
 /// stays inside [`LIMITS`], or inside the standard-output bound
-/// [`within`](Self::within) gave it and the rest of [`LIMITS`]. Dropping
+/// [`within`](Self::within) gave it, the earlier deadline
+/// [`ending_by`](Self::ending_by) gave it and the rest of [`LIMITS`]. Dropping
 /// it before
 /// [`finish`](super::host::Fed::finish) completes kills and reaps an
 /// unsettled tool its signal reaches and leaves every other tool as it
@@ -248,7 +255,10 @@ impl Stopped {
 /// exit.
 pub(crate) struct Running {
     tool: Option<Tool>,
-    started: Instant,
+    /// When the run reaches its total deadline: [`LIMITS`]' total behind
+    /// the spawn, or the earlier instant [`ending_by`](Self::ending_by)
+    /// gave.
+    deadline: Instant,
     input: Input,
     /// The most standard-output bytes the run captures.
     stdout: usize,
@@ -405,11 +415,26 @@ impl Running {
         let process = confirm(&child);
         Self {
             tool: Some(Tool { child, process }),
-            started,
+            deadline: started + LIMITS.total,
             input: Input::default(),
             stdout: LIMITS.stdout,
             listing: false,
         }
+    }
+
+    /// The instant at which this tool's run reaches its total deadline.
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// This tool with its run reaching its total deadline at `deadline`,
+    /// where that instant lies ahead of the one its spawn gave it; every
+    /// other bound stays. For a run that repeats a listing run and shares
+    /// the first run's deadline for its input, output and exit waits
+    /// ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)).
+    pub(crate) fn ending_by(mut self, deadline: Instant) -> Self {
+        self.deadline = self.deadline.min(deadline);
+        self
     }
 
     /// This tool with its run capturing at most `stdout` bytes of standard
@@ -468,8 +493,9 @@ impl Running {
     }
 
     /// Runs the fed tool to its exit inside [`LIMITS`], with the
-    /// standard-output bound [`within`](Self::within) set in the place of
-    /// theirs: writes the input
+    /// standard-output bound [`within`](Self::within) set and the deadline
+    /// [`ending_by`](Self::ending_by) set in the place of theirs: writes
+    /// the input
     /// [`feed`](Self::feed) left unwritten, closing standard input once it
     /// is written, while it captures both output streams, then waits for
     /// the exit. A tool never fed reads an empty input. A run past a bound
@@ -509,7 +535,7 @@ impl Running {
     /// an output with the replacement character in the place of each byte
     /// sequence that is no UTF-8.
     pub(crate) fn run(&mut self) -> io::Result<String> {
-        let deadline = self.started + LIMITS.total;
+        let deadline = self.deadline;
         let tool = self.tool.as_mut().ok_or(io::ErrorKind::Other)?;
         drop(tool.child.stdin.take());
         let Captured {

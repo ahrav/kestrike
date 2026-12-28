@@ -29,8 +29,8 @@ use crate::failover::report::status::{Builder, Memory, ZonePart};
 use crate::failover::report::tests::authority;
 use crate::failover::report::{
     Backlog, Detector, Enumeration, ExitOperation, ExitStatus, ExitTracker, Pressure, Recovery,
-    RecoveryKind, RecoveryRefusal, RecoveryStatus, RecoveryTimes, Registrants, Retention,
-    StoreOutcomes, Watermark, Withdrawal, producer_missing,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, RecoveryTimes,
+    Registrants, Retention, StoreOutcomes, Watermark, Withdrawal, producer_missing,
 };
 use crate::failover::restart::tests::{self as restart_tests, Card, sample, shard_record};
 use crate::failover::restart::{Check, Refused};
@@ -179,7 +179,10 @@ fn a_force_detach_gives_the_retirement_request() {
 /// preempts it after the own bump, and the standby takes the reservation back before Report #2, which refuses the
 /// arm inside its hold. It refuses `Unheld` when its preempt leaves nobody
 /// registered, the bump with the store's condition refusal when another client bumps the record during Report #1,
-/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint.
+/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint. `record-uncompletable`: it
+/// refuses `Named` over a record whose checkpoint lies at the layout's slot count, which gives the row's recovery
+/// part, and a page cap below the encoded empty page with the check `coverage` and the next step `hold`, the
+/// row's other label.
 #[test]
 fn the_restart_refusals_give_the_hold_rows() {
     let completed = {
@@ -377,6 +380,22 @@ fn the_restart_refusals_give_the_hold_rows() {
     let suffix = refusal(suffix_only, restart_tests::volume_record(), &|_, _| {});
     assert_eq!(suffix.check, Check::SuffixOnly);
     assert_eq!(twin(part(&suffix), completed), controls::suffix_only());
+    let outside = restart_tests::named_at_the_slot_count();
+    let named = refusal(outside, restart_tests::volume_record(), &|_, _| {});
+    assert_eq!(named.check, Check::Named);
+    // The park publishes the refusal's part with no age, where every other refusal's entry is dated.
+    let parked = Recovery {
+        age_us: None,
+        ..part(&named)
+    };
+    assert_eq!(twin(parked, completed), controls::record_uncompletable());
+    let narrow = ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..shard_record(4)
+    };
+    let capped = part(&refusal(narrow, restart_tests::volume_record(), &|_, _| {}));
+    let (coverage, hold) = (RecoveryCheck::Coverage, RecoveryNext::Hold);
+    assert_eq!((capped.check, capped.next), (Some(coverage), Some(hold)));
 }
 
 /// `hold-recorded-holder` through the lineage arm's own hold: a handoff target whose Report #1 shows the predecessor's
@@ -889,6 +908,7 @@ mod survey {
             entry: crate::failover::zone_loop::tests::directory::entry(number, 0),
             verdict,
             answered: true,
+            read: true,
             report: report.map(std::sync::Arc::new),
             advanced_us: None,
             preceded_us: None,
@@ -953,6 +973,59 @@ mod survey {
             judged: None,
         }
     }
+}
+
+#[test]
+fn need_fresh_fires_on_three_statuses_of_the_zone_s_count_whichever_shard_holds_the_need() {
+    use crate::failover::report::status::need_at;
+    use crate::failover::standbys::Need;
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::{ShardState, ShardStatus};
+    use crate::net::ownership::Shard;
+    let part = |needing: &[u32]| {
+        let shards = [1, 2].map(|number| {
+            let shard = Shard::new(number).unwrap();
+            let (state, owner) = match needing.contains(&number) {
+                true => (ShardState::NoCandidate, 11),
+                false => (ShardState::Protected, 12),
+            };
+            let row = ShardStatus {
+                shard,
+                ..survey::row(state, None, false)
+            };
+            let records = survey::records(|records| {
+                records.record.shard = shard;
+                records.record.owner = crate::failover::sim::host(owner);
+            });
+            (row, Some(records))
+        });
+        let mut memory = Memory::default();
+        Tick {
+            status: survey::zone(Some(0)),
+            hosts: vec![
+                (survey::view(11, HostEvidence::Lost, None), false),
+                (survey::view(12, HostEvidence::Live, None), false),
+            ],
+            shards: shards.to_vec(),
+            store: (
+                crate::storage::store::Alarm::Clear,
+                crate::storage::store::Tally::default(),
+            ),
+            memory: &mut memory,
+            now_us: 5,
+        }
+        .part()
+    };
+    let counted = |parts: &[ZonePart]| -> Vec<u32> {
+        let fresh = need_at(Need::Fresh);
+        parts.iter().map(|part| part.needs[fresh]).collect()
+    };
+    let alone = [part(&[1]), part(&[1]), part(&[])];
+    assert_eq!(counted(&alone), [1, 1, 0]);
+    assert_eq!(super::fired_on_parts("need-fresh", &alone), 0);
+    let beside = [part(&[1]), part(&[1]), part(&[2])];
+    assert_eq!(counted(&beside), [1, 1, 1]);
+    assert_eq!(super::fired_on_parts("need-fresh", &beside), 1);
 }
 
 /// The status rows: each control's injected survey row, record, host view or store outcome, through the status

@@ -34,7 +34,10 @@
 //!   expiry in whole seconds, rounded down, so the object may expire up to a
 //!   second before `ttl_ms` alone would put it. `prepare` refuses a zero
 //!   `ttl_ms`; the owner answers `InvalidRequest` for an expiry at or past
-//!   `u32::MAX` seconds.
+//!   `u32::MAX` seconds. With a `ttl_ms` under 1,000 the expiry can round
+//!   down to a second the owner's clock has already reached: the owner then
+//!   ends the PREPARE before its reservation with `Expired`, and the upload
+//!   ends `Failed(Expired)` with no PUT READY.
 //! - Caps. The owner admits the metadata and body lengths together through
 //!   its storage admission; a shape whose record layout its storage cannot
 //!   hold ends `Failed(TooLarge)`. The owner's total and per-peer PUT shares
@@ -448,7 +451,12 @@ impl<'a> UploadCore<'a> {
         self.results
     }
 
-    /// `new` charges `budget` for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core.
+    /// Bytes a core over a table of `slots` request slots charges: a live index entry, a runnable entry, a timer and two due bits for each slot.
+    pub fn charge(slots: u32) -> usize {
+        2 * slots as usize * size_of::<u16>() + Timers::charge(slots) + 2 * Marks::charge(slots)
+    }
+
+    /// `new` charges `budget` [`charge`](Self::charge) bytes, for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core.
     ///
     /// # Errors
     ///
@@ -468,11 +476,7 @@ impl<'a> UploadCore<'a> {
         }
         let table = requests.table().slots();
         budget
-            .charge(
-                2 * table as usize * size_of::<u16>()
-                    + Timers::charge(table)
-                    + 2 * Marks::charge(table),
-            )
+            .charge(Self::charge(table))
             .map_err(FetchCoreError::Budget)?;
         requests.serve(Operation::Put);
         let count = slots.len() as u32;
@@ -1123,7 +1127,7 @@ impl<'a> UploadCore<'a> {
                 upload.handed = true;
             }
             // The READY, ACK and RESULT arms below require the shape fixed by PREPARE. Canonical frames bound their receipt index and grant by their fragment count, so matching shapes bound both by the prepared count.
-            (Kind::PutReady, Phase::Ready) if upload.fits(header) => {
+            (Kind::PutReady, Phase::Ready | Phase::Received) if upload.fits(header) => {
                 upload.sends = 0;
                 upload.grant = upload.grant.max(header.grant);
             }

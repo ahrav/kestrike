@@ -26,10 +26,12 @@
 //! | `publishPass` | `Capture::batch`, `advance`, `take_saved` and `intact`; the entries staged, landed and read back; `checkpoint::publish`; then `SuffixLog::covered` at the settled floor |
 //! | `publish` | the calls of `startPass`, then those of `publishPass` |
 //!
-//! `checkpoint::suffix_step`, the owner's store step, is not the call at an `extend`: it certifies the durable prefix
-//! ahead of an extension, which the model takes as two steps. It would also refuse every bounds over the model's four
-//! blocks, which lie below the six of `SuffixBounds::least_region`. `reserve_unbound` is the test build's way to the
-//! store's reservation with its own checks; no storage stands ahead of it, so `Storage::admits_layout` is not asked.
+//! `checkpoint::suffix_step`, the owner's store step, is not the call at an `extend`: where a certification and an
+//! extension are both due, one call of it tries one record write that raises both ends and, where that write is refused
+//! with no store error, goes on to certify and, on success, to reserve by separate calls, which the model takes as two
+//! steps. It would also refuse every bounds over the model's four blocks, which lie below the six of
+//! `SuffixBounds::least_region`. `reserve_unbound` is the test build's way to the store's reservation with its own
+//! checks; no storage stands ahead of it, so `Storage::admits_layout` is not asked.
 //!
 //! No storage stands behind the pass either. The driver holds the members, tells the capture of each change as recorded,
 //! and picks the members of the cut by the step that `batch` gives, so the owner's walk, its filter, its budget and its
@@ -78,6 +80,10 @@
 //!   which is the tenure's own, and those ahead of it, which are the model's chain.
 //! - The slot that record names, against the tenure's possibly named set, which holds it alone. Both are values of the
 //!   code: the model has no slots, so no value of the trace stands behind this comparison.
+//! - The floor that a publish hands the log's `covered`, as `settled_floor` reads it from the record that publish
+//!   committed: the model's cut, from that publish on. The model raises its capacity from the cut and the tenure's
+//!   start, and `covered` from that floor and the start. The start is 0 here, so no driven publish moves the capacity,
+//!   and this comparison alone reads the floor.
 //! - The entries of the named checkpoint, the empty one of the start among them, as the slot reader loads them from the
 //!   image with no suffix behind them and none withheld: they are the driver's entries of the model's `base`, each member
 //!   of which is the mutation that brought its id.
@@ -101,7 +107,10 @@
 //!
 //! Behind the last state the replay drives, once that state is compared, the replay reads what it leaves unread in the
 //! log: the landed write is acknowledged, each block still pending is read as the front one and acknowledged, and a
-//! record still open is sealed and read. None of these calls is a step of the model.
+//! record still open is sealed and read. None of these calls is a step of the model. No run leaves a split record open
+//! at its last driven state, so the seal of such a record behind that state and the read of its second block are shown
+//! by one control alone, at state 1 of `splitCut`. No run leaves a pending block and an open record there together, so
+//! no run and no control shows that the pending blocks are read ahead of that seal.
 //!
 //! A trace is held to its own recipe by the names of the recorded actions, and a driven step takes its picks as Quint
 //! recorded them. The tools crate holds each committed file to the recipe and the limit registered for its name, and
@@ -116,7 +125,9 @@
 //! trace. So the model's chain is empty at every compared state and its record names a checkpoint at each, no publish
 //! reaches the tenure's reserved end and drops its suffix, none raises the capacity, and none finds an earlier
 //! checkpoint with an entry. Each driven publish is the first store write of its trace, so none carries a raised end and
-//! none settles the set over an earlier write. Each store step finds no block pending, so nothing here tells
+//! none settles the set over an earlier write. No member that joined behind a pass's start leaves while that pass is in
+//! flight, so the pass is shown to save the entry of a snapshot member that leaves and never shown to save no other.
+//! Each store step finds no block pending, so nothing here tells
 //! the durable prefix from the head there. Every store write is acknowledged. No store step is taken while the open
 //! block holds a record. No driven step completes a block behind a
 //! `land`, replaces with a record that fits one block, or is refused at a `replace`, as a span that never fits, at the
@@ -262,6 +273,9 @@ enum Driver {
     /// The append at this head hands the log its record under another version than the one the replay holds, which keeps
     /// the record's length and its number.
     AnotherVersion(u64),
+    /// The append hands the log its record with the last extent of its new entry on another unit than the one the replay
+    /// holds, which keeps the record's length and its number.
+    AnotherLastExtent,
     /// The entry that stands for a new model id departs from it by this edit.
     Entry(fn(&mut CaptureEntry)),
     /// The identity that a removal names departs from the removed entry's by this edit.
@@ -302,6 +316,8 @@ enum Driver {
     AnotherCapture,
     /// A stage holds one entry more, of a session that the slot reader does not admit.
     EntryWithheld,
+    /// A `publish` hands the log a floor one block past the one its record settles.
+    FloorAhead,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -644,6 +660,8 @@ struct Replay {
     brought: BTreeMap<u64, Mutation>,
     /// The counter of the capture pass in flight, as its start returned it.
     counter: Option<u32>,
+    /// The floor that the last publish handed the log.
+    floor: Option<u64>,
     /// The appends the log took, whose records it numbers from 0.
     appended: u64,
     /// The ids live at this state, which are the capture's members. The driver takes an id as its member's insertion
@@ -670,6 +688,7 @@ impl Replay {
             entries: BTreeMap::new(),
             brought: BTreeMap::new(),
             counter: None,
+            floor: None,
             appended: 0,
             members: BTreeSet::new(),
             open: None,
@@ -951,7 +970,9 @@ impl Replay {
         )
         .map_err(|refused| format!("publish {refused:?}"))?;
         let floor = settled_floor(world.possible, committed.value()).ok_or("unsettled floor")?;
+        let floor = floor + u64::from(matches!(self.driver, Driver::FloorAhead));
         world.log().covered(floor);
+        self.floor = Some(floor);
         Ok(())
     }
 
@@ -982,6 +1003,12 @@ impl Replay {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
             }
+        }
+        if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
+            (self.driver, &mut record)
+        {
+            let past_its_range = ExtentLocator::new((m.id + 1) * SPLIT_UNITS, 1).unwrap();
+            *new.extents.last_mut().unwrap() = past_its_range.bits();
         }
         if matches!(self.driver, Driver::Closed) && after.refused() {
             world.log().close();
@@ -1135,7 +1162,8 @@ impl Replay {
 
     /// Compares the block that `log` hands a write attempt with the model's lowest pending block, and each further
     /// pending block with the part sealed under its LSN. The bytes of such a block are read once it is the front, at a
-    /// later state or behind the last one the replay drives ([`drained`](Self::drained)). Where the model has none
+    /// later state or behind the last one the replay drives, where [`drained`](Self::drained) reads each block still
+    /// pending and then a record still open, in no step of the model. Where the model has none
     /// pending, the log hands out a block only behind a split record's append, which queued it at the model's head.
     /// That block is kept, and the unit handed out for its LSN once the model holds the block pending must equal it:
     /// the log encodes the same bytes for every write attempt of a block.
@@ -1239,7 +1267,8 @@ impl Replay {
         self.stored(world, st)
     }
 
-    /// Compares the store's record, the checkpoint it names and the tenure's phase with the model state `st`.
+    /// Compares the store's record, the checkpoint it names, the floor a publish handed the log and the tenure's phase
+    /// with the model state `st`.
     fn stored(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let record = *read(world.client).value();
         let (chain, own) = st.suffixes();
@@ -1267,6 +1296,10 @@ impl Replay {
         if world.possible.slots() != [named.slot] {
             return Err("possibly named slots".into());
         }
+        // The model raises its capacity from the cut it publishes, as `covered` does from the floor it is handed.
+        if self.floor.is_some_and(|floor| floor != st.cut) {
+            return Err("settled floor".into());
+        }
         let base = st.base.iter().map(|m| {
             let brought = self.brought.get(&m.id) == Some(m);
             brought.then(|| self.entries[&m.id].clone())
@@ -1278,13 +1311,14 @@ impl Replay {
         }
     }
 
-    /// Reads what the last driven state `st` leaves unread in the log: each pending block in turn, then the open record
+    /// Reads what the last driven state `st` leaves unread in the log: each block still pending, then the open record
     /// in the block that a seal gives it, each compared as [`front`](Self::front) does. The world ends here, so no
     /// acknowledgment and no seal among these calls is a step of the model.
     fn drained(&mut self, world: &mut World<'_>, mut st: State) -> Result<(), String> {
         if let Some(lsn) = self.landed.take() {
             world.log().written(lsn as u64);
         }
+        self.unread(world, &mut st)?;
         let before = st.clone();
         if let [open] = before.open.as_slice() {
             let head = before.lsn_head as i64;
@@ -1299,9 +1333,16 @@ impl Replay {
             }
             st.lsn_head += 1 + u64::from(open.split);
             self.act(world, Step::Seal, (&before, &st))?;
+            self.unread(world, &mut st)?;
         }
+        Ok(())
+    }
+
+    /// Reads each block that `st` holds pending as the front one, in the order the log hands them out, and
+    /// acknowledges it.
+    fn unread(&mut self, world: &mut World<'_>, st: &mut State) -> Result<(), String> {
         while let Some(lsn) = st.pending.iter().map(|block| block.lsn).min() {
-            self.front(world.log(), &st)
+            self.front(world.log(), st)
                 .map_err(|error| format!("block {lsn} left unread: {error}"))?;
             take(world.log()).ok_or("no block waits for its write")?;
             world.log().written(lsn as u64);
@@ -1440,7 +1481,9 @@ fn region(trace: &mut Value, i: usize, at: usize) -> &mut Value {
 
 /// Each driver departs from the table of the module doc in one call or in one value of its mapping and disagrees at the
 /// first state that shows it: a completed block the log is never told of; a record under another version, also in a block
-/// that stays pending behind the last driven step and in one that stays open there; an entry on another unit, on two
+/// that stays pending behind the last driven step and in one that stays open there; a split record whose entry's last
+/// extent stands on another unit, read at its second block behind state 1 of `splitCut`, where no later step is driven;
+/// an entry on another unit, on two
 /// units, with a second extent on a model unit, under another key and under another id; a removal of another version of
 /// its entry; a REPLACE that stands as an INSERT; a second block under another sequence number; a landed block handed
 /// back; a front block that a comparison keeps; a split record's early block kept with a byte altered; a log that holds
@@ -1448,7 +1491,8 @@ fn region(trace: &mut Value, i: usize, at: usize) -> &mut Value {
 /// store steps: an extension that makes no call; a certified end the log is never told of; a
 /// certification and an extension that reach the log and no record; a pass that starts at its publish, whose cut is the
 /// head; a pass that is not handed the entry a removal takes; a stage under another capture than its pass, and one with
-/// an entry that the slot reader withholds; a set that forgets the named slot ahead of a publish; and behind one, a log
+/// an entry that the slot reader withholds; a set that forgets the named slot ahead of a publish; a publish that hands
+/// the log a floor one block past the one its record settles; and behind a publish, a log
 /// that is closed, a set with one slot more and a set over another slot. A log under an uncertified limit of four blocks
 /// takes the REMOVE that the model refuses under its limit of two, and one under a limit of three refuses the last fill
 /// of `logFull`, which the model takes behind the extension.
@@ -1561,6 +1605,7 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
             Driver::EntryWithheld,
             "state 4: checkpoint entries",
         ),
+        ("tombLost", Driver::FloorAhead, "state 4: settled floor"),
     ] {
         let run = run(name);
         assert_eq!(replay(run, run.json, driver).unwrap_err(), error);
@@ -1572,6 +1617,25 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
     };
     assert_eq!(under("uncertifiedCap", 4), "state 7: append Ok(2)");
     assert_eq!(under("logFull", 3), "state 12: append Err(Uncertified)");
+    let trace = parsed(run("splitCut").json, "suffix", MODEL).unwrap();
+    let limit = trace["#meta"]["suffix"]["uncertified"].as_u64().unwrap();
+    let start = State::read(&trace, 0).unwrap();
+    let open = State::read(&trace, 1).unwrap();
+    let drained_at_its_open_record = |driver| -> Result<(), String> {
+        let (action, arguments) = declared(&trace, 1)?;
+        let picks = &trace["states"][1]["mbt::nondetPicks"];
+        let fill = Step::parse(action, arguments, picks).ok_or("recipe")?;
+        let mut owned = opened(limit);
+        let mut world = owned.world();
+        let mut replay = Replay::new(driver, limit);
+        replay.agree(&mut world, &start)?;
+        replay.act(&mut world, fill, (&start, &open))?;
+        replay.agree(&mut world, &open)?;
+        replay.drained(&mut world, open.clone())
+    };
+    assert_eq!(drained_at_its_open_record(Driver::Faithful), Ok(()));
+    let unread = drained_at_its_open_record(Driver::AnotherLastExtent);
+    assert_eq!(unread, Err("block 1 left unread: front block".into()));
 }
 
 /// Each edit to one compared variable of a recorded state or to one field of a refused removal's pick, made alone,
@@ -1881,10 +1945,13 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     };
     let landed = replay(&lands_behind_the_front, hole.json, Driver::Faithful);
     assert_eq!(landed.unwrap_err(), "state 9: the writer gives block 1");
-    let rows: [(&str, Edit); 19] = [
+    let rows: [(&str, Edit); 20] = [
         ("fixture steps", shortened),
         ("fixture #set", |trace| {
             *var(trace, 0, "ev") = serde_json::json!({ "#set": "init" });
+        }),
+        ("fixture #tup", |trace| {
+            *var(trace, 0, "ev") = serde_json::json!({ "#tup": "init" });
         }),
         ("fixture #set", |trace| {
             let blocks = var(trace, 2, "pending")["#set"].as_array_mut().unwrap();

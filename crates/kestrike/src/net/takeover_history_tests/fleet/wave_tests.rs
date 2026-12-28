@@ -546,6 +546,14 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
     let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
     assert_eq!(moved, [(1, H3)], "{attempts:?}");
+    let (_, versions) = &report.evidence.histories[0];
+    let owners: Vec<(u64, Option<u64>)> = (versions.iter())
+        .map(|version| (version.owner.get(), version.standby.map(|host| host.get())))
+        .collect();
+    assert!(
+        (owners.windows(2)).any(|pair| pair[0] == (H0, Some(H3)) && pair[1].0 == H3),
+        "s0's record moves from H0 to H3, the standby it named: {owners:?}"
+    );
     assert!(
         waited
             .iter()
@@ -1494,8 +1502,8 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
     );
     assert_eq!(
         (legal.waited, legal.cut),
-        (0, false),
-        "under the unplanted gate the tenure withdraws behind its sweep, and its owner answers every GET"
+        (0, true),
+        "under the unplanted gate the restart takes the publication that stands, so the tenure withdraws inside its sweep and no GET waits"
     );
     let planted = [1, 2].map(|root| {
         let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);

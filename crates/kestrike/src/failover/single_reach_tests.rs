@@ -535,7 +535,12 @@ fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start
             let principal = AsProvisioner(store.clone());
             let client = Client::open(principal, MemLog::default()).unwrap();
             let layout = fresh_fixture::volume_record().layout;
-            Reconciler::new(client).create_first(record, layout, ERA)
+            Reconciler::new(client).create_first(
+                record,
+                layout,
+                ERA,
+                Some(fresh_fixture::holder().instance),
+            )
         };
         let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
         for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
@@ -2149,6 +2154,7 @@ fn the_start_admission_refuses_the_checkpoints_and_the_driver_limits_that_the_re
     use crate::net::ownership::session_of;
     use crate::storage::StartRefusal;
     let base = single(restart_fixture::shard_record(3), instance());
+    let ceiling = bounds_with(limits(), WINDOW_MAX_US, 0);
     assert_eq!(
         base.attempts, 3,
         "the epochs a session of the record holds are 2, 4 and 6"
@@ -2173,14 +2179,15 @@ fn the_start_admission_refuses_the_checkpoints_and_the_driver_limits_that_the_re
         let record = named(session, capture);
         let check = refused_before_device(record, restart_fixture::volume_record());
         assert_eq!(check, SingleReachCheck::Named, "{session:#x} {capture}");
-        let admitted = admits(&record, None);
+        let admitted = admits(&record, &ceiling, None);
         assert_eq!(admitted, Err(StartRefusal::Named), "{session:#x} {capture}");
     }
     for session in [session_of(generation, 2), session_of(generation, 6)] {
-        assert_eq!(admits(&named(session, 3), None), Ok(()), "{session:#x}");
+        let admitted = admits(&named(session, 3), &ceiling, None);
+        assert_eq!(admitted, Ok(()), "{session:#x}");
     }
     assert_eq!(
-        admits(&base, None),
+        admits(&base, &ceiling, None),
         Ok(()),
         "a record that names no checkpoint"
     );
@@ -2188,7 +2195,7 @@ fn the_start_admission_refuses_the_checkpoints_and_the_driver_limits_that_the_re
     assert_eq!(reserved.stage(), "ready");
     assert_eq!(StartRefusal::Named.stage(), "shard-record");
     for record in [base, named(session_of(generation, 2), 3)] {
-        assert_eq!(admits(&record, Some(limits())), Err(reserved));
+        assert_eq!(admits(&record, &ceiling, Some(limits())), Err(reserved));
     }
 }
 
@@ -4352,6 +4359,18 @@ fn a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_correc
         assert_eq!((refused.check, refused.recovery), refusal, "{generation}");
         assert_eq!(restart_fixture::writes(&store), received, "no store write");
         assert!(script.calls().is_empty(), "no device call");
+        let held = crate::storage::StartRefusal::Window(10_000_001);
+        assert_eq!(held.stage(), "plan");
+        assert_eq!(
+            admits(&record, &bounds(10_000_001), None),
+            Err(held),
+            "{generation}: the start admission over the window the restart refuses"
+        );
+        assert_eq!(
+            admits(&record, &bounds(10_000_000), None),
+            Ok(()),
+            "{generation}: the start admission at the ceiling"
+        );
         let corrected = Restart {
             bounds: bounds(10_000_000),
             ..over

@@ -166,7 +166,7 @@ pub(crate) fn pools_maintained<P: super::os::Platform>(
 }
 
 #[cfg(test)]
-fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
+pub(crate) fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
     let validated = buffer_config(pools).validate().expect("valid");
     BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
         .expect("arena")
@@ -252,12 +252,17 @@ pub(crate) fn facts(max_transfer: u32) -> AttachFacts {
 
 /// The attach facts of a `capacity`-byte device with 512-byte sectors, a device-wide atomic unit of [`unit`] bytes and a `max_transfer`-byte command limit.
 pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
+    facts_modelled(EBS.model, capacity, max_transfer)
+}
+
+pub(crate) fn facts_modelled(model: &'static str, capacity: u64, max_transfer: u32) -> AttachFacts {
     let one_block = ONE_BLOCK.get();
     let awupf = match one_block {
         Some(_) => 0,
         None => u16::try_from(unit() / 512 - 1).expect("a unit of at most BUFFER bytes"),
     };
     let fields = Fields {
+        model,
         awupf,
         nsfeat: 0,
         nawupf: 0,
@@ -1119,7 +1124,10 @@ pub(crate) fn settle<D: super::device::Disk>(
         out.clear();
         if control.outstanding() == 0 {
             step(volume, control, &mut out);
-            return;
+            out.clear();
+            if control.outstanding() == 0 {
+                return;
+            }
         }
     }
     panic!("the device kept a command\n{}", control.describe());

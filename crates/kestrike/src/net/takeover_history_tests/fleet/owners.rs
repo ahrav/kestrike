@@ -474,8 +474,13 @@ where
                 role,
                 unpublished,
                 unheld,
+                unrepaired,
                 ..
             } = *ended;
+            assert!(
+                unrepaired.is_none(),
+                "the fleet steps no park on a record that no host can complete on"
+            );
             cell.keep_unheld(of.host, unheld);
             assert!(
                 unpublished.is_none(),
@@ -1229,6 +1234,7 @@ impl Fleet<'_> {
         // cleared stall queued, and that restart then finds its owner serving and runs nothing.
         if self.cells[at].device == super::volumes::Device::Up {
             self.close_stall(self.cells[at].placement.shard);
+            self.close_fault(self.cells[at].placement.shard);
         }
         if let Some((member, from)) = returned {
             self.restart_served(live, at, member, (tenure, from));

@@ -591,7 +591,6 @@ fn service_values_outside_their_types_are_refused_by_field() {
     assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
 }
 
-/// A file of a later format reports its format, ahead of the fields the earlier shape does not know.
 #[test]
 fn a_file_of_another_format_is_refused_by_its_format() {
     let scratch = Scratch::new("format");
@@ -767,7 +766,7 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
 fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_seconds() {
     let scratch = Scratch::new("times-each");
     let path = scratch.config(|config| {
-        config["report_period_us"] = json!(12_000);
+        config["report_period_us"] = json!(3_012_000);
         config["tick_us"] = json!(7_000);
         config["stopped_dwell_us"] = json!(310);
         config["impaired_dwell_us"] = json!(190);
@@ -777,22 +776,22 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
         config["debt_max_us"] = json!(1_000_000_000);
         config["enroll_stuck_us"] = json!(330);
         config["create_settle_us"] = json!(340);
-        config["standby_target_us"] = json!(650_000);
+        config["standby_target_us"] = json!(65_000_000);
         config["create_backoff_us"] = json!(61);
         config["create_backoff_max_us"] = json!(620);
-        config["attach_window_us"] = json!(630);
+        config["attach_window_us"] = json!(63_000);
         config["enroll_inflight_max"] = json!(3);
         config["attach_starts_per_window"] = json!(7);
     });
     assert_eq!(
         load(&path).unwrap().times(),
-        "times in force, in microseconds and in seconds: report_period_us=12000 (0.012 s), \
+        "times in force, in microseconds and in seconds: report_period_us=3012000 (3.012 s), \
          tick_us=7000 (0.007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
          attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
          debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
-         standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
-         create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
-         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
+         standby_target_us=65000000 (65 s), create_backoff_us=61 (0.000061 s), \
+         create_backoff_max_us=620 (0.00062 s), attach_window_us=63000 (0.063 s); windows: \
+         fresh=9036000 (9.036 s), silent=18072000 (18.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
          attach_starts_per_window=7, serves=2 of 2 shards inside standby_target_us; owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
     );

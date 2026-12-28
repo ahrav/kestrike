@@ -1,0 +1,38 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-invariant",
+      "ks-bound-record-passes-its-checks"
+    ],
+    "defect": "corrupted",
+    "detail": "the control corrupted was caught 1234063 times under the row's rule \"a bound slot's record fails its header or chunk checks\" (obligation 1)",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "b81062870238419fce6a631fbfdee95632ed16da2141c02e691b08d6f79619ad",
+      "run.json": "7b055e4089e5949d48ceb1826893217b7ceb5bdeb3d1e71df218dfe2a115e725",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "679bcd483115419135112759049a788c48d30741280c542331cdc6e08d6015ad"
+    },
+    "harness": {
+      "chaos-run-scenario": "a5d5124387a287a12b0ec0caa4f382810ff24d228e290d604a71b3598ec4f953"
+    },
+    "judge": {
+      "chaos-judge-invariant": "a5d5124387a287a12b0ec0caa4f382810ff24d228e290d604a71b3598ec4f953"
+    },
+    "mode": "control",
+    "outcome": "broken",
+    "row": "ks-bound-record-passes-its-checks",
+    "rows": {
+      "ks-bound-record-passes-its-checks": "1fc98d1b374abceee2ed545236a6a5d0b759dc39f48843fbf27d2916b92f8824",
+      "ks-upload-no-fault": "de4fe634d9f46228050cbfa427055297a40fde1905078945f5ceaa0b048b081c"
+    },
+    "scenario": "ks-upload-no-fault",
+    "system_build": "3f81013bf4261b74a78c0ba31f5d5650df6f8e1a4006e5fd8bc6db448bf8ff51"
+  },
+  "run": {
+    "interpreter": "chaos-judge-invariant 0.1.0",
+    "judged": "2026-12-28T01:57:40Z",
+    "run_id": "upload-corrupted-1228",
+    "started": "2026-12-28T01:55:35Z"
+  }
+}

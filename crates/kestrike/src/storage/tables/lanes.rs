@@ -12,8 +12,8 @@
 //!   lane found them.
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
-//!   ledger, the capture membership count, the insertion clock at the last step a lane gave and the earliest
-//!   deadline.
+//!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
+//!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
 //!   equals installing the same bindings one at a time in lane order.
 //! - TAIL-BY-SESSION: at a load's last install tick, the fold receives the load's writer session and, once every
@@ -21,6 +21,7 @@
 //!   [`drawn_slot`] for that session, wrapping to slot zero. The rotation keeps the list's cyclic order, so the
 //!   policy links equal the one-at-a-time install's rotated to the same tail. The search reads each slot's word at
 //!   most once.
+//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,6 +63,8 @@ pub(crate) struct Folded {
     pub(crate) installed: usize,
     /// The extent rows of the installed bindings.
     rows: u64,
+    /// The lane records the longest installed `Held::Direct` extent in units, or zero if none qualify.
+    longest: u32,
     /// The level-0 free words the lane emptied, the first inline, so a lane of one binding allocates nothing.
     emptied: (Option<usize>, Vec<usize>),
     /// The lane's policy sublist, newest first.
@@ -148,6 +151,7 @@ impl<'t> Tables<'t> {
                 folded: Folded {
                     installed: 0,
                     rows: 0,
+                    longest: 0,
                     emptied: (None, Vec::new()),
                     head: POLICY_NONE,
                     tail: POLICY_NONE,
@@ -174,6 +178,7 @@ impl<'t> Tables<'t> {
         let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
         let (mut installed, mut rows, mut earliest, mut clock) =
             (0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
+        let mut longest = 0;
         for fold in folds {
             for &emptied in fold.emptied.0.iter().chain(&fold.emptied.1) {
                 free.emptied(emptied);
@@ -191,22 +196,61 @@ impl<'t> Tables<'t> {
             }
             installed += fold.installed;
             rows += fold.rows;
+            longest = longest.max(fold.longest);
             earliest = earliest.min(fold.earliest);
             clock = clock.max(fold.last);
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
         if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
-            let drawn = drawn_slot(writer, slots);
-            let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
-            if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
-                self.cut_at(member as u32);
+            if self.places() != 0 {
+                self.link_by_place();
+            } else {
+                let drawn = drawn_slot(writer, slots);
+                let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
+                if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
+                    self.cut_at(member as u32);
+                }
             }
         }
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
+        live.telemetry().keep_run(self, u64::from(longest));
         installed > 0 && self.state.note_deadline(earliest)
+    }
+
+    fn link_by_place(&mut self) {
+        let records = self.records;
+        let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
+            Some(Held::Direct(extent)) => extent.start_unit(),
+            Some(Held::Sequence { .. }) => u64::MAX,
+            None => panic!("a linked slot's locator names neither an extent nor a sequence"),
+        };
+        let mut members = Vec::with_capacity(self.domain.members as usize);
+        members.extend(
+            (0..records.len() as u32)
+                .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
+        );
+        assert_eq!(
+            members.len() as u64,
+            u64::from(self.domain.members),
+            "the linked slots are the domain's members"
+        );
+        members.sort_unstable_by_key(|&slot| start(slot));
+        let cursor = self.extent_root.cursor();
+        let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
+        let (low, high) = members.split_at(oldest);
+        let mut order = high.iter().chain(low).copied().peekable();
+        let mut older = POLICY_NONE;
+        while let Some(slot) = order.next() {
+            let newer = order.peek().copied().unwrap_or(POLICY_NONE);
+            self.policy_next[slot as usize] = older;
+            records[slot as usize].set_prev(newer);
+            older = slot;
+        }
+        (self.domain.tail, self.domain.head) = (high[0], older);
+        self.domain.hand = POLICY_NONE;
     }
 
     /// Rotates the domain's list so that `member` is its tail and `member`'s tail-side neighbour its head, which
@@ -343,10 +387,14 @@ impl Lane<'_> {
             "a free slot's word changed under the pool gate"
         );
         folded.installed += 1;
-        folded.rows += match Held::decode(restored.locator) {
-            Some(held) => held.extents(),
+        let held = match Held::decode(restored.locator) {
+            Some(held) => held,
             None => panic!("a restored binding's locator names neither an extent nor a sequence"),
         };
+        folded.rows += held.extents();
+        if let Held::Direct(extent) = held {
+            folded.longest = folded.longest.max(extent.len_units());
+        }
         Ok(())
     }
 

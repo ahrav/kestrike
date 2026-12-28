@@ -625,12 +625,20 @@ fn a_standby_started_again_inside_the_fence_takes_over_at_its_first_role_read_of
             stop.store(period == marked_at + 2, Ordering::Release);
             (late && period == marked_at).then_some(older)
         };
-        let again = stood(&store, &waiting, &mut { marks }, &no_persist);
+        let started = Standby {
+            starts: true,
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let again = stood(&store, &started, &mut { marks }, &no_persist);
         assert_eq!(again.exit, None, "mark in period {marked_at}");
         assert_eq!(again.periods, marked_at);
         let first = marked_at as usize;
         for period in 1..first {
-            assert_eq!(again.period(period), two_reads(), "period {period}");
+            let reads = match period {
+                1 => [two_reads().as_slice(), &write_back()].concat(),
+                _ => two_reads().to_vec(),
+            };
+            assert_eq!(again.period(period), reads, "period {period}");
         }
         let first_reads = [two_reads(), step_one_reads()].concat();
         assert!(again.period(first).starts_with(&first_reads));
@@ -859,6 +867,11 @@ fn a_witness_of_an_older_target_leaves_the_kept_refusal_armed_before_and_after_t
             &no_persist,
         );
         assert_eq!(stood.exit, None, "before the mark {before_mark}");
+        assert_eq!(
+            stood.recovery.attempts,
+            Some(2),
+            "before the mark {before_mark}: the witness's refused takeover and the one at the mark"
+        );
         assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
         assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
     }
@@ -922,6 +935,7 @@ fn newer_witness_beside_the_mark(refused: bool) {
         stood.exit, None,
         "the newer witness ends the wait in a tenure"
     );
+    assert_eq!(stood.periods, 3, "the period that sends the newer witness");
     assert_eq!(shard_now(&store), taken(&bumped, c_host()));
     assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
 }
@@ -4958,7 +4972,7 @@ fn a_wait_whose_status_the_cell_refused_sends_no_takeover_until_the_cell_takes_o
         let registry = own_holds();
         let witness = witness_of(&store);
         let now = Cell::new(0);
-        let link: &'static super::Link = Box::leak(Box::default());
+        let link = &super::Link::default();
         let guard = RefCell::new(None);
         let stood = stood(
             &store,
@@ -4995,7 +5009,7 @@ fn a_wait_whose_cell_took_one_status_takes_over_in_the_period_whose_refresh_the_
     let registry = own_holds();
     let witness = witness_of(&store);
     let now = Cell::new(0);
-    let link: &'static super::Link = Box::leak(Box::default());
+    let link = &super::Link::default();
     let guard = RefCell::new(None);
     let fenced = store.clone();
     let stood = stood(
@@ -5113,8 +5127,9 @@ fn differing(store: &Shared, plan: &Plan, planned: Reach) -> String {
         ),
         true => format!(
             "the volume record holds another layout than the plan's: {layout:?} against {:?}; no `keys_max` \
-             plans the recorded layout at this `object_bytes`",
-            plan.layout()
+             plans the recorded layout at this `object_bytes`; its delta region holds {} blocks",
+            plan.layout(),
+            crate::failover::records::delta_blocks(&layout)
         ),
     }
 }

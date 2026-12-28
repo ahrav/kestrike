@@ -5,8 +5,8 @@ use std::rc::Rc;
 use super::super::budget::WorkBudget;
 use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::device::sim::{
-    Capture, Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm,
-    media, sim, sim_attached,
+    Capture, Captured, Fault, Media, Mode, SCRIPT, ScriptReason, SimConfig, SimControl, SimDisk,
+    StatusForm, media, sim, sim_attached,
 };
 use super::super::device::{
     AttachFacts, BufferArena, BufferConfig, CommandToken, DeriveRefusal, DeviceStatus, IO_UNIT,
@@ -253,7 +253,11 @@ fn fresh_media_waits_unformatted_and_format_writes_the_tenure_session_to_a_then_
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     let reads = read_starts(&control);
-    assert_eq!(reads, [0, 4096], "slot A, then slot B");
+    assert_eq!(
+        reads,
+        [0, 4096, 0, 4096],
+        "slot A, then slot B, then each a second time"
+    );
     assert!(writes(&control).is_empty(), "the probe writes nothing");
     volume
         .format_from(fixture_format)
@@ -502,11 +506,11 @@ fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() 
     assert_eq!(outcome, MetadataOutcome::Unformatted);
     assert_eq!(
         clean,
-        [0, 4096],
-        "the clean probe reads slot A, then slot B"
+        [0, 4096, 0, 4096],
+        "the clean probe reads slot A, then slot B, then each a second time"
     );
     let mut refused = Vec::new();
-    for (n, slot) in (1..=clean.len()).zip([Slot::A, Slot::B]) {
+    for (n, slot) in (1..=clean.len()).zip([Slot::A, Slot::B, Slot::A, Slot::B]) {
         let (outcome, reads, fault) = probe(Some(n));
         assert_eq!(
             fault,
@@ -526,7 +530,7 @@ fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() 
     }
     assert_eq!(
         refused, clean,
-        "the refusals name the slot of each read of the clean probe once"
+        "the refusals name the slot of each read of the clean probe"
     );
 }
 
@@ -611,10 +615,13 @@ fn relaunched(store: &Media, attaches: usize) -> Result<Vec<u64>, &'static str> 
         let mut volume = attach(&storage, &arena, disk);
         open(&mut volume, &control);
         let reads = read_starts(&control);
+        let twice: &[u64] = match before {
+            None => &[0, 4096, 0, 4096],
+            Some(_) => &[0, 4096],
+        };
         assert_eq!(
-            reads,
-            [0, 4096],
-            "the bootstrap reads the two root slots and no other metadata block"
+            reads, twice,
+            "the bootstrap reads the two root slots, each a second time where it holds no root, and no other metadata block"
         );
         let generation = volume.session();
         if before.is_some_and(|before| generation <= before) {
@@ -660,7 +667,11 @@ fn a_cold_attach_resets_over_a_root_that_names_history_reading_only_the_root_slo
         let mut volume = attach(&storage, &arena, disk);
         assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
         let reads = read_starts(&control);
-        assert_eq!(reads, [0, 4096], "only the root slots are read: {old:?}");
+        assert_eq!(
+            reads,
+            [0, 4096, 4096],
+            "only the root slots are read, the invalid slot B twice: {old:?}"
+        );
         assert_eq!(
             writes(&control),
             [4096, 0],
@@ -1135,6 +1146,133 @@ fn a_reset_write_that_fails_once_retries_at_its_slot_and_the_volume_opens() {
     let [x, y] = roots(&store).map(|root| root.map(|(_, root)| root));
     assert_eq!(x.as_ref().map(|root| root.generation), Some(volume.session));
     assert_eq!(x, y);
+}
+
+/// A RESET write of a root whose first terminal is `Failed` over all new bytes: the device's profile qualifies the root's range, the device moves every byte of the root and posts an error, and the landing rule allows that state behind an error status.
+/// The premise holds first: when the error is posted, slot A's range holds the root's bytes whole.
+/// The failed root then counts one failure and is written again at its own slot with the same bytes, slot B's write is neither staged nor submitted while that retry has no terminal, though a second metadata command and a second maintenance buffer stand free for it, and goes out only behind the retry's success, and the volume opens with both slots holding the tenure's RESET root.
+#[test]
+fn a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volume_opens() {
+    let storage = storage_changed(2, |volume| volume.metadata_commands = 2).expect("valid");
+    let arena = arena_maintaining(2, 4096);
+    let store = media(MEDIA);
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    volume.format_from(fixture_format).unwrap();
+    let (a, b) = (Slot::A.block() * 4096, Slot::B.block() * 4096);
+    let at = a as usize;
+    let format = volume
+        .format_id()
+        .expect("the formatted volume holds its format ID");
+    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+    let pending = submitted(&control, Operation::Write);
+    assert_eq!(
+        pending.iter().map(|&(_, start)| start).collect::<Vec<_>>(),
+        [a],
+        "premise: the RESET's first write is slot A's"
+    );
+    let first = pending[0].0;
+    let root = control.submitted(first).expect("pending");
+    assert_ne!(
+        store.borrow()[at..at + 4096],
+        root[..],
+        "premise: slot A holds other bytes than the root before its write"
+    );
+    assert_eq!(
+        control
+            .try_fault(first, Fault::TornWrite { sectors: 1 })
+            .map_err(|refusal| refusal.reason),
+        Err(ScriptReason::Qualified(first)),
+        "premise: the device's profile qualifies the root's range"
+    );
+    let failure = DeviceStatus::Kernel(-5);
+    control.fault(first, Fault::LandedStatus(failure));
+    control.tick(64);
+    assert_eq!(
+        (control.deliverable(), &store.borrow()[at..at + 4096]),
+        (1, &root[..]),
+        "premise: the error is posted over a slot that holds all new bytes"
+    );
+    assert_eq!(volume.report().metadata_failed, 0);
+    let mut retried = None;
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+        if retried.is_none()
+            && let Some(&(token, start)) = submitted(&control, Operation::Write).get(1)
+        {
+            assert_eq!(volume.report().metadata_failed, 1);
+            retried = Some((start, control.submitted(token).expect("pending")));
+            // The device holds the retry. Nothing but the rule now keeps slot B's write back: the table takes a
+            // second metadata command and the pool holds a second buffer.
+            control.hold(token);
+            for _ in 0..4 {
+                control.tick(64);
+                let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                assert_eq!(
+                    (
+                        writes(&control),
+                        volume.metadata.staged,
+                        volume.metadata_outcome()
+                    ),
+                    (vec![a, a], 0, MetadataOutcome::Bootstrapping),
+                    "no write of slot B is staged or submitted while slot A's retry has no terminal"
+                );
+            }
+            control.release(token);
+        }
+        control.tick(64);
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+    }
+    assert_eq!(
+        retried,
+        Some((a, root.clone())),
+        "the retry writes the failed root's bytes at its slot"
+    );
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    assert_eq!(volume.report().metadata_failed, 1);
+    let written = submitted(&control, Operation::Write);
+    let seen: Vec<(u64, Option<DeviceStatus>)> = (control.capture().events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } => Some((device.start(), None)),
+            Captured::Delivered { token, status } => (written.iter())
+                .find(|&&(write, _)| write == token)
+                .map(|&(_, start)| (start, Some(status))),
+            Captured::Submitted { .. } => None,
+        })
+        .collect();
+    let persisted = DeviceStatus::Kernel(4096);
+    assert_eq!(
+        seen,
+        [
+            (a, None),
+            (a, Some(failure)),
+            (a, None),
+            (a, Some(persisted)),
+            (b, None),
+            (b, Some(persisted)),
+        ],
+        "slot B's write goes out only behind the retry's success"
+    );
+    assert_eq!(&store.borrow()[at..at + 4096], &root[..]);
+    // Each slot is compared whole, its format ID with it: a slot B of another format ID fails here, as it would
+    // fail the next cold attach.
+    let reset = Root::reset(
+        volume.session(),
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    assert_eq!(
+        roots(&store),
+        [Some((format, reset.clone())), Some((format, reset))],
+        "both slots hold the tenure's RESET root under the volume's format ID"
+    );
 }
 
 /// A table or device queue that refuses a metadata submit as full leaves the command staged without spending a retry, a tick with no read and no terminal still submits it, and the bootstrap completes with one retry configured.
@@ -1680,8 +1818,8 @@ fn a_reset_write_persisting_after_a_close_leaves_the_bootstrap_ended() {
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
     assert_eq!(
         volume.report().metadata_done,
-        4,
-        "two probes and two writes"
+        6,
+        "two probes, their second reads and two writes"
     );
     assert_eq!(volume.session(), 0);
 }

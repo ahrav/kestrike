@@ -460,6 +460,19 @@ fn sync_adds_an_unmeasured_row_for_a_new_variant() {
 }
 
 #[test]
+fn sync_brings_a_kept_row_s_sites_to_the_source_and_leaves_its_measurement() {
+    let register = measured();
+    let moved = "fn h() -> Result<(), DiskError> { Err(DiskError::Full) }\nfn g() -> DiskError { DiskError::Gone(1) }\nfn i(x: Option<u8>) -> Result<u8, DiskError> { x.ok_or(DiskError::Full) }\n";
+    let synced = sync(&parsed(&files(moved)), "storage", &register);
+    assert!(synced.added.is_empty() && synced.removed.is_empty());
+    let site = |function: &str, form: &str| (DISK.to_owned(), function.to_owned(), form.to_owned());
+    assert_eq!(register.rows[0].sites, [site("f", "path")]);
+    let mut expected = register.clone();
+    expected.rows[0].sites = vec![site("h", "path"), site("i", "eager")];
+    assert_eq!(synced.register, expected);
+}
+
+#[test]
 fn sync_removes_the_row_of_a_deleted_variant() {
     let register = measured();
     let synced = sync(
@@ -1063,12 +1076,13 @@ fn a_cfg_split_variant_keeps_one_row_and_two_shapes_or_two_declarations_are_refu
         .map(|v| v.name.as_str())
         .collect();
     assert_eq!(names, ["Full", "Gone", "Torn"]);
-    let register = measured();
-    let once = sync(&source, "storage", &register);
+    let mut expected = measured();
+    let once = sync(&source, "storage", &expected);
     assert!(once.added.is_empty() && once.removed.is_empty());
-    assert_eq!(once.register, register);
+    expected.rows[0].sites[0].2 = "value".to_owned();
+    assert_eq!(once.register, expected);
     let twice = sync(&source, "storage", &once.register);
-    assert_eq!(twice.register.render(), register.render());
+    assert_eq!(twice.register.render(), expected.render());
     let shapes = "pub enum DiskError { #[cfg(unix)] Full, #[cfg(not(unix))] Full(u8) }\n";
     let found = refused(&tree(&[(DISK, shapes)]));
     assert!(found.contains("two shapes"), "{found}");

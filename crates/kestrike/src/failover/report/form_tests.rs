@@ -174,6 +174,34 @@ fn a_schema_9_entry_refuses_what_schema_10_adds() {
 }
 
 #[test]
+fn a_schema_9_entry_with_the_check_window_reads_whole_and_names_the_label() {
+    let plain = bare("vol-0a", RecordedRole::Owner);
+    let parked = VolumeEntry {
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Fresh),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Window),
+            next: Some(RecoveryNext::Stop),
+            ..Recovery::UNAVAILABLE
+        },
+        ..plain
+    };
+    let bytes = parked.encode_as::<ENTRY_9>().unwrap();
+    assert_eq!(bytes[196], 48);
+    let read = VolumeEntry::decode_as(&bytes).unwrap();
+    assert_eq!(read.recovery.check, Some(RecoveryCheck::Window));
+    assert_eq!(read, parked);
+    let mut past = bytes;
+    past[196] = 49;
+    assert_eq!(VolumeEntry::decode_as(&past), Err(ReportError::Flag));
+    let other = bare("vol-0b", RecordedRole::Standby);
+    let entries = [parked, other];
+    let sealed = sealed_as::<ENTRY_9>(9, (host(1), &KEY, [9; 16]), &state(), &entries, (1, 0));
+    let accepted = Reader::default().accept(&sealed, key).unwrap();
+    assert_eq!((accepted.schema, accepted.entries), (9, entries.to_vec()));
+}
+
+#[test]
 fn an_ended_exit_decodes_in_one_form_alone() {
     let plain = bare("vol-0a", RecordedRole::Owner);
     let carrying = VolumeEntry {
@@ -497,4 +525,67 @@ fn a_full_schema_11_report_is_max_len_bytes_and_accepts_to_its_entries() {
     assert_eq!(former.len(), 69_968);
     let report = Reader::default().accept(&former, key).unwrap();
     assert_eq!((report.schema, report.entries), (10, entries));
+}
+
+const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
+
+fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+    use serde_json::Value;
+    match (stated, read) {
+        (Value::Object(stated), Value::Object(read)) => {
+            for key in stated.keys() {
+                assert!(read.contains_key(key), "{path}.{key} is read no more");
+            }
+            for (key, value) in read {
+                let path = format!("{path}.{key}");
+                match stated.get(key) {
+                    Some(stated) => added(stated, value, &path, out),
+                    None => {
+                        assert_eq!(*value, Value::Null, "{path}");
+                        out.push(path);
+                    }
+                }
+            }
+        }
+        (Value::Array(stated), Value::Array(read)) => {
+            assert_eq!(stated.len(), read.len(), "{path}");
+            for (at, (stated, read)) in stated.iter().zip(read).enumerate() {
+                added(stated, read, &format!("{path}[{at}]"), out);
+            }
+        }
+        (stated, read) => assert_eq!(stated, read, "{path}"),
+    }
+}
+
+#[test]
+fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
+    let cases: serde_json::Value = serde_json::from_str(FORMER).unwrap();
+    let (exit, witness) = (".entries[0].ended_exit", ".entries[0].witness");
+    let expired = ".entries[0].retention.expired";
+    let blocks = ".entries[0].retention.disputed_blocks";
+    let units = ".entries[0].retention.disputed_units";
+    let frames = ".other_version_frames";
+    let rows = [
+        (
+            "owner-serving",
+            &[exit, blocks, units, expired, witness, frames][..],
+        ),
+        ("replacement-restarting", &[exit, witness, frames][..]),
+        ("standby-unavailable", &[exit, witness, frames][..]),
+    ];
+    assert_eq!(cases.as_object().unwrap().len(), rows.len());
+    for (name, added_since_schema_9) in rows {
+        let case = &cases[name];
+        let bytes = super::tests::unhex(case["bytes"].as_str().unwrap());
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!(report.schema, 9, "{name}");
+        let mut absent = Vec::new();
+        added(
+            &case["report"],
+            &super::tests::view(&report),
+            "",
+            &mut absent,
+        );
+        assert_eq!(absent, added_since_schema_9, "{name}");
+    }
 }

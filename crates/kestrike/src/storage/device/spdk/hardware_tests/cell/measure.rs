@@ -19,17 +19,19 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
+use super::clocked::{Clocks, Provider};
 use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
-use super::ops::Pattern;
+use super::ops::{Class, Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
 };
-use super::phases::{Plan, Ran, Step, ended_behind, gated};
+use super::phases::{End, Plan, Ran, Step, ended_behind, gated_pooled};
 use super::record::{
-    Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended, identity,
+    Attached, Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended,
+    identity,
 };
 use super::samples::Samples;
 use super::shape::{Arena, Record, arena_pages};
@@ -1756,6 +1758,8 @@ pub(crate) fn tenures<T>(
     })
 }
 
+/// `tenures_by` refuses the tenure ahead of the binder's call where `of.state` does not open as the admitted directory. It hands the binder the path of its own descriptor of that directory, so in the head form of the binding file the owner lock's acquisition acts in the admitted directory whatever takes the name `of.state` behind the comparison. In the start form the lock goes by the path that descriptor resolves to.
+///
 /// `tenures_by` lends the lock to `drive` and holds it through `custody_ended`, keeping the custody mark in the locked directory. If `custody_ended` returns `Ok((_, Stopped::Unproven(_)))`, `tenures_by` transfers the lock to `custody`; otherwise it releases the lock. If `tenure_dir` or `custody_begun` fails after binding, `tenures_by` calls `unbound(env)`.
 pub(crate) fn tenures_by<T>(
     of: &Tenures<'_>,
@@ -1768,9 +1772,12 @@ pub(crate) fn tenures_by<T>(
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
+    let named = admitted_at(of.state, of.admitted).map_err(Untenured::refused)?;
+    let state = super::commands::pinned(&named);
     let (mut lock, env) = of
         .binder
-        .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
+        .bound(&state, of.binding, of.boot, of.shape.cpus)?;
+    drop(named);
     let held = match tenure_dir(&lock, of.state, of.admitted) {
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut).behind(unbound(env))),
@@ -1790,6 +1797,23 @@ pub(crate) fn tenures_by<T>(
     ended
 }
 
+/// The refusal of a tenure in another directory than the admitted one, whether `tenures_by` reads it at the state path ahead of the binder's call or `tenure_dir` reads it from the lock behind that call.
+const ANOTHER: &str =
+    "state-directory: the tenure's owner lock holds another directory than the admitted one";
+
+/// `admitted_at` opens the directory at `state` with `O_PATH`, following no link at its last name, and returns the descriptor where its device and inode are `admitted`, or else the words of the tenure's refusal. The open makes, changes and locks no entry.
+fn admitted_at(state: &Path, admitted: (u64, u64)) -> Result<File, String> {
+    let unread = |error: io::Error| format!("state-directory {:?}", error.kind());
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let named = (OpenOptions::new().read(true).custom_flags(flags)).open(state);
+    let named = named.map_err(unread)?;
+    let meta = named.metadata().map_err(unread)?;
+    match (meta.dev(), meta.ino()) == admitted {
+        true => Ok(named),
+        false => Err(ANOTHER.to_owned()),
+    }
+}
+
 /// `None` indicates that the drive transferred the owner lock to another holder.
 #[cfg(test)]
 pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
@@ -1802,10 +1826,7 @@ pub(crate) fn tenure_dir(
     held_dir(lock, state).map_err(|cut| cut.what)?;
     match state_of(lock) {
         Ok(held) if held == admitted => Ok(binding::held_state(lock)),
-        Ok(_) => Err(
-            "state-directory: the tenure's owner lock holds another directory than the admitted one"
-                .to_owned(),
-        ),
+        Ok(_) => Err(ANOTHER.to_owned()),
         Err(error) => Err(format!("state-directory {:?}", error.kind())),
     }
 }
@@ -2819,6 +2840,9 @@ pub(crate) struct Checked {
     /// `Err` names the step of the sealed image that was refused.
     pub(crate) tools: Result<Tools, String>,
     pub(crate) shape: Option<serde_json::Value>,
+    pub(crate) compare: Compare,
+    pub(crate) end: End,
+    pub(crate) clock: Provider,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2935,6 +2959,24 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
+    let (compare, end, clock) = match arena {
+        Arena::Cell => (
+            Compare::named(var)?,
+            End::named(var)?,
+            Provider::named(var)?,
+        ),
+        #[cfg(test)]
+        Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted),
+    };
+    if inputs.class != "characterization" {
+        if compare == Compare::Edges {
+            let word = compare.word();
+            return Err(Reader::refused(Compare::VARIABLE, word, SEALED_WHOLE));
+        }
+        if end == End::Saturation {
+            return Err(Reader::refused(End::VARIABLE, "saturation", SEALED_FIVE));
+        }
+    }
     patched(&inputs.class, sets)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -2988,7 +3030,24 @@ pub(crate) fn checked_over(
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    plan.shape.record = match (inputs.shape.as_deref(), arena) {
+        (Some(path), _) => Some(recorded(path)?),
+        (None, Arena::Cell) => Record::selected(&workload.kind)?,
+        #[cfg(test)]
+        (None, Arena::Stand) => None,
+    };
+    if let (None, Some(selected)) = (&inputs.shape, &plan.shape.record) {
+        let slots = selected.values().read_ops;
+        let sizes = plan.shape.classes.iter().map(super::ops::Class::staged);
+        if let Some(largest) = super::ops::overstaged(slots as usize, sizes) {
+            let rule = format!(
+                "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
+                super::ops::STAGED_LIMIT
+            );
+            return Err(Reader::refused("SHAPE", "", &rule));
+        }
+        plan.shape.concurrency = slots;
+    }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
@@ -3010,7 +3069,8 @@ pub(crate) fn checked_over(
     };
     let executable_sha256 =
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
-    let shape = (plan.shape.record.as_ref()).map(Record::json);
+    let read = inputs.shape.as_ref().and(plan.shape.record.as_ref());
+    let shape = read.map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
     let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
     Ok(Checked {
@@ -3020,6 +3080,9 @@ pub(crate) fn checked_over(
         executable_sha256,
         tools,
         shape,
+        compare,
+        end,
+        clock,
         cpus,
         step,
         hugepages,
@@ -3183,6 +3246,42 @@ pub(crate) fn generator(
     generated(samples, buffer_bytes, seed, clock, Pattern::matches)
 }
 
+pub(crate) fn generator_timed(samples: &Samples) -> serde_json::Value {
+    let null = serde_json::Value::Null;
+    let Some(saturation) = samples.spanned("saturation") else {
+        return null;
+    };
+    let span_us = saturation.end_us.saturating_sub(saturation.begin_us);
+    let hit_bytes = saturation.hit_bytes;
+    let (Some(compared_bytes), Some(compare_ns)) =
+        (saturation.compared_bytes, samples.compare_ns())
+    else {
+        return null;
+    };
+    if span_us == 0 || hit_bytes == u64::MAX {
+        return null;
+    }
+    let wide = |value: u64| u128::from(value);
+    let pattern_ns = match compared_bytes {
+        0 => 0,
+        bytes => (wide(compare_ns) * wide(PATTERN_BYTES as u64)).div_ceil(wide(bytes)),
+    };
+    let Ok(pattern_us) = u64::try_from(pattern_ns.div_ceil(1_000).max(1)) else {
+        return null;
+    };
+    match share_ppm(compared_bytes, pattern_us, span_us) {
+        Some(share_ppm) => serde_json::json!({
+            "pattern_bytes": PATTERN_BYTES,
+            "pattern_us": pattern_us,
+            "hit_bytes": hit_bytes,
+            "compared_bytes": compared_bytes,
+            "span_us": span_us,
+            "share_ppm": share_ppm,
+        }),
+        None => null,
+    }
+}
+
 pub(crate) fn generated(
     samples: &Samples,
     buffer_bytes: u32,
@@ -3234,6 +3333,46 @@ pub(crate) fn generated(
             "share_ppm": share_ppm,
         }),
         None => null,
+    }
+}
+
+pub(crate) const SEALED_WHOLE: &str = "whole beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the whole compare";
+
+pub(crate) const SEALED_FIVE: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from a run of five phases";
+
+pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edges compare";
+
+pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
+
+pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
+    if class == "characterization" || clock != "segment-untrusted" {
+        return Ok(());
+    }
+    let cause = cause.unwrap_or("unread");
+    Err(format!(
+        "clock segment-untrusted ({cause}): a run of the class {class} gives a sealed row its values, and a MEASURE line states no clock"
+    ))
+}
+
+pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
+    match mismatched {
+        0 => Ok(Vec::new()),
+        gets => Err(format!("{gets} gets ended mismatched")),
+    }
+}
+
+pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<Pool>, String> {
+    match compare {
+        Compare::Whole => Ok(None),
+        Compare::Edges => {
+            let longest = plan.shape.largest()?;
+            let shortest = plan.shape.classes.iter().map(Class::staged).min();
+            if shortest.is_some_and(|shortest| shortest < 2 * super::ops::BLOCK) {
+                return Err(POOL_SHORT.to_owned());
+            }
+            let pool = Pool::drawn(seed, longest).ok_or(POOL_REFUSED)?;
+            Ok(Some(pool))
+        }
     }
 }
 
@@ -3292,6 +3431,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         executable_sha256,
         tools,
         shape,
+        compare,
+        end,
+        clock,
         cpus,
         mut step,
         hugepages,
@@ -3302,6 +3444,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let host = Host::system();
     if let Some(handed) = inputs.step {
         // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.
@@ -3401,6 +3544,8 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let budget = binding::attach_budget(&workload.kind);
                 super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
+                let pool =
+                    pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3414,17 +3559,21 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
-                    let ran = gated(
-                        bench.under(budget),
+                    let ran = gated_pooled(
+                        bench.under(budget).bounded(),
                         &inputs.state,
                         &plan,
                         tape,
                         clock_us,
                         step.as_mut(),
+                        (pool.as_ref(), end, Some(&clocks)),
                     );
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
-                    *generated = generator(&ran.samples, buffer, seed, clock);
+                    *generated = match pool.as_ref() {
+                        None => generator(&ran.samples, buffer, seed, clock),
+                        Some(_) => generator_timed(&ran.samples),
+                    };
                     ran
                 };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
@@ -3443,6 +3592,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     provenance.samples_sha256 = digest;
+    let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());
     let ran = ran.map(shed);
     provenance.load_end = load();
     provenance.limit_reached = !inside(clock_us(), limit_us);
@@ -3450,6 +3600,11 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;
+            if end == End::Saturation {
+                binding::state_held(sealing.as_ref(), &inputs.state)?;
+                return short_held(mismatched);
+            }
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
             let samples = copy.as_ref().map_err(Clone::clone)?.path();
@@ -3466,6 +3621,15 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         released,
         judge,
         provenance,
+        Attached {
+            compare: compare.word(),
+            end,
+            clock: clocks.word(),
+            clock_cause: clocks.cause(),
+            shape_selected: clocks.selected(),
+            notes: clocks.notes(),
+            serving: binding::serving_member(),
+        },
     );
     let locked = sealing.is_some();
     drop(copy);

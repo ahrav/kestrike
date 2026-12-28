@@ -14,8 +14,9 @@
 //!   no text is refused by its key.
 //! - ONE-BODY-A-RULE: each cross-field rule is its constructor's, [`ReservationLimits::new`], [`Bounds::new`],
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
-//!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition and each
-//!   value's type.
+//!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition, each value's
+//!   type and the ceiling on the clients, [`CLIENTS_MAX`]. The loader requires each key of [`FIELDS`] and uses
+//!   the documented default for each omitted key of [`DEFAULTED`].
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -42,10 +43,17 @@ use crate::storage::{ReservationLimits, ReservationLimitsError};
 /// The most bytes a configuration file or a principal key file holds.
 pub const FILE_BYTES: u64 = 64 << 10;
 
-/// The most clients a configuration names, the keys one key file of [`FILE_BYTES`] bytes holds whatever its
-/// principals: a line of that file is at most 76 bytes, the 10 digits of the longest principal, `=`, the 64
-/// hexadecimal digits of a key and a line feed, and 65,536 bytes hold 862 such lines, 862 × 76 = 65,512, and
-/// not 863.
+/// The most clients a configuration names: the keys one key file of [`FILE_BYTES`] bytes holds, whatever its
+/// principals, in the spelling the ceiling assumes. In that spelling a line ends in a bare line feed and its
+/// principal is written in at most ten digits, with no sign and no leading zero, so a line needs no more than
+/// 76 bytes: the 10 digits of the longest principal, `=`, the 64 hexadecimal digits of a key and the line feed.
+/// 65,536 bytes hold 862 such lines, 862 × 76 = 65,512, and not 863, with or without a line feed behind the
+/// last: the key loader takes a last line with no line feed, which is one byte shorter. It takes two spellings
+/// that lengthen a line as well: a carriage return ahead of the line feed, and a sign or leading zeros on a
+/// principal. With the carriage return a line of a ten-digit principal is 77 bytes, and 65,536 bytes hold 851
+/// such lines, 851 × 77 = 65,527, and not 852: a key file of 852 ten-digit principals in that spelling is
+/// refused as [`FileError::Size`], though a configuration of as many clients loads. The longest line the key
+/// loader takes is bounded by the file alone, and the ceiling counts lines of the assumed spelling.
 pub const CLIENTS_MAX: u16 = 862;
 
 /// The format this reader understands, the value of the file's `format` line.
@@ -55,14 +63,19 @@ const FORMAT: &str = "1";
 /// every caller of the crate passes.
 pub const RESERVATION_COMMANDS: u32 = 2;
 
+/// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
+pub const ENGINE_BYTES: u64 = 1 << 28;
+
 /// Why a file was refused before its lines were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// A directory above the file, or an entry that the resolution of its path reads, fails the rule of
-    /// [`private_state_dir`]: another user than root and the caller's can write or retarget it, it stands on a
-    /// file system of another type than the rule accepts, or it cannot be read. The path is the entry that failed.
+    /// [`private_state_dir`] refused the file's parent, and this is the path that rule refused: the parent, a
+    /// directory above it, or an entry the resolution of the parent's path reads. The causes are that rule's:
+    /// another user than root and the caller's can write or retarget the path; the path cannot be read, as
+    /// that of a parent that does not exist; it stands on a file system of another type than the rule accepts;
+    /// or the rule's own read of the overflow user ID fails.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
@@ -70,8 +83,10 @@ pub enum FileError {
     Open,
     /// The path names no regular file.
     Kind,
-    /// The file belongs to neither root nor the caller's user, or [`user`] refused the caller: its user cannot
-    /// be read, or cannot be told from a user its namespace leaves unmapped.
+    /// The file belongs to neither root nor the caller's user, or the loader's rule on the caller's own user
+    /// refused the caller: the calling thread's user or the kernel's overflow user ID cannot be read, or one
+    /// of the two owners the rules trust, that user or root, cannot be told from a user the caller's namespace
+    /// leaves unmapped.
     Owner,
     /// The file's mode grants access to its group or to others.
     Mode,
@@ -89,9 +104,19 @@ pub enum FileError {
 /// node or another special file, whatever the path names by then, and a file the rules refuse is refused by its
 /// rule with no open of it, which leaves a lease on it with its holder. That the read is of the named file and
 /// of no special file holds where `/proc` is the kernel's process file system, through which the loader reaches
-/// the descriptor it holds and reads its user. The open that reads waits for no holder of a lease: a file the
-/// rules admit, under a lease that open would break, is refused as `Open`. The read of a regular file's bytes
-/// has no bound in time.
+/// the descriptor it holds and reads its user.
+///
+/// The rules judge the owner, the mode and the length as the file's mount reports them to the caller, the
+/// mount's own view of the file. On an ID-mapped mount the owner is the one the mount maps the file's owner to:
+/// a file whose owner the mount maps to root or to the caller's user is admitted as theirs, and one whose owner
+/// it maps to another user, or to none, is refused as `Owner`.
+///
+/// The open that reads waits for no holder of a lease: a file the rules admit, under a lease that open would
+/// break, is refused as `Open`. `O_NONBLOCK`, which spares the open that wait, stays set on the descriptor the
+/// loader reads through, where it changes nothing: a read of a regular file waits for its file system with the
+/// flag as without it. Each of the loader's two opens still waits for the file system's own work, the look-up
+/// of the path's directories among it, and neither that wait nor the read of the file's bytes has a bound in
+/// time.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -156,7 +181,11 @@ fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
 
 /// The calling thread's effective user, which procfs reports as the owner of `/proc/thread-self`: `/proc/self`
 /// names the thread-group leader, whose credentials can differ. `Owner` where that owner or the kernel's
-/// overflow user ID cannot be read, and where [`mapped`] refuses the two.
+/// overflow user ID cannot be read, and where [`mapped`] refuses the two. The overflow user ID is the setting
+/// `kernel.overflowuid`, which [`overflow_uid`] reads from `/proc/sys/kernel/overflowuid` at each call. A
+/// process file system that hides the setting, as one mounted with `subset=pid` does, leaves it unread, and
+/// every caller is then refused as `Owner`. The read of the setting goes through `/proc` as the loader's own
+/// reads do, and no bound in time holds it.
 pub(super) fn user() -> Result<u32, FileError> {
     let user = fs::metadata("/proc/thread-self")
         .map_err(|_| FileError::Owner)?
@@ -202,11 +231,12 @@ fn admit(owner: u32, mode: u32, len: u64, user: u32) -> Result<(), FileError> {
     Ok(())
 }
 
-/// A key of the file: a field of the format's table, or `client.<n>`.
+/// A key of the file: a field of the format's table, or `client.<n>`, whose number is one of 32 bits, the width
+/// of a principal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Field(&'static str),
-    Client(u16),
+    Client(u32),
 }
 
 /// Why a configuration was refused.
@@ -217,9 +247,10 @@ pub enum ConfigError {
     Format,
     /// The line at this number, counted from 1, holds no `=`.
     Line(usize),
-    /// The line at this number, counted from 1, names a key outside the format.
+    /// The line at this number, counted from 1, names a key outside the format, a `client.<n>` whose number does
+    /// not fit 32 bits among them.
     Unknown(usize),
-    /// The key names a client at or past [`CLIENTS_MAX`].
+    /// The key names a client at or past [`CLIENTS_MAX`], whatever number of 32 bits it holds.
     Clients(Key),
     Repeated(Key),
     /// The key has no line; for `format`, the file's first line is no `format` line.
@@ -285,6 +316,9 @@ pub struct Config {
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,
+    /// The storage's engine memory limit in bytes, from the key `engine_bytes`. The loader uses [`ENGINE_BYTES`]
+    /// when the file omits the key and accepts any `u64`.
+    pub engine_bytes: u64,
     /// The instance ID of the owner's own attachment record, which stands in for the listing a control plane
     /// gives for the volume. The loader does not compare it with the assignment's instance: the listing's check
     /// does, where the listing is read. A run under a configured listing is no evidence that a control plane
@@ -318,6 +352,9 @@ const FIELDS: [&str; 23] = [
     "object_bytes",
     "attachment",
 ];
+
+/// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
+const DEFAULTED: [&str; 1] = ["engine_bytes"];
 
 /// The two keys [`ReservationLimits::agrees_with`] compares between the limits and the bounds.
 const AGREED: [Key; 2] = [
@@ -410,21 +447,30 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
 }
 
 /// The value of each field of [`FIELDS`] and of each `client.<n>` the file holds.
-type Lines<'t> = ([Option<&'t str>; FIELDS.len()], BTreeMap<u16, &'t str>);
+type Lines<'t> = (
+    [Option<&'t str>; FIELDS.len()],
+    [Option<&'t str>; DEFAULTED.len()],
+    BTreeMap<u32, &'t str>,
+);
 
 /// Where a key's value is kept: the place of a field in [`FIELDS`], or a client's number.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
-    Client(u16),
+    Defaulted(usize),
+    Client(u32),
 }
 
-/// The slot the bytes ahead of a line's `=` name, `None` for bytes that are no key of the format.
+/// The slot the bytes ahead of a line's `=` name, `None` for bytes that are no key of the format. A client's
+/// number is read into the 32 bits [`Key::Client`] holds, so the refusal of a client past the ceiling can name
+/// each such number, and a number that does not fit them is no key.
 fn slot(key: &[u8]) -> Option<Slot> {
     let key = std::str::from_utf8(key).ok()?;
     match key.strip_prefix("client.") {
         Some(peer) => peer.parse().ok().map(Slot::Client),
-        None => (FIELDS.iter().position(|field| *field == key)).map(Slot::Field),
+        None => (FIELDS.iter().position(|field| *field == key))
+            .map(Slot::Field)
+            .or_else(|| (DEFAULTED.iter().position(|field| *field == key)).map(Slot::Defaulted)),
     }
 }
 
@@ -443,6 +489,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
     }
     let mut fields = [None; FIELDS.len()];
     fields[0] = Some(FORMAT);
+    let mut defaulted = [None; DEFAULTED.len()];
     let mut clients = BTreeMap::new();
     for (at, line) in lines {
         let cut = line.iter().position(|byte| *byte == b'=');
@@ -450,8 +497,9 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let slot = slot(&line[..cut]).ok_or(ConfigError::Unknown(at + 1))?;
         let key = match slot {
             Slot::Field(index) => Key::Field(FIELDS[index]),
+            Slot::Defaulted(index) => Key::Field(DEFAULTED[index]),
             // The key is judged ahead of its value, so a client past the ceiling is refused at its own line.
-            Slot::Client(peer) if peer >= CLIENTS_MAX => {
+            Slot::Client(peer) if peer >= u32::from(CLIENTS_MAX) => {
                 return Err(ConfigError::Clients(Key::Client(peer)));
             }
             Slot::Client(peer) => Key::Client(peer),
@@ -459,19 +507,20 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let value = std::str::from_utf8(&line[cut + 1..]).map_err(|_| ConfigError::Value(key))?;
         let repeated = match slot {
             Slot::Field(index) => fields[index].replace(value).is_some(),
+            Slot::Defaulted(index) => defaulted[index].replace(value).is_some(),
             Slot::Client(peer) => clients.insert(peer, value).is_some(),
         };
         if repeated {
             return Err(ConfigError::Repeated(key));
         }
     }
-    Ok((fields, clients))
+    Ok((fields, defaulted, clients))
 }
 
 /// The clients in peer order: `client.0` and each next number with no gap.
-fn peers(clients: BTreeMap<u16, &str>) -> Result<Vec<Client>, ConfigError> {
+fn peers(clients: BTreeMap<u32, &str>) -> Result<Vec<Client>, ConfigError> {
     let mut peers = Vec::with_capacity(clients.len());
-    for (at, (peer, value)) in (0..=u16::MAX).zip(clients) {
+    for (at, (peer, value)) in (0..=u32::MAX).zip(clients) {
         if peer != at {
             return Err(ConfigError::Missing(Key::Client(at)));
         }
@@ -490,16 +539,17 @@ impl Config {
     ///
     /// In order: `File` for a file the file rules refuse; `Missing` for a file whose first line is no `format`
     /// line and `Format` for one whose first line names another format; at the first offending line behind it
-    /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`], `Value` for a value that is no text,
-    /// or `Repeated`; `Missing` or `Value` for the first field in the table's order that is absent or outside
-    /// its type, the clients behind `port`; then `Limits`, `Bounds` and `Periods` from the constructors, each
-    /// with the keys it was handed. No file returns `Disagree`.
+    /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`] whose number fits 32 bits (a wider
+    /// number names no client, and its line is `Unknown`), `Value` for a value that is no text, or `Repeated`;
+    /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
+    /// clients behind `port`; then `Limits`, `Bounds` and `Periods` from the constructors, each with the keys
+    /// it was handed. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, clients) = lines(bytes)?;
+        let (fields, [engine_bytes], clients) = lines(bytes)?;
         let [
             _,
             state,
@@ -553,6 +603,10 @@ impl Config {
         let keys_max = number(keys_max)?;
         let object_bytes = number(object_bytes)?;
         let attachment = typed(attachment, InstanceId::new)?;
+        let engine_bytes = match engine_bytes {
+            None => ENGINE_BYTES,
+            given => number((DEFAULTED[0], given))?,
+        };
         let limits = ReservationLimits::new(
             registrant_max,
             RESERVATION_COMMANDS,
@@ -588,6 +642,7 @@ impl Config {
             volume_bytes,
             keys_max,
             object_bytes,
+            engine_bytes,
             attachment,
         })
     }

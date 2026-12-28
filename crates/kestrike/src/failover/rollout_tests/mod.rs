@@ -50,6 +50,7 @@ mod readings;
 mod refused;
 mod release;
 mod reopen;
+mod rule_rows;
 mod rules;
 mod send;
 mod stood;
@@ -98,6 +99,7 @@ pub(crate) enum Plant {
     OwnBuildUnread,
     /// The gate skips this family's row when comparing its own build.
     OwnRowOut(Family),
+    HostRowOut(Family),
     SavedUnread,
     EndsUncompared,
     NamesByCheck,
@@ -250,6 +252,8 @@ pub(crate) struct World {
     pub(crate) directory: u64,
     /// Hosts whose report states the health bit `Unhealthy`.
     pub(crate) unhealthy: Vec<Host>,
+    /// The hosts the view hands the gate as lost with a terminated instance.
+    pub(crate) terminated: Vec<Host>,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -372,6 +376,7 @@ impl World {
             unreported: Vec::new(),
             directory: 1,
             unhealthy: Vec::new(),
+            terminated: Vec::new(),
             reports: Vec::new(),
             listed: None,
         };
@@ -507,6 +512,7 @@ impl World {
                 .filter(|report| self.retired.contains(&report.writer.host))
                 .collect(),
             retirees: self.retired.clone(),
+            terminated: self.terminated.clone(),
             inputs: self.inputs,
         }
     }

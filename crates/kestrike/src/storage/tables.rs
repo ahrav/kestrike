@@ -218,6 +218,8 @@ pub(crate) struct Telemetry {
     /// arithmetic. Only a refund changes it, with one read-modify-write.
     pub refunded: AtomicU64,
     run_bound: AtomicU64,
+    /// The largest `units` passed to [`keep_run`](Self::keep_run), zero before the first call.
+    kept_run: AtomicU64,
 }
 
 impl Telemetry {
@@ -265,6 +267,19 @@ impl Telemetry {
     #[inline(always)]
     pub(crate) fn run_bound(&self) -> u64 {
         self.run_bound.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn kept_run(&self) -> u64 {
+        self.kept_run.load(Ordering::Relaxed)
+    }
+
+    /// `_hold` proves the caller holds the pool gate, which serializes the load and store.
+    #[inline(always)]
+    pub(crate) fn keep_run(&self, _hold: &mut Tables<'_>, units: u64) {
+        if self.kept_run.load(Ordering::Relaxed) < units {
+            self.kept_run.store(units, Ordering::Relaxed);
+        }
     }
 }
 
@@ -736,6 +751,12 @@ impl Tables<'_> {
         self.extents().placeable()
     }
 
+    #[inline(always)]
+    pub(crate) fn payload_and_charge(&mut self) -> (u64, u64) {
+        let extents = self.extents();
+        (extents.payload_units(), extents.charge())
+    }
+
     /// Marks `slot`, whose state the caller just moved to `Retired`.
     #[inline(always)]
     pub(crate) fn mark_retired(&mut self, slot: usize) {
@@ -831,6 +852,12 @@ impl Tables<'_> {
             self.state.waiting = 0;
         }
         self.state.waiting_under = prefix;
+    }
+
+    /// The allocator root preserves the initializing configuration's [`TableImage::places`] value across restores.
+    #[inline(always)]
+    pub(crate) fn places(&self) -> u64 {
+        self.extent_root.places()
     }
 
     /// The volume's policy domain, over the records and the `next` table.
@@ -1018,9 +1045,18 @@ impl TableImage {
         }
     }
 
+    /// `places` selects the allocation policy: 1 enables address-ordered placement, for a volume whose
+    /// `write_join` is nonzero. Such a volume joins adjacent payload writes into one
+    /// device command, so the allocator places extents in address order. Plain eviction selects members in queue order,
+    /// and a warm load links the members by extent start.
+    pub(crate) fn places(config: &ValidatedConfig) -> u64 {
+        u64::from(config.volume().write_join > 0)
+    }
+
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
-    /// with one free run covering the volume.
+    /// with one free run covering the volume, address-ordered when
+    /// [`places`](Self::places) is nonzero.
     ///
     /// # Safety
     ///
@@ -1067,10 +1103,14 @@ impl TableImage {
                 &mut *self.extent_space.slice_ptr(control).as_ptr(),
                 &mut *self.extent_index.slice_ptr(control).as_ptr(),
             );
-            if initialized.is_err() {
+            let Ok(mut extents) = initialized else {
                 unreachable!(
                     "validation admitted the volume's units and slot count, the layout sized both tables from them, and the largest object's first extent charges at least one unit"
                 );
+            };
+            let places = Self::places(config);
+            if places != 0 {
+                extents.place_in_order(places);
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);
@@ -1090,6 +1130,7 @@ impl TableImage {
                 promised: AtomicU64::new(0),
                 refunded: AtomicU64::new(0),
                 run_bound: AtomicU64::new(u64::MAX),
+                kept_run: AtomicU64::new(0),
             });
             self.retired.init(control, |_| 0);
             self.retired_summary.init(control, |_| 0);

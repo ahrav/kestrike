@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
+use kestrike::bind::supervise::frames;
 use kestrike::bind::{Host, Metadata, OwnerLock};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
@@ -85,9 +86,10 @@ const USAGE: &str = concat!(
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
     "behind any panic the process contained; the next start follows a reset\n",
     "  10  the mark of the boot in the state directory refused the start, with no memory of the dataplane ",
-    "taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark ",
-    "cannot be read, told stale or removed; the run's line says which refusal it is, and names the reboot ",
-    "where one is asked\n",
+    "taken and no device touched: a mark of this boot stands that no proven stop lifted, at its name or ",
+    "where a removal set it aside, or the mark cannot be read, told stale or removed, or the directory ",
+    "cannot be listed for it; the run's line says which refusal it is, and names the reboot where one is ",
+    "asked\n",
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
@@ -304,6 +306,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -375,6 +378,78 @@ fn private(path: &Path, text: &str) {
 fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
     let (status, lines) = ran(&["--config", "/etc/owner.conf"]);
     assert_eq!((status, lines), (2, format!("kestrike-owner: {USAGE}\n")));
+}
+
+/// The words of a supervisor's start read as the one form with the status descriptor's number behind it,
+/// and the one form alone reads with none. Every other place or form of the descriptor's
+/// words reads as none: the flag with no number, a number that is no number or is beyond a descriptor's
+/// type, the two words ahead of the one form, and the two words twice. A reader that took the flag at any
+/// place would read the line that opens with it, and one that dropped a number it could not read would
+/// start a supervised run with no relay.
+#[test]
+fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
+    let one = line(Path::new("/etc/owner.conf"), "7", "held");
+    let read = Words::read(&words(&one)).expect("the one form");
+    assert_eq!(Words::relayed(&words(&one)), Some((read.clone(), None)));
+    let supervised = [&one[..], &["--status-fd", "12"][..]].concat();
+    assert_eq!(Words::relayed(&words(&supervised)), Some((read, Some(12))));
+    let behind: [&[&str]; 4] = [
+        &["--status-fd"],
+        &["--status-fd", "three"],
+        &["--status-fd", "4294967296"],
+        &["--status-fd", "3", "--status-fd", "4"],
+    ];
+    for behind in behind {
+        let line = [&one[..], behind].concat();
+        assert_eq!(Words::relayed(&words(&line)), None, "{line:?}");
+    }
+    let ahead = [&["--status-fd", "3"][..], &one[..]].concat();
+    assert_eq!(Words::relayed(&words(&ahead)), None, "{ahead:?}");
+}
+
+/// A status descriptor that is no write end of a status pipe ends the run with status 2 and the one line
+/// that says so, ahead of the configuration's load: a standard stream's number, and a number that names no
+/// open descriptor. The write end of a status pipe is taken: the run goes on to its configuration, whose
+/// refusal is then its line, it writes no frame, and its own descriptor on the pipe is closed by its
+/// return, so the pipe reads closed once the case has dropped its end. A run that judged no descriptor
+/// would load the configuration under a number that names nothing, and one that refused every descriptor
+/// could not be supervised.
+#[test]
+fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2() {
+    let config = Path::new("/nonexistent/owner.conf");
+    let one = line(config, "1", "none");
+    let relayed = |number: &str| ran(&[&one[..], &["--status-fd", number][..]].concat());
+    let refusal = "kestrike-owner: run: the status descriptor is refused: ";
+    let standard = format!("{refusal}a status descriptor stands above the standard streams\n");
+    assert_eq!(relayed("0"), (2, standard));
+    let (status, lines) = relayed("2147483647");
+    assert_eq!(status, 2, "{lines}");
+    assert!(
+        lines.starts_with(refusal) && lines.ends_with("(os error 9)\n"),
+        "{lines}"
+    );
+    assert_eq!(lines.matches('\n').count(), 1, "{lines}");
+
+    let (mut read, theirs) = frames::pipe().expect("a status pipe");
+    let (status, lines) = relayed(&theirs.as_raw_fd().to_string());
+    assert_eq!(status, 2, "{lines}");
+    let unloaded = "kestrike-owner: run: the configuration is refused: ";
+    assert!(lines.starts_with(unloaded), "{lines}");
+    drop(theirs);
+    // A process another case forked holds a copy of the write end until its exec.
+    let bound = Instant::now() + Duration::from_secs(30);
+    loop {
+        match frames::next(&mut read) {
+            frames::Next::Closed => break,
+            frames::Next::Empty => {
+                assert!(Instant::now() < bound, "the status pipe did not close");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            frames::Next::Frame(frame) => {
+                panic!("a frame of a run that published nothing: {frame:?}")
+            }
+        }
+    }
 }
 
 /// The lab host of one case with a key file for both of its configuration's clients: its files' directory,
@@ -526,6 +601,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             metadata: &Unread,
             cpus: &|| sample.clone(),
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -593,6 +669,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 memory: &memory,
+                entered: &|_, _| Ok(()),
                 err: &mut direct,
                 lines: &handoffs,
             };
@@ -660,7 +737,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             let mut direct = Vec::new();
             let handoffs = || patient(Kept::default(), Kept::default());
             let line = words(&line(&config, "1", "none"));
-            let status = on(&host, &line, &mut direct, &handoffs);
+            let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
             (
                 status,
                 String::from_utf8(direct).expect("the lines are text"),
@@ -689,19 +766,35 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         "a process's own run that reads no meminfo of its host goes on, and one that takes the kernel's \
          count for bytes names 2359295"
     );
+    let over = format!(
+        "the host reports 2415918080 bytes of memory, fewer than the 2415919104 bytes the budgets of its \
+         owners admit: this start's {} 2415919104 bytes",
+        config.display()
+    );
+    assert_eq!(
+        own(Some(
+            "MemTotal:        2359295 kB\nMemAvailable:    2359296 kB\n"
+        )),
+        (1, said(&over)),
+        "a process's own run that enters no budgets in its host's table goes on"
+    );
     removed([files, state]);
 }
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
 /// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
-/// does every mark where the host's boot does not read. A mark of another boot is removed, and the run goes
+/// does every mark where the host's boot does not read, and so does a mark of the running boot that stands at
+/// a process's aside name alone, where a removal set it aside, in a line that names that entry. A mark of
+/// another boot is removed, and the run goes
 /// on to its next steps under the mark. A run whose boot does not read ends with status 1 ahead of them: on a
 /// host its configuration lists as one that may run without an IOMMU, since it can lay no mark, and on an
 /// unlisted one, since its mappings are held to no boot. So ends a run on a host whose boot is another than
 /// the one the mappings name. Behind a start that ended ahead of its dataplane the listed run leaves no mark.
-/// A run that reads no mark, one that starts a listed host with no boot id, and one that goes on, on an
-/// unlisted host, over a boot id it could not read or over another boot's mappings each fail it: the line of
-/// the assignment's read would stand where the start's does.
+/// A run that reads no mark, one that reads the mark's name alone, and one that goes on, on an unlisted
+/// host, over a boot id it could not read or over another boot's mappings each fail it: the line of the
+/// assignment's read would stand where the start's does. So does one that starts a listed host with no boot
+/// id: where it still holds the mappings to the boot, the line of the mappings held to no boot would stand
+/// where the line of the mark that is not laid does.
 #[test]
 fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up() {
     let _locks = locking();
@@ -724,6 +817,17 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert_eq!(run(&config, None), (10, unread.to_owned()));
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+
+    let aside = state.join("cell-unstopped.4242.aside");
+    std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
+    let before = snapshot([&files, &state]);
+    let set_aside = "kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
+                     taken this state directory's device in this boot, and no stop of it was proven; reboot \
+                     the host before the next start\n";
+    assert_eq!(run(&config, Some(BOOT)), (10, set_aside.to_owned()));
+    assert_eq!(snapshot([&files, &state]), before);
+    drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+    std::fs::remove_file(&aside).expect("the entry at the aside name");
 
     std::fs::write(&mark, EARLIER).expect("a mark of another boot");
     let (status, lines) = run(&config, Some(BOOT));
@@ -777,7 +881,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = || patient(out.clone(), err.clone());
         let line = words(&line(&config, "1", "none"));
-        let status = on(&host, &line, &mut direct, &handoffs);
+        let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, format!("{direct}{}", err.text()))
     };
@@ -2258,6 +2362,7 @@ fn termed() {
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
         memory: &|| Ok(BUDGETS),
+        entered: &|_, _| Ok(()),
         err: &mut direct,
         lines: &handoffs,
     };

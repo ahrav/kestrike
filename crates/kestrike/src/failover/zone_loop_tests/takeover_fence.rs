@@ -896,6 +896,9 @@ fn a_lost_owners_fence_waits_for_the_standby_s_nomination() {
         let (_, outcomes) = cell.tick();
         assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
     }
+    let successor = cell.shard(1).standby.unwrap();
+    assert_ne!(successor, standby);
+    let standby = successor;
     let nominated_from = cell.now_us;
     let seen = run(&mut cell, Some(standby), TICKS, |cell| {
         marked(&cell.volume(1), owner)
@@ -3583,8 +3586,11 @@ fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
     });
     (cell.fixture.world).attach(flipped.active, instance(standby.get()));
     assert!(!awaits_flip(&cell));
-    let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
-    assert_eq!(fence_steps(&survey, flipped.owner), (true, false));
+    let steps = [(); 2].map(|()| {
+        let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+        fence_steps(&survey, flipped.owner)
+    });
+    assert_eq!(steps, [(false, false), (true, false)]);
 }
 
 #[test]

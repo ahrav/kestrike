@@ -54,4 +54,10 @@ impl Asking {
         }
         due
     }
+
+    #[cfg(test)]
+    pub(super) fn alone(&self, admitted_us: u64, now_us: u64) -> bool {
+        let waited = now_us.saturating_sub(admitted_us);
+        waited >= self.after_us && (waited - self.after_us).is_multiple_of(self.every_us)
+    }
 }

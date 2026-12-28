@@ -20,13 +20,13 @@
 //!   [`Fencing::cover_begin`] and [`Fencing::cover_end`] split that step at its store request, and `cover_end`
 //!   returns [`Cover::Done`] under the same rule; `cover_page` runs the two halves.
 //! - COMMITTED-REPEAT: [`Fencing::acknowledged_blocks`] answers `true` for an entry only when the page's known value
-//!   comes from the tenure's acknowledged coverage write and blocks the entry.
+//!   comes from the tenure's acknowledged fence write or coverage write and blocks the entry.
 //! - PAGE-CAP: a merge whose page would exceed `C_page` is written saturated, and a size rejection re-reads the page
 //!   and writes it saturated. A read page above `C_page` is refused: the fence checks each page as its read returns,
 //!   with the length compare ahead of the pass over the page's keys, and reads no later page behind a refusal; a
-//!   re-read builds no [`KeyIndex`] of such a page, which its check refuses when the reply is applied. The in-memory
-//!   coverage applies the same hull and page bounds, so the entries it holds for a page encode within `C_page`
-//!   whatever the store's outcomes.
+//!   re-read builds no [`KeyIndex`] of such a page and refuses it when the reply is applied, as a regression where
+//!   its fence is below the tenure's session and by the same check otherwise. The in-memory coverage applies the same
+//!   hull and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
 //!   withdrawal, [`Fencing::fence`], [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_begin`]
 //!   return the withdrawal error before issuing a request, [`Fencing::cover_end`] returns it for the reply it awaits
@@ -49,7 +49,8 @@
 //!   Those checks refuse a wrong position; that the index lists every chunk of a key rests on the build, so an index
 //!   serves only the page it was built for. On any other answer, and with no index, the write takes its keys' chunks
 //!   from one pass over the page. A re-read value above `C_page` builds no index: the length compare stands ahead
-//!   of the build, the reply carries the index as the request held it, and the re-read's check refuses the page.
+//!   of the build, the reply carries the index as the request held it, and the re-read refuses the page as PAGE-CAP
+//!   states.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -767,10 +768,16 @@ fn saturated(fence: u64) -> CoveragePage {
 /// first group holding an [`EMPTY`] byte; an entry lies in a group of its key's probe sequence at or before that
 /// group. A group's byte becomes [`EMPTY`] again only while the group holds another [`EMPTY`] byte, so later
 /// probes continue past every group that an insertion found full. Full and deleted slots occupy at most seven
-/// eighths of the table, so every probe reaches a group with an [`EMPTY`] byte. A saturation removes its page's
-/// entries in place and rebuilds the table at its capacity once the removals since the last rebuild exceed one slot
-/// in [`REMOVAL_SHARE`], so the other pages' entries are rehashed at most once per batch of removals exceeding
-/// `1 / REMOVAL_SHARE` of the table's capacity.
+/// eighths of the table, plus one slot per [`MOVE_SHARE`] groups of the draining table during a move, so every
+/// probe reaches a group with an [`EMPTY`] byte. A saturation leaves its page's entries in their slots and counts
+/// them as deleted slots.
+///
+/// When a nonempty coverage replaces its table, the old table becomes the draining table. Each entry lies in
+/// exactly one table: a lookup probes the new table, then the draining one; an insertion fills the new table; a
+/// removal clears the slot that holds the entry. [`Coverage::reserve`] moves at most [`MOVE_SHARE`] groups per
+/// reserved entry, so adding one entry moves at most `8 * MOVE_SHARE` entries. The new table has at least as many
+/// groups as the old. A reservation the new table cannot hold and [`Coverage::reserve_for`] finish the move in
+/// one call.
 ///
 /// The hash is NH over the key's eight 32-bit words (Black et al., *UMAC: Fast and Secure Message Authentication*,
 /// CRYPTO 1999), whose sums of two distinct keys agree with probability at most `2^-32`, multiplied by an odd
@@ -784,19 +791,66 @@ pub struct Coverage {
     limits: Limits,
     seeds: [u64; 5],
     control: Vec<u64>,
-    slots: Vec<Entry>,
+    slots: Vec<Slot>,
+    /// `old` is the draining table, empty outside a move.
+    old: Draining,
+    /// `full` counts held entries across the new and draining tables.
     full: usize,
     deleted: usize,
-    removed: usize,
     /// The number of intervals the table holds for each page's keys.
     on_page: Vec<usize>,
     saturated: Vec<bool>,
     saturated_pages: usize,
 }
 
+type Slot = [u64; 6];
+
+fn key_words(key: &[u8; 32]) -> [u64; 4] {
+    let (words, _) = key.as_chunks::<8>();
+    [0, 1, 2, 3].map(|at| u64::from_ne_bytes(words[at]))
+}
+
+fn slot_of((key, interval): Entry) -> Slot {
+    let [a, b, c, d] = key_words(&key);
+    [a, b, c, d, interval.low.0, interval.high.0]
+}
+
+fn entry_in(slot: &Slot) -> Entry {
+    let mut key = [0; 32];
+    for (bytes, word) in key.as_chunks_mut::<8>().0.iter_mut().zip(slot) {
+        *bytes = word.to_ne_bytes();
+    }
+    let interval = Interval {
+        low: CacheVersion(slot[4]),
+        high: CacheVersion(slot[5]),
+    };
+    (key, interval)
+}
+
+/// The table a move drains. The move takes groups from the last down and truncates `slots` behind each, so
+/// `slots.len() / 8` groups remain to drain. `control` keeps a moved entry's byte, so each probe ends where it
+/// did before the move; a probe skips a match whose slot is truncated, since that entry lies in the new table.
+#[derive(Clone, Default)]
+struct Draining {
+    control: Vec<u64>,
+    slots: Vec<Slot>,
+}
+
+impl Draining {
+    fn full_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        full_in(&self.control).take_while(|&at| at < self.slots.len())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Found {
+    Table(usize),
+    Draining(usize),
+}
+
 /// A slot's control byte from the table's build until an insertion fills the slot, and after a removal from a group
 /// that holds another [`EMPTY`] byte.
-const EMPTY: u8 = 0xFF;
+const EMPTY: u8 = 0x00;
 
 /// `on_page` counts the page's intervals after the predicted change and before [`Coverage::add_on`] checks the
 /// page byte limit.
@@ -813,12 +867,18 @@ enum Adding {
     },
 }
 /// A slot's control byte after its entry was removed from a group that held no [`EMPTY`] byte.
-const DELETED: u8 = 0x80;
+const DELETED: u8 = 0x7F;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
-const REMOVAL_SHARE: usize = 16;
+/// [`Coverage::reserve`] moves at most `MOVE_SHARE` groups per reserved entry. During a move the table holds one
+/// entry past seven eighths of its slots per `MOVE_SHARE` groups of the draining table.
+const MOVE_SHARE: usize = 8;
+/// [`Coverage::advance`] requests a shrink when the draining table has at least `RELEASE` groups of spare
+/// capacity.
+const RELEASE: usize = 512;
 /// The heap bytes of one table group: one control word and eight slots.
-const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Entry>();
+const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Slot>();
+const _: () = assert!(size_of::<Slot>() == size_of::<Entry>());
 
 /// `groups_for` returns the group count, a power of two of at least 2, whose slots hold `entries` entries within
 /// seven eighths.
@@ -827,8 +887,8 @@ const fn groups_for(entries: usize) -> usize {
     if groups < 2 { 2 } else { groups }
 }
 
-/// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group and bits 24 to 30 are its control
-/// byte.
+/// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group. The control byte has bit 7 set
+/// and uses hash bits 24 through 30 as its low seven bits.
 #[derive(Clone, Copy)]
 struct KeyHash(u64);
 
@@ -852,7 +912,7 @@ impl KeyHash {
     }
 
     fn byte(self) -> u8 {
-        ((self.0 >> 24) & 0x7F) as u8
+        0x80 | ((self.0 >> 24) & 0x7F) as u8
     }
 
     fn group(self, groups: usize) -> usize {
@@ -1160,12 +1220,68 @@ fn matching(control: u64, byte: u8) -> u64 {
 
 /// The slots of `control` that are [`EMPTY`].
 fn empty(control: u64) -> u64 {
-    control & (control << 1) & HIGH
+    !control & (!control << 1) & HIGH
 }
 
 /// The slots of `control` that are [`EMPTY`] or [`DELETED`].
 fn free(control: u64) -> u64 {
-    control & HIGH
+    !control & HIGH
+}
+
+fn mark(control: &mut [u64], at: usize, byte: u8) {
+    let shift = (at % 8) * 8;
+    let word = &mut control[at / 8];
+    *word = (*word & !(0xFF << shift)) | (u64::from(byte) << shift);
+}
+
+/// The full slots of `control`, in ascending order.
+fn full_in(control: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    (0..).zip(control).flat_map(|(group, &word)| {
+        let mut full = word & HIGH;
+        std::iter::from_fn(move || {
+            let at = group * 8 + (full.trailing_zeros() / 8) as usize;
+            (full != 0).then(|| {
+                full &= full - 1;
+                at
+            })
+        })
+    })
+}
+
+/// `probe` requires `hash` to be the hash of `key`. It returns the first index in probe order whose slot contains
+/// `key` and whose interval satisfies `matches`, and skips an index at or past `slots.len()`.
+fn probe(
+    control: &[u64],
+    slots: &[Slot],
+    key: &[u64; 4],
+    hash: KeyHash,
+    matches: &mut impl FnMut(Interval) -> bool,
+) -> Option<usize> {
+    let groups = control.len();
+    if groups == 0 {
+        return None;
+    }
+    let mut group = hash.group(groups);
+    let mut step = 0;
+    loop {
+        let word = control[group];
+        let mut candidates = matching(word, hash.byte());
+        while candidates != 0 {
+            let at = group * 8 + (candidates.trailing_zeros() / 8) as usize;
+            candidates &= candidates - 1;
+            if let Some(slot) = slots.get(at)
+                && slot[..4] == key[..]
+                && matches(entry_in(slot).1)
+            {
+                return Some(at);
+            }
+        }
+        if empty(word) != 0 {
+            return None;
+        }
+        step += 1;
+        group = (group + step) & (groups - 1);
+    }
 }
 
 /// Passes `word` to `black_box`, whose best-effort hint keeps the caller's load of `word` in the compiled code.
@@ -1220,9 +1336,9 @@ impl Coverage {
             seeds,
             control: Vec::new(),
             slots: Vec::new(),
+            old: Draining::default(),
             full: 0,
             deleted: 0,
-            removed: 0,
             on_page: vec![0; usize::from(pages.get())],
             saturated: vec![false; usize::from(pages.get())],
             saturated_pages: 0,
@@ -1264,18 +1380,18 @@ impl Coverage {
 
     /// The held entries, in order.
     fn entries(&self) -> Vec<Entry> {
-        let mut entries: Vec<Entry> = self.full_slots().map(|at| self.slots[at]).collect();
+        let mut entries: Vec<Entry> = (self.full_slots().map(|at| &self.slots[at]))
+            .chain(self.old.full_slots().map(|at| &self.old.slots[at]))
+            .map(entry_in)
+            .filter(|(key, _)| !self.page_saturated(key))
+            .collect();
         entries.sort_unstable();
         entries
     }
 
-    /// The indices of the full slots.
+    /// `full_slots` yields indices into `self.slots`; `entries` scans `self.old.slots` separately.
     fn full_slots(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..).zip(&self.control).flat_map(|(group, &control)| {
-            (0..8)
-                .filter(move |byte| (control >> (byte * 8)) & 0x80 == 0)
-                .map(move |byte| group * 8 + byte)
-        })
+        full_in(&self.control)
     }
 
     /// The key's hash: NH over its 32-bit words under `seeds[..4]`, then the product with the odd `seeds[4]`.
@@ -1286,9 +1402,10 @@ impl Coverage {
     /// Whether `(key, version)` is covered: the membership test that FILL admission and residency query.
     #[inline]
     pub fn covers(&self, key: &[u8; 32], version: CacheVersion) -> bool {
-        self.find(key, self.hash(key), |interval| interval.contains(version))
-            .is_some()
-            || self.page_saturated(key)
+        self.page_saturated(key)
+            || self
+                .find(key, self.hash(key), |interval| interval.contains(version))
+                .is_some()
     }
 
     /// Whether the coverage excludes `version` of `key` from FILL admission and from warm recovery, the one rule both
@@ -1296,7 +1413,7 @@ impl Coverage {
     /// interval of `key` is held. A saturated page of `key` excludes every version.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         if version == CacheVersion(0) {
-            self.find(key, self.hash(key), |_| true).is_some() || self.page_saturated(key)
+            self.page_saturated(key) || self.find(key, self.hash(key), |_| true).is_some()
         } else {
             self.covers(key, version)
         }
@@ -1308,8 +1425,8 @@ impl Coverage {
 
     #[cfg(test)]
     pub(crate) fn heap_bytes(&self) -> usize {
-        size_of::<u64>() * self.control.capacity()
-            + size_of::<Entry>() * self.slots.capacity()
+        size_of::<u64>() * (self.control.capacity() + self.old.control.capacity())
+            + size_of::<Slot>() * (self.slots.capacity() + self.old.slots.capacity())
             + size_of::<usize>() * self.on_page.capacity()
             + size_of::<bool>() * self.saturated.capacity()
     }
@@ -1331,41 +1448,22 @@ impl Coverage {
         key: &[u8; 32],
         hash: KeyHash,
         mut matches: impl FnMut(Interval) -> bool,
-    ) -> Option<usize> {
-        let groups = self.control.len();
-        if groups == 0 {
-            return None;
+    ) -> Option<Found> {
+        let key = key_words(key);
+        if let Some(at) = probe(&self.control, &self.slots, &key, hash, &mut matches) {
+            return Some(Found::Table(at));
         }
-        let mut group = hash.group(groups);
-        let mut step = 0;
-        loop {
-            let control = self.control[group];
-            let mut candidates = matching(control, hash.byte());
-            while candidates != 0 {
-                let at = group * 8 + (candidates.trailing_zeros() / 8) as usize;
-                candidates &= candidates - 1;
-                let (held, interval) = &self.slots[at];
-                if held == key && matches(*interval) {
-                    return Some(at);
-                }
-            }
-            if empty(control) != 0 {
-                return None;
-            }
-            step += 1;
-            group = (group + step) & (groups - 1);
-        }
-    }
-
-    /// Sets slot `at`'s control byte to `byte`.
-    fn mark(&mut self, at: usize, byte: u8) {
-        let shift = (at % 8) * 8;
-        let control = &mut self.control[at / 8];
-        *control = (*control & !(0xFF << shift)) | (u64::from(byte) << shift);
+        probe(&self.old.control, &self.old.slots, &key, hash, &mut matches).map(Found::Draining)
     }
 
     /// Places `entry`, whose hash is `hash`, in the first free slot of its probe sequence; the table has one.
     fn place(&mut self, entry: Entry, hash: KeyHash) {
+        self.put(slot_of(entry), hash);
+        self.full += 1;
+    }
+
+    /// `put` requires a free slot on `hash`'s probe sequence and leaves `full` unchanged.
+    fn put(&mut self, slot: Slot, hash: KeyHash) {
         let groups = self.control.len();
         let mut group = hash.group(groups);
         let mut step = 0;
@@ -1378,54 +1476,79 @@ impl Coverage {
         if (self.control[group] >> (byte * 8)) as u8 == DELETED {
             self.deleted -= 1;
         }
-        self.mark(at, hash.byte());
-        self.slots[at] = entry;
-        self.full += 1;
+        mark(&mut self.control, at, hash.byte());
+        self.slots[at] = slot;
     }
 
-    /// Rebuilds the table with `groups` groups, a power of two, holding every full slot's entry.
-    fn rebuild(&mut self, groups: usize) {
-        let filler = (
-            [0; 32],
-            Interval {
-                low: CacheVersion(0),
-                high: CacheVersion(0),
-            },
-        );
-        let slots = std::mem::replace(&mut self.slots, vec![filler; groups * 8]);
-        let control = std::mem::replace(&mut self.control, vec![u64::MAX; groups]);
-        self.full = 0;
+    fn begin(&mut self, groups: usize) {
+        let control = std::mem::replace(&mut self.control, vec![0; groups]);
+        let slots = std::mem::replace(&mut self.slots, vec![[0; 6]; groups * 8]);
         self.deleted = 0;
-        self.removed = 0;
-        for (group, control) in control.into_iter().enumerate() {
-            for byte in 0..8 {
-                if (control >> (byte * 8)) & 0x80 == 0 {
-                    let entry = slots[group * 8 + byte];
-                    self.place(entry, self.hash(&entry.0));
+        if self.full != 0 {
+            self.old = Draining { control, slots };
+        }
+    }
+
+    /// `advance` moves entries from up to `groups` undrained groups, starting at the end of the draining table,
+    /// and releases their slot storage.
+    fn advance(&mut self, groups: usize) {
+        let left = self.old.slots.len() / 8;
+        let rest = left.saturating_sub(groups);
+        for group in (rest..left).rev() {
+            let mut full = self.old.control[group] & HIGH;
+            while full != 0 {
+                let slot = self.old.slots[group * 8 + (full.trailing_zeros() / 8) as usize];
+                full &= full - 1;
+                let key = entry_in(&slot).0;
+                if !self.page_saturated(&key) {
+                    self.put(slot, self.hash(&key));
                 }
+            }
+        }
+        if rest == 0 {
+            self.old = Draining::default();
+        } else {
+            self.old.slots.truncate(rest * 8);
+            if self.old.slots.capacity() - self.old.slots.len() >= 8 * RELEASE {
+                self.old.slots.shrink_to_fit();
             }
         }
     }
 
-    /// Grows or rebuilds the table so that `more` further entries fit within seven eighths of its slots.
+    /// `limit` admits full and deleted slots totaling seven eighths of the table's capacity plus
+    /// `ceil(self.old.control.len() / MOVE_SHARE)`.
+    fn limit(&self) -> usize {
+        self.control.len() * 7 + self.old.control.len().div_ceil(MOVE_SHARE)
+    }
+
     fn reserve(&mut self, more: usize) {
-        let slots = self.control.len() * 8;
-        if (self.full + self.deleted + more) * 8 > slots * 7 {
-            self.rebuild(groups_for(self.full + more));
+        if self.full + self.deleted + more > self.limit() {
+            self.advance(usize::MAX);
+            if self.full + self.deleted + more > self.limit() {
+                self.begin(self.control.len().max(groups_for(self.full + more)));
+            }
+        }
+        let left = self.old.slots.len() / 8;
+        if left != 0 {
+            let spare = self.limit() + 1 - (self.full + self.deleted + more);
+            self.advance(left.div_ceil(spare));
         }
     }
 
-    /// Removes the entry at slot `at`.
-    fn remove(&mut self, at: usize) {
-        let byte = if empty(self.control[at / 8]) != 0 {
-            EMPTY
-        } else {
-            self.deleted += 1;
-            DELETED
-        };
-        self.mark(at, byte);
+    fn remove(&mut self, found: Found) {
+        match found {
+            Found::Table(at) => {
+                let byte = if empty(self.control[at / 8]) != 0 {
+                    EMPTY
+                } else {
+                    self.deleted += 1;
+                    DELETED
+                };
+                mark(&mut self.control, at, byte);
+            }
+            Found::Draining(at) => mark(&mut self.old.control, at, DELETED),
+        }
         self.full -= 1;
-        self.removed += 1;
     }
 
     /// Covers every version of `key` in `interval`.
@@ -1527,27 +1650,9 @@ impl Coverage {
         }
         self.saturated[at] = true;
         self.saturated_pages += 1;
-        let mut left = std::mem::take(&mut self.on_page[at]);
-        let pages = self.pages;
-        for group in 0..self.control.len() {
-            if left == 0 {
-                break;
-            }
-            let mut full = !self.control[group] & HIGH;
-            while full != 0 {
-                let slot = group * 8 + (full.trailing_zeros() / 8) as usize;
-                full &= full - 1;
-                if page_of(&self.slots[slot].0, pages) == page {
-                    self.remove(slot);
-                    left -= 1;
-                }
-            }
-        }
-        debug_assert_eq!(left, 0, "on_page counts the page's full slots");
-        let slots = self.control.len() * 8;
-        if self.removed * REMOVAL_SHARE > slots {
-            self.rebuild(self.control.len());
-        }
+        let dead = std::mem::take(&mut self.on_page[at]);
+        self.full -= dead;
+        self.deleted += dead;
     }
 
     /// Covers the blocked set of `value`, the value of page `page`. Returns `false` and covers nothing when `page` is
@@ -1572,16 +1677,29 @@ impl Coverage {
             .map(|value| value.entries.len() / ENTRY_LEN)
             .sum();
         self.reserve(entries);
+        self.advance(usize::MAX);
     }
 
     /// `absorb_valid` requires a `value` whose entries [`entries_on`] accepts for page `page`, below `B`.
     fn absorb_valid(&mut self, page: u16, value: &CoveragePage) {
-        if value.saturated {
+        if value.saturated || self.saturated[usize::from(page)] {
             self.saturate(page);
             return;
         }
         let (chunks, _) = value.entries.as_chunks::<ENTRY_LEN>();
-        self.reserve(chunks.len());
+        let mut more = chunks.len();
+        if self.full + self.deleted + more > self.limit() {
+            more = chunks
+                .iter()
+                .filter(|chunk| {
+                    let (key, interval) =
+                        entry_of(chunk).expect("entries_on checked every interval");
+                    let held = |other| interval.within(other);
+                    self.find(&key, self.hash(&key), held).is_none()
+                })
+                .count();
+        }
+        self.reserve(more);
         let mut hashes = [KeyHash(0); 32];
         for batch in chunks.chunks(hashes.len()) {
             for (hash, chunk) in hashes.iter_mut().zip(batch) {
@@ -1682,6 +1800,8 @@ struct Passed {
     throttled: usize,
     /// The writes that committed or failed their condition.
     answered: usize,
+    /// `unread` counts reads that returned `StoreError::Unavailable`.
+    unread: usize,
     unfenced: usize,
 }
 
@@ -1759,7 +1879,7 @@ impl PageRequest {
     /// builds its value from its basis and the edits the fencing drafted. The [`KeyIndex`] the request carries is
     /// rebuilt for the value the store returned (KEY-INDEX), and kept as it was when the call returned none. It is
     /// kept as well when a re-read returned a value above the page bound: the length compare stands ahead of the
-    /// build, and [`Fencing::checked`] refuses that page when the reply is applied. A written value takes no
+    /// build, and the re-read refuses that page when the reply is applied (PAGE-CAP). A written value takes no
     /// compare: it is the tenure's own, a merge over a known value or the saturated page behind a size rejection,
     /// and PAGE-CAP holds both within the bound.
     pub fn run<S: Store, L: WatermarkLog>(self, client: &mut Client<S, L>) -> PageReply {
@@ -1945,8 +2065,8 @@ pub struct Fencing {
     shard: Shard,
     own: u64,
     known: Vec<Option<Arc<Read<CoveragePage>>>>,
-    /// `acknowledged[p]` is true when `known[p]` comes from the tenure's acknowledged coverage write, and false when
-    /// it comes from a fence write or a read.
+    /// `acknowledged[p]` is true when `known[p]` comes from the tenure's acknowledged fence write or coverage write,
+    /// and false when it comes from a read.
     acknowledged: Vec<bool>,
     marks: Vec<Marks>,
     index: Vec<Option<Box<KeyIndex>>>,
@@ -2074,14 +2194,18 @@ impl Fencing {
             if fencing.complete() {
                 return Ok(fencing);
             }
-            if passed.unfenced > passed.throttled {
+            let held = match started {
+                Some(_) => passed.throttled + passed.unread,
+                None => passed.throttled,
+            };
+            if passed.unfenced > held {
                 calls -= pass;
             }
-            if passed.throttled == 0 {
+            if held == 0 {
                 most = most.saturating_mul(2);
                 continue;
             }
-            if passed.throttled * 2 >= passed.written {
+            if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
             let within = match (started, client.pause(FENCE_WAIT_US)) {
@@ -2222,7 +2346,7 @@ impl Fencing {
     /// saturated, so each ancestor is recomputed from both children. Debug builds compare the kept figures with
     /// [`Fencing::recounted`] for a shard of at most [`RECOUNTED_PAGES`] pages, where that pass is cheap. The caller
     /// keeps `marks[page]` holding the mark of every key of `read`. `acknowledged` states whether `read` comes from
-    /// the tenure's acknowledged coverage write.
+    /// the tenure's acknowledged fence write or coverage write.
     fn install(&mut self, page: u16, read: Read<CoveragePage>, acknowledged: bool) {
         self.acknowledged[usize::from(page)] = acknowledged;
         let value = read.value();
@@ -2259,9 +2383,10 @@ impl Fencing {
     }
 
     /// Takes `read`, a value the store returned for page `page`, as the page's known value, and marks its keys.
-    fn set_known(&mut self, page: u16, read: Read<CoveragePage>) {
+    /// `acknowledged` states whether `read` comes from the tenure's acknowledged fence write.
+    fn set_known(&mut self, page: u16, read: Read<CoveragePage>, acknowledged: bool) {
         self.marks[usize::from(page)] = Marks::of(read.value(), &self.coverage);
-        self.install(page, read, false);
+        self.install(page, read, acknowledged);
     }
 
     /// Page `page`'s [`KeyIndex`] for a request of the page: the one the fencing holds, or a new one that names no
@@ -2273,10 +2398,11 @@ impl Fencing {
             .unwrap_or_else(|| Box::new(KeyIndex::new(seeds)))
     }
 
-    /// Takes `read` as page `page`'s known value and covers its blocked set.
-    fn adopt(&mut self, page: u16, read: Read<CoveragePage>) {
+    /// Takes `read` as page `page`'s known value and covers its blocked set. `acknowledged` states whether `read`
+    /// comes from the tenure's acknowledged fence write.
+    fn adopt(&mut self, page: u16, read: Read<CoveragePage>, acknowledged: bool) {
         Arc::make_mut(&mut self.coverage).absorb_accepted(page, read.value());
-        self.set_known(page, read);
+        self.set_known(page, read, acknowledged);
     }
 
     /// Records the withdrawal that `result` carries and returns `result`. [`Fencing::fence`] returns
@@ -2382,8 +2508,9 @@ impl Fencing {
             .map(|&page| Key::Page(self.shard, page))
             .collect();
         let mut refusal = None;
+        let bytes = self.coverage.limits.page_bytes;
         let mut shown = unfenced.iter();
-        let reads = client.read_until(&keys, |read| {
+        let reads = client.read_until(&keys, bytes, |read| {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
@@ -2403,10 +2530,11 @@ impl Fencing {
         // any store error does. The refused read, where there is one, is the last, and its withdrawal returns below,
         // ahead of any write.
         let mut basis = Vec::with_capacity(reads.len());
+        let mut unread = 0;
         for (page, read) in unfenced.into_iter().zip(reads) {
             match read {
                 Ok(read) => basis.push((page, read)),
-                Err(StoreError::Unavailable) => {}
+                Err(StoreError::Unavailable) => unread += 1,
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }
         }
@@ -2414,23 +2542,27 @@ impl Fencing {
             return self.latched(Err(withdraw));
         }
         let own = self.own;
-        let written = client.replace_all(basis.iter().map(|(_, read)| {
-            let next = CoveragePage {
-                fence: own,
-                ..read.value().clone()
-            };
-            (read, next)
-        }));
+        let written = client.replace_within(
+            bytes,
+            basis.iter().map(|(_, read)| {
+                let next = CoveragePage {
+                    fence: own,
+                    ..read.value().clone()
+                };
+                (read, next)
+            }),
+        );
         Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
         let mut passed = Passed {
             written: basis.len(),
+            unread,
             ..Passed::default()
         };
         for ((page, _), written) in basis.iter().zip(written) {
             match written {
                 Ok(written) => {
                     passed.answered += 1;
-                    self.adopt(*page, written);
+                    self.adopt(*page, written, true);
                 }
                 Err(StoreError::Throttled) => passed.throttled += 1,
                 Err(StoreError::Refused(Refusal::Condition)) => passed.answered += 1,
@@ -2553,7 +2685,9 @@ impl Fencing {
     ///
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
     /// the latched withdrawal; on a re-read, [`Withdraw::Store`] with [`StoreError::Regression`] for a read page
-    /// whose fence is below the tenure's session, whatever the page's form, and then [`Fencing::checked`]'s errors;
+    /// whose fence is below the tenure's session, whatever the page's form, then [`Fencing::checked`]'s errors, and
+    /// then the same regression for a read page that breaks the successor rule over the known page, that is below the
+    /// known version, or that is at it and differs from the known page;
     /// [`Withdraw::Store`] for a rejected follow-up saturated write and any other write error but
     /// [`Refusal::Rejected`] of the merged write, [`StoreError::Unknown`], [`StoreError::Throttled`],
     /// [`Refusal::Condition`] and
@@ -2562,8 +2696,9 @@ impl Fencing {
     ///
     /// A regression reaches this list from two places. The store client refuses a read or a committed write that
     /// fails its watermark check, or a commit at the wrong version, and that regression, the client's own, withdraws
-    /// the client. The regression of a lower-fence page that the client returned is the fencing's: it withdraws the
-    /// tenure and does not withdraw the client.
+    /// the client. The regression of a page that the client returned, with a lower fence, below the known version, at it
+    /// with a value that differs from the known one, or in breach of the successor rule over it, is the fencing's: it
+    /// withdraws the tenure and does not withdraw the client.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
         if self.awaited(reply.page) != Some(reply.step) {
             return Err(Withdraw::Unpaired);
@@ -2640,8 +2775,9 @@ impl Fencing {
         }
     }
 
-    /// Whether [`Fencing::reread`] answers `value`, a page under the tenure's own fence, with a regression: the page is
-    /// well formed and [`weakened`](Fencing::weakened).
+    /// Whether [`Fencing::reread`] answers `value`, a page under the tenure's own fence, with a regression, the
+    /// successor rule's alone, as the version test's is answered at the step's end: the page is well formed and
+    /// [`weakened`](Fencing::weakened).
     fn regressed(&self, page: u16, value: &CoveragePage) -> bool {
         let (pages, limits) = (self.coverage.pages, self.coverage.limits);
         well_formed(value, page, pages, limits) && self.weakened(page, value)
@@ -2715,9 +2851,9 @@ impl Fencing {
     }
 
     /// `acknowledged_blocks` returns `true` only when [`Fencing::coverage`] returns `Some` and the known value for
-    /// `key`'s page comes from the tenure's acknowledged coverage write. That value must be saturated or hold one
-    /// interval of `key` that contains `interval`, the condition ACK-ON-COMMIT sets for an acknowledgment of
-    /// `(key, interval)`. In-memory coverage includes an entry before its write (COVER-BEFORE-SUBMIT), so
+    /// `key`'s page comes from the tenure's acknowledged fence write or coverage write. That value must be saturated
+    /// or hold one interval of `key` that contains `interval`, the condition ACK-ON-COMMIT sets for an acknowledgment
+    /// of `(key, interval)`. In-memory coverage includes an entry before its write (COVER-BEFORE-SUBMIT), so
     /// `acknowledged_blocks` tests the known page value. An interval that two or more of the key's intervals
     /// contain only together yields `false`.
     pub fn acknowledged_blocks(&self, (key, interval): Entry) -> bool {
@@ -2802,33 +2938,47 @@ impl Fencing {
     /// rejection (`saturate`) an accepted read becomes the known value as well, and in place of its blocked set the
     /// saturation, which blocks every pair on the page, enters the coverage, and the saturated write on the known
     /// value follows.
+    ///
+    /// The version test stands in the same condition as the successor rule, behind the fence test and the form check.
+    /// Versions never decrease, so a page below the known version, which an acknowledged write or an earlier re-read
+    /// returned, fails to show that version's write, a regression. A tenure that took such a page as its next write
+    /// basis would go on over a store that can lack an entry the tenure acknowledged. A store client whose mark of the
+    /// page is above the read refuses it first, but a step takes any client of the store, and another one can hold a
+    /// mark that admits the read, or none. A page at the known version passes where it equals the known page: the store
+    /// rejects a write on its size before it checks the condition, so the re-read behind a size rejection can return
+    /// that page. One version holds one value, so a page at the known version that differs from the known page fails to
+    /// show the write the tenure knows at that version, the same regression.
     fn reread(
         &mut self,
         page: u16,
         read: Result<Read<CoveragePage>, StoreError>,
         saturate: bool,
     ) -> Result<Cover, Withdraw> {
+        let regression = Regression::Value(Key::Page(self.shard, page));
+        let regressed = Err(Withdraw::Store(StoreError::Regression(regression)));
         if read
             .as_ref()
             .is_ok_and(|read| read.value().fence < self.own)
         {
-            let regression = Regression::Value(Key::Page(self.shard, page));
-            return Err(Withdraw::Store(StoreError::Regression(regression)));
+            return regressed;
         }
         let read = self.checked(page, read)?;
-        if (read.as_ref()).is_some_and(|read| self.weakened(page, read.value())) {
-            let regression = Regression::Value(Key::Page(self.shard, page));
-            return Err(Withdraw::Store(StoreError::Regression(regression)));
+        if (read.as_ref()).is_some_and(|read| {
+            self.weakened(page, read.value())
+                || (self.known(page))
+                    .is_some_and(|known| read.version() <= known.version() && read != known)
+        }) {
+            return regressed;
         }
         if !saturate {
             let Some(read) = read else {
                 return Ok(Cover::Unresolved);
             };
-            self.adopt(page, read);
+            self.adopt(page, read, false);
             return Ok(Cover::Rebased);
         }
         if let Some(read) = read {
-            self.set_known(page, read);
+            self.set_known(page, read, false);
         }
         let next = saturated(self.own);
         Arc::make_mut(&mut self.coverage).absorb_accepted(page, &next);
@@ -2867,7 +3017,7 @@ impl Fencing {
         let Ok(read) = client.read::<CoveragePage>(Key::Page(self.shard, page)) else {
             return Progress::Unresolved;
         };
-        self.adopt(page, read);
+        self.adopt(page, read, false);
         Progress::Done
     }
 }

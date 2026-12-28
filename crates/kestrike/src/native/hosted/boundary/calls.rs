@@ -6,8 +6,10 @@
 //! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answer`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it. The rows of [`counters_peers`] are the one write beside it: that call writes them behind its last check, where nothing can refuse it any more, and `answer` then writes its count.
 //! - THE HEAD WORDS ARE READ FIRST AND ALONE: a start reads the record's size and then its version, and nothing else of the record, until both are the library's own, and it compares them ahead of every other refusal but one, a record pointer that cannot hold the two words. A start refused there has read no other byte, formed no reference to the record, called no start of the handle and written nothing, and it spends no start of the process.
 //! - THE PLACES STAND AHEAD OF THE NATIVE BRING-UP: a start prepares the places of its runtime's loans and kept completions, and the room of its slot, behind the hosted start's checks and its one reservation and ahead of the completion table, the polling thread and every stage, in the call that holds the reservation. A preparation the allocator refuses returns the number of `entries` with nothing written and nothing kept, and gives the reservation back: no port was started and the process's start is unspent.
+//! - A C HOST READS WHY ITS ENVIRONMENT DID NOT START: a start that ends with its environment's stage not completed echoes the log that stage kept to the stream the native libraries log to and waits that destination's one bounded wait behind it, on the polling thread and ahead of the call's return ([`Refused`]). A start whose environment's stage completed echoes nothing.
 
-use super::super::runtime::{start_launched, start_reserved};
+use super::super::super::bringup;
+use super::super::runtime::{HeldStart, Observer, Rig, launched, native, start_reserved};
 use super::super::{Config, Counters, PeerRow, Runtime, StartError, StopReport};
 use super::abi::{self, OK, PANICKED, REFUSED, START_CONFIG_ENTRIES, START_CONFIG_RECORD};
 use super::{checks, configuration, tables};
@@ -62,7 +64,7 @@ pub fn version() -> u32 {
 
 /// Starts the process's hosted client from the record at `config` and writes its runtime's token through `result`.
 ///
-/// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, or a step of the start's release passed the teardown watchdog's deadline, the hosted client's supervisor contains the release and this call does not return. A start whose recorded network interface does not stand on `vfio-pci` or shows another device than an ENA by its PCI id, or whose function's `config` refuses its open, is refused under the mappings' number ahead of any native step. Nor does this call return where the hosted start ends at or behind its environment's native initialization with no stop of a port proven, unless its network function's bus mastering is shown off, by a clear that read back or by a read where the start wrote nothing, with no request of its own pending: that start's polling thread parks for good, behind at most one attempt at a notice on the error stream, and this call waits on it and writes nothing. That decision is the hosted start's alone, made where its bring-up's call returned: the boundary holds no thread of its own and reads no release for it. The device may still reach memory the process hands back at its exit, so the process is to stay alive until the host or the device is confirmed contained from outside.
+/// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, or a step of the start's release passed the teardown watchdog's deadline, the hosted client's supervisor contains the release and this call does not return. A start whose recorded network interface does not stand on `vfio-pci` or shows another device than an ENA by its PCI id, or whose function's `config` refuses its open, is refused under the mappings' number ahead of any native step. Nor does this call return where the hosted start ends at or behind its environment's native initialization with no stop of a port proven, unless its network function's bus mastering is shown off, by a clear that read back or by a read where the start wrote nothing, with no request of its own pending: that start's polling thread parks for good, behind at most one attempt at a notice on the error stream, and this call waits on it and writes nothing. That decision is the hosted start's alone, made inside its bring-up's release for a start that its registration or its port's attach refuses, and where its bring-up's call returns for every other end: the boundary holds no thread of its own and reads no release for it. The device may still reach memory the process hands back at its exit, so the process is to stay alive until the host or the device is confirmed contained from outside.
 ///
 /// The places of the runtime's loans and kept completions, one for each entry, and the room of its slot are prepared ahead of the native bring-up, under the start's reservation: behind the hosted start's checks and its one reservation, by the call that won it, and ahead of the completion table, the polling thread and every stage. A preparation the allocator refuses keeps nothing and gives the reservation back, so the start is refused with no port started and the process's start unspent, under the number of `entries`. A start that finds the process's start taken returns ahead of the preparation.
 ///
@@ -77,15 +79,43 @@ pub fn version() -> u32 {
 /// With a panic of the hosted start, the polling thread's own among them where it unwound during the bring-up: nothing was written and no token was given. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
 pub unsafe fn start(config: *const abi::Config, result: *mut abi::StartResult) -> i32 {
     // SAFETY: the caller's contract.
-    unsafe {
-        start_over(
-            config,
-            result,
-            start_reserved,
-            tables::prepare,
-            start_launched,
-        )
+    unsafe { start_over(config, result, start_reserved, tables::prepare, launch) }
+}
+
+/// What the boundary's start watches on its polling thread: whether the environment's stage completed.
+///
+/// A C HOST READS WHY ITS ENVIRONMENT DID NOT START: the start's number for a refused environment stage carries no cause, and the native libraries' own lines of a failed initialization end in the log that stage keeps, which the hosted start writes nowhere. So where the start ends with its environment's stage not completed, the kept log is echoed to the stream the native libraries log to, and the polling thread then waits the destination's one bounded wait, where it polls no port: a host that reads the number has had the lines written to its error stream, where that stream drains, ahead of the call's return. A start whose environment's stage completed echoes nothing, at its refusal and at its stop alike: its log stays kept, as the hosted start keeps it.
+#[derive(Default)]
+struct Refused {
+    environment: bool,
+}
+
+impl Observer for Refused {
+    fn completed(&mut self, stage: bringup::Stage) {
+        self.environment |= stage == bringup::Stage::Environment;
     }
+
+    fn released(&mut self, native_log: Option<String>) {
+        if let (false, Some(log)) = (self.environment, native_log) {
+            crate::native::env::echo(&log);
+            crate::native::log::written();
+        }
+    }
+}
+
+/// The boundary's observer of a start, [`Refused`], which stands in the rig of the boundary's start in the place of the public start's, which watches nothing.
+pub(super) fn observer() -> Box<dyn Observer> {
+    Box::new(Refused::default())
+}
+
+/// The second half of the boundary's start: the hosted start's own, over the process's native rig under the boundary's observer.
+fn launch(held: HeldStart) -> Result<Runtime, StartError> {
+    launched(held, |config| {
+        native(config).map(|rig| Rig {
+            observer: observer(),
+            ..rig
+        })
+    })
 }
 
 /// [`start`] over the two halves of the hosted start the runtime comes from, `reserve` and `launch`, and over `prepare`, which makes the runtime's places between them: the public start's halves and the tables' own preparation, or the crate's own over the scripted stages.

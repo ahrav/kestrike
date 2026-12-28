@@ -20,8 +20,8 @@ use super::measure::{
     sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{
-    Quoted, cell_checked, clock, inputs, on_low_cpus, provenance, released, sh, shell_word,
-    stand_in, whole,
+    Quoted, cell_checked, clock, inputs, on_low_cpus, provenance, released, sh, shell_in,
+    shell_word, stand_in, whole, with_shell,
 };
 use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;
@@ -1124,8 +1124,9 @@ fn publications(reached: &[super::binding::RecordStep]) -> usize {
     reached.iter().filter(|step| **step == create).count()
 }
 
-/// The head form's writer checks for a staging conflict before the step `Create`. The start form's writer detects
-/// it in that step, so `refused_creates` returns 1 there and 0 in the head form.
+/// `refused_creates` gives the expected `Create` count when a directory or nonempty file already stands at the
+/// staging name. The head form's writer refuses the entry before `Create`, so the count is 0. The start form's
+/// writer refuses it in that step, so the count is 1.
 fn refused_creates() -> usize {
     usize::from(include_str!("binding.rs") == include_str!("binding_start.rs"))
 }
@@ -2453,11 +2454,13 @@ fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
 fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     let scratch = Quoted::new();
     let mut inputs = inputs(scratch.path());
-    let link = scratch.path().join("tools");
-    symlink("/bin/sh", &link).unwrap();
+    let link = scratch.anchored().join("tools");
+    let aside = Scratch::new();
+    let copy = shell_in(&aside);
+    symlink(&copy, &link).unwrap();
     inputs.tools = link.clone();
     let held = pinned(&inputs).unwrap();
-    let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
+    let shell = sha256_through(&File::open(&copy).unwrap()).unwrap();
     assert_eq!(held.sha256(), shell);
     assert_eq!(inputs.tools, link);
     std::fs::remove_file(&link).unwrap();
@@ -2477,16 +2480,14 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
 
     inputs.tools = scratch.path().join("golden");
     assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
-    let plain = scratch.path().join("plain");
-    std::fs::copy("/bin/sh", &plain).unwrap();
-    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
-    inputs.tools = plain.clone();
+    std::fs::set_permissions(&copy, PermissionsExt::from_mode(0o644)).unwrap();
+    inputs.tools = copy.clone();
     assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
-    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&copy, PermissionsExt::from_mode(0o755)).unwrap();
     let kept = pinned(&inputs).unwrap();
     assert_eq!(kept.sha256(), shell);
     assert_eq!(kept.unchanged((&mut clock(), u64::MAX)), Ok(()));
-    std::fs::write(&plain, "two").unwrap();
+    std::fs::write(&copy, "two").unwrap();
     assert!(kept.unchanged((&mut clock(), u64::MAX)).is_err());
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
@@ -2501,18 +2502,16 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
 fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    let mut whole = super::measure_tests::variables(&state);
+    let mut whole = super::inputs_tests::admitted(&scratch);
+    let copy = PathBuf::from(&whole["KESTRIKE_CELL_TOOLS"]);
     let workload = scratch.path().join("workload.json");
-    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
-    let path = workload.to_str().unwrap().to_owned();
-    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
     let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(
         (read.inputs.targets.as_ref(), read.targets_sha256()),
         (None, None)
     );
-    let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
+    let shell = sha256_through(&File::open(&copy).unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
         (
@@ -2521,7 +2520,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         ),
         (shell.as_str(), own)
     );
-    assert_eq!(read.inputs.tools, Path::new("/bin/sh"));
+    assert_eq!(read.inputs.tools, copy);
 
     let padded = format!(
         "{}{}",
@@ -2566,15 +2565,10 @@ fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file()
     }
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    let mut baseline = super::measure_tests::variables(&state);
-    let (workload, targets) = (
-        scratch.path().join("workload.json"),
-        scratch.path().join("t"),
-    );
-    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    let baseline = super::inputs_tests::admitted(&scratch);
+    let targets = scratch.path().join("t");
     std::fs::write(&targets, "{}").unwrap();
     let path = |path: &Path| path.to_str().unwrap().to_owned();
-    baseline.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path(&workload));
     let mut candidate = baseline.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), path(&targets));
@@ -4375,7 +4369,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     std::fs::create_dir(state.join("cell-release")).unwrap();
     let link = scratch.path().join("link");
     symlink(&state, &link).unwrap();
-    let whole = super::measure_tests::variables(&state);
+    let whole = with_shell(super::measure_tests::variables(&state), &scratch);
     let refusal = |name: &str, path: &Path| {
         let mut changed = whole.clone();
         let path = path.to_str().unwrap().to_owned();
@@ -4391,9 +4385,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     let outside = scratch.path().join("targets.json");
     std::fs::write(&outside, "{}").unwrap();
     assert_eq!(refusal("TARGETS", &outside), None);
-    let shell = scratch.path().join("sh");
-    std::fs::copy("/bin/sh", &shell).unwrap();
-    assert_eq!(refusal("TOOLS", &shell), None);
+    assert_eq!(refusal("TOOLS", &scratch.path().join("sh")), None);
 
     let spelled = [
         state.join("cell-tape"),
@@ -4411,7 +4403,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     ];
     for spelling in &spelled {
         let placed = std::fs::canonicalize(spelling.parent().unwrap()).unwrap();
-        let placed = placed.join(spelling.file_name().unwrap());
+        let placed = scratch.held_at(&placed.join(spelling.file_name().unwrap()));
         for (name, bytes) in [
             ("WORKLOAD", super::measure_tests::WORKLOAD),
             ("TARGETS", "{}"),
@@ -6626,11 +6618,11 @@ fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
 
 #[test]
 fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
-    let scratch = Scratch::new();
+    let (scratch, aside) = (Scratch::new(), Scratch::new());
     let workload = scratch.path().join("workload.json");
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let refusal = |state: &Path| {
-        let mut whole = super::measure_tests::variables(state);
+        let mut whole = with_shell(super::measure_tests::variables(state), &aside);
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
@@ -6911,6 +6903,9 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         executable_sha256,
         tools,
         shape,
+        compare,
+        end,
+        clock,
         cpus,
         mut step,
         hugepages,
@@ -6921,6 +6916,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let host = Host::system();
 ";
     let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
@@ -6942,9 +6938,9 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
-        "let ran = gated(\n                        bench.under(budget),\n                        &inputs.state,\n                        &plan,\n",
+        "let ran = gated_pooled(\n                        bench.under(budget).bounded(),\n                        &inputs.state,\n                        &plan,\n",
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
-        "*generated = generator(&ran.samples, buffer, seed, clock);",
+        "None => generator(&ran.samples, buffer, seed, clock),",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "let mut ran = ran.map_err(|why| ended_behind(why, step.as_mut()));",
         "published_pinned(",
@@ -6972,7 +6968,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),
         ("judged(", 1),
-        ("gated(", 1),
+        ("gated_pooled(", 1),
         ("tenures(", 1),
         ("limit_reached =", 1),
         ("cell_checked(var)", 1),
@@ -7299,8 +7295,10 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let at = |call: &str| body.find(call).unwrap();
-    let full = "bound(of.state, of.binding, of.boot, of.shape.cpus)?;";
+    let full = "bound(&state, of.binding, of.boot, of.shape.cpus)?;";
+    let compared = at("admitted_at(of.state, of.admitted).map_err(Untenured::refused)?;");
     let (locked, checked) = (at(full), at("custody_begun(of.state"));
+    assert!(compared < locked);
     let held = at("let held = match tenure_dir(&lock, of.state, of.admitted) {");
     let marks = at("    let of = &Tenures {\n        state: &held,\n        ..*of\n    };\n");
     assert!(locked < held && held < marks && marks < checked);
@@ -7313,7 +7311,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
         "        Ok(held) if held == admitted => Ok(binding::held_state(lock)),\n",
     );
     assert!(dir.contains(compared), "{dir}");
-    assert_eq!(body.matches("bound(of.").count(), 1);
+    assert_eq!(body.matches(".bound(").count(), 1);
     let device = include_str!("device.rs");
     let from = device.find("pub(crate) fn bound(").unwrap();
     let bound = &device[from..];
@@ -7483,6 +7481,7 @@ fn replaced_behind_the_bind(
     let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
     let binder = Told {
         host: &host,
+        swapped: None,
         held: Ok(None),
     };
     let of = Tenures {
@@ -7578,6 +7577,7 @@ fn a_tenure_settles_its_custody_mark_under_its_own_lock_and_keeps_that_lock_behi
         let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
         let binder = Told {
             host: &host,
+            swapped: None,
             held: Ok(None),
         };
         let of = Tenures {
@@ -7637,19 +7637,26 @@ fn a_tenure_refused_behind_its_bind_ends_its_environment_once_through_the_end_it
     let state = scratch.path().join("state");
     super::owner_tests::private(&state);
     let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
-    let binder = Told {
-        host: &host,
-        held: Ok(None),
+    let (other, aside) = (scratch.path().join("other"), scratch.path().join("aside"));
+    super::owner_tests::private(&other);
+    let swapped = || {
+        std::fs::rename(&state, &aside).unwrap();
+        std::fs::rename(&other, &state).unwrap();
+        state.clone()
     };
-    let locked = super::owner::dir_identity(&state).unwrap();
-    let another = (locked.0, locked.1.wrapping_add(1));
     let elsewhere =
         "state-directory: the tenure's owner lock holds another directory than the admitted one";
     let rows = [
-        ("another admitted directory", another, false),
-        ("a mark of this boot", locked, true),
+        ("another locked directory", false),
+        ("a mark of this boot", true),
     ];
-    for (what, admitted, marked) in rows {
+    for (what, marked) in rows {
+        let admitted = super::owner::dir_identity(&state).unwrap();
+        let binder = Told {
+            host: &host,
+            swapped: (!marked).then_some(&swapped as &dyn Fn() -> PathBuf),
+            held: Ok(None),
+        };
         if marked {
             mark(&state, BOOT).unwrap();
         }
@@ -8026,7 +8033,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     };
     let squashed = |text: &str| tokens(text).concat();
     let tenures = squashed(body("pub(crate) fn tenures_by<T>("));
-    let read = "of.binder.bound(of.state,of.binding,of.boot,of.shape.cpus)?;";
+    let read = "of.binder.bound(&state,of.binding,of.boot,of.shape.cpus)?;";
     assert_eq!(
         binders(body("pub(crate) fn tenures_by<T>(")),
         1,
@@ -8055,7 +8062,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
-        "gated(bench.under(budget),&inputs.state,&plan,tape,clock_us,step.as_mut(),)",
+        "gated_pooled(bench.under(budget).bounded(),&inputs.state,&plan,tape,clock_us,step.as_mut(),(pool.as_ref(),end,Some(&clocks)),)",
         "release(&device.serial,Some(&binding),&*binder,||limit_us)",
     ];
     for text in named {
@@ -8144,6 +8151,7 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
 
 struct Told<'h> {
     host: &'h Host,
+    swapped: Option<&'h dyn Fn() -> PathBuf>,
     held: Result<Option<(super::binding::Recorded, bool)>, String>,
 }
 
@@ -8190,7 +8198,9 @@ impl super::measure::Steps for Told<'_> {
         _: &str,
         _: Option<super::owner::Cpus>,
     ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
-        let lock = OwnerLock::acquire(state).map_err(|_| Untenured::refused("lock".to_owned()))?;
+        let at = self.swapped.map(|swapped| swapped());
+        let at = at.as_deref().unwrap_or(state);
+        let lock = OwnerLock::acquire(at).map_err(|_| Untenured::refused("lock".to_owned()))?;
         Ok((lock, crate::native::Environment::detached()))
     }
 
@@ -8227,7 +8237,11 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
         .join("driver");
     symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
     mappings.write(&scratch.held_at(&state));
-    let told = |held| Told { host: &host, held };
+    let told = |held| Told {
+        host: &host,
+        swapped: None,
+        held,
+    };
 
     let lock = OwnerLock::acquire(&state).unwrap();
     let probe = |kind: &dyn super::measure::Reads| {
@@ -8629,64 +8643,61 @@ fn a_tenure_reads_and_writes_its_stop_mark_in_the_directory_its_lock_holds_behin
     assert_eq!(entries(&path), ["cell-unstopped"], "the path's directory");
 }
 
+/// A tenure in another directory than the admitted one is refused ahead of its drive. A state path that names another directory, or that is a link, even one to the admitted directory, has the tenure refused ahead of its lock: the binder is not called, and the other directory keeps its one entry alone. `tenure_dir` refuses a lock that holds another directory, in the head form also where the lock's state path names the admitted one again. The case hands it such a lock itself, since the frame gives its binder the path of a descriptor of the admitted directory and a lock of the head form so holds that directory; in the start form the lock goes by the path that descriptor resolves to, and a directory that takes that path ahead of the lock file's open is the one it holds.
 #[test]
 fn a_tenure_whose_lock_holds_another_directory_than_the_admitted_one_is_refused_ahead_of_its_drive()
 {
-    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    for returned in [false, true] {
-        let _quiet = super::binding::spawn_quiet();
-        let scratch = Scratch::new();
-        let root = scratch.path();
-        let (first, other) = (root.join("admitted"), root.join("other"));
-        super::owner_tests::private(&first);
-        let admitted = identity_of(&first);
-        let (path, host, binding, boot) = bound_state(&scratch);
-        let back = || {
-            if returned {
-                std::fs::rename(&path, &other).unwrap();
-                std::fs::rename(&first, &path).unwrap();
-            }
-        };
-        let binder = Bindless {
-            binder: super::binding::Binder::new(host, path.clone()),
-            behind: &back,
-        };
-        let shape = super::owner_tests::shape();
-        let of = super::measure::Tenures {
-            state: &path,
-            admitted,
-            binding: &binding,
-            shape: &shape,
-            scope: (super::sim::RUN, super::sim::CYCLE),
-            limit_us: u64::MAX,
-            boot: &boot,
-            binder: &binder,
-        };
-        let (mut io, mut custody) = (None, None);
-        let driven = Cell::new(false);
-        let drive = |_: &mut super::device::Bound<'_, '_>| driven.set(true);
-        let ended = super::measure::tenures(&of, &mut io, &mut custody, drive, |_| None);
-        if returned && !head {
-            let by_path = "the start form compares the directory at the lock's state path";
-            match ended {
-                Ok(_) => assert!(driven.get(), "{by_path}"),
-                Err(refused) => assert!(
-                    refused.why().starts_with("arena "),
-                    "{by_path}: {refused:?}"
-                ),
-            }
-            continue;
-        }
-        let refused = ended.expect_err("a tenure in another directory than the admitted one");
-        let another = "state-directory: the tenure's owner lock holds another directory than the admitted one";
-        assert_eq!(refused.why(), another, "{returned}");
-        assert!(!refused.is_marked() && !driven.get(), "{returned}");
-        assert!(custody.is_none(), "{returned}: the lock is released");
-        let locked = if returned { &other } else { &path };
-        for dir in [locked, &path] {
-            assert!(!dir.join("cell-unstopped").exists(), "{returned}: {dir:?}");
-        }
-        drop(OwnerLock::acquire(locked).expect("the refused tenure's lock is released"));
+    let another =
+        "state-directory: the tenure's owner lock holds another directory than the admitted one";
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (first, other) = (root.join("admitted"), root.join("other"));
+    super::owner_tests::private(&first);
+    let admitted = identity_of(&first);
+    let (path, host, binding, boot) = bound_state(&scratch);
+    let binder = Bindless {
+        binder: super::binding::Binder::new(host, path.clone()),
+        behind: &|| panic!("the binder took a lock"),
+    };
+    let shape = super::owner_tests::shape();
+    let of = super::measure::Tenures {
+        state: &path,
+        admitted,
+        binding: &binding,
+        shape: &shape,
+        scope: (super::sim::RUN, super::sim::CYCLE),
+        limit_us: u64::MAX,
+        boot: &boot,
+        binder: &binder,
+    };
+    let (mut io, mut custody) = (None, None);
+    let driven = Cell::new(false);
+    let drive = |_: &mut super::device::Bound<'_, '_>| driven.set(true);
+    let ended = super::measure::tenures(&of, &mut io, &mut custody, drive, |_| None);
+    let refused = ended.expect_err("a tenure in another directory than the admitted one");
+    assert_eq!(refused, Untenured::refused(another.to_owned()));
+    assert!(!driven.get() && custody.is_none());
+    assert_eq!(entries(&path), ["mappings"], "no mark and no lock file");
+    let linked = root.join("linked");
+    symlink(&first, &linked).unwrap();
+    let of = super::measure::Tenures {
+        state: &linked,
+        ..of
+    };
+    let ended = super::measure::tenures(&of, &mut io, &mut custody, drive, |_| None);
+    let link = Untenured::refused("state-directory NotADirectory".to_owned());
+    assert_eq!(ended.unwrap_err(), link, "a link to the admitted one");
+    assert!(!driven.get() && custody.is_none());
+
+    let lock = OwnerLock::acquire(&path).expect("the refused tenure holds no lock");
+    std::fs::rename(&path, &other).unwrap();
+    std::fs::rename(&first, &path).unwrap();
+    let held = super::measure::tenure_dir(&lock, &path, admitted);
+    let by_path = "the start form compares the directory at the lock's state path";
+    match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => assert_eq!(held, Err(another.to_owned())),
+        false => assert_eq!(held, Ok(path), "{by_path}"),
     }
 }
 

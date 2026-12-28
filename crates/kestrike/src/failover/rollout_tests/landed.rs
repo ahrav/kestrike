@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (10, 11), (11, 11)),
-    ("Report", (9, 10), (10, 10)),
+    ("Link", (10, 12), (12, 12)),
+    ("Report", (9, 11), (11, 11)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -47,7 +47,7 @@ const LANDED: &[Row] = &[
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[];
+const ENTERED: &[Row] = &[("GenerationWait", (1, 1), (1, 1))];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -73,7 +73,8 @@ const TABLE: &[Row] = &[
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (1, u32::MAX), (1, 1)),
+    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("GenerationWait", (1, 1), (1, 1)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +149,13 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 30] = [
+const GRADE_ROAD: &str = "\
+ahead of the first Start of a release whose target keeps the later wave grade, the zone's reconciler runs that \
+target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps the earlier grade \
+refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release; \
+no landed build that keeps wave grade 1 has the generation wait's row, so this step's road serves no wave";
+
+const BREAKS: [Break; 32] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -227,6 +234,14 @@ const BREAKS: [Break; 30] = [
         change: "status-gate-hold-alarm",
         migration: Migration::Telemetry {
             step: (9, 10),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-held-receipt-count",
+        migration: Migration::Telemetry {
+            step: (10, 11),
             reader: STATUS_ROAD,
         },
     },
@@ -434,6 +449,21 @@ const BREAKS: [Break; 30] = [
             work: "format-step-migrations",
         },
     },
+    Break {
+        family: "WaveGrade",
+        change: "parked-entry-is-no-standby",
+        migration: Migration::Crossing {
+            before: Versions {
+                reads: (1, u32::MAX),
+                writes: (1, 1),
+            },
+            after: Versions {
+                reads: (2, u32::MAX),
+                writes: (2, 2),
+            },
+            road: GRADE_ROAD,
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -503,7 +533,9 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
                 continue;
             }
         };
-        let refused = compatible(&landed_set, &current, false).is_err()
+        let kept = landed_set.reads(&current, family) && current.reads(&landed_set, family);
+        let refused = (family.loop_rule() && !kept)
+            || compatible(&landed_set, &current, false).is_err()
             || compatible(&current, &landed_set, true).is_err();
         let pair = (versions(row), current.versions(family));
         let recorded = (breaks.iter()).any(|each| each.family == name && each.rows() == Some(pair));
@@ -844,8 +876,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 11), &BREAKS),
-        ["Status left the table at 11 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 12), &BREAKS),
+        ["Status left the table at 12 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";
@@ -901,4 +933,54 @@ fn the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing(
         step.contains(stop),
         "the wave runbook holds the road's stop behind the clear of an earlier boot's record"
     );
+}
+
+#[test]
+fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
+    let rule = |version: u32| Versions {
+        reads: (version, u32::MAX),
+        writes: (version, version),
+    };
+    let moved = |name: &'static str, version: u32| {
+        with_rows(name, rule(version).reads, rule(version).writes)
+    };
+    let fence = moved("TakeoverFence", 1);
+    assert_eq!(
+        unrecorded(&fence, &BREAKS),
+        ["TakeoverFence 1 to 2 is refused with no break that holds its two rows"]
+    );
+    assert_eq!(
+        unrecorded(&moved("WaveGrade", 3), &BREAKS),
+        ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
+    );
+    let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
+    assert_eq!(landed.map(versions), Some(rule(1)), "the landed grade");
+    let without: Vec<Break> = (BREAKS.into_iter())
+        .filter(|each| each.family != "WaveGrade")
+        .collect();
+    assert_eq!(
+        unrecorded(LANDED, &without),
+        ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
+    );
+    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 2)] {
+        assert_eq!(
+            unrecorded(&moved(name, version), &BREAKS),
+            [""; 0],
+            "{name}"
+        );
+    }
+    let mut recorded = BREAKS.to_vec();
+    recorded.push(Break {
+        family: "TakeoverFence",
+        change: "takeover-fence-marks",
+        migration: Migration::Crossing {
+            before: rule(1),
+            after: rule(2),
+            road: "the zone's reconciler runs the later build ahead of the first Start",
+        },
+    });
+    assert_eq!(unrecorded(&fence, &recorded), [""; 0]);
+    let wait = unrecorded(&with_row("GenerationWait", 2), &BREAKS);
+    let refused = "GenerationWait 2 to 1 is refused with no break that holds its two rows";
+    assert!(wait.iter().any(|line| line == refused), "{wait:?}");
 }

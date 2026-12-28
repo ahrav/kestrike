@@ -35,7 +35,7 @@ use super::super::super::volume_fixture::{
     read_back, receive_all, settle,
 };
 use super::super::super::{
-    CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, ReserveError, Storage, Volume,
+    CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, Registration, ReserveError, Storage, Volume,
 };
 use super::super::bootstrap_tests::submitted;
 use super::super::clock_tests::pair_of;
@@ -75,7 +75,7 @@ pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits 
 
 /// A cold tenure of the predecessor's session over fresh media whose suffix never opened, attached under an
 /// authority that carries [`layout`], which the attach binds.
-pub(in crate::storage::volume) fn cold<'s, 'a>(
+pub(crate) fn cold<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
 ) -> Device<'s, 'a> {
@@ -711,21 +711,24 @@ pub(crate) fn tenure_replacing(
         session,
         count,
         content,
-        replaced,
+        replaced.map(|(n, payload)| (n, payload, None)),
         None,
     )
 }
 
 /// The tenure reads a scripted provider whose reading is the fixture's trusted one. With `untrusted`, that object
 /// is published behind the others, a millisecond of the monotonic clock later and under one queued untrusted
-/// reading, which the tenure's later publications share.
+/// reading, which the tenure's later publications share. With an object's number beside `replaced`, the tenure
+/// holds a one-unit reservation of that object, which it never publishes, while it publishes the replacement: the
+/// reservation takes the lowest free unit and the replacement's payload the unit above it, and no record names the
+/// reservation, so its unit is free at every later load.
 fn tenure_on(
     store: Media,
     shard: crate::net::ownership::Shard,
     session: crate::storage::Session,
     count: u8,
     content: impl Fn(u8) -> Vec<u8>,
-    replaced: Option<(u8, Vec<u8>)>,
+    replaced: Option<(u8, Vec<u8>, Option<u8>)>,
     untrusted: Option<u8>,
 ) -> (
     TenureA,
@@ -778,7 +781,7 @@ fn tenure_on(
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     if STATES_PAIR.get() {
         cut.key(storage.index_key_pair().expect("an indexed storage"));
     }
@@ -824,9 +827,14 @@ fn tenure_on(
     }
     let named = stage.named();
     let writer = units(&storage);
-    let record = replaced.map(|(n, payload)| {
+    let record = replaced.map(|(n, payload, beside)| {
         use super::super::super::recovery::delta::{Cause, Record, identity_of};
+        let aside = beside.map(|aside| {
+            reserved(&storage, &key(aside), &[aside; 40])
+                .expect("premise: a reservation beside the replacement")
+        });
         publish_object(&storage, &mut dev, n, &payload);
+        drop(aside);
         // The checkpoint's pass ends before the pass that reads the replacement's entry starts.
         super::super::super::recovery::capture_tests::finish(&storage, pass).unwrap();
         storage.start_capture(1024, true, 1024).unwrap();
@@ -2555,6 +2563,16 @@ fn at_the_live_transfer_target<R>(
     named: NamedCheckpoint,
     body: impl for<'s, 'a> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, 'a>, &SimControl) -> R,
 ) -> R {
+    at_a_live_transfer_target(storage(1), media, named, body)
+}
+
+/// [`at_the_live_transfer_target`] whose target attaches `storage`.
+fn at_a_live_transfer_target<R>(
+    storage: Storage<TestPlatform>,
+    media: &Media,
+    named: NamedCheckpoint,
+    body: impl for<'s, 'a> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, 'a>, &SimControl) -> R,
+) -> R {
     use crate::failover::reconcile::StandbyGate;
     use crate::storage::Session;
     use crate::storage::store::{Key, Outgoing};
@@ -2585,7 +2603,6 @@ fn at_the_live_transfer_target<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), restarted);
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage(1);
     let buffers = super::super::gate_fixture::arena_with(4, 9);
     let (mut volume, control, _) = attach_successor(&storage, &buffers, media, authority, c_pair());
     PARK.with(|park| park.set(true));
@@ -2664,21 +2681,29 @@ const TARGETS: u8 = 60;
 /// The object A replaced with a write it never acknowledged.
 const REPLACED: u8 = 3;
 
-/// A write the outgoing owner A issued before its withdrawal that the device holds and lands after the target's
-/// fencing boundary: A publishes twelve objects and captures them, then issues the write of a replacement of
-/// one object, which no record of the certified cut names. The write is held: the unit keeps its earlier bytes
-/// through the transfer. C's restart takes the lineage arm, preempts A's key, fences coverage and loads warm to
-/// `Live`, opens its suffix and publishes an object of its own, whose fill takes the unit A's write names. A's
-/// recorded attempt then lands at its own address as `lands` says. Returns each read that failed its rule: a
-/// retained object delivers its own bytes, the replaced object the bytes of the cut and never the replacement's,
-/// and the target's object its own bytes, or, once A's write lies over it, no byte and a header refusal.
-fn a_write_the_owner_issued_before_its_withdrawal(lands: Lands) -> Vec<String> {
-    let old = |n: u8| [&key(n)[..4], &[n; 40][..]].concat();
-    let (a, replacement) = tenure_replacing(
+/// What object `n` of A's cut delivers: four metadata bytes of its key, then forty bytes of `n`.
+fn of_the_cut(n: u8) -> Vec<u8> {
+    [&key(n)[..4], &[n; 40][..]].concat()
+}
+
+/// A's tenure with a write the device holds: A publishes twelve objects and captures them, then issues the
+/// one-unit write of a replacement of [`REPLACED`], which no record of the certified cut names and which A's
+/// device records as an attempt. On A's media the unit keeps the bytes it held before A issued the write. With
+/// `beside`, A holds a one-unit reservation of that object, never published, while it issues the write, so the
+/// write names the unit above the reservation's and no record names either unit.
+/// Returns the tenure, the unit's address and the recorded attempt.
+fn a_tenure_with_a_held_write(
+    beside: Option<u8>,
+) -> (TenureA, u32, super::super::super::device::sim::Attempt) {
+    let replacement = [&key(REPLACED)[..4], &[0xee; 40][..]].concat();
+    let (a, replacement) = tenure_on(
+        media(MEDIA),
+        shard(),
         predecessor_session(),
         12,
-        old,
-        Some((REPLACED, [&key(REPLACED)[..4], &[0xee; 40][..]].concat())),
+        of_the_cut,
+        Some((REPLACED, replacement, beside)),
+        None,
     );
     let unit = replacement_unit(&replacement.expect("the replacement's record"));
     let at = unit as usize * IO_UNIT;
@@ -2693,9 +2718,47 @@ fn a_write_the_owner_issued_before_its_withdrawal(lands: Lands) -> Vec<String> {
     );
     // The device holds the write: the unit keeps the bytes it held before A issued it.
     a.media.borrow_mut()[at..at + IO_UNIT].fill(0);
+    (a, unit, held)
+}
+
+/// Reads every object of A's cut at the target and returns each read that failed its rule: an object delivers
+/// the bytes of the cut whole.
+fn reads_of_the_cut<'s>(
+    a: &TenureA,
+    reader: &mut Registration<'s, TestPlatform>,
+    (volume, control): (&mut Successor<'s, '_>, &SimControl),
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    for entry in &a.entries {
+        let n = (1..=u8::MAX).find(|&n| key(n) == entry.key).unwrap();
+        match lookup(reader, &entry.key, 4) {
+            Ok(lease) => {
+                let delivered = read_back(volume, control, &lease);
+                if (delivered.status, &delivered.bytes) != (ReadStatus::Complete, &of_the_cut(n)) {
+                    failures.push(format!(
+                        "object {n} of the cut read {:?} with {:?}",
+                        delivered.status, delivered.bytes
+                    ));
+                }
+            }
+            Err(other) => failures.push(format!("object {n} of the cut: {other:?}")),
+        }
+    }
+    failures
+}
+
+/// A write the outgoing owner A issued before its withdrawal that the device holds and lands after the target's
+/// fencing boundary: A publishes twelve objects and captures them, then issues the write of a replacement of
+/// one object, which no record of the certified cut names. The write is held: the unit keeps its earlier bytes
+/// through the transfer. C's restart takes the lineage arm, preempts A's key, fences coverage and loads warm to
+/// `Live`, opens its suffix and publishes an object of its own, whose fill takes the unit A's write names. A's
+/// recorded attempt then lands at its own address as `lands` says. Returns each read that failed its rule: a
+/// retained object delivers its own bytes, the replaced object the bytes of the cut and never the replacement's,
+/// and the target's object its own bytes, or, once A's write lies over it, no byte and a header refusal.
+fn a_write_the_owner_issued_before_its_withdrawal(lands: Lands) -> Vec<String> {
+    let (a, unit, held) = a_tenure_with_a_held_write(None);
     let media = a.media.clone();
     at_the_live_transfer_target(&media, a.named, |storage, volume, control| {
-        let mut failures = Vec::new();
         if lands == Lands::OnAFreeUnit {
             held.land(&media);
         }
@@ -2728,21 +2791,7 @@ fn a_write_the_owner_issued_before_its_withdrawal(lands: Lands) -> Vec<String> {
             Lands::OwnAgain => own_attempt.land(&media),
         }
         let mut reader = storage.register().unwrap();
-        for entry in &a.entries {
-            let n = (1..=u8::MAX).find(|&n| key(n) == entry.key).unwrap();
-            match lookup(&mut reader, &entry.key, 4) {
-                Ok(lease) => {
-                    let delivered = read_back(volume, control, &lease);
-                    if (delivered.status, &delivered.bytes) != (ReadStatus::Complete, &old(n)) {
-                        failures.push(format!(
-                            "object {n} of the cut read {:?} with {:?}",
-                            delivered.status, delivered.bytes
-                        ));
-                    }
-                }
-                Err(other) => failures.push(format!("object {n} of the cut: {other:?}")),
-            }
-        }
+        let mut failures = reads_of_the_cut(&a, &mut reader, (&mut *volume, control));
         let lease = lookup(&mut reader, &key(TARGETS), 4).expect("the target's object is indexed");
         let delivered = read_back(volume, control, &lease);
         let covered = lands == Lands::OverTheTargetsFill;
@@ -2778,6 +2827,98 @@ fn a_write_the_owner_issued_before_its_withdrawal_lands_after_the_target_s_fence
     ] {
         let failures = a_write_the_owner_issued_before_its_withdrawal(lands);
         assert!(failures.is_empty(), "{lands:?}: {failures:#?}");
+    }
+}
+
+/// The object of the target's fill of several units, which no object of A names.
+const WIDE: u8 = 61;
+
+/// The object of the reservation A holds beside its held write and never publishes.
+const BESIDE: u8 = 62;
+
+/// The held write of [`a_write_the_owner_issued_before_its_withdrawal`], landing on a later unit of an extent the
+/// target's fill of several units reused. A publishes twelve objects, captures them and issues the one-unit write of
+/// a replacement, which no record of the certified cut names; A's device records its writes from its bootstrap on,
+/// so the replacement's write is a recorded attempt, and the unit keeps its earlier bytes through the transfer. A
+/// holds a one-unit reservation, which it never publishes, while it issues that write, so the write names the unit
+/// above the reservation's, and no record names either unit: the target's load restores all twelve objects of the
+/// cut and holds both units free. The target loads warm to `Live`. The fixture's `record_changes` then opens its
+/// suffix log, with no suffix recorded in the store and no admission of bounds asked, as the standing history's
+/// opening does, and the target publishes an object of three units, whose extent starts on the reservation's unit
+/// and takes the unit A's write names as its second. With
+/// `late`, A's recorded attempt then lands at its own address; without, the target's own attempt lands there a
+/// second time. Returns each read that failed its rule: every object of the cut delivers its own bytes, the replaced
+/// object the bytes of the cut; the target's object delivers its own bytes whole, or, once A's write lies on its
+/// second unit, no byte: the object's first chunk reaches into that unit, and the read ends at that chunk's
+/// checksum.
+fn a_held_write_on_a_later_unit_of_the_target_s_extent(late: bool) -> Vec<String> {
+    let (a, unit, held) = a_tenure_with_a_held_write(Some(BESIDE));
+    let at = unit as usize * IO_UNIT;
+    let media = a.media.clone();
+    let wide = storage_changed(|config| config.body_cap = 3 * IO_UNIT);
+    at_a_live_transfer_target(wide, &media, a.named, |storage, volume, control| {
+        assert_eq!(
+            volume.recovery_report().warm.omitted,
+            0,
+            "premise: the target's load restores every object of the cut"
+        );
+        let session = volume.authority.session().get();
+        super::suffix_sim_tests::record_changes(storage, session, &layout());
+        control.record_attempts();
+        let body = vec![WIDE; 2 * IO_UNIT];
+        fill(storage, volume, control, &key(WIDE), &body, u64::MAX)
+            .expect("the target publishes its own object");
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(WIDE), 4).expect("the target's object is indexed");
+        let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
+        assert_eq!(
+            (prefix() + locator.start_unit() + 1, locator.len_units()),
+            (u64::from(unit), 3),
+            "premise: the target's extent of three units takes the unit A's held write names as its second"
+        );
+        let own_attempt = (control.attempts().into_iter())
+            .find(|attempt| attempt.covers(u64::from(unit)))
+            .expect("premise: the target's device recorded its write of that unit");
+        let landed = if late { &held } else { &own_attempt };
+        let before = media.borrow()[at..at + IO_UNIT].to_vec();
+        landed.land(&media);
+        assert_eq!(
+            media.borrow()[at..at + IO_UNIT] != before[..],
+            late,
+            "premise: A's attempt changes the unit and the target's own leaves it"
+        );
+        let mut failures = reads_of_the_cut(&a, &mut reader, (&mut *volume, control));
+        let delivered = read_back(volume, control, &lease);
+        let own_bytes = [&key(WIDE)[..4], &body[..]].concat();
+        let expected = match late {
+            true => (ReadStatus::ChunkMismatch { index: 0 }, &[][..]),
+            false => (ReadStatus::Complete, &own_bytes[..]),
+        };
+        if (delivered.status, &delivered.bytes[..]) != expected {
+            failures.push(format!(
+                "the target's object read {:?} with {} bytes, of which the first {} are its own",
+                delivered.status,
+                delivered.bytes.len(),
+                (delivered.bytes.iter().zip(&own_bytes))
+                    .take_while(|(read, own)| read == own)
+                    .count()
+            ));
+        }
+        failures
+    })
+}
+
+/// `NoPredecessorEffectAfterFB` for the transfer target, for a held write of the predecessor that lands on a unit
+/// other than the first of an extent the target's fill of several units reused: the header on the extent's first
+/// unit still checks, the checksum of the object's first chunk, which reaches into the landed unit, does not, and
+/// the read ends there with no byte handed off, so no byte of the late write is exposed, and every object of the cut
+/// keeps its own bytes. The sibling that lands the target's own attempt again serves the object whole.
+#[test]
+fn a_write_the_owner_issued_before_its_withdrawal_lands_on_a_later_unit_of_the_target_s_extent_and_no_byte_of_it_is_read()
+ {
+    for late in [true, false] {
+        let failures = a_held_write_on_a_later_unit_of_the_target_s_extent(late);
+        assert!(failures.is_empty(), "late {late}: {failures:#?}");
     }
 }
 
