@@ -1979,6 +1979,338 @@ fn nine_posted_workload_reads_are_each_credited_at_their_deadlines_by_picks_of_o
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
+/// Control: a deadline's takes reach their bound at a pick of one. A read stands posted on each of the shape's 32 read
+/// commands as the clock reaches their deadlines, and each pick of the driver hands over one completion. The poll
+/// that reads the clock there credits all 32 behind 32 picks, one for each completion; the ledger then holds no
+/// read, which ends the taking. A soak whose takes number fewer than the command slots the table holds occupied
+/// ends the reads behind its last take Stalled.
+#[test]
+fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_one_completion() {
+    let _uncapped = Uncapped;
+    let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    {
+        let config = SoakConfig {
+            patience: PATIENT.patience,
+            ..SMALL_BODIES
+        };
+        let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+        publish(&mut soak, 0);
+        let tokens = held_reads(&mut soak, &control, 0, EBS.read_commands);
+        soak.poll();
+        assert_eq!(
+            (soak.reads.len(), soak.failure()),
+            (EBS.read_commands as usize, None),
+            "premise: the device holds every read"
+        );
+        let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("32 reads");
+        for token in tokens {
+            control.release(token);
+            control.post(token);
+        }
+        soak.clock = Some(Stepped::by(due, SOAK_STEP));
+        gate_fixture::PICK_CAP.set(Some(1));
+        let ((), events) = gate_fixture::traced(|| soak.poll());
+        gate_fixture::PICK_CAP.set(None);
+        let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
+        assert_eq!(
+            (
+                soak.reads.len(),
+                soak.stalled,
+                soak.failure(),
+                events.iter().filter(picks).count()
+            ),
+            (0, 0, None, EBS.read_commands as usize),
+            "each of the 32 completions that stood posted as the deadlines came is credited: {events:?}"
+        );
+        let ended = soak.close();
+        assert_eq!(ended.failure, None);
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+    }
+    assert_eq!(drain(&mut storage), Ok(()));
+}
+
+/// Forty reads of key 0 of which the device holds the 32 that have a command, with their completions posted in
+/// the order of their submits, and eight wait for a command. From the call's end the driver leaves each submit
+/// unrung until a pick's ring, as the shipped queue pair does, and the device finishes what a ring releases
+/// before the next pick. The clock reads the last read's deadline. Returns the soak, the device's control, the
+/// registry and the identities of the eight reads that waited, in ascending order.
+fn forty_due_reads_of_which_32_stand_posted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (
+    Reserved<'s, 'a>,
+    SimControl,
+    gate_fixture::Control,
+    Vec<u64>,
+) {
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, registry) = reserved_soak(storage, arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, EBS.read_ops);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), tokens.len(), soak.failure()),
+        (EBS.read_ops as usize, EBS.read_commands as usize, None),
+        "premise: the device holds a read on every read command, and eight reads wait for one"
+    );
+    let waited = &soak.reads[EBS.read_commands as usize..];
+    let mut waited: Vec<u64> = waited.iter().map(|read| read.id).collect();
+    waited.sort_unstable();
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("forty reads");
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    {
+        let mut registry = registry.borrow_mut();
+        registry.unrung = true;
+        registry.completes_rung = true;
+    }
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    (soak, control, registry, waited)
+}
+
+/// The identities of the reads the ledger holds, in ascending order.
+fn ledger(soak: &Reserved<'_, '_>) -> Vec<u64> {
+    let mut held: Vec<u64> = soak.reads.iter().map(|read| read.id).collect();
+    held.sort_unstable();
+    held
+}
+
+/// A read that waited its whole patience for a command ends Stalled, and no take of a deadline's collection
+/// releases a submission. Of forty due reads 32 stand posted and eight wait for a command. The poll that reads
+/// the clock at their deadline rings once, at its own pick, where nothing stands written. It then gives the
+/// eight their commands, and those eight stand unrung at the device through every take and through the judgment:
+/// the poll credits the 32 and ends the eight that waited Stalled, by identity. A soak whose takes ring releases
+/// the eight at its first take and credits what the device then finishes: it ends with no read left and no
+/// failure, behind a ring that released eight.
+#[test]
+fn forty_due_reads_of_which_32_stand_posted_end_with_the_eight_that_waited_stalled_and_no_command_released()
+ {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, registry, waited) =
+        forty_due_reads_of_which_32_stand_posted(&storage, &arena);
+    let picks = registry.borrow().rung.len();
+    soak.poll();
+    let rung = registry.borrow().rung[picks..].to_vec();
+    let unrung = control.unrung().len();
+    {
+        let mut registry = registry.borrow_mut();
+        registry.unrung = false;
+        registry.completes_rung = false;
+    }
+    let marked = soak.reads.iter().filter(|read| read.stalled).count();
+    assert_eq!(
+        (rung, unrung, ledger(&soak), marked, soak.stalled),
+        (vec![0], 8, waited.clone(), 8, 8),
+        "(the commands each ring of the poll released, the commands that stand unrung behind it, the reads the \
+         ledger holds, how many of them stand Stalled, the reads the soak marked Stalled): {:?}",
+        soak.failure()
+    );
+    assert!(
+        matches!(soak.failure(), Some(SoakFailure::Stalled { id, .. }) if waited.contains(&id)),
+        "{:?} names one of the reads that waited, {waited:?}",
+        soak.failure()
+    );
+    let ended = soak.close();
+    assert!(matches!(ended.failure, Some(SoakFailure::Stalled { .. })));
+}
+
+/// The close's collection ahead of its cancels releases no submission either, and compares what stood ready. Of
+/// the same forty due reads the soak expects another generation of the ninth posted one. The case makes the
+/// close's collection as the close makes it and then closes: the collection rings once, at its own pick, the
+/// eight commands it then writes stand unrung behind it, the eight reads that waited stand in the ledger for the
+/// cancels, and the run ends with that key's `Bytes` failure. A soak whose takes ring releases the eight at its
+/// first take and leaves the cancels no read.
+#[test]
+fn the_close_s_collection_over_forty_reads_of_which_32_stand_posted_releases_no_command_and_compares_the_ninth()
+ {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, registry, waited) =
+        forty_due_reads_of_which_32_stand_posted(&storage, &arena);
+    let ninth = &mut soak.reads[8];
+    ninth.generation += 1;
+    let misread = SoakFailure::Bytes {
+        key: 0,
+        generation: ninth.generation,
+    };
+    let picks = registry.borrow().rung.len();
+    soak.collect_ready(None, true, None, true);
+    let rung = registry.borrow().rung[picks..].to_vec();
+    let unrung = control.unrung().len();
+    {
+        let mut registry = registry.borrow_mut();
+        registry.unrung = false;
+        registry.completes_rung = false;
+    }
+    assert_eq!(
+        (rung, unrung, ledger(&soak), soak.failure()),
+        (vec![0], 8, waited, Some(misread)),
+        "(the commands each ring of the collection released, the commands that stand unrung behind it, the \
+         reads the ledger holds for the cancels, the failure)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(misread));
+}
+
+/// Control: a command written ahead of a deadline's poll is released by that poll's own pick and by no take. A
+/// read stands on each of the shape's 32 read commands: 31 completions are posted, and the last read's command
+/// was written and stands unrung, as a submit behind the pick of the poll before leaves it. The device finishes
+/// what a ring releases before the next pick. The first ring of the poll that reads the clock at the deadline,
+/// its own pick's, releases that one command, no later ring releases any, and the takes behind it credit all 32.
+/// A soak that gave its first pick the takes' reap would leave the command unrung and end its read Stalled.
+#[test]
+fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_alone() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, EBS.read_commands - 1);
+    soak.poll();
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    registry.borrow_mut().unrung = true;
+    assert_eq!(soak.read(0), Ok(()));
+    registry.borrow_mut().unrung = false;
+    assert_eq!(
+        (soak.reads.len(), control.unrung().len(), soak.failure()),
+        (EBS.read_commands as usize, 1, None),
+        "premise: 32 reads are out, and the last one's command stands unrung at the device"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("32 reads");
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    registry.borrow_mut().completes_rung = true;
+    let picks = registry.borrow().rung.len();
+    soak.poll();
+    registry.borrow_mut().completes_rung = false;
+    let rung = registry.borrow().rung[picks..].to_vec();
+    let later: usize = rung.iter().skip(1).sum();
+    assert_eq!(
+        (
+            rung.first().copied(),
+            later,
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure()
+        ),
+        (Some(1), 0, 0, 0, None),
+        "(the commands the poll's first ring released, the commands its later rings released, the reads the \
+         ledger holds, the reads marked Stalled, the failure)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
+/// Control: the first take that finds the device with nothing to hand over ends the taking. One read is due and
+/// the device keeps its command. The poll that reads the clock at the deadline makes two picks, its own and one
+/// take's, and ends the read Stalled. A soak that went on taking until its bound makes a third pick, and one
+/// that made no take makes one.
+#[test]
+fn a_due_read_the_device_keeps_ends_stalled_behind_the_poll_s_pick_and_one_take() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let _kept = held_reads(&mut soak, &control, 0, 1);
+    let read = &soak.reads[0];
+    let stalled = SoakFailure::Stalled {
+        run: read.run,
+        id: read.id,
+        op: read.op,
+        deadline: read.deadline,
+    };
+    soak.clock = Some(Stepped::by(read.deadline, SOAK_STEP));
+    let ((), events) = gate_fixture::traced(|| soak.poll());
+    let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
+    assert_eq!(
+        (
+            events.iter().filter(picks).count(),
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure()
+        ),
+        (2, 1, 1, Some(stalled)),
+        "(the picks of the poll, the reads the ledger holds, the reads marked Stalled, the failure): {events:?}"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(stalled));
+}
+
+/// The taking ends where the device's queue held nothing, not where a take handed nothing over. Two due reads
+/// stand posted with a completion between them that matches no command, and each pick hands over one
+/// completion. The poll's own pick takes the first read's; the first take's reap takes the unmatched completion,
+/// which is no terminal and no read's bytes; the second take takes the second read's, and the poll ends with no
+/// read left and no failure. A soak that ends its taking at a take with nothing to hand over stops at the
+/// unmatched completion and ends the second read Stalled with its completion at the device.
+#[test]
+fn a_take_whose_reap_took_a_completion_of_no_command_does_not_end_the_taking() {
+    use crate::storage::device::sim::Injection;
+    use crate::storage::device::{Completion, DeviceStatus};
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, 2);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (2, None),
+        "premise: the device holds both reads"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("two reads");
+    let stale = soak.volume.report().stale;
+    control.release(tokens[0]);
+    control.post(tokens[0]);
+    // A later generation of the second read's slot, which no command holds.
+    control.inject(
+        Completion {
+            token: CommandToken::from_raw(tokens[1].raw() + (1 << 16)),
+            status: DeviceStatus::Kernel(4096),
+        },
+        Injection::Foreign,
+    );
+    control.release(tokens[1]);
+    control.post(tokens[1]);
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    gate_fixture::PICK_CAP.set(None);
+    assert_eq!(
+        (
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure(),
+            soak.volume.report().stale - stale
+        ),
+        (0, 0, None, 1),
+        "(the reads the ledger holds, the reads marked Stalled, the failure, the completions that matched no \
+         command)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
 /// The close compares the ninth of nine posted workload reads where each pick of the driver hands over one
 /// completion of the device. The reads are held through the read-back and posted in the order of their submits
 /// as it ends, and from there on a pick takes one. The soak expects another generation of the last read, so its

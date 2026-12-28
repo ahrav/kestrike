@@ -453,6 +453,12 @@ pub(crate) struct Registry {
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
     pub(crate) unrung: bool,
+    /// For each pick of a [`Reserving`] double on this registry, in the order of the picks, how many commands
+    /// its ring released: the commands that stood unrung at the simulated device when the pick ended.
+    pub(crate) rung: Vec<usize>,
+    /// While set, the simulated device finishes each command a pick's ring releases at that ring, with no tick,
+    /// so the next pick hands its completion over: a device that completes a command between two picks.
+    pub(crate) completes_rung: bool,
     /// While set, a preempt that names its issuer's own key ends every registration under that key, the issuer's
     /// included, and sets `rtype` to 0 if the removal leaves no holder.
     pub(crate) preempt_unregisters: bool,
@@ -602,6 +608,8 @@ impl Default for Registry {
             lost_unwinds_at: None,
             held: 0,
             unrung: false,
+            rung: Vec::new(),
+            completes_rung: false,
             preempt_unregisters: false,
         }
     }
@@ -1047,7 +1055,11 @@ unsafe impl Disk for Reserving {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
-        self.inner.ring();
+        crate::instrument::unmeasured(|| {
+            let completes = self.registry.borrow().completes_rung;
+            let released = self.inner.ring(completes);
+            self.registry.borrow_mut().rung.push(released);
+        });
         let pushed = limit - sink.remaining();
         trace(PickEvent::Pick { limit, raw: pushed });
     }

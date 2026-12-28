@@ -3092,6 +3092,37 @@ fn stop_and_detach(mut disk: SpdkDisk<'_, Scripted>, address: &str) {
     );
 }
 
+/// Control: a submit makes no native poll, and a pick with a command out makes one. Two submits and two picks reach the
+/// native layer's I/O queue as two submits and then two completion polls, in that order. The queue pair defers
+/// its submission doorbell to the completion poll, which reaps and then rings what was written since the last
+/// ring, so this order is the one the reserving double's pick models: it hands completions over and then
+/// releases the commands submitted since the pick before. A driver that polled inside a submit would release a
+/// command between two picks, and one that skipped a pick's poll would leave a command unrung behind it.
+#[test]
+fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_polls() {
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:call-order", limits(8));
+    let before = calls().len();
+    submit_one(&mut disk, 0).unwrap();
+    submit_one(&mut disk, 1).unwrap();
+    // The first poll finds one of the two commands finished, so a command still awaits its terminal at the
+    // second pick.
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
+    let picked = [(); 2].map(|()| drained_pick(&mut disk, 8).0);
+    let queue: Vec<Call> = (calls()[before..].iter().copied())
+        .filter(|call| matches!(call, Call::Submit | Call::Poll))
+        .collect();
+    assert_eq!(
+        (picked, queue.as_slice()),
+        (
+            [1, 1],
+            &[Call::Submit, Call::Submit, Call::Poll, Call::Poll][..]
+        ),
+        "(the completions each pick handed over, the driver's calls on the I/O queue)"
+    );
+    stop_and_detach(disk, "scripted:call-order");
+}
+
 #[test]
 fn drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_delivers_everything()
 {

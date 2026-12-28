@@ -2244,10 +2244,33 @@ impl SimDisk {
         self.0.borrow_mut().outer.clear();
     }
 
-    pub(crate) fn ring(&mut self) {
-        for command in &mut self.0.borrow_mut().pending {
-            command.unrung = false;
+    /// Rings the doorbell: every unrung command becomes ready for the device, and the call returns how many it
+    /// released. With `completes` set, a running device finishes each released command before the call returns,
+    /// in the order of their submits: it executes the command and posts its completion with no tick, so the
+    /// driver's next pick hands the completion over. A released command that a case holds or delays stays
+    /// pending, and so does one whose completion a fault withholds.
+    pub(crate) fn ring(&mut self, completes: bool) -> usize {
+        let mut core = self.0.borrow_mut();
+        let mut released = Vec::new();
+        for command in &mut core.pending {
+            if std::mem::take(&mut command.unrung) {
+                released.push((command.ordinal, command.token));
+            }
         }
+        if completes && !core.halted {
+            released.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+            core.turn(|core| {
+                for (_, token) in &released {
+                    let now = core.now;
+                    let ready = (core.position(*token))
+                        .filter(|at| core.pending[*at].ready_for(Stage::Post, now));
+                    if let Some(at) = ready {
+                        let _ = core.post(at, true);
+                    }
+                }
+            });
+        }
+        released.len()
     }
 }
 

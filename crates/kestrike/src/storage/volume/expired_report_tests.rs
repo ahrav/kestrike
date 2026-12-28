@@ -251,3 +251,68 @@ fn an_uncollected_expired_report_is_cancelled_and_withdraws_nothing() {
         "a Report the table has not collected at its deadline is cancelled"
     );
 }
+
+/// Control: a take ends a Report by its deadline alone. The driver keeps the periodic Report's completion back and the
+/// clock passes the Report's deadline by one. One take then leaves the table with one attached command fewer and
+/// one abandoned command more, and the refusal reads `ReportTimeout`: the deadline pass at the take's start
+/// detached the Report's command. The take handed the driver no command for it: the driver logged no fifth
+/// reservation command and no medium command, and took the take's one pick. A take that left the Report attached
+/// keeps both counts, and one that ended it by a command of its own logs a fifth.
+#[test]
+fn a_take_abandons_a_report_past_its_deadline_with_no_submission_and_one_pick() {
+    use super::gate_fixture::{PickEvent, traced};
+    let arena = arena();
+    let storage = super::volume_tests::storage(2);
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let time = std::rc::Rc::new(std::cell::Cell::new(START));
+    volume.set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        registry.borrow().log.len(),
+        3,
+        "premise: the gate passed with its three commands"
+    );
+    let period = volume.authority.bounds.report_period();
+    let deadline = volume.authority.bounds.report_deadline();
+    registry.borrow_mut().budget = Some(0);
+    let submitted = START + period;
+    time.set(submitted);
+    ticks(&mut volume, &control, 1);
+    assert!(
+        registry.borrow().log.len() == 4 && volume.authority.report.is_some(),
+        "premise: the volume submitted one periodic Report, whose completion the driver keeps"
+    );
+    let before = volume.table.report();
+    let medium = registry.borrow().medium;
+    time.set(submitted + deadline + 1);
+    let mut out = Vec::with_capacity(16);
+    let (taken, events) = traced(|| volume.take_arrived(0, &mut out));
+    let after = volume.table.report();
+    let picks = events
+        .iter()
+        .filter(|event| matches!(event, PickEvent::Pick { .. }))
+        .count();
+    assert_eq!(
+        (after.pending, after.abandoned),
+        (before.pending - 1, before.abandoned + 1),
+        "the take's deadline pass detached the Report's command, which the table keeps abandoned"
+    );
+    assert_eq!(
+        volume.authority_report().refusal,
+        Some(AuthorityRefusal::ReportTimeout)
+    );
+    assert_eq!(
+        (taken.terminals, taken.waiting, out.len()),
+        (0, false, 0),
+        "the take applied no terminal and delivered no event"
+    );
+    assert_eq!(
+        (registry.borrow().log.len(), registry.borrow().medium, picks),
+        (4, medium, 1),
+        "the take submitted no command and asked the driver for its one pick"
+    );
+}

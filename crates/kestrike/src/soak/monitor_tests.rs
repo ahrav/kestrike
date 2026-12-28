@@ -1112,7 +1112,11 @@ fn a_registrant_line_prints_the_host_id_s_bytes_in_order_and_the_key_and_stands_
 
 /// Publishes key `n` with a body whose length falls in `lens`, drawn as every fill draws it: the window's chooser
 /// is replaced by the first whose length draw falls there.
-fn publish_sized(soak: &mut SimSoak<'_, '_>, n: u8, lens: std::ops::RangeInclusive<usize>) {
+fn publish_sized<D: crate::storage::Disk>(
+    soak: &mut Soak<'_, '_, TestPlatform, D, Vec<u8>>,
+    n: u8,
+    lens: std::ops::RangeInclusive<usize>,
+) {
     let cap = *lens.end() as u64;
     let drawn = |seed: &u64| {
         let draw = super::window_chooser(*seed, 0).bounded(super::LENGTH, 0, cap);
@@ -1248,6 +1252,173 @@ fn a_take_submits_no_command_of_a_read_whose_first_buffer_it_verifies() {
         control.accepted(Operation::Read) - accepted,
         1,
         "the grant given behind the take submits the read's second command"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
+type ReservingSoak<'s, 'a> =
+    Soak<'s, 'a, TestPlatform, crate::storage::gate_fixture::Reserving, Vec<u8>>;
+
+/// A live soak over a reserving driver on the fixture's small shape, 16 KiB buffers under a table of eight
+/// commands, whose volume folds at most `validate_bytes` bytes of arrived reads in a tick. Its clock steps by one
+/// at each reading.
+fn reserving_soak<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    validate_bytes: usize,
+) -> (ReservingSoak<'s, 'a>, SimControl) {
+    use crate::storage::{gate_fixture, volume_fixture};
+    let tick = crate::storage::TickConfig {
+        validate_bytes,
+        ..volume_fixture::TICK
+    };
+    let authority = crate::storage::ServingAuthority::fixture();
+    let (volume, control, _registry) =
+        gate_fixture::attach_reserving_ticked(storage, arena, authority, tick);
+    let reader = storage.register().unwrap();
+    let config = SoakConfig {
+        patience: Duration::from_secs(10),
+        ..CONFIG
+    };
+    let mut soak = Soak::new(storage, volume, reader, config, Vec::new());
+    soak.device = Some(control.clone());
+    soak.clock = Some(super::stepped::Stepped::by(0, 1));
+    for _ in 0..200 {
+        if soak.live {
+            break;
+        }
+        soak.poll();
+    }
+    assert!(
+        soak.live && soak.failure().is_none(),
+        "premise: the soak's volume is live: {:?}",
+        soak.failure()
+    );
+    (soak, control)
+}
+
+/// Starts a read of key `n` and holds its first command at the device.
+fn held_first(soak: &mut ReservingSoak<'_, '_>, control: &SimControl, n: u8) -> CommandToken {
+    let last = last_read(control);
+    soak.read(n).unwrap();
+    let token = last_read(control).filter(|token| Some(*token) != last);
+    let token = token.expect("premise: the read's first command reached the device");
+    control.try_hold(token).unwrap();
+    token
+}
+
+/// Lifts the cap on the reserving double's picks where a case ends, by its return or by a failed assertion.
+struct Uncapped;
+
+impl Drop for Uncapped {
+    fn drop(&mut self) {
+        crate::storage::gate_fixture::PICK_CAP.set(None);
+    }
+}
+
+/// A grant the soak held back through a deadline's collection is given behind the judgment only where the ledger
+/// still holds the read and the read did not end Stalled. Two reads of two commands each have their first
+/// command's completion posted, the first read due and the second not; a third read of one command is posted
+/// ahead of both, and each pick hands over one completion, so the two first buffers arrive in takes and both
+/// grants are held. Behind the judgment the second read's next command is submitted and the Stalled read's is
+/// not: the device accepted four read commands, three first commands and one second. A soak that gives every
+/// grant it held submits a command for a read it just ended Stalled, a fifth.
+#[test]
+fn a_grant_held_through_a_deadline_s_collection_goes_to_the_read_that_is_not_due_and_not_to_the_stalled_one()
+ {
+    use crate::storage::Operation;
+    let _uncapped = Uncapped;
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control) = reserving_soak(
+        &storage,
+        &arena,
+        crate::storage::volume_fixture::TICK.validate_bytes,
+    );
+    publish_sized(&mut soak, 0, 20_000..=21_000);
+    publish_sized(&mut soak, 1, 1..=100);
+    let before = control.accepted(Operation::Read);
+    let ahead = held_first(&mut soak, &control, 1);
+    let due = held_first(&mut soak, &control, 0);
+    let first = &soak.reads[1];
+    let (deadline, stalled) = (
+        first.deadline,
+        SoakFailure::Stalled {
+            run: first.run,
+            id: first.id,
+            op: first.op,
+            deadline: first.deadline,
+        },
+    );
+    // The second read of two commands is admitted well behind the first, so its deadline stands behind every
+    // reading of the collection at the first read's deadline.
+    soak.clock = Some(super::stepped::Stepped::by(soak.now() + 10_000, 1));
+    let later = held_first(&mut soak, &control, 0);
+    assert!(
+        soak.reads[2].deadline >= deadline + 10_000,
+        "premise: the second read of two commands is due well behind the first"
+    );
+    for token in [ahead, later, due] {
+        control.release(token);
+        control.post(token);
+    }
+    soak.clock = Some(super::stepped::Stepped::by(deadline, 1));
+    crate::storage::gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    crate::storage::gate_fixture::PICK_CAP.set(None);
+    assert_eq!(
+        (
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure(),
+            control.accepted(Operation::Read) - before,
+        ),
+        (2, 1, Some(stalled), 4),
+        "(the reads the ledger holds, the reads marked Stalled, the failure, the read commands the device accepted)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(stalled));
+}
+
+/// Control: arrived bytes that wait for their check with no command out are checked by the collection's one take. The
+/// volume folds 4,096 bytes of arrived reads in a tick, so an ordinary poll that applies the terminals of four
+/// posted reads of about 12,000 bytes leaves their bytes unchecked and the table with no command of theirs. At
+/// their deadline the table's occupied slots bound the takes at one, and that take checks every read to its end:
+/// the poll ends with no read left and no failure. A soak whose takes number the occupied slots and no more
+/// makes none here and ends the four Stalled with their bytes in hand.
+#[test]
+fn arrived_bytes_that_wait_for_their_check_with_no_command_out_are_checked_by_one_take() {
+    const READS: usize = 4;
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control) = reserving_soak(&storage, &arena, 4096);
+    publish_sized(&mut soak, 0, 12_000..=13_000);
+    let idle = soak.volume.table_report();
+    let tokens = [(); READS].map(|()| held_first(&mut soak, &control, 0));
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    soak.poll();
+    let table = soak.volume.table_report();
+    assert_eq!(
+        (
+            soak.reads.len(),
+            table.pending,
+            table.abandoned,
+            soak.failure()
+        ),
+        (READS, idle.pending, idle.abandoned, None),
+        "premise: the poll applied the four terminals, and the four reads' bytes wait for their check"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("four reads");
+    soak.clock = Some(super::stepped::Stepped::by(due, 1));
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (0, 0, None),
+        "each read whose bytes had arrived is checked and credited at its deadline"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, None);
