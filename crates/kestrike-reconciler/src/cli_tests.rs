@@ -250,6 +250,95 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
     assert!(install(&short).is_ok());
 }
 
+/// The sentence of a refused `check` or `install` names the option at the slip and the form it takes, so two
+/// slips read apart. Each sentence is written out here, and none holds a value of its command line: a
+/// reader that printed one sentence for every slip, or a value it refused, fails the comparison.
+#[test]
+fn a_refused_check_or_install_names_the_option_at_the_slip_and_no_value_of_the_command_line() {
+    let digest = "ab".repeat(32);
+    let upper = digest.to_uppercase();
+    let refusal = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        parse(&words).expect_err("the command line is refused")
+    };
+    let together = "expected `--prior <file>` and `--prior-sha256 <digest>` together";
+    let number = "expected a host's number, decimal digits alone from 1 to 18446744073709551615, behind \
+                  `--retire`";
+    let beside = "expected no `--prior` beside `--uncompared`";
+    let kept = ["--prior", "/zebra", "--prior-sha256", &digest];
+    let slips: [(&[&str], &str); 17] = [
+        (&["--prior"], "expected a file behind `--prior`"),
+        (&["--prior", "/zebra"], together),
+        (&["--prior-sha256", &digest], together),
+        (
+            &["--prior-sha256"],
+            "expected a digest behind `--prior-sha256`",
+        ),
+        (
+            &["--prior", "/zebra", "--prior-sha256", &upper],
+            "expected 64 lowercase hexadecimal digits behind `--prior-sha256`",
+        ),
+        (
+            &[&kept[..], &["--prior", "/zebra"]].concat(),
+            "expected `--prior <file>` at most once",
+        ),
+        (
+            &[&kept[..], &["--prior-sha256", &digest]].concat(),
+            "expected `--prior-sha256 <digest>` at most once",
+        ),
+        (&[&kept[..], &["--uncompared"]].concat(), beside),
+        (&[&["--uncompared"][..], &kept[..]].concat(), beside),
+        (&["--retire"], "expected a host behind `--retire`"),
+        (&["--retire", "0"], number),
+        (&["--retire", "+13"], number),
+        (&["--retire", "host-13"], number),
+        (&["--retire", "18446744073709551616"], number),
+        (
+            &["--retire", "13", "--retire", "13"],
+            "expected each host of `--retire <host>` once",
+        ),
+        (
+            &["--uncompared", "--uncompared"],
+            "expected `--uncompared` at most once",
+        ),
+        (
+            &["--retired", "13"],
+            "expected `--prior`, `--prior-sha256`, `--retire` or `--uncompared` where another word stands",
+        ),
+    ];
+    let check = ["check", "--config", "/c", "--candidate", "/n"];
+    let install = [&["install"][..], &check[1..], &["--sha256", &digest]].concat();
+    let install = [&install[..], &["--lock", "/l", "--directory", "/d"]].concat();
+    for (tail, sentence) in slips {
+        for (command, head) in [("check", &check[..]), ("install", &install[..])] {
+            let refused = refusal(&[head, tail].concat());
+            assert_eq!(refused, format!("{sentence} after {command}"), "{tail:?}");
+        }
+    }
+    let first = "expected `--config <file> --candidate <file>` as the first words, in that order, after check";
+    for head in [
+        &["check"][..],
+        &check[..3],
+        &["check", "--candidate", "/n", "--config", "/c"],
+        &["check", "--config=/c", "--candidate", "/n"],
+    ] {
+        assert_eq!(refusal(head), first, "{head:?}");
+    }
+    let first = "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory \
+                 <file>` as the first words, in that order, after install";
+    let mut swapped = install.clone();
+    swapped.swap(5, 7);
+    for head in [&["install"][..], &install[..9], &swapped[..]] {
+        assert_eq!(refusal(head), first, "{head:?}");
+    }
+    let mut upper_digest = install.clone();
+    upper_digest[6] = &upper;
+    assert_eq!(
+        refusal(&upper_digest),
+        "expected 64 lowercase hexadecimal digits behind `--sha256` after install"
+    );
+}
+
 #[test]
 fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
     let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
