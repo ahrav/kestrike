@@ -996,7 +996,6 @@ mod pmull {
                 multiply!("[{keys}, #32]", "4", "5", "28", "29", "30", "v8", "v9", "v10", ""),
                 "add {data}, {data}, #16",
                 "add {keys}, {keys}, #64",
-                "sub {n}, {n}, #1",
                 "b 3f",
                 "2:",
                 "tbz {n}, #0, 3f",
