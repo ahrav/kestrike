@@ -29,6 +29,9 @@ use super::certify::{self, Record};
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
+/// `UNSENT` encodes the generic NVMe Invalid Field in Command status with Do Not Retry set.
+const UNSENT: u16 = 0x8000 | (0x02 << 1);
+
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
 /// driver reaches it only between native calls and through [`Slots::staging`].
@@ -227,6 +230,11 @@ impl Staging {
             self.strays += 1;
             return;
         };
+        if status == UNSENT {
+            // The record stays accepted until a proven stop.
+            self.event.get_or_insert(ControllerEvent::Reset);
+            return;
+        }
         *record = staged;
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
