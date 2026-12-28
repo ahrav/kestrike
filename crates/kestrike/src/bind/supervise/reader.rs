@@ -435,11 +435,7 @@ impl fmt::Display for Reading {
             None => writeln!(f, "no end")?,
             Some(end) => {
                 let (volume, incarnation) = (end.volume.as_str(), end.incarnation.get());
-                let waited = match end.waited {
-                    Waited::Exit(code) => format!("exit={code}"),
-                    Waited::Signal(signal) => format!("signal={signal}"),
-                };
-                let at_us = end.at_us;
+                let (waited, at_us) = (end.waited, end.at_us);
                 let label = match &end.label {
                     EndLabel::Known(label) => word(*label),
                     EndLabel::Unknown(kept) => kept.as_str(),

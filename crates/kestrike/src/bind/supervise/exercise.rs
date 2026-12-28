@@ -171,9 +171,10 @@ impl std::error::Error for Unkilled {}
 /// hold freezes no record: the supervisor appends to the record beside the read. The target is the
 /// newest child of the record as read once, at the call's start.
 ///
-/// Behind a signal that was sent it returns the note with the result of the kill file's write: a caller
-/// that reads `Ok` has ended the child, whatever the second value holds, and a second kill would reach
-/// the supervisor's next child.
+/// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
+/// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
+/// more: how the child ended is what its `end` line states. A second kill would reach the supervisor's
+/// next child.
 ///
 /// # Errors
 ///

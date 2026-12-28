@@ -66,6 +66,7 @@
 //! the tree truncates or removes either.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -126,6 +127,16 @@ pub enum Waited {
     Exit(i32),
     /// A signal of this number ended the child.
     Signal(i32),
+}
+
+impl fmt::Display for Waited {
+    /// The field of an `end` line that states the wait: `exit=<code>` or `signal=<number>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exit(code) => write!(f, "exit={code}"),
+            Self::Signal(signal) => write!(f, "signal={signal}"),
+        }
+    }
 }
 
 /// The supervisor's record and the open file of one state directory (ONE-SUPERVISOR).
@@ -289,10 +300,6 @@ impl Record {
         waited: Waited,
         label: Option<Ended>,
     ) -> io::Result<()> {
-        let waited = match waited {
-            Waited::Exit(code) => format!("exit={code}"),
-            Waited::Signal(signal) => format!("signal={signal}"),
-        };
         let fields = format!("{waited} label={}", word(label));
         self.append("end", incarnation, at_us, fields.as_bytes())
     }
