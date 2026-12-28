@@ -1936,9 +1936,12 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
     }
 }
 
-/// A local record that the host's mappings admit gives the pair the case attaches under. The state
+/// A local record that the host's mappings admit and the state directory's signed assignment owns gives the
+/// pair the case attaches under. The state
 /// directory's local record names the instance the host double shows and the volume of the mappings file's
-/// device entry: the admission gives that record's pair, and the stand-in for the attach is called once,
+/// device entry, and the directory's assignment, which verifies under its host key, names that record's
+/// instance, volume, attachment and key incarnation: the admission gives that record's pair, and the stand-in
+/// for the attach is called once,
 /// with that pair. The admission hands the case the record it admitted: the sample record whole.
 #[test]
 fn a_local_record_the_mappings_admit_gives_the_pair_the_case_attaches_under() {
@@ -1977,7 +1980,8 @@ fn a_local_record_the_admission_refuses_starts_no_environment() {
     }
 }
 
-/// A local record that the mappings admit starts the environment once, behind the check: the start returns the
+/// A local record that the mappings admit and the state directory's signed assignment owns starts the
+/// environment once, behind the check: the start returns the
 /// sample record's pair, and the stand-in for the environment's start is called once. A check that refused
 /// every record, under which the case above holds as well, gives a refusal here and no start.
 #[test]
@@ -1989,6 +1993,10 @@ fn a_local_record_the_mappings_admit_starts_the_environment_once() {
 const UNSIGNED: &str = "the state directory's signed assignment does not read or verify: Assignment(Length); nothing \
                         is attached";
 
+/// The helper's words for a state directory whose signed assignment does not verify under its host key.
+const UNVERIFIED: &str = "the state directory's signed assignment does not read or verify: Assignment(Tag); nothing \
+                          is attached";
+
 /// The helper's words for a local record that the state directory's signed assignment does not own, with the
 /// record rule's `refusal`.
 fn unowned(refusal: &str) -> String {
@@ -1997,16 +2005,18 @@ fn unowned(refusal: &str) -> String {
     )
 }
 
-/// Three setups that the host's mappings admit and the state directory's signed assignment does not, each with
+/// Four setups that the host's mappings admit and the state directory's signed assignment does not, each with
 /// its name and the helper's words for it. The directory holds the sample assignment, which names the sample
 /// instance and volume, the sample record's attachment and its key incarnation, 2. In the first setup the local
 /// record is replaced by one of that instance, volume and key under another attachment, as a run under an
 /// earlier attachment whose assignment was since replaced leaves it. In the second it is replaced by one of
 /// the sample binding under the key of attach entry 0, incarnation 1. In the third the record is the sample's
-/// and the directory holds no assignment. Each replaced record reads, names the instance the host double shows
+/// and the directory holds no assignment. In the fourth the record and the assignment are the sample's, and
+/// the directory's `host.key` holds 32 other bytes than the key the assignment was signed under. Each replaced
+/// record reads, names the instance the host double shows
 /// and the volume of the mappings file's device entry, and is admitted by the owner lock's restart admission,
 /// so no refusal of that admission stands ahead of the assignment's.
-fn unsigned_for() -> [(&'static str, String, Setup); 3] {
+fn unsigned_for() -> [(&'static str, String, Setup); 4] {
     let sample = record();
     let mut earlier = sample.binding().clone();
     earlier.attachment = "attach-0".into();
@@ -2036,21 +2046,27 @@ fn unsigned_for() -> [(&'static str, String, Setup); 3] {
     });
     let unsigned = Setup::new();
     std::fs::remove_file(unsigned.state.join("assignment")).unwrap();
+    let rekeyed = Setup::new();
+    std::fs::write(rekeyed.state.join("host.key"), [0x24; 32]).unwrap();
     [
         attachment,
         incarnation,
         ("no assignment", UNSIGNED.to_owned(), unsigned),
+        ("another host key", UNVERIFIED.to_owned(), rekeyed),
     ]
 }
 
 /// A local record that the state directory's signed assignment does not own starts no environment and connects
 /// nothing. Each setup of [`unsigned_for`] passes the owner lock's restart admission. The helper refuses each in
 /// its own words, by the record rule of the attach admission: `Binding` for a record of another attachment,
-/// `Key` for one of another key incarnation, and the assignment's own read where the directory holds none. The
+/// `Key` for one of another key incarnation, and the assignment's own read where the directory holds none
+/// (`Assignment(Length)`) or holds one whose tag does not verify under the directory's host key
+/// (`Assignment(Tag)`). The
 /// stand-in for the environment's start and the stand-in for the attach are not called. A helper that admits
-/// on the restart admission alone admits all three. One that compares the attachment alone admits the second,
-/// one that compares the key incarnation alone the first, and one that takes an absent assignment as nothing to
-/// compare the third.
+/// on the restart admission alone admits all four. One that compares the attachment alone admits the second,
+/// one that compares the key incarnation alone the first, one that takes an absent assignment as nothing to
+/// compare the third, and one that decodes the assignment without checking its tag, or without reading
+/// `host.key`, the fourth.
 #[test]
 fn a_local_record_the_signed_assignment_does_not_own_starts_no_environment() {
     let (mut read, mut refused) = (Vec::new(), Vec::new());
@@ -2074,7 +2090,7 @@ fn a_local_record_the_signed_assignment_does_not_own_starts_no_environment() {
 /// the admitted record, and the environment's start behind that check. A body that kept `bound` ahead of its
 /// check, one that called the start outside `start_behind`, an own key's body whose check wrapped the recorded
 /// pair's result so that it refuses nothing, and a `restart` that enrolled below the call, behind the
-/// environment's start, would each pass the two cases above and are refused here.
+/// environment's start, would each pass the cases above and are refused here.
 ///
 /// The standing restart case of `hardware_tests.rs` is held as the restart's case is. Its body, read from its
 /// signature to the line that closes it, holds none of those three names, calls `start_behind`, `recorded_pair`

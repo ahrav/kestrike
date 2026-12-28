@@ -120,7 +120,8 @@ pub(in super::super) fn start_behind<A, E>(
 /// is held to the assignment that verifies under the directory's host key, by the record rule of the attach
 /// admission (`failover::admission::validate_record`): the record names the assignment's instance, volume and
 /// attachment, and its key carries the assignment's incarnation. The production attach case's own attach
-/// admits the record under that rule, so a record that passes is the one that case attaches under. The own
+/// admits the record under that rule, so where that case attaches from this directory, it attaches under this
+/// record. The own
 /// key's case and
 /// the restart's case each call this once, at their start, through [`start_behind`] and so ahead of their
 /// environment, of their side's record and of their bring-up,
