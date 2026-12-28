@@ -16660,6 +16660,7 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
         at,
         purpose: Purpose::Background,
         taken: false,
+        excused: false,
         pages: Vec::new(),
         loss: None,
         get: super::super::record_of(n, tenure, bytes),
@@ -16742,6 +16743,7 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
         at,
         purpose: Purpose::Background,
         taken: false,
+        excused: false,
         pages: vec![1],
         loss: None,
         get: super::super::record_of(n, tenure, bytes),
@@ -16822,7 +16824,7 @@ fn cut_behind_its_data(
     Ok((tenure, pages))
 }
 
-pub(super) fn flight_to(
+fn flight_to(
     fleet: &Fleet<'_>,
     serving: &Serving<'_>,
     (at, n): (usize, u8),
@@ -16833,13 +16835,14 @@ pub(super) fn flight_to(
         at,
         purpose,
         taken: false,
+        excused: false,
         pages: fleet.page_counts(at),
         loss: None,
         get: GetRecord::new(id, (n, &[super::super::first(n)]), serving),
     }
 }
 
-pub(super) fn land_by_hand(
+fn land_by_hand(
     fleet: &mut Fleet<'_>,
     mut flight: Flight,
     (outcome, decided_by): (Fetched, crate::net::fetch::Decider),

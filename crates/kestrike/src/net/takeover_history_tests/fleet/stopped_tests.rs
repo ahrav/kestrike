@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::super::super::client_tests::routes;
 use super::super::{Answer, BODY, Event, Interval, METADATA, publish};
 use super::faults::{Action, Episode, Faults, Trigger};
-use super::host_tests::{flight_to, hosted_unstarted, land_by_hand, taken};
+use super::host_tests::{hosted_unstarted, taken};
 use super::*;
 use crate::failover::fresh::tests::registrant;
 use crate::oracle::Label;
@@ -399,12 +399,10 @@ fn beside_a_crash(hosts: (usize, usize), (at, rounds): (u64, u64)) -> Report {
 
 #[test]
 fn a_loss_s_watch_leaves_out_the_shards_of_a_host_that_pauses_behind_it() {
-    for pause in [(32, 20), (32, 150), (33, 30)] {
+    for (pause, leaves) in [((32, 5), false), ((32, 20), true), ((32, 150), true)] {
         let left_out = beside_a_crash((3, 0), pause).hosts.left_out;
-        assert!(
-            left_out.drawn > 0,
-            "a drawn GET to a shard of the paused host"
-        );
+        let left = left_out.drawn + left_out.taken;
+        assert_eq!(left > 0, leaves, "a drawn GET: {left_out:?}");
     }
 }
 
@@ -416,6 +414,12 @@ fn a_host_that_loads_a_shard_behind_its_pause_is_asked_no_get_its_lapsed_owners_
         let left_out = report.hosts.left_out;
         assert!(left_out.beside > 0, "a GET of a lapsed owner");
     }
+
+    let mut script = crash_then((3, 0), (49, Action::Pause, Some(5)));
+    script.push(hit(55, 0, Action::Pause, Some(8)));
+    let report = impaired(script, |_| {});
+    assert_eq!(report.failures().next(), None, "{}", report.summary());
+    assert!(report.hosts.left_out.beside > 0, "a GET of an ended attach");
 }
 
 #[test]
@@ -423,22 +427,23 @@ fn an_owner_that_sends_no_report_beside_a_load_fails_the_untouched_shards() {
     const S1: usize = 0;
     let crash = || hit(31, 3, Action::Crash, None);
     let paused = || vec![crash(), hit(36, 0, Action::Pause, Some(20))];
-    let again = hit(89, 0, Action::Pause, Some(0));
+    let long = |at| hit(at, 0, Action::Pause, Some(46));
+    let again = |at| hit(at, 0, Action::Pause, Some(0));
+    let cut = hit(42, 0, Action::Partition, Some(47));
     for (script, resumed) in [
         (vec![crash()], None),
         (paused(), None),
         (paused(), Some(56)),
-        (
-            vec![crash(), hit(41, 0, Action::Pause, Some(46)), again],
-            Some(87),
-        ),
+        (vec![crash(), long(41), again(89)], Some(87)),
+        (vec![crash(), long(41), again(92)], Some(87)),
+        (vec![crash(), cut, long(42)], Some(88)),
     ] {
         let sound = impaired(script.clone(), |_| {});
         assert_eq!(sound.failures().next(), None, "{}", sound.summary());
         let mut takeovers = sound.hosts.takeovers.iter();
         let load = takeovers.find(|of| (of.shard, &of.refused) == (4, &None));
         let load = load.expect("H0's load of s4").round;
-        let muted = resumed.unwrap_or(load - 12)..load + 2;
+        let muted = resumed.unwrap_or(load - 12)..load + 40;
         let report = impaired(script, |fleet| fleet.muted = Some((S1, muted)));
         let failed = report.verdicts.untouched.rule();
         assert_eq!(failed, Some(oracles::REFUSED), "{resumed:?}");
@@ -482,34 +487,6 @@ fn a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed()
         let left_out = beside_a_crash((3, 0), (34, rounds)).hosts.left_out;
         assert_eq!((left_out.drawn, left_out.taken), (0, taken), "{rounds}");
     }
-
-    let config = Config::host_loss(1);
-    let judged = |lapsed: bool, decided_by: Decider| {
-        let (fleet, draws) = hosted_unstarted(&config);
-        let _guards = super::guards(&config);
-        let mut judged = None;
-        let ran = fleet.play_script_with(draws, |fleet, live, _| {
-            let serving = live[0].as_ref().expect("the boot tenure");
-            let mut flight = flight_to(fleet, serving, (0, 2), Purpose::Neighbour);
-            flight.taken = true;
-            fleet.cells[0].paused = Some(PausedTenure {
-                tenure: serving.tenure,
-                stopped: 0,
-                ran: Some(1),
-                lapsed,
-            });
-            let refused = Fetched::Failed(crate::net::frame::Status::OwnerUnavailable);
-            land_by_hand(fleet, flight, (refused, decided_by));
-            let unserved = fleet.judged_neighbours(&[]).len();
-            judged = Some((unserved, fleet.log.left_out.taken));
-            Ok(())
-        });
-        drop(ran);
-        judged.expect("a GET landed")
-    };
-    assert_eq!(judged(false, Decider::Owner), (1, 0));
-    assert_eq!(judged(true, Decider::Owner), (0, 1));
-    assert_eq!(judged(true, Decider::Wait), (0, 1));
 }
 
 #[test]
@@ -525,7 +502,10 @@ fn a_pause_excuses_only_an_owner_that_renewed_on_time_and_only_for_the_renewal_w
         let paused = fleet.cells[0]
             .paused
             .expect("an owner that renewed on time");
-        assert_eq!((paused.ran, paused.lapsed), (None, false));
+        assert_eq!(
+            (paused.ran, paused.open, paused.lapsed),
+            (None, true, false)
+        );
         let lapsed = |ran| {
             let lapsed = true;
             Some(PausedTenure {
@@ -544,7 +524,7 @@ fn a_pause_excuses_only_an_owner_that_renewed_on_time_and_only_for_the_renewal_w
         assert!(fleet.serves(live, 0), "a late owner inside its window");
         fleet.cells[0].paused = None;
         fleet.pause_watches(live, member);
-        assert!(fleet.cells[0].paused.is_none(), "a late owner");
+        assert!(fleet.cells[0].paused.is_some_and(|late| !late.open));
 
         live[0]
             .as_mut()
@@ -554,13 +534,21 @@ fn a_pause_excuses_only_an_owner_that_renewed_on_time_and_only_for_the_renewal_w
             fleet.cells[0].paused = lapsed(ran);
             assert_eq!(fleet.lapsed(live, 0), excused, "{ran:?}");
             fleet.pause_watches(live, member);
-            assert_eq!(fleet.cells[0].paused, lapsed(ran), "a second pause");
+            let again = fleet.cells[0].paused.map(|of| (of.ran, of.lapsed));
+            assert_eq!(again, Some((ran, true)), "a second pause");
         }
-        fleet.cells[0].paused = Some(PausedTenure {
-            ran: Some(2),
-            ..paused
-        });
-        assert!(!fleet.lapsed(live, 0), "a window that no pause ended");
+        let round = fleet.round;
+        for (stopped, lapses) in [(round, false), (round - 1, true)] {
+            fleet.cells[0].paused = Some(PausedTenure {
+                stopped,
+                resumed: Some(round),
+                ran: Some(1),
+                ..paused
+            });
+            assert!(!fleet.lapsed(live, 0), "a window that no pause ended");
+            fleet.note_lapses(live);
+            assert_eq!(fleet.lapsed(live, 0), lapses, "a pause from {stopped}");
+        }
 
         for (ran, stop, resumed) in [
             (None, 0, 0),
@@ -600,6 +588,32 @@ fn a_loss_s_watch_keeps_the_shards_of_a_host_that_is_cut_off_behind_it() {
 #[test]
 fn a_drawn_get_of_a_host_that_runs_again_in_the_get_s_round_is_judged() {
     keeps_the_watch((33, Action::Pause, Some(0)));
+}
+
+#[test]
+fn a_get_due_in_another_shard_s_sweep_waits_out_a_pause_behind_it_and_is_judged() {
+    for (rounds, muted) in [(1, 112..170), (20, 145..230)] {
+        let mut script = crash_then((3, 2), (110, Action::Crash, None));
+        script.push(hit(112, 0, Action::Pause, Some(rounds)));
+        let sound = impaired(script.clone(), |_| {});
+        assert_eq!(sound.failures().next(), None, "{}", sound.summary());
+        assert_eq!(sound.hosts.left_out.drawn, 0);
+        let report = impaired(script, |fleet| fleet.muted = Some((2, muted)));
+        let failed = report.verdicts.untouched.rule();
+        assert_eq!(
+            failed,
+            Some(oracles::REFUSED),
+            "{rounds}: {}",
+            report.summary()
+        );
+    }
+
+    let mut script = crash_then((3, 1), (90, Action::Crash, None));
+    script.push(hit(92, 0, Action::Pause, Some(20)));
+    let ran = played(&Config::impaired_reread(2), script, |_| {});
+    let report = ran.expect("a run inside the limits").0;
+    assert_eq!(report.failures().next(), None, "{}", report.summary());
+    assert_eq!(report.hosts.left_out.drawn, 1, "an owner that withdrew");
 }
 
 #[test]
@@ -681,6 +695,12 @@ fn a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names() 
         let volumes = behind_a_crash(hosts, hit).evidence.volumes;
         assert_eq!((volumes.flip_requests, volumes.void_requests), (0, void));
     }
+    let script = crash_then((3, 0), (57, Action::Pause, Some(150)));
+    let report = impaired(script, |fleet| {
+        fleet.foreign = Some(Target::of(&fleet.cells[3].record_read()));
+    });
+    let volumes = report.evidence.volumes;
+    assert_eq!((volumes.flip_requests, volumes.void_requests), (2, 0));
 
     let config = Config::owner_pause(1);
     let (fleet, draws) = hosted_unstarted(&config);

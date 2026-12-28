@@ -6408,6 +6408,7 @@
             "net::takeover_history_tests::fleet::stopped_tests::a_deposed_owner_whose_host_runs_on_answers_no_request_of_an_object_its_successor_changed",
             "net::takeover_history_tests::fleet::stopped_tests::a_drawn_get_of_a_host_that_runs_again_in_the_get_s_round_is_judged",
             "net::takeover_history_tests::fleet::stopped_tests::a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names",
+            "net::takeover_history_tests::fleet::stopped_tests::a_get_due_in_another_shard_s_sweep_waits_out_a_pause_behind_it_and_is_judged",
             "net::takeover_history_tests::fleet::stopped_tests::a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed",
             "net::takeover_history_tests::fleet::stopped_tests::a_host_that_loads_a_shard_behind_its_pause_is_asked_no_get_its_lapsed_owners_refuse",
             "net::takeover_history_tests::fleet::stopped_tests::a_loss_s_watch_keeps_the_shards_of_a_host_that_is_cut_off_behind_it",

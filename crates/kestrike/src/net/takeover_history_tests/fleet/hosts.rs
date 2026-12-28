@@ -1517,7 +1517,6 @@ impl HostActor {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct LeftOut {
     pub(crate) drawn: u32,
-    /// GETs in flight at the pause whose owner was deposed or lost its Report window before their outcome.
     pub(crate) taken: u32,
     pub(crate) beside: u32,
 }
@@ -5429,9 +5428,10 @@ impl<'c> Fleet<'c> {
                 Effect::Pause(member) => lost.extend(self.lose_host(live, member, Up::Paused)?),
                 Effect::Resume(member) => {
                     self.change_deposed(live, member);
-                    self.hosts[member].up = Up::Running;
+                    let was = std::mem::replace(&mut self.hosts[member].up, Up::Running);
                     self.resumed.push((member, self.round));
-                    let cells = self.cells.iter_mut().filter(|cell| cell.holder == member);
+                    let held = |cell: &&mut super::Cell| was == Up::Paused && cell.holder == member;
+                    let cells = self.cells.iter_mut().filter(held);
                     for paused in cells.filter_map(|cell| cell.paused.as_mut()) {
                         paused.resume(self.round);
                     }
@@ -5636,18 +5636,25 @@ impl<'c> Fleet<'c> {
             for flight in self.flights.iter_mut().filter(|flight| flight.at == at) {
                 flight.taken |= matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside);
             }
-            let tenure = live[at].as_ref().map(|serving| serving.tenure);
-            let earlier = self.cells[at].paused.filter(|of| Some(of.tenure) == tenure);
-            let stopped = self.round;
-            self.cells[at].paused = match self.renewed(live, at) {
-                true => tenure.map(|tenure| super::PausedTenure {
-                    tenure,
-                    stopped,
-                    ran: None,
-                    lapsed: false,
-                }),
-                false => earlier.map(|earlier| super::PausedTenure { stopped, ..earlier }),
-            };
+            let renewed = self.renewed(live, at);
+            let attached = !self.attach_ended(at);
+            self.cells[at].paused = live[at].as_ref().map(|serving| {
+                let earlier = self.cells[at]
+                    .paused
+                    .filter(|of| of.tenure == serving.tenure);
+                let earlier = earlier.filter(|_| !renewed);
+                let on_time = renewed || earlier.is_some_and(|of| of.renews());
+                super::PausedTenure {
+                    tenure: serving.tenure,
+                    stopped: self.round,
+                    resumed: None,
+                    ran: earlier.and_then(|of| of.ran),
+                    open: on_time && super::in_window(serving),
+                    attached,
+                    lapsed: earlier.is_some_and(|of| of.lapsed),
+                    ended: earlier.is_some_and(|of| of.ended),
+                }
+            });
         }
     }
 
@@ -5731,9 +5738,8 @@ impl<'c> Fleet<'c> {
             for due in std::mem::take(&mut self.losses[loss].episode.due) {
                 let rising = self.rises.iter().any(|rise| rise.at == due.at);
                 let in_flight = (self.flights.iter()).filter(|flight| flight.at == due.at);
-                let paused = self.hosts[self.cells[due.at].holder].up == Up::Paused;
-                let waits = !paused && (rising || in_flight.count() >= allowance);
-                if due.round > since || waits {
+                let owed = self.owed(live, due.at, self.losses[loss].round + due.round);
+                if due.round > since || rising || in_flight.count() >= allowance || owed {
                     later.push(due);
                     continue;
                 }
@@ -5741,7 +5747,7 @@ impl<'c> Fleet<'c> {
                 if live[other].is_none() {
                     continue;
                 }
-                if paused || self.lapsed(live, other) {
+                if self.lapsed(live, other) {
                     self.log.left_out.drawn += 1;
                     continue;
                 }
@@ -5988,8 +5994,7 @@ impl<'c> Fleet<'c> {
             "a refused decision is pending at the host loop's end: {:?}",
             self.draw_refusal
         );
-        for mut flight in std::mem::take(&mut self.flights) {
-            flight.taken &= !self.owed(live, &flight);
+        for flight in std::mem::take(&mut self.flights) {
             self.interrupt(flight);
         }
         self.close_losses(live, true);

@@ -3905,25 +3905,28 @@ enum Purpose {
 pub(super) struct Flight {
     at: usize,
     purpose: Purpose,
-    /// `taken` marks a watch GET that was in flight when its shard's host paused.
     taken: bool,
+    excused: bool,
     pages: Vec<usize>,
     /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
     loss: Option<usize>,
     get: GetRecord,
 }
 
-/// `PausedTenure` tracks a tenure that was serving when its host paused until the tenure serves again after the host
-/// resumes.
+/// `PausedTenure` tracks a tenure from a pause of its host until the tenure renews its Report window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PausedTenure {
     tenure: Tenure,
     stopped: u64,
+    resumed: Option<u64>,
     /// `ran` counts the rounds that the host ran since the first resume after the tenure's last renewal. Its value is
     /// `None` until that resume.
     ran: Option<u64>,
+    open: bool,
+    attached: bool,
     /// `lapsed` records whether the host pause ended the tenure's Report window.
     lapsed: bool,
+    ended: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3940,6 +3943,11 @@ impl PausedTenure {
         if (self.ran).is_none_or(|ran| outlived && ran < RENEW_ROUNDS) {
             self.ran = Some(0);
         }
+        self.resumed = Some(round);
+    }
+
+    fn renews(&self) -> bool {
+        self.ran.is_none_or(|ran| ran <= RENEW_ROUNDS)
     }
 }
 
@@ -4376,6 +4384,7 @@ struct Fleet<'c> {
     asks: Option<stopped_tests::Asks>,
     muted: Option<(usize, std::ops::Range<u64>)>,
     unsessioned: Option<(usize, u64)>,
+    foreign: Option<Target>,
     sweep_waits: Vec<(u8, u64)>,
     /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
     /// GET.
@@ -4734,6 +4743,7 @@ impl<'c> Fleet<'c> {
             asks: None,
             muted: None,
             unsessioned: None,
+            foreign: None,
             sweep_waits: Vec::new(),
             fence_sweep: None,
             clock_clear: None,
@@ -5466,7 +5476,8 @@ impl<'c> Fleet<'c> {
         let Flight {
             at,
             purpose,
-            taken,
+            taken: _,
+            excused,
             pages,
             loss,
             get,
@@ -5474,7 +5485,7 @@ impl<'c> Fleet<'c> {
         if whole {
             self.admit(at, get.tenure, oracles::Admitted::Hit, pages);
         }
-        if taken && self.cells[at].paused.is_some_and(|paused| paused.lapsed) {
+        if excused {
             self.log.left_out.taken += 1;
             return;
         }
@@ -5597,8 +5608,7 @@ impl<'c> Fleet<'c> {
                     .into_iter()
                     .partition(|flight| flight.at == at);
                 self.flights = kept;
-                for mut flight in cut {
-                    flight.taken &= !self.owed(live, &flight);
+                for flight in cut {
                     self.interrupt(flight);
                 }
             }
@@ -5734,7 +5744,8 @@ impl<'c> Fleet<'c> {
             Ok(id) => self.flights.push(Flight {
                 at,
                 purpose,
-                taken: false,
+                taken: purpose == Purpose::Neighbour && !self.stepping(at),
+                excused: false,
                 pages,
                 loss: self.watching,
                 get: GetRecord::new(id, (n, &labels), serving),
@@ -5841,23 +5852,17 @@ impl<'c> Fleet<'c> {
         let (Some(serving), Some(paused)) = (&live[at], self.cells[at].paused) else {
             return false;
         };
-        let ended = self.attach_ended(at);
-        let withdrew = ended && serving.owner.authority_state() == State::Withdrawn;
-        let renews = |ran: u64| ran <= RENEW_ROUNDS;
-        paused.lapsed
-            && paused.tenure == serving.tenure
-            && paused.ran.is_some_and(|ran| renews(ran) || withdrew)
-            && (ended || !in_window(serving))
+        let withdrew = serving.owner.authority_state() == State::Withdrawn;
+        let closed = paused.lapsed && !in_window(serving);
+        paused.tenure == serving.tenure
+            && (paused.renews() && (paused.ended || closed) || paused.ended && withdrew)
     }
 
-    fn owed(&self, live: &Live<'_>, flight: &Flight) -> bool {
-        let at = flight.at;
-        let lapsed = self.cells[at].paused.is_some_and(|paused| paused.lapsed);
-        let holds = live[at].as_ref().is_some_and(|serving| {
-            serving.tenure == flight.get.tenure
-                && serving.duty_exit != Some(crate::host::Exit::Deposed)
-        });
-        holds && self.stepping(at) && !lapsed && !self.attach_ended(at)
+    fn owed(&self, live: &Live<'_>, at: usize, due: u64) -> bool {
+        let withdrew = |serving: &Serving<'_>| serving.owner.authority_state() == State::Withdrawn;
+        let returns = !live[at].as_ref().is_some_and(withdrew);
+        (self.cells[at].paused).is_some_and(|paused| due < paused.stopped)
+            && (!self.stepping(at) || returns && self.lapsed(live, at))
     }
 
     fn renewed(&self, live: &Live<'_>, at: usize) -> bool {
@@ -5874,19 +5879,25 @@ impl<'c> Fleet<'c> {
             let Some(mut paused) = self.cells[at].paused else {
                 continue;
             };
-            let serving = live[at].as_ref();
-            let Some(serving) = serving.filter(|serving| serving.tenure == paused.tenure) else {
-                self.cells[at].paused = None;
-                continue;
-            };
-            let now = (self.cells[at].holder, self.round);
-            let stopped = !self.stepping(at) || self.resumed.contains(&now);
-            let serves = serving.owner.authority_state() == State::Serving;
-            paused.lapsed |= stopped && serves && !in_window(serving);
+            let serving = live[at].as_ref().filter(|of| of.tenure == paused.tenure);
+            let closed = serving.is_some_and(|serving| {
+                serving.owner.authority_state() == State::Serving && !in_window(serving)
+            });
+            let ended = serving.is_none() || self.attach_ended(at);
+            let resumed = paused.resumed;
+            if resumed.is_none_or(|round| round == self.round && round > paused.stopped) {
+                let (lapses, ends) = (paused.open && closed, paused.attached && ended);
+                paused.lapsed |= lapses;
+                paused.ended |= ends;
+                let of =
+                    |flight: &&mut Flight| (flight.at, flight.get.tenure) == (at, paused.tenure);
+                for flight in self.flights.iter_mut().filter(of) {
+                    flight.excused |= flight.taken && (lapses || ends);
+                }
+            }
+            (paused.open, paused.attached) = (paused.open && !closed, paused.attached && !ended);
             paused.ran = paused.ran.map(|ran| ran + u64::from(self.stepping(at)));
-            let mut held = self.flights.iter().filter(|flight| flight.taken);
-            let held = held.any(|flight| flight.at == at);
-            let over = !held && self.renewed(live, at);
+            let over = serving.is_none() || self.renewed(live, at);
             self.cells[at].paused = (!over).then_some(paused);
         }
     }
@@ -5906,6 +5917,11 @@ impl<'c> Fleet<'c> {
             let muted = rounds.contains(&(self.round - self.host_start));
             let full = crate::storage::device::RefusalReason::QueueFull;
             serving.registry.borrow_mut().refuse = muted.then_some(full);
+        }
+        let deposed = live.iter_mut().skip(self.cells.len()).flatten();
+        for serving in deposed.filter(|of| self.foreign.is_some() && of.flips.is_empty()) {
+            serving.note_flip(Some(serving.owner.tenure().target()));
+            serving.note_flip(self.foreign);
         }
     }
 
