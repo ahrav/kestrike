@@ -238,6 +238,8 @@ pub(crate) struct Reader<H> {
     sampled_at: Option<u64>,
     /// The monotonic sample that precedes the opening `writer_stores_ordered` call of the latest attempt.
     began: Option<u64>,
+    /// The generation and body of the snapshot whose `as_of` a reading last found after its first monotonic sample; no later reading trusts that snapshot.
+    ahead: Option<(u16, Body)>,
 }
 
 impl<H: Host> Reader<H> {
@@ -260,6 +262,7 @@ impl<H: Host> Reader<H> {
             admitting,
             sampled_at: None,
             began: None,
+            ahead: None,
         };
         let _ = reader.clocks();
         Ok(reader)
@@ -453,7 +456,7 @@ impl<H: Host> Reader<H> {
         Some(clocks)
     }
 
-    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states.
+    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. A snapshot whose `as_of` lies after `clocks.mono` is kept in `ahead`, and no later call trusts a snapshot of that generation and body.
     fn verdict(&mut self, snapshot: (u16, Body, bool), clocks: &Clocks) -> Option<Untrusted> {
         let body = &snapshot.1;
         match body.status {
@@ -465,6 +468,7 @@ impl<H: Host> Reader<H> {
         }
         // The coarse clock `as_of` was read on lags the fine one, so a fine sample below it breaks causality.
         if clocks.mono < body.as_of {
+            self.ahead = Some((snapshot.0, *body));
             return Some(Untrusted::Malformed);
         }
         if clocks.mono > body.void_after {
@@ -482,8 +486,9 @@ impl<H: Host> Reader<H> {
         if u64::from_le_bytes(field(&marker, 16)) != body.marker {
             return Some(Untrusted::MarkerMismatch);
         }
+        let refused = self.ahead == Some((snapshot.0, *body));
         match self.chain {
-            Some(chain) if body.as_of >= chain.clean_since => {}
+            Some(chain) if body.as_of >= chain.clean_since && !refused => {}
             Some(chain) if chain.suspended => return Some(Untrusted::Suspended),
             _ => return Some(Untrusted::NoWriterUpdate),
         }
