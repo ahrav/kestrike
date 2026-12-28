@@ -575,6 +575,16 @@
 //! can end that park with no further act, and neither that timeout's
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
+//! A turn of the serving loop that unwinds contains the client as well,
+//! and no supervisor is asked: the program then writes none of that
+//! native log and parks no thread at the unwind. The polling thread goes
+//! on to the ordered release, which makes the port's stop and gives a
+//! stage back only behind that stop's proof, so the memory stays held
+//! only where that stop stays unproven, and there the port asks to
+//! contain as above. From the unwind on each request word is answered
+//! `failed code=check:contained`; the stop returns on the containment's
+//! notice, and the starter then parks and publishes no `end` record, as
+//! the end of this section says.
 //!
 //! A start that ends at or behind its environment's native initialization
 //! with no stop of its port proven has its network function shown
@@ -588,7 +598,13 @@
 //! it does not, the start parks the same way in place of exiting: behind
 //! its attempt at the same `end` record where its starter did not
 //! unwind, whether or not that record's publication succeeded, and with
-//! no attempt at the record where the starter unwinds. The device may
+//! no attempt at the record where the starter unwinds. The starter can
+//! park so with no attempt at the record and no unwind of its own as
+//! well: where its start or its stop returned on a containment's notice
+//! and the polling thread had armed the hold by then, as it does behind
+//! a turn's unwind whose release leaves the function in reach. A starter
+//! that returns ahead of that arming parks with the contained line
+//! below instead. The device may
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
