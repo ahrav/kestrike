@@ -121,7 +121,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::*;
-use crate::failover::records::{FIRST_SLOT_UNIT, Layout};
+use crate::failover::records::Layout;
 use crate::oracle::{OpId, RuleText, Violation};
 use crate::storage::checkpoint::Plant;
 use crate::storage::device::sim::{Attempt, Captured};
@@ -178,7 +178,7 @@ pub(super) struct Load {
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
-    failed: Vec<u32>,
+    failed: [Vec<u32>; 2],
     /// The device units of the journal blocks that the load read below their suffix's certified end: each at or above
     /// the record's cut and within one region of the suffix's start, outside which no replay reads and an LSN shares
     /// its unit with one a region away, whose unit the tenure's device delivered in a read with success
@@ -282,6 +282,13 @@ fn delivered(capture: &[BoundaryEvent], arrives: bool) -> Vec<Range<u64>> {
     arrived
 }
 
+fn failed_ranges(capture: &[BoundaryEvent], events: &[Captured]) -> Vec<Range<u64>> {
+    let again = |event: &Captured| matches!(event, Captured::Delivered { status, .. } if status.unrecovered_read());
+    let once = capture.iter().zip(events).filter(|(_, of)| !again(of));
+    let once: Vec<BoundaryEvent> = once.map(|(event, _)| *event).collect();
+    delivered(&once, false)
+}
+
 /// Whether one range of `read` covers device unit `unit` whole.
 fn read_whole(read: &[Range<u64>], unit: u32) -> bool {
     let first = u64::from(unit) * IO_UNIT as u64;
@@ -342,17 +349,24 @@ impl Load {
             })
             .map(block_unit);
         let journal = certified.filter(|&unit| read_whole(&read, unit)).collect();
-        let units = |bytes: Range<u64>| {
-            let unit = IO_UNIT as u64;
-            bytes.start / unit..bytes.end.div_ceil(unit)
+        let failures = failed_ranges(&boundary, &device.events);
+        let lost = |unit: &u32| {
+            let first = u64::from(*unit) * IO_UNIT as u64;
+            let holds = |bytes: &Range<u64>| bytes.start <= first && first < bytes.end;
+            failures.iter().any(holds)
         };
-        let failed: BTreeSet<u64> = delivered(&boundary, false)
-            .into_iter()
-            .flat_map(units)
-            .collect();
-        let failed = (failed.range(FIRST_SLOT_UNIT..))
-            .map(|&unit| unit as u32)
-            .collect();
+        let replayed = suffixes.iter().enumerate().flat_map(|(level, suffix)| {
+            let mut later = suffixes[level + 1..].iter();
+            let end = match later.any(|later| later.session != suffix.session) {
+                true => suffix.certified,
+                false => suffix.end,
+            };
+            suffix.start.max(*from)..end.min(suffix.start.saturating_add(region()))
+        });
+        let failed = [
+            slot.iter().cloned().flatten().filter(lost).collect(),
+            replayed.map(block_unit).filter(lost).collect(),
+        ];
         let staged = serving.owner.warm_layout().is_none() || serving.owner.warm_decided();
         Self {
             tenure: serving.tenure,
@@ -372,12 +386,21 @@ impl Load {
         }
     }
 
+    /// For a refused load, `unread_on` returns the needed units the device failed when the report counts exactly those
+    /// units.
     pub(super) fn unread_on(&self, outcome: MetadataOutcome) -> Option<Vec<u32>> {
         let warm = &self.report.warm;
-        let refused = outcome == MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
-            && warm.installed == 0
-            && (warm.unread_units, warm.suffix_unread) != (0, 0);
-        (refused && self.complete && !self.failed.is_empty()).then(|| self.failed.clone())
+        let refused =
+            outcome == MetadataOutcome::Unloadable(LoadRefusal::Unreadable) && warm.installed == 0;
+        let [slot, journal] = self.failed.each_ref().map(|units| units.len() as u64);
+        let counts = [
+            u64::from(warm.unread_units),
+            warm.suffix_missed,
+            warm.suffix_unread,
+        ];
+        let units = self.failed.concat();
+        let borne = counts == [slot, journal, journal] && !units.is_empty();
+        (refused && self.complete && borne).then_some(units)
     }
 
     /// The device units of the journal blocks for which the load, which ended with `outcome`, gets a refusal row: each
@@ -716,7 +739,7 @@ fn note(tenure: Tenure, at: usize) -> Load {
         lies: Vec::new(),
         slot: Ok(9..12),
         unread: Vec::new(),
-        failed: Vec::new(),
+        failed: Default::default(),
         journal: Vec::new(),
         complete: true,
         staged: true,
@@ -1127,6 +1150,91 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
         };
         assert_eq!(load.refused_on(&rows, stale), named, "{what}");
     }
+}
+
+#[test]
+fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_counts_them() {
+    use crate::storage::device::DeviceStatus;
+    use crate::storage::device::sim::Fault;
+    let unreadable = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
+    let error = DeviceStatus::Kernel(-5);
+    let again = DeviceStatus::Nvme((2 << 9) | (0x81 << 1));
+    let removal = block_unit(2 * region() - 1);
+    let loaded = |suffix: Suffix, block: Option<u32>, status: DeviceStatus| {
+        let (mut world, _) = suffixed(1, suffix, Chain::Short);
+        let victim = block.unwrap_or_else(|| row_unit(world.a.named, 0));
+        let (taken, _) = world.takeover(c_host());
+        let mut waiting = true;
+        let round = |_: &mut World, serving: &mut Serving<'_>| {
+            let first = u64::from(victim) * IO_UNIT as u64;
+            let events = serving.control.capture().events.into_iter();
+            let mut reads = events.filter_map(|event| match event {
+                Captured::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } => (device.start() <= first && first < device.end()).then_some(token),
+                _ => None,
+            });
+            if let Some(token) = reads.next().filter(|_| waiting) {
+                serving.control.fault(token, Fault::Status(status));
+                waiting = false;
+            }
+            serving.step();
+        };
+        let noted = |_: &mut World, serving: &mut Serving<'_>, outcome| {
+            (Load::noted(serving, Some(CUT), (0, &[]), 0, true), outcome)
+        };
+        let taken = taken.expect("the takeover");
+        let (load, outcome) = serve_rounds(&mut world, taken, Source::Named, round, noted);
+        assert!(!waiting, "the device failed one read of the unit");
+        (load, outcome, world, victim)
+    };
+
+    let arms = [
+        (Suffix::Certified, None),
+        (Suffix::Certified, Some(removal)),
+        (Suffix::Landed, Some(removal)),
+    ];
+    for (suffix, block) in arms {
+        let (load, outcome, world, victim) = loaded(suffix, block, error);
+        assert_eq!(outcome, unreadable);
+        let entered = world.events.iter().find_map(|event| match event {
+            Event::Unread { units, .. } => Some(units.clone()),
+            _ => None,
+        });
+        assert_eq!(entered, Some(vec![victim]));
+        assert_eq!(load.unread_on(unreadable), entered);
+        type Edit = fn(&mut Load);
+        let edits: [(&str, Edit); 6] = [
+            ("a unit more", |load| load.report.warm.unread_units += 1),
+            ("an LSN more", |load| load.report.warm.suffix_unread += 1),
+            ("a block more", |load| load.report.warm.suffix_missed += 1),
+            ("no unit", |load| {
+                let warm = &mut load.report.warm;
+                (warm.unread_units, warm.suffix_unread, warm.suffix_missed) = (0, 0, 0);
+            }),
+            ("an install", |load| load.report.warm.installed = 1),
+            ("no whole capture", |load| load.complete = false),
+        ];
+        for (what, edit) in edits {
+            let mut edited = load.clone();
+            edit(&mut edited);
+            assert_eq!(edited.unread_on(unreadable), None, "{what}");
+        }
+        assert_eq!(load.unread_on(MetadataOutcome::Open), None);
+    }
+
+    let (load, outcome, world, _) = loaded(Suffix::Certified, None, again);
+    assert_eq!(outcome, unreadable);
+    assert_eq!(
+        load.unread_on(unreadable),
+        None,
+        "a status the reader may read again"
+    );
+    let entered = |event: &Event| matches!(event, Event::Unread { .. });
+    assert!(!world.events.iter().any(entered));
 }
 
 /// A load that read under another layout than the note's, or whose suffix runs past the region, gets no refusal row:
