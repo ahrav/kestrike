@@ -5,10 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::surface::{ended, exited, listed};
-use super::{
-    COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, PACKAGES, build_sources, compiled_sources,
-};
+use super::surface::{check_names, ended, exited, inexact, listed};
+use super::{COMPILED, GIT_SECONDS, MANIFESTS, PACKAGES, build_sources, compiled_sources};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::genmc::refusal::{Code, Error};
@@ -23,7 +21,7 @@ fn stand_in(scratch: &Scratch, body: &str) -> Environ {
     vec![(OsString::from("PATH"), directory.into_os_string())]
 }
 
-fn refused(result: Result<Vec<PathBuf>, Error>) -> (Code, String) {
+fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> (Code, String) {
     match result {
         Err(Error::Refusal(refusal)) => (refusal.code(), refusal.reason().to_owned()),
         other => panic!("{other:?} is no refusal"),
@@ -343,13 +341,14 @@ fn manifested(top: &Path, reached: &[&str]) {
 }
 
 #[test]
-fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_failure() {
-    let outside = INCLUDED[0];
+fn a_listing_without_a_package_s_path_or_without_a_path_the_build_read_is_a_tool_failure() {
+    let outside = "crates/kestrike-tools/src/measure/sha256.rs";
     let [package, dependency, further] = PACKAGES;
     let lacks =
         |package: &str| format!("git ls-files lists no file of the compiled package {package}");
     let unlisted = format!(
-        "git ls-files does not list {outside}, which a build of the compiled packages includes"
+        "the build read '{outside}' below the checkout, and Git tracks no file at or below it, \
+         so no receipt can bind that input"
     );
     let unreached = |package: &str| {
         format!(
@@ -401,7 +400,7 @@ fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_fail
         manifested(&scratch.0, reached);
         let printed: String = listing.iter().map(|name| format!("{name}\\0")).collect();
         let environ = stand_in(&scratch, &format!("printf '{printed}'"));
-        let sources = build_sources(&scratch.0, &environ);
+        let sources = build_sources(&scratch.0, &environ, &[outside.to_owned()]);
         match refusal {
             Some(refusal) => {
                 let (code, reason) = refused(sources);
@@ -421,6 +420,56 @@ fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_fail
             }
         }
     }
+}
+
+/// The stand-in returns `native-b/c.rs` and `taken.rs.orig` to test whether `build_sources`
+/// distinguishes path-component matches from string-prefix matches.
+#[test]
+fn the_listing_keeps_the_packages_files_and_those_at_or_below_a_path_the_build_read() {
+    let [package, dependency, further] = PACKAGES;
+    let scratch = Scratch::new("surface");
+    manifested(&scratch.0, &[dependency]);
+    let listing = [
+        "crates/other/native/a.patch".to_owned(),
+        "crates/other/native-b/c.rs".to_owned(),
+        "crates/other/src/taken.rs".to_owned(),
+        "crates/other/src/taken.rs.orig".to_owned(),
+        format!("{package}/src/lib.rs"),
+        format!("{dependency}/build.rs"),
+    ];
+    let printed: String = listing.iter().map(|name| format!("{name}\\0")).collect();
+    let environ = stand_in(
+        &scratch,
+        &format!("printf '%s\\n' \"$@\" > \"${{0%/*}}/../argv\"\nprintf '{printed}'"),
+    );
+    let read = [
+        "crates/other/native".to_owned(),
+        "crates/other/src/taken.rs".to_owned(),
+        format!("{package}/src/lib.rs"),
+    ];
+    let sources = build_sources(&scratch.0, &environ, &read).expect("the listing");
+    let wanted: Vec<PathBuf> = [
+        "Cargo.toml",
+        "crates/kestrike/Cargo.toml",
+        "crates/spdk-sys/Cargo.toml",
+        "crates/kestrike/src/lib.rs",
+        "crates/other/native/a.patch",
+        "crates/other/src/taken.rs",
+        "crates/spdk-sys/build.rs",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    assert_eq!(sources, wanted);
+    let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote its argv");
+    let top = scratch.0.to_str().expect("a UTF-8 scratch path");
+    let roots: String = [package, dependency, further, &read[0], &read[1]]
+        .iter()
+        .map(|root| format!("{top}/{root}\n"))
+        .collect();
+    assert_eq!(
+        argv,
+        format!("-C\n{top}\n--work-tree=.\nls-files\n-z\n--\n{roots}")
+    );
 }
 
 #[test]
@@ -536,5 +585,92 @@ fn a_listing_that_is_no_utf8_is_a_tool_failure() {
     assert!(
         reason.starts_with("git ls-files lists a compiled path that is not UTF-8: "),
         "{reason}"
+    );
+}
+
+#[test]
+fn a_name_is_inexact_for_other_white_space_a_space_at_its_end_and_a_step_that_ends_in_a_backslash()
+{
+    let rows = [
+        ("crates/kestrike/src/lib.rs", false),
+        ("a b/c d.rs", false),
+        ("mid\\dle.rs", false),
+        ("a\\ b.rs", false),
+        ("zero\u{200b}width.rs", false),
+        ("dir /inner.rs", false),
+        ("limit.rs ", true),
+        ("limit.rs\t", true),
+        ("a\tb.rs", true),
+        ("a\nb.rs", true),
+        ("a\u{b}b.rs", true),
+        ("a\u{c}b.rs", true),
+        ("a.rs\r", true),
+        ("a.rs\u{85}", true),
+        ("a.rs\u{a0}", true),
+        ("em\u{2003}mid.rs", true),
+        ("a.rs\u{3000}", true),
+        ("end\\", true),
+        ("dir\\/inner.rs", true),
+    ];
+    for (name, flagged) in rows {
+        assert_eq!(inexact(name), flagged, "{name:?}");
+    }
+}
+
+#[test]
+fn a_tracked_name_that_is_inexact_fails_the_check_of_the_checkout_s_names() {
+    let unstated = "a name that Cargo's dependency record cannot state: it holds white space \
+                    other than a space, ends in a space, or has a step that ends in a backslash";
+    let rows = [
+        (
+            r"Cargo.toml\0docs/a b.md\0crates/kestrike/src/mid\\dle.rs\0",
+            None,
+        ),
+        (
+            r"Cargo.toml\0crates/kestrike-tools/src/measure/sha256.rs\t\0",
+            Some(r"'crates/kestrike-tools/src/measure/sha256.rs\t'"),
+        ),
+        (
+            r"Cargo.toml\0scripts/dir\\/tool.sh\0",
+            Some(r"'scripts/dir\\/tool.sh'"),
+        ),
+    ];
+    for (names, shown) in rows {
+        let scratch = Scratch::new("surface");
+        let environ = stand_in(
+            &scratch,
+            &format!("printf '%s\\n' \"$@\" > \"${{0%/*}}/../argv\"\nprintf '{names}'"),
+        );
+        let top = scratch.0.join("top");
+        let checked = check_names(&top, &environ);
+        match shown {
+            None => assert!(checked.is_ok(), "{names:?}: {checked:?}"),
+            Some(shown) => assert_eq!(
+                refused(checked),
+                (Code::ToolFailure, format!("Git tracks {shown}, {unstated}")),
+                "{names:?}"
+            ),
+        }
+        let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote argv");
+        let top = top.to_str().expect("a UTF-8 scratch path");
+        let whole = format!("\n--\n{top}/crates/kestrike\n{top}/crates/spdk-sys\n{top}/\n");
+        assert!(
+            argv.ends_with(&whole),
+            "the listing names the whole checkout: {argv}"
+        );
+    }
+}
+
+#[test]
+fn a_listing_of_the_checkout_s_names_that_fails_is_a_tool_failure() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(&scratch, "echo ' fatal: not a repository ' >&2\nexit 3");
+    assert_eq!(
+        refused(check_names(&scratch.0, &environ)),
+        (
+            Code::ToolFailure,
+            "git ls-files cannot list the checkout's names: git exited 3: fatal: not a repository"
+                .to_owned()
+        )
     );
 }

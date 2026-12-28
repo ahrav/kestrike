@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-incarnation-ends-through-one-exit-a-sequence-arena-refused-without-a-capture-policy",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-incarnation-ends-through-one-exit in verification/obligations.json. Before this change unserved of crates/kestrike/src/host/incarnation.rs returned at serving inputs with no capture policy, ahead of the refusal of a storage that carries a sequence arena, so an incarnation over such a storage started, bumped its attempt and served; a nominated standby took the shard over. A tenure over a named checkpoint could then record an entry of two extents, which the next warm load refuses whole. Now unserved asks CaptureRefusal::of_arena of crates/kestrike/src/host/duties_capture.rs where the inputs hold no policy, and CaptureRefusal::of takes its arena refusal from the same function, so an attachment whose storage carries a sequence arena ends the incarnation with the fault capture SequenceArena under every serving input, ahead of the Starting status and of the role read. The invariant names that refusal beside the capture policy's, and the record's transition lists the arena under a capture policy and under serving inputs that hold none. The cases host::incarnation::tests::serving_inputs_refused_from_the_inputs_alone_start_no_incarnation_of_a_restart_role and host::incarnation::tests::standby::serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_an_owner_that_serves_on gain the row, whose serving inputs hold the status link alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-incarnation-ends-through-one-exit",
+    "reason": "The record's invariant states that a storage with a sequence arena starts no incarnation with or without a capture policy, and its tests hold the row."
+  }
+}

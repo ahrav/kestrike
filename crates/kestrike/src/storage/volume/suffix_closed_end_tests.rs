@@ -40,9 +40,12 @@ use crate::failover::takeover::tests::{
     fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::renewal::Renewal;
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::storage::checkpoint::tests::{
+    open_loaded_under_refused_bounds, open_suffix_under_refused_bounds,
+};
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, reserve_unbound,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, WriteRefused, certify,
+    reserve_unbound,
 };
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{BlockWrite, DeviceStatus, Disk, Operation};
@@ -63,8 +66,8 @@ use crate::storage::warm_sim::{
     suffix_idle, tenure_replacing, tick,
 };
 use crate::storage::{
-    EngineBudget, IO_UNIT, LoadRefusal, MetadataOutcome, ReadStatus, Readiness, ServingAuthority,
-    Session, Storage,
+    EngineBudget, IO_UNIT, LoadRefusal, LoadedEnds, MetadataOutcome, ReadStatus, Readiness,
+    ServingAuthority, Session, Storage,
 };
 
 use super::Volume;
@@ -177,6 +180,8 @@ struct Shown {
     ends: Vec<(u64, u64)>,
     /// The read submissions that held the block at `END`.
     issues: usize,
+    /// The read submissions that held a block of the owner's suffix in `END..BLOCKS`.
+    above: usize,
     /// The device's write commands and the store's write requests behind the start's own tenure.
     wrote: (usize, u64),
     media_kept: bool,
@@ -303,8 +308,7 @@ impl Stage {
         let (read, mut possible) = tenured(&self.records);
         let own = Target::of(read.value());
         let mut client = client(&self.records);
-        let end = (self.owner, END);
-        let certified = certify(&mut client, &mut possible, (&read, own), end);
+        let certified = certify(&mut client, &mut possible, (&read, own), END);
         certified.expect("premise: the owner certifies its suffix");
     }
 
@@ -524,12 +528,14 @@ impl Stage {
             tick(volume, control);
         }
         reads.rest(&self.media);
+        let certified = volume.certified();
         let mut shown = Shown {
             outcome: volume.metadata_outcome(),
             warm: volume.recovery_report().warm,
             droppable: volume.recovery.warm_droppable(),
-            ends: volume.certified().unwrap_or_default(),
+            ends: (certified.as_ref()).map_or(Vec::new(), |ends| ends.as_slice().to_vec()),
             issues: reads_of(control, END),
+            above: (END..BLOCKS).map(|lsn| reads_of(control, lsn)).sum(),
             wrote: (
                 writes(control),
                 restart_tests::writes(&self.records) - requests,
@@ -542,7 +548,8 @@ impl Stage {
         if shown.outcome == MetadataOutcome::Open {
             live(storage, volume);
             if then != Then::Answers {
-                self.records_suffix(storage, &shown.ends);
+                let ends = certified.expect("premise: an open volume holds its load's ends");
+                self.records_suffix(storage, &ends);
             }
             if then == Then::RecordsAndFills {
                 shown.filled = Some(filled(storage, volume, control));
@@ -554,22 +561,31 @@ impl Stage {
     }
 
     /// The tenure certifies `ends`, records a suffix of two blocks and opens its log.
-    fn records_suffix(&self, storage: &Storage<TestPlatform>, ends: &[(u64, u64)]) {
-        let (read, mut possible) = tenured(&self.records);
-        let own = Target::of(read.value());
+    fn records_suffix(&self, storage: &Storage<TestPlatform>, ends: &LoadedEnds) {
         let bounds = SuffixBounds {
             limits: SUFFIX_LIMITS,
             step: 2,
             margin: 1,
         };
+        let (read, mut possible) = tenured(&self.records);
+        let own = Target::of(read.value());
         let mut client = client(&self.records);
-        let opened = open_suffix(
-            &mut client,
-            &mut possible,
-            (read, own),
-            (storage, ends),
-            bounds,
-        );
+        let mut loaded = |read| {
+            let log = (storage, ends);
+            open_loaded_under_refused_bounds(&mut client, &mut possible, (read, own), log, bounds)
+        };
+        let opened = match ends.of_warm_load() {
+            true => loaded(read),
+            false => {
+                let refused = loaded(read.clone());
+                assert!(
+                    matches!(refused, (Err(WriteRefused::Tenure), false)),
+                    "a cold start records no suffix behind an inherited one: {refused:?}"
+                );
+                let (held, log) = ((read, own), (storage, &[][..]));
+                open_suffix_under_refused_bounds(&mut client, &mut possible, held, log, bounds)
+            }
+        };
         assert!(
             matches!(opened, (Ok((_, true)), false)),
             "premise: the start records its suffix and opens its log: {opened:?}"
@@ -636,7 +652,6 @@ fn answers<'s, D: Disk>(
         .collect()
 }
 
-/// Maintenance buffers of two units put blocks 0 and 1, and blocks 2 and 3, in one command each.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 impl Arm {
@@ -720,7 +735,8 @@ impl Arm {
 
     /// Whether the judged start opened warm without a record of the blocks at or above the end, with `tails` tails
     /// and `closed` closed suffixes in its report. With no suffix behind the owner's, the tail stands on a second
-    /// read of the block at `END`.
+    /// read of the block at `END`. Closing the owner's suffix requires zero read submissions for its blocks in
+    /// `END..BLOCKS`.
     fn opens_without_them(self, (tails, closed): (u32, u32)) -> Result<(), String> {
         let (stage, shown, displaced) = self.judged();
         let publishes = matches!(self.behind, Behind::Warm | Behind::Cold);
@@ -748,6 +764,7 @@ impl Arm {
             && shown.manifests[0] == shown.manifests[1]
             && shown.media_kept
             && (self.behind != Behind::Nothing || shown.issues == 2)
+            && (closed == 0 || shown.above == 0)
             && shown.answers == answers;
         let told = || format!("{self:?}, displaced {displaced:?}: {shown:?}");
         passes.then_some(()).ok_or_else(told)
@@ -809,7 +826,6 @@ fn another_sessions_suffix_closes_its_predecessors_end() {
             arms.push((behind, at, state, 0));
         }
     }
-    // The command that fails over blocks 2 and 3 leaves no block below the end unread.
     arms.push((Behind::Warm, END + 2, State::Unreadable, TWO_BLOCKS));
     arms.push((Behind::Warm, END, State::Unreadable, TWO_BLOCKS));
     each(&arms, |arm| arm.opens_without_them((1, 1)));

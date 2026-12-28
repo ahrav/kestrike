@@ -555,7 +555,7 @@ impl Reads<'_> {
             self.reader,
             (limits, &EngineBudget::unlimited()),
             (index.hasher.clone(), index.geometry.enabled().len()),
-            UNIT_LEN as u64,
+            (UNIT_LEN as u64, crate::storage::checkpoint::WINDOWS),
         )
         .map_err(|refusal| format!("the slot reader: {refusal:?}"))?;
         while !slot.done() {

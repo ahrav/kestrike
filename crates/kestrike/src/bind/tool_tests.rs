@@ -19,10 +19,13 @@ use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
 use crate::seccomp_tests::reporting;
-use crate::sim::chaos_guard_tests::{Function, closing, enclosing, functions, test_only};
+use crate::sim::chaos_guard_tests::{
+    Function, closing, enclosing, excludes_without_test, functions, left_out,
+};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -115,18 +118,41 @@ fn a_run_whose_error_read_fails_still_returns_the_tool_s_output() {
     assert_eq!(output.as_deref(), Ok("listed\n"));
 }
 
+/// The sentence `ip` prints on its standard error, ahead of an exit with
+/// status 0, for a listing in which the kernel flagged a reply as
+/// interrupted: what the listing reads changed between two of its replies,
+/// and an entry that stood throughout may be missing from it. The words
+/// are those of iproute2 from 6.1.0 to 6.10.0.
+pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be inconsistent.";
+
+/// The words `ip` prints on its standard error where a listing's dump
+/// ended with an error ahead of its last reply. Most of its commands then
+/// fail; the link and address listings of iproute2 6.10.0 print the words,
+/// print no line of that listing and end with status 0, and a batch goes on
+/// to its next command.
+const DUMP_TERMINATED: &str = "Dump terminated";
+
+/// The error of a listing run that ended with status 0 beside `stderr` on
+/// its standard error: `InvalidData`, with the text it shows of `stderr`.
+fn refused(stderr: &str) -> Result<String, (ErrorKind, String)> {
+    Err((
+        ErrorKind::InvalidData,
+        format!("the listing run wrote to its standard error: {stderr:?}"),
+    ))
+}
+
 /// A listing run is judged by its standard error beside its exit: the tool
 /// prints a line and ends with status 0, and the run fails as `InvalidData`
-/// with an error that names `ip`'s sentence where the tool's standard error
-/// holds that sentence, alone or among other lines. The same run succeeds
-/// where standard error holds other text, the sentence cut short among it,
-/// and a run that is no listing run succeeds beside the whole sentence, as
-/// a run of `ip` that writes does. A nonzero exit answers as it does for
-/// every run, with the tool's standard error.
+/// with an error that shows the text where the tool's standard error holds
+/// any: `ip`'s sentence of an interrupted dump, alone or among other
+/// lines, another line, the sentence cut short. The same run succeeds
+/// beside an empty standard error, and a run that is no listing run
+/// succeeds beside the whole sentence, as a run of `ip` that writes does. A
+/// nonzero exit answers as it does for every run, with the tool's standard
+/// error. The error shows 240 bytes of a longer text.
 #[test]
 fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other_run_does() {
-    let flagged = tool::DUMP_INTERRUPTED;
-    assert_eq!(flagged, "Dump was interrupted and may be inconsistent.");
+    let flagged = DUMP_INTERRUPTED;
     let run = |listing: bool, stderr: &str, status: u8| {
         let script = format!("echo listed; printf '%s' '{stderr}' >&2; exit {status}");
         let running = Running::new(spawn_sh_quiet(&script));
@@ -137,35 +163,36 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other
         running.feed("");
         (running.run()).map_err(|error| (error.kind(), error.to_string()))
     };
-    let refused = Err((
-        ErrorKind::InvalidData,
-        format!("`ip` flagged its listing: {flagged}"),
-    ));
     let listed = Ok("listed\n".to_owned());
     let among = format!("a line ahead\n{flagged}\na line behind\n");
     let short = "Dump was interrupted and may be\n";
+    let long = "x".repeat(300);
     assert_eq!(
         [
             run(true, &format!("{flagged}\n"), 0),
             run(true, &among, 0),
             run(true, "a line that flags no listing\n", 0),
             run(true, short, 0),
+            run(true, " ", 0),
+            run(true, &long, 0),
             run(true, "", 0),
             run(false, &format!("{flagged}\n"), 0),
             run(true, &format!("{flagged}\n"), 1),
         ],
         [
-            refused.clone(),
-            refused,
-            listed.clone(),
-            listed.clone(),
+            refused(&format!("{flagged}\n")),
+            refused(&among),
+            refused("a line that flags no listing\n"),
+            refused(short),
+            refused(" "),
+            refused(&long[..240]),
             listed.clone(),
             listed,
             Err((ErrorKind::Other, format!("{flagged}\n"))),
         ],
         "(a listing run beside the sentence, beside it among other lines, beside another line, beside the \
-         sentence cut short, beside nothing; a run that is no listing run beside the sentence; a listing \
-         run that ends with status 1)"
+         sentence cut short, beside one space, beside 300 bytes, beside nothing; a run that is no listing \
+         run beside the sentence; a listing run that ends with status 1)"
     );
 }
 
@@ -173,14 +200,10 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other
 /// dump ended with an error ahead of its last reply, and its link and
 /// address listings then end with status 0 and no line of that listing.
 /// A listing run that ends with status 0 beside those words fails as
-/// `InvalidData` with an error that names them, as it does beside the
-/// sentence of an interrupted dump, alone or among other lines. A run
-/// that is no listing run succeeds beside them, and so does a listing run
-/// beside the words cut short.
+/// `InvalidData` with an error that shows them, alone, behind another
+/// line and cut short. A run that is no listing run succeeds beside them.
 #[test]
 fn a_listing_run_fails_where_its_standard_error_holds_ip_s_words_of_a_dump_it_ended() {
-    let flagged = tool::DUMP_TERMINATED;
-    assert_eq!(flagged, "Dump terminated");
     let run = |listing: bool, stderr: &str| {
         let script = format!("echo listed; printf '%s' '{stderr}' >&2");
         let running = Running::new(spawn_sh_quiet(&script));
@@ -191,29 +214,28 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_words_of_a_dump_it_en
         running.feed("");
         (running.run()).map_err(|error| (error.kind(), error.to_string()))
     };
-    let refused = Err((
-        ErrorKind::InvalidData,
-        format!("`ip` flagged its listing: {flagged}"),
-    ));
-    let listed = Ok("listed\n".to_owned());
+    let ended = format!("{DUMP_TERMINATED}\n");
+    let behind = format!("RTNETLINK answers: Operation not permitted\n{DUMP_TERMINATED}\n");
     assert_eq!(
         [
-            run(true, "Dump terminated\n"),
-            run(
-                true,
-                "RTNETLINK answers: Operation not permitted\nDump terminated\n"
-            ),
+            run(true, &ended),
+            run(true, &behind),
             run(true, "Dump term\n"),
-            run(false, "Dump terminated\n"),
+            run(false, &ended),
         ],
-        [refused.clone(), refused, listed.clone(), listed],
+        [
+            refused(&ended),
+            refused(&behind),
+            refused("Dump term\n"),
+            Ok("listed\n".to_owned()),
+        ],
         "(a listing run beside the words, beside them behind another line, beside the words cut \
          short; a run that is no listing run beside the words)"
     );
 }
 
 /// A listing run whose read of standard error fails cannot tell whether
-/// `ip` flagged the listing, and fails with that read's error, where a run
+/// `ip` wrote there, and fails with that read's error, where a run
 /// that is no listing run goes on
 /// ([`a_run_whose_error_read_fails_still_returns_the_tool_s_output`]). The
 /// tool prints a line and exits 0, and the run reads a directory in the
@@ -1132,7 +1154,7 @@ pub(crate) fn errno_action(errno: libc::c_int) -> u32 {
 
 /// `refuse` makes each later invocation of the system call `call` on this
 /// thread fail with `errno`.
-pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
+pub(crate) fn refuse(call: libc::c_long, errno: libc::c_int) {
     filter(call, None, errno_action(errno));
 }
 
@@ -1678,7 +1700,7 @@ fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
 /// `inline_test_modules` returns token ranges for test-only inline
 /// modules, each from its first attribute to its closing brace.
 fn inline_test_modules(source: &str, tokens: &[&str]) -> Vec<Range<usize>> {
-    let (gated, _) = test_only(source, tokens);
+    let (gated, _) = left_out(source, tokens, excludes_without_test);
     let module = |range: &Range<usize>| {
         let mut at = range.start;
         while tokens.get(at) == Some(&"#") {
@@ -1716,6 +1738,27 @@ fn wrapper_sites(sources: &[(String, String)]) -> Vec<(&str, String)> {
     sites
 }
 
+/// `tokens` must be slices of `source` and contain a `mod name;` declaration.
+fn declared_under_test(source: &str, tokens: &[&str], name: &str) -> bool {
+    let declared = tokens
+        .windows(3)
+        .position(|window| window == ["mod", name, ";"])
+        .expect("the module's declaration");
+    let (gated, _) = left_out(source, tokens, excludes_without_test);
+    gated.iter().any(|range| range.contains(&declared))
+}
+
+/// [`wrapper_sites`] over the crate's sources and over `outside`, the files
+/// that a binary takes from outside the `src` trees by a followed `path`
+/// attribute (`clients_closed_tests::reached`), each under its path from
+/// the workspace's root.
+fn sites_with<'a>(
+    scanned: &'a [(String, String)],
+    outside: &'a [(String, String)],
+) -> Vec<(&'a str, String)> {
+    [wrapper_sites(scanned), wrapper_sites(outside)].concat()
+}
+
 /// The cases' seccomp filter installer, whose module `mod.rs` declares
 /// under `cfg(test)`, calls the `syscall` wrapper.
 const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
@@ -1729,21 +1772,31 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
     scanned.sort();
     let site = |(path, holder): (&'static str, &str)| (path, holder.to_owned());
     let standing = [site(("bind/tool.rs", "raw")), site(INSTALLER)];
-    assert_eq!(wrapper_sites(&scanned), standing);
+    assert_eq!(sites_with(&scanned, reached()), standing);
     let (_, tree) = scanned
         .iter()
         .find(|(path, _)| path == "mod.rs")
         .expect("the module tree");
     let tree_tokens = tokens(tree);
-    let declared = tree_tokens
-        .windows(3)
-        .position(|window| window == ["mod", "seccomp", ";"])
-        .expect("the installer's declaration");
-    let (gated, _) = test_only(tree, &tree_tokens);
     assert!(
-        gated.iter().any(|range| range.contains(&declared)),
+        declared_under_test(tree, &tree_tokens, "seccomp"),
         "mod.rs declares the installer's module outside `cfg(test)`"
     );
+    for (gate, test_alone) in [
+        ("test", true),
+        ("all(test, unix)", true),
+        ("any(test, feature = \"measure\")", false),
+        ("feature = \"measure\"", false),
+        ("not(any(test, feature = \"measure\"))", false),
+        ("not(test)", false),
+    ] {
+        let planted = format!("#[cfg({gate})]\nmod seccomp;\n");
+        assert_eq!(
+            declared_under_test(&planted, &tokens(&planted), "seccomp"),
+            test_alone,
+            "{gate}"
+        );
+    }
     const CALL: &str = "fn planted() { unsafe { libc::syscall(libc::SYS_getppid) }; }";
     let planted = [
         ("storage/planted_call.rs", CALL.to_owned(), Some("planted")),
@@ -1768,6 +1821,16 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
             format!("#[cfg(all(test, unix))]\npub(crate) mod tests {{ {CALL} }}"),
             None,
         ),
+        (
+            "storage/planted_measure.rs",
+            format!("#[cfg(any(test, feature = \"measure\"))]\nmod measured {{ {CALL} }}"),
+            Some("planted"),
+        ),
+        (
+            "storage/planted_feature.rs",
+            format!("#[cfg(feature = \"measure\")]\nmod measured {{ {CALL} }}"),
+            Some("planted"),
+        ),
         ("storage/planted_tests.rs", CALL.to_owned(), None),
         ("storage/planted_tests/case.rs", CALL.to_owned(), None),
         (
@@ -1781,10 +1844,13 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         scanned.push((path.to_owned(), text));
         expected.extend(holder.map(|holder| (path, holder.to_owned())));
     }
+    let taken = reached_outside(&reaching(CALL));
+    expected.push((REACHED, "planted".to_owned()));
     assert_eq!(
-        wrapper_sites(&scanned),
+        sites_with(&scanned, &taken),
         expected,
-        "each planted site outside a test module, and none inside one or in text"
+        "each planted site outside a test module, the one in a file that a binary takes from outside `src` \
+         among them, which a scan of the crate's `src` alone passes, and none inside one or in text"
     );
 }
 
@@ -1912,6 +1978,23 @@ fn a_live_confirmed_tool_is_signalled_through_its_descriptor_alone_and_reaped() 
                 "the drop"
             );
             assert!(!is_child(pid), "the drop left {pid} unreaped");
+
+            // A listing run that is dropped unfinished is killed as every run is, and reaped in waits that
+            // do not block where its tool exits on the kill.
+            let listed = spawn_sh("exec sleep 60");
+            let pid = listed.id();
+            let listed = Running::new(listed).listing();
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            drop(listed);
+            let dropped = tool::acts();
+            assert!(
+                dropped.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&dropped[1..]),
+                "the drop of a listing run: {dropped:?}"
+            );
+            assert!(
+                !is_child(pid),
+                "the drop of a listing run left {pid} unreaped"
+            );
 
             let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
             let pid = past.id();
@@ -3117,6 +3200,48 @@ fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
     );
 }
 
+#[test]
+fn a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more",
+        CHILD_DEADLINE,
+        || {
+            let silent = Duration::from_millis(5500);
+            let rows = [
+                ("open", spawn_sh("read line; exec sleep 5.5")),
+                (
+                    "closed",
+                    spawn_sh("read line; exec >&- 2>&-; exec sleep 5.5"),
+                ),
+            ];
+            let replies = Mutex::new(Replies::default());
+            let seen = scripted(&replies, &[POLL], || {
+                rows.map(|(pipes, tool)| {
+                    Replies::set(&replies, &[]);
+                    let pid = tool.id();
+                    let mut running = Running::new(tool);
+                    let fed = Instant::now();
+                    running.feed("go\n");
+                    await_state(pid, Some("sleep"), 'S');
+                    let ran = running.run().map_err(|error| error.to_string());
+                    (pipes, ran, fed.elapsed(), Replies::seen(&replies, POLL))
+                })
+            });
+            let wrong: Vec<_> = (seen.iter())
+                .filter(|(_, ran, took, polls)| {
+                    ran.as_deref() != Ok("") || *took < silent || *polls < 4
+                })
+                .collect();
+            assert!(
+                wrong.is_empty(),
+                "(the output pipes, the run's answer, its time from the input, its polls): a \
+                 run whose tool stays silent for {silent:?} makes four polls or more, each of \
+                 which waits a second at most: {wrong:?}"
+            );
+        },
+    );
+}
+
 /// `tool::idle` counts time spent stopped toward its deadline.
 #[test]
 fn a_wait_stopped_past_its_bound_returns_within_a_second_of_the_resume() {
@@ -3330,12 +3455,12 @@ fn a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_sto
         return;
     }
     exact_child::report(&exact_child::entered(ID));
-    let action = || {
-        let read = super::lock_state_path_tests::sigchld(None);
-        read.expect("SIGCHLD's action reads").sa_sigaction
-    };
+    let action = || super::lock_state_path_tests::sigchld(None).expect("SIGCHLD's action reads");
     let before = action();
-    assert_ne!(before, libc::SIG_IGN, "premise: SIGCHLD is not ignored");
+    assert!(
+        super::lock_state_path_tests::keeps_ended_children(&before),
+        "premise: an ended child stays until a wait"
+    );
     let refused = std::panic::catch_unwind(|| drop(spawn_released_at_exit("exit 0"))).err();
     let text = refused.and_then(|refused| {
         let text = refused
@@ -3345,5 +3470,10 @@ fn a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_sto
     });
     let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
     assert!(refused, "the call panics with no marker");
-    assert_eq!(action(), before, "SIGCHLD's action");
+    let after = action();
+    assert_eq!(
+        (after.sa_sigaction, after.sa_flags),
+        (before.sa_sigaction, before.sa_flags),
+        "SIGCHLD's handler and flags"
+    );
 }

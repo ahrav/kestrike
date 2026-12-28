@@ -2,6 +2,7 @@ use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::poll::{self, Holder, Reads, owner_listing};
 use crate::failover::records::{EventKind, Host, attachment_seq};
 use crate::failover::retire::Target;
+use crate::failover::sim::host;
 use crate::failover::standbys::Entry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
@@ -38,6 +39,9 @@ pub(super) fn bound(cell: &Cell, number: u32, host: Host) -> Option<InstanceId> 
     held.event(held.live(host).unwrap()).unwrap().instance
 }
 
+/// What each tick reads for the first standby record of a slot that the plan parks under BIND-LISTED.
+pub(super) const PARKED: [Verdict; 1] = [Verdict::Alarm(Reason::Binding)];
+
 pub(super) fn records_of(outcomes: &[Outcome], number: u32) -> Vec<Verdict> {
     let of = shard(number);
     let recording = |outcome: &&Outcome| matches!(outcome.step, Step::RecordAttach { shard, .. } if shard == of);
@@ -68,7 +72,7 @@ pub(super) fn holder_poll(
     let registrants = [entry(1, own, true)];
     let verdict = poll::poll(
         &holder,
-        Target::of(&record),
+        (record.shard, Target::of(&record)),
         own,
         attachment_seq(own.key),
         Ok(&report(&registrants)),
@@ -92,12 +96,16 @@ fn recording(step: &Step, number: u32) -> bool {
 
 /// Whether `survey` plans shard `number` as `Reserved` with no blocker, no in-flight unit and no `RecordAttach`.
 pub(super) fn parked(survey: &Survey, number: u32) -> bool {
+    parked_under(survey, number, None)
+}
+
+pub(super) fn parked_under(survey: &Survey, number: u32, blocker: Option<Blocker>) -> bool {
     let plan = survey.plan();
     let row = plan.shards.iter().find(|row| row.shard == shard(number));
     let reserved = row.is_some_and(|row| {
         let phase = EnrollPhase::Reserved;
         matches!(row.state, ShardState::Enrolling { phase: held, .. } if held == phase)
-            && row.blocker.is_none()
+            && row.blocker == blocker
             && row.unit == Unit::Absent
     });
     reserved && !plan.steps.iter().any(|step| recording(step, number))
@@ -127,7 +135,7 @@ fn a_first_row_naming_an_unattached_instance_is_refused_and_a_true_row_binds() {
         assert!(survey.plan().inflight <= 1, "{:?}", survey.plan().shards);
         recorded.extend(records_of(&outcomes, 1));
     }
-    assert_eq!(recorded, []);
+    assert_eq!(recorded, [PARKED[0]; 60]);
     assert_eq!(cell.volume(1), before);
     assert_eq!(bound(&cell, 1, misnamed), None);
     assert_eq!(cell.shard(1).standby, None);
@@ -160,7 +168,7 @@ fn a_slot_whose_host_s_instance_another_entry_binds_holds_no_unit_and_takes_no_r
         assert!(survey.plan().inflight <= 1, "{:?}", survey.plan().shards);
         recorded.extend(records_of(&outcomes, 1));
     }
-    assert_eq!(recorded, []);
+    assert_eq!(recorded, [PARKED[0]; 30]);
     assert_eq!(cell.volume(1), before);
     assert!(cell.shard(2).standby.is_some());
 }
@@ -238,7 +246,7 @@ fn a_refused_first_row_leaves_a_takeover_the_listed_instance_to_detach_and_no_fo
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(records_of(&outcomes, 1), []);
+        assert_eq!(records_of(&outcomes, 1), PARKED);
     }
     assert_eq!(bound(&cell, 1, first), None);
 
@@ -321,7 +329,7 @@ fn a_lost_owner_s_first_record_waits_until_an_unbound_listed_instance_detaches()
     for _ in 0..10 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(records_of(&outcomes, 1), []);
+        assert_eq!(records_of(&outcomes, 1), PARKED);
     }
     assert_eq!(cell.volume(1), before);
     assert_eq!(cell.shard(1).standby, None);
@@ -334,24 +342,129 @@ fn a_lost_owner_s_first_record_waits_until_an_unbound_listed_instance_detaches()
     cell.clean();
 }
 
+fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(owner_bound: bool) {
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::report::alarm_tests::controls::slot as at;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
+    let (mut cell, owner, candidate) =
+        full_record_whose_gone_entries_the_listing_shows(owner_bound);
+    let before = cell.volume(1);
+    let conflicts =
+        |cell: &Cell| cell.zone.telemetry.events.errors[at(STEP_ERRORS, StepError::Conflict)];
+    let counted = conflicts(&cell);
+    let survey = cell.survey();
+    assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    assert_eq!(records_of(&outcomes, 1), [Verdict::Alarm(Reason::Binding)]);
+    assert_eq!(conflicts(&cell), counted);
+    assert_eq!(cell.volume(1).events, before.events);
+
+    cell.fixture.world.detach(volume(1), instance(40));
+    let seen = cell.run_until(40, |cell| cell.volume(1).live(candidate).is_some());
+    assert_eq!(records_of(&seen, 1), [Verdict::Advance]);
+    let recording = |outcome: &&Outcome| matches!(outcome.step, Step::RecordAttach { .. });
+    let recorded = seen.iter().find(recording).unwrap();
+    assert_eq!(recorded.reclaim, Some(Reclaim::Removed));
+    let held = cell.volume(1);
+    assert_eq!(
+        held.events.len(),
+        MAX_EVENTS - 1,
+        "a second entry leaves for the owner's mark"
+    );
+    let shed = |event: &crate::failover::records::AttachmentEvent| {
+        event.kind == EventKind::Gone && event.host == host(40)
+    };
+    assert!(!held.events.iter().any(shed), "{:?}", held.events);
+    assert_eq!(bound(&cell, 1, owner), Some(instance(owner.get())));
+}
+
+fn full_record_whose_gone_entries_the_listing_shows(owner_bound: bool) -> (Cell, Host, Host) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let mut cell = Cell::new(6, 1);
+    let owner = cell.shard(1).owner;
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    let candidate = slot(&cell, 1).unwrap().host;
+    assert_eq!(cell.volume(1).live(candidate), None);
+    let kinds = [EventKind::Gone, EventKind::Ended];
+    let twice = (40..47).flat_map(|n| kinds.map(|kind| (n, kind)));
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = owner_bound.then(|| instance(owner.get()));
+        for (n, kind) in twice.chain([(47, EventKind::Ended)]) {
+            let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
+            let event = held.events.iter_mut().find(|event| event.seq == seq);
+            let event = event.unwrap();
+            (event.kind, event.instance) = (kind, Some(instance(n)));
+        }
+    });
+    assert_eq!(cell.volume(1).events.len(), MAX_EVENTS);
+    for n in 40..=47 {
+        cell.fixture.world.attach(volume(1), instance(n));
+    }
+    (cell, owner, candidate)
+}
+
+#[test]
+fn a_full_record_s_slot_host_that_states_another_instance_than_its_row_reads_row_mismatch() {
+    let (mut cell, _, candidate) = full_record_whose_gone_entries_the_listing_shows(true);
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), stray);
+    let before = cell.volume(1);
+    let survey = cell.survey();
+    let record = Step::RecordAttach {
+        shard: shard(1),
+        host: candidate,
+        target: Target::of(&cell.shard(1)),
+    };
+    assert_eq!(survey.plan().mismatched, [record]);
+    assert_eq!(survey.plan().parked, []);
+    let unopened = Some(Blocker::NoEligibleHost);
+    let shards = &survey.plan().shards;
+    assert!(parked_under(&survey, 1, unopened), "{shards:?}");
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let refused = [Verdict::Alarm(Reason::RowMismatch)];
+    assert_eq!(records_of(&outcomes, 1), refused);
+    assert_eq!(cell.volume(1).events, before.events);
+}
+
+#[test]
+fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot_of_a_bound_owner() {
+    a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(true);
+}
+
+#[test]
+fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot_of_an_unbound_owner() {
+    a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(false);
+}
+
 /// The record step meets BIND-LISTED over a volume record that moved behind its survey. With `writes_per_tick`
 /// 1, the survey reads an ended entry that binds the listed instance, so it plans the record step of shard 1.
 /// The entry is marked gone ahead of the actuation. The record step waits `Reason::RowUnlisted` with the
 /// owner's entry unbound and no entry of the slot's host, and the `Reserve` step of shard 2 behind it advances
 /// on the tick's one write.
+/// Together, the two `Reserve` verdicts verify that the refused record step returns exactly one write.
 #[test]
 fn a_record_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_write() {
     let mut config = config_of(8);
     config.writes_per_tick = 1;
-    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    let mut cell = Cell::with(8, 3, true, config.validate().unwrap());
     let misnamed = cell.shard(1).owner;
     let attached = instance(misnamed.get());
     let stray = run_stray(&mut cell);
     name(&mut cell, misnamed, stray);
     cell.run_until(40, |cell| slot(cell, 1).is_some());
     assert_eq!(slot(&cell, 2), None);
+    assert_eq!(slot(&cell, 3), None);
     let candidate = slot(&cell, 1).unwrap().host;
-    let owners = [misnamed, cell.shard(2).owner, candidate];
+    let owners = [
+        misnamed,
+        cell.shard(2).owner,
+        cell.shard(3).owner,
+        candidate,
+    ];
     let third = (1..=8).map(crate::failover::sim::host);
     let third = third.clone().find(|host| !owners.contains(host)).unwrap();
     plant_volume(&cell, 1, |held| {
@@ -370,12 +483,18 @@ fn a_record_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_
     assert_eq!(records_of(&outcomes, 1), [waits], "{outcomes:?}");
     assert_eq!(bound(&cell, 1, misnamed), None);
     assert_eq!(cell.volume(1).live(candidate), None);
-    let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(2));
-    let reserved = outcomes
-        .iter()
-        .find(reserving)
-        .map(|outcome| outcome.verdict);
-    assert_eq!(reserved, Some(Verdict::Advance), "{outcomes:?}");
+    let reserved = |number: u32| {
+        let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(number));
+        outcomes
+            .iter()
+            .find(reserving)
+            .map(|outcome| outcome.verdict)
+    };
+    assert_eq!(
+        [reserved(2), reserved(3)],
+        [Some(Verdict::Advance), Some(Verdict::Wait(Reason::Budget))],
+        "{outcomes:?}"
+    );
 }
 
 fn unbound_enrolled_pair(named: bool) -> (Cell, Host, Host) {

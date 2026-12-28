@@ -18,7 +18,8 @@
 //!   a record holds ends above its cut, so a record with no own-session suffix whose ancestry still holds a
 //!   predecessor's suffix fails W3: its checkpoint does not cover that suffix;
 //! - W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged;
-//! - W5: the record names the transfer's target as standby, or any standby for a restart or roll;
+//! - W5: a transfer's record names the transfer's target as standby. [`Planned::refusal`] checks W5 for a transfer
+//!   alone;
 //! - W6: the deadline has not passed.
 //!
 //! A suffix that moved past the certified end while the certify ran certifies again at its settled end; the
@@ -33,8 +34,8 @@
 //!
 //! RESUME-BEFORE-WITHDRAWAL: from `Received`, `FillsStopped` and `Sealed` the machine leaves by [`Step::Resume`] or
 //! [`Step::Withdraw`]. A passed deadline resumes `deadline`; a record naming another tenure or leaving no room for
-//! the exit's attempt bumps, and a failed store request, resume `store`; a record without the required standby resumes
-//! `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
+//! the exit's attempt bumps, and a failed store request, resume `store`; a transfer's record whose standby is not its
+//! target resumes `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
 //! failure resume `cut`. WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
 //! restart.
 //!
@@ -390,6 +391,7 @@ impl Planned {
             State::Received => ExitStatus::Received,
             State::FillsStopped | State::Sealed => ExitStatus::Draining,
             State::Withdrawn => ExitStatus::Withdrawn,
+            State::Exited if self.retry == Some(Restart::TransferRefused) => ExitStatus::Overtaken,
             State::Transferred | State::Exited => ExitStatus::Exited,
             State::Resumed(reason) => ExitStatus::Resumed(reason),
             State::Restarting(reason) => ExitStatus::Restarting(reason),
@@ -695,9 +697,9 @@ impl Planned {
         Step::Resume(reason)
     }
 
-    /// The resume a committed or read record forces before the withdrawal: `store` for a record of another shard or
-    /// tenure, or one whose attempt counter leaves no room for the exit's bumps, then `standby` for a record without
-    /// the required standby.
+    /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
+    /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a transfer's record whose
+    /// standby is not the target (W5).
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -705,10 +707,8 @@ impl Planned {
         }
         let standby = match self.kind {
             ExitKind::Transfer { target } => record.standby == Some(target),
-            ExitKind::Restart | ExitKind::Roll { .. } => record.standby.is_some(),
+            ExitKind::Restart | ExitKind::Roll { .. } => true,
         };
-        #[cfg(test)]
-        let standby = standby || tests::planted(tests::Plant::StandbyIgnored);
         (!standby).then_some(Resume::Standby)
     }
 

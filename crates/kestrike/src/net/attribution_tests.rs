@@ -1,8 +1,8 @@
 //! The serve report attributes GET refusals by status and pressure cause, the PUT report attributes fresh BEGINs by cause, the owner report records clock outages during expiry and poisoned grace gates and carries the storage's totals of evictions and of expiries, and it counts each received datagram as handled or under one drop reason.
 
 use crate::storage::owner_fixture::{
-    Device, arena, expiry_cursor, poison_maintenance, poison_pool, publish, publish_until,
-    residents, set_clock, storage, with_maintenance_held,
+    Device, arena, ask_sweep, expiry_cursor, poison_maintenance, poison_pool, publish,
+    publish_until, residents, set_clock, storage, with_maintenance_held,
 };
 use crate::storage::{CertifyStall, EngineBudget, WorkBudget};
 
@@ -475,6 +475,7 @@ fn clock_outage(sample: Option<u64>) {
         2,
         "the resident outlives a sample before its deadline"
     );
+    ask_sweep(&storage);
     set_clock(&storage, &[sample]);
     let cursor = expiry_cursor(&storage);
     let (mut outage, mut rested) = (false, false);
@@ -656,6 +657,7 @@ fn the_owner_report_carries_the_storage_s_totals_of_evictions_and_expiries() {
         }
         published_put(&mut scene, request(1, 2), &object);
         set_clock(scene.storage, &[Some(120 * SECOND)]);
+        ask_sweep(scene.storage);
         let expired = (0..100).any(|_| {
             let _ = scene
                 .storage
@@ -720,6 +722,7 @@ const REASONS: [super::DropReason; super::DropReason::COUNT] = {
         NoPeer,
         Vacant,
         Truncated,
+        Version,
         Malformed,
         Unauthenticated,
         Session,
@@ -782,8 +785,8 @@ fn examined(
 /// crc differs from its body's crc, the header edited and resealed before
 /// the tag is computed, so authentication passes and the body crc check
 /// refuses it; and a well-formed PUT DATA fragment for an unknown upload,
-/// which the PUT core refuses. After each exactly one counter moved, by one,
-/// `dropped` equals the total of the nine, and `received == handled +
+/// which the PUT core refuses. The owner counts a resealed, tagged GET with version 3 under `Version`. Each case increments exactly one counter by one,
+/// `dropped` equals the sum of `dropped_by`, and `received == handled +
 /// dropped`; a GET of a published object moves `handled` alone. A report
 /// with one entry moved twice fails the accounting.
 #[test]
@@ -791,7 +794,7 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
     use super::DropReason;
     use super::owner_tests::{RELABEL, Relabel};
     type Case = (Option<DropReason>, fn(&mut Scene<'_, '_>));
-    let cases: [Case; 10] = [
+    let cases: [Case; 11] = [
         (None, |scene| {
             let get = scene.get(0, request(0, 1), 1);
             scene.inject(0, &get);
@@ -810,6 +813,19 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
             let get = scene.get(0, request(0, 1), 1);
             scene.inject(0, &get);
             RELABEL.with(|relabels| relabels.borrow_mut().push((0, Relabel::Truncated)));
+        }),
+        (Some(DropReason::Version), |scene| {
+            let get = scene.get(0, request(0, 1), 1);
+            let sealed = scene.sealed(0, &get, &[], |_| {});
+            let other = super::frame_tests::recast_to_version(
+                &scene.rings[0],
+                super::PeerId(0),
+                OWNER.endpoint,
+                &sealed,
+                super::Direction::ClientToOwner,
+                3,
+            );
+            scene.nets[0].borrow_mut().inject(1, &other);
         }),
         (Some(DropReason::Malformed), |scene| {
             let get = scene.get(0, request(0, 1), 1);

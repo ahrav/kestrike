@@ -2,18 +2,19 @@
 //! from the fence's bound on, and the fence completes once the cause is gone.
 
 use crate::failover::records::{ERA, EventKind, Host, MAX_EVENTS};
+use crate::failover::report::VolumeEntry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
 use crate::net::takeover_history_tests::fleet::degraded::{Deadlines, sent};
 use crate::net::takeover_history_tests::fleet::reconcile::Stepped;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, plant_volume, shard};
+use super::actuate::{Cell, plant_volume, shard, take_over};
 use super::directory::instance;
 use super::observe::volume;
 use super::takeover_fence::{
     FRESH_US, TICKS, alarmed, attachments, detach_calls, fenced_cell, first_at, free_host,
-    nominated_tick, owner_step, run,
+    nominated_tick, nomination, owner_step, run,
 };
 use super::takeover_set::{attach, marked_owner};
 use super::world::{AttachFault, DetachFault};
@@ -54,9 +55,10 @@ const LIVE: [Wait; 13] = [
     Wait::AnotherHostTakesNoMark,
 ];
 
-const ENDED: [Wait; 10] = [
+const ENDED: [Wait; 11] = [
     Wait::ListingUnread,
     Wait::ListingLate,
+    Wait::StandbyUnlisted,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -248,6 +250,7 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 Wait::DetachLingers,
                 Wait::WriteUnanswered,
                 Wait::ListingLate,
+                Wait::StandbyUnlisted,
             ];
             let sends = sends.contains(&wait);
             assert_eq!(
@@ -255,6 +258,18 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 ended && sends,
                 "{row}: the detaches"
             );
+            if ended && wait == Wait::StandbyUnlisted {
+                let release = Step::ReleaseAttach {
+                    shard: shard(1),
+                    host,
+                };
+                let unlisted = Verdict::Wait(Reason::Unlisted);
+                let waits = |of: &Outcome| of.step == release && of.verdict == unlisted;
+                assert!(
+                    first_at(&seen, waits).is_some(),
+                    "{row}: the release waits on the survey's listing, ahead of the mark's write"
+                );
+            }
             case.hold(wait, false);
             let fenced = |cell: &Cell| cell.volume(1).fenced(host);
             let seen = run(&mut case.cell, Some(standby), TICKS, fenced);
@@ -266,6 +281,79 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
             case.cell.clean();
         }
     }
+}
+
+#[test]
+fn the_gone_mark_of_a_second_host_with_no_pair_waits_for_a_listing_that_shows_the_standby() {
+    let mut case = Case::new(true, true);
+    let (host, standby) = (case.host, case.standby);
+    plant_volume(&case.cell, 1, |held| {
+        held.pairs.retain(|pair| pair.host != host)
+    });
+    let (fence_us, tick_us) = (case.bounds.fence_us(), case.bounds.config().tick_us);
+    case.hold(Wait::StandbyUnlisted, true);
+    let past = case.cell.now_us + fence_us + 4 * tick_us;
+    let seen = run(&mut case.cell, Some(standby), TICKS, |cell| {
+        cell.now_us > past
+    });
+    let gone = |cell: &Cell| cell.volume(1).fenced(host);
+    assert!(
+        !gone(&case.cell),
+        "the entry reads gone under a listing that omits the standby: {:?}",
+        seen.last()
+    );
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host,
+    };
+    let unlisted = Verdict::Wait(Reason::Unlisted);
+    let waits = |of: &Outcome| of.step == release && of.verdict == unlisted;
+    assert!(first_at(&seen, waits).is_some(), "{:?}", seen.first());
+    let alarm = first_at(&seen, alarmed(host, Reason::Fence));
+    assert!(alarm.is_some(), "no alarm at the bound: {:?}", seen.last());
+    case.hold(Wait::StandbyUnlisted, false);
+    let seen = run(&mut case.cell, Some(standby), TICKS, gone);
+    assert!(
+        gone(&case.cell),
+        "no gone mark behind the standby's row: {:?}",
+        seen.last()
+    );
+    case.cell.clean();
+}
+
+#[test]
+fn a_lost_standby_s_missing_row_holds_back_no_gone_mark_and_the_one_candidate_takes_the_shard() {
+    let mut case = Case::new(true, true);
+    let (third, lost) = (case.host, case.standby);
+    let cell = &mut case.cell;
+    plant_volume(cell, 1, |held| held.pairs.retain(|pair| pair.host != third));
+    let row = instance(lost.get()).as_str().to_owned();
+    attachments(cell).retain(|listed| *listed != row);
+    cell.lose(lost.get());
+    let roles = [cell.shard(1).owner, lost, third];
+    let hosts = (1..=6).filter_map(Host::new);
+    for other in hosts.filter(|host| !roles.contains(host)) {
+        cell.drain(other);
+    }
+    let held = cell.volume(1);
+    let bound = held.live(lost).and_then(|seq| held.event(seq)?.instance);
+    assert_eq!(bound, Some(instance(lost.get())), "the standby's entry");
+    assert!(held.ended(third) && !held.records_pair_of(third));
+    let named = |cell: &Cell| cell.shard(1).standby == Some(third);
+    let seen = run(cell, None, TICKS, named);
+    assert!(
+        named(cell),
+        "the one candidate is not named: {:?}",
+        seen.last()
+    );
+    let kinds = cell.volume(1);
+    let mut kinds = kinds.events.iter().filter(|entry| entry.host == third);
+    assert!(kinds.any(|entry| entry.kind == EventKind::Gone), "no mark");
+    let fenced = |cell: &Cell| cell.volume(1).fenced_beside(third).is_ok();
+    let seen = run(cell, Some(third), TICKS, fenced);
+    assert!(fenced(cell), "the lost standby unfenced: {:?}", seen.last());
+    assert_eq!(take_over(cell, 1), third);
+    cell.clean();
 }
 
 #[test]
@@ -629,7 +717,7 @@ fn an_overdue_end_that_a_transfer_makes_stale_counts_no_fence_for_the_former_own
     let (_, seen) = past_the_bound(&mut case, true);
     assert!(first_at(&seen, alarmed(owner, Reason::Fence)).is_some());
     case.hold(Wait::StandbyUnlisted, false);
-    let entry = super::takeover_fence::nomination(&case.cell, FRESH_US);
+    let entry = nomination(&case.cell, FRESH_US);
     let survey = case.cell.survey_of(|number| match number == standby.get() {
         true => vec![entry],
         false => Vec::new(),
@@ -686,28 +774,38 @@ fn judged_ticks(
     ticks: std::ops::Range<u64>,
     mut before: impl FnMut(&mut Case, u64),
 ) -> usize {
-    let tick_us = case.bounds.config().tick_us;
-    let periods = (tick_us, case.bounds.fence_us(), case.bounds.silent_us());
     let mut lines = 0;
     for tick in ticks {
         before(case, tick);
-        let at = case.cell.now_us;
-        let (survey, outcomes) = nominated_tick(&mut case.cell, case.standby, FRESH_US);
-        let stepped = |of: &Outcome| Stepped {
-            round: 0,
-            actor: 0,
-            step: of.step,
-            verdict: of.verdict,
-            sent: sent(of),
-        };
-        let rows: Vec<Stepped> = outcomes.iter().map(stepped).collect();
-        let planned = survey.plan().steps.len() + survey.plan().unrun().count();
-        let added: Vec<Step> = rows[planned..].iter().map(|of| of.step).collect();
-        let due = judge.overdue(&survey, &rows[..planned], at, periods);
-        assert_eq!(due, added, "tick {tick}, at {at}");
-        lines += added.len();
+        let entry = nomination(&case.cell, FRESH_US);
+        lines += judged_tick(case, judge, entry);
     }
     lines
+}
+
+fn judged_tick(case: &mut Case, judge: &mut Deadlines, entry: VolumeEntry) -> usize {
+    let tick_us = case.bounds.config().tick_us;
+    let periods = (tick_us, case.bounds.fence_us(), case.bounds.silent_us());
+    let (at, standby) = (case.cell.now_us, case.standby);
+    let survey = case.cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let outcomes = case.cell.actuate(&survey);
+    case.cell.after_actuate();
+    let stepped = |of: &Outcome| Stepped {
+        round: 0,
+        actor: 0,
+        step: of.step,
+        verdict: of.verdict,
+        sent: sent(of),
+    };
+    let rows: Vec<Stepped> = outcomes.iter().map(stepped).collect();
+    let planned = survey.plan().steps.len() + survey.plan().unrun().count();
+    let added: Vec<Step> = rows[planned..].iter().map(|of| of.step).collect();
+    let due = judge.overdue(&survey, &rows[..planned], at, periods);
+    assert_eq!(due, added, "at {at}");
+    added.len()
 }
 
 #[test]
@@ -830,7 +928,7 @@ fn a_report_that_serves_beside_the_refused_attempt_nominates_for_neither_the_loo
         let mut case = Case::new(false, false);
         case.hold(Wait::NoRoom, true);
         case.cell.restart();
-        let mut entry = super::takeover_fence::nomination(&case.cell, FRESH_US);
+        let mut entry = nomination(&case.cell, FRESH_US);
         entry.serving = serving;
         let config = case.bounds.config();
         let periods = (
@@ -854,6 +952,27 @@ fn a_report_that_serves_beside_the_refused_attempt_nominates_for_neither_the_loo
             case.cell.after_actuate();
         }
         assert_eq!(due > 0, serving.is_none(), "{serving:?}: {due} lines");
+    }
+}
+
+#[test]
+fn a_report_that_names_its_host_no_more_at_the_bound_ends_the_wait_for_the_loop_and_the_judge() {
+    for named in [Some(true), Some(false), None] {
+        let mut case = Case::new(false, false);
+        case.hold(Wait::NoRoom, true);
+        case.cell.restart();
+        let mut judge = Deadlines::default();
+        let first = 1 + case.bounds.fence_us() / case.bounds.config().tick_us;
+        for tick in 0..first + 4 {
+            let mut entry = nomination(&case.cell, FRESH_US);
+            if tick >= first {
+                entry.named = named;
+            }
+            let lines = judged_tick(&mut case, &mut judge, entry);
+            let expected = usize::from(tick >= first && named == Some(true));
+            assert_eq!(lines, expected, "{named:?} at tick {tick}");
+        }
+        assert!(case.cell.volume(1).live(case.host).is_some(), "{named:?}");
     }
 }
 

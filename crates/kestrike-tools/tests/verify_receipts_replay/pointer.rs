@@ -59,7 +59,7 @@ pub(super) const QUINT_JOB: &str = "  quint:\n    timeout-minutes: 30\n    steps
 
 fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
     format!(
-        r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {ledger} --row {id} --job {job} --record {record}"}}"#
+        r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {ledger} --row {id} --job {job} --record {record}", "statement": {{"path": "verification/e/statements/one.md"}}, "mutant": {{"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}}}"#
     )
 }
 
@@ -349,6 +349,9 @@ struct Case {
     read: &'static [&'static str],
     /// The end of the one notice line the run prints, and empty for a run that prints none.
     notice: &'static str,
+    /// An empty `word` expects zero `ledger-word` lines; any other value specifies the required
+    /// suffix of exactly one such line.
+    word: &'static str,
 }
 
 /// What a run of the tool left: its exit status, its standard output and its standard error.
@@ -535,12 +538,21 @@ fn difference(case: &Case, Ran(code, stdout, stderr): &Ran) -> Option<String> {
         "" => left.is_empty(),
         end => left.len() == 1 && left[0].ends_with(end),
     };
+    let worded: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("verify-receipts: ledger-word: "))
+        .collect();
+    let named = match case.word {
+        "" => worded.is_empty(),
+        end => worded.len() == 1 && worded[0].ends_with(end),
+    };
     let holds = found == stated
         && reasons
         && lined
         && read == case.read
         && !unread
         && noticed
+        && named
         && *code == u8::from(!case.refused.is_empty())
         && headed
         && member(report, "crash") == &Value::Null;
@@ -653,13 +665,13 @@ const UNLISTED_CASE: &[Edit] = &[
 const UNLISTED: &str =
     r#"its record names the case "binder-no-such-case", which the Quint runner does not list$"#;
 /// The fixture's first row alone, as the rows of its ledger.
-const ONE_ROW: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}]"#;
+const ONE_ROW: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}]"#;
 const ROW_OPEN: &[Edit] = &[Set(E, "rows/1/status", r#""open""#)];
 /// A third row of the fixture's ledger, open.
-const ROW_NEW: &str = r#"{"id": "e-new", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-new --job workspace --record unit-one"}"#;
+const ROW_NEW: &str = r#"{"id": "e-new", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-new --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}"#;
 /// The fixture's second row as [`ROW_CREDITED`] leaves it, with `bounds`, its keys and those of
 /// its `bounds` in another order.
-const ROW_MOVED: &str = r#"{"bounds": {"hosts": 1, "units": 4}, "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "status": "credited", "id": "e-unit-one-holds"}"#;
+const ROW_MOVED: &str = r#"{"bounds": {"hosts": 1, "units": 4}, "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}, "status": "credited", "id": "e-unit-one-holds"}"#;
 /// The expected outcome of a case that the binder's record names as a control's test.
 const CONTROL_EDIT: &[Edit] = &[Set(
     EXPECTED,
@@ -676,14 +688,16 @@ const STEM: &str = "verification/e/others";
 const LINE_FED: &str = r#"{"id": "x\ny", "status": "credited", "judge": "a judge"}"#;
 const LINE_FED_SIBLING: &str = "a base row that reads credited under an id with a line feed, beside a credited row that the head drops";
 /// The fixture's second row, credited and open, and the rows of its ledger with that row so.
-const ROW_HELD: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
-const ROW_FREE: &str = r#"{"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
+const ROW_HELD: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}"#;
+const ROW_FREE: &str = r#"{"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}"#;
+const ROW_NO_STATEMENT: &str = r#"{"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}"#;
+const ROW_NO_MUTANT: &str = r#"{"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}}"#;
 /// The fixture's second row as credited with one member more: under a name that ends in an
 /// unpaired surrogate, and under the name that ends in the six characters of its escape.
-const ROW_LONE: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "z\ud800": 1}"#;
-const ROW_ESCAPED: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "z\\ud800": 1}"#;
-const ROWS_HELD: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}, {"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}]"#;
-const ROWS_FREE: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}, {"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}]"#;
+const ROW_LONE: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}, "z\ud800": 1}"#;
+const ROW_ESCAPED: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}, "z\\ud800": 1}"#;
+const ROWS_HELD: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}, {"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}]"#;
+const ROWS_FREE: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}, {"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}]"#;
 /// The fixture's target, a second target under its id with other bounds, and the fixture's
 /// target alone as the targets of its ledger.
 const TARGET_OWN: &str = r#"{"id": "e-binder-restore-model", "backend": "quint", "kind": "model", "artifact": "quint", "bounds": "two binders", "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}"#;
@@ -760,7 +774,7 @@ const MODEL_REFUSED: &[(&str, &str, &str)] = &[
 /// or behind the base: each row of the table starts from one of them.
 #[rustfmt::skip]
 const GOOD: Case = Case {
-    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, index: &[], head: &[], staged: &[], args: &[], refused: &[], read: &[], notice: "",
+    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, index: &[], head: &[], staged: &[], args: &[], refused: &[], read: &[], notice: "", word: "",
 };
 const ON_E: Case = Case {
     args: &["--ledger", E],
@@ -840,9 +854,9 @@ const FLOW_REFUSED: &[(&str, &str, &str)] = &[(
     "verification/e/named.yaml: its line \"frozen_paths: []\" holds text behind the key or spells it otherwise, which the list's two readers read differently$",
 )];
 /// A third row of the fixture's ledger that reads open under a judge that names [`NAMED`].
-const ROW_NAMED_OPEN: &str = r#"{"id": "e-named-open", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-open --job workspace --record unit-one"}"#;
+const ROW_NAMED_OPEN: &str = r#"{"id": "e-named-open", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-open --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}"#;
 /// A third row of the fixture's ledger that reads credited under a judge that names [`NAMED`].
-const ROW_NAMED_TOO: &str = r#"{"id": "e-named-too", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-too --job workspace --record unit-one"}"#;
+const ROW_NAMED_TOO: &str = r#"{"id": "e-named-too", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-too --job workspace --record unit-one", "statement": {"path": "verification/e/statements/one.md"}, "mutant": {"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "c"}}"#;
 /// The judge of that row with the project file beside the fixture's other verification ledger
 /// named in the place of [`NAMED`]: a file of the tree whose list freezes nothing under the
 /// directory that [`NAMED`] freezes. And the one refusal of a row that reads `credited` at the
@@ -948,11 +962,59 @@ const CASES: &[Case] = &[
         refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a report's line does not keep at its ends$")], ..ON_E },
     Case { name: "an open row's mutant expects a text with no white space at its ends",
         falsifier: "PT1: a row whose expected text the command takes is refused for holding a mutant",
-        head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2"}"#)]], ..ON_E },
+        head: &[&[Set(E, "rows/1/mutant", r#"{"path": "quint/binder.qnt", "old": "a", "new": "b", "expect": "moved by 2"}"#)]], ..ON_E },
     Case { name: "an open row's mutant expects a text that opens with a slash",
         falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: a rejection's detail holds the row's expected text as words of its own, and no receipt's key holds a word that opens with a slash, so the admission holds the text to the command's own reading of its form",
         head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "/src/lib.rs:6:5"}"#)]],
         refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, holds an absolute path, which no receipt's key holds$")], ..ON_E },
+    Case { name: "an open row holds no statement",
+        falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: the command reads the row's statement.path, and a refusal that names no member tells a ledger's author nothing to write",
+        head: &[&[Set(E, "rows/1", ROW_NO_STATEMENT)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the command row gives no verdict on the row: it lacks statement.path: a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect$")], ..ON_E },
+    Case { name: "an open row states its statement as a text",
+        falsifier: "PT1: a row passes whose statement is a text with no path, which the command row refuses at every commit",
+        head: &[&[Set(E, "rows/1/statement", r#""a unit holds""#)]],
+        refused: &[("ledger-link", ROW, "the command row gives no verdict on the row: it lacks statement.path: a row holds statement.path and mutant.path, each a path below the top")], ..ON_E },
+    Case { name: "an open row's statement names an absolute path",
+        falsifier: "PT1: a row passes whose statement.path is no path below the top, which the command row refuses at every commit",
+        head: &[&[Set(E, "rows/1/statement/path", r#""/verification/e/statements/one.md""#)]],
+        refused: &[("ledger-link", ROW, "the command row gives no verdict on the row: it lacks statement.path: a row holds statement.path and mutant.path, each a path below the top")], ..ON_E },
+    Case { name: "an open row holds no mutant",
+        falsifier: "PT1: a row passes with no mutant, on which the command row ends at exit 2 at every commit, or is refused by a sentence that names none of the four members it lacks",
+        head: &[&[Set(E, "rows/1", ROW_NO_MUTANT)]],
+        refused: &[("ledger-link", ROW, "the command row gives no verdict on the row: it lacks mutant.path, mutant.old, mutant.new, mutant.expect: a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect$")], ..ON_E },
+    Case { name: "an open row's mutant states its expected text under the name expected",
+        falsifier: "PT1: a row passes whose mutant holds its expected text under another name than expect, which the command row reads as no expected text",
+        head: &[&[Set(E, "rows/1/mutant", r#"{"path": "quint/binder.qnt", "old": "a", "new": "b", "expected": "c"}"#)]],
+        refused: &[("ledger-link", ROW, "the command row gives no verdict on the row: it lacks mutant.expect: a row holds statement.path and mutant.path, each a path below the top")], ..ON_E },
+    Case { name: "an open row's mutant states its expected text as a number",
+        falsifier: "PT1: a row passes whose mutant.expect is no text: the rule holds an expected text to the command's reading only where it is a text",
+        head: &[&[Set(E, "rows/1/mutant/expect", "7")]],
+        refused: &[("ledger-link", ROW, "the command row gives no verdict on the row: it lacks mutant.expect: a row holds statement.path and mutant.path, each a path below the top")], ..ON_E },
+    Case { name: "an open row's mutant holds an old text of two lines",
+        falsifier: "PT1: a row passes whose mutant is no one line, which the command row refuses at every commit, or is refused by a sentence that does not say which text holds the line feed",
+        head: &[&[Set(E, "rows/1/mutant/old", r#""a\nA""#)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the command row gives no verdict on the row: it holds a mutant whose mutant.old holds a line feed: a mutant is one line$")], ..ON_E },
+    Case { name: "an open row's mutant holds a new text that ends in a line feed",
+        falsifier: "PT1: a row passes whose mutant's new text holds a line feed, which the command row refuses at every commit",
+        head: &[&[Set(E, "rows/1/mutant/new", r#""b\n""#)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the command row gives no verdict on the row: it holds a mutant whose mutant.new holds a line feed: a mutant is one line$")], ..ON_E },
+    Case { name: "an open row's mutant holds an empty old text",
+        falsifier: "PT1: a row passes whose mutant's old text is empty, on which the command row ends at exit 2 at every commit: an empty text stands once in no file",
+        head: &[&[Set(E, "rows/1/mutant/old", r#""""#)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the command row gives no verdict on the row: it holds a mutant whose mutant.old is empty, which stands once in no file$")], ..ON_E },
+    Case { name: "an open row's mutant holds a new text that is its old text",
+        falsifier: "PT1: a row passes whose mutant changes nothing, on which the command row ends at exit 2 at every commit",
+        head: &[&[Set(E, "rows/1/mutant/new", r#""a""#)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the command row gives no verdict on the row: it holds a mutant whose mutant.new is its mutant.old, so it changes nothing$")], ..ON_E },
+    Case { name: "an open row's statement names a path that holds a space",
+        falsifier: "PT1: a row passes whose statement.path holds white space, which the command row refuses at every commit, or is refused by a sentence that says nothing of white space: a check that the path opens with no slash, in the place of the command's reading of a path, passes it",
+        head: &[&[Set(E, "rows/1/statement/path", r#""verification/e/statements/my one.md""#)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the command row gives no verdict on the row: it lacks statement.path: a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect$")], ..ON_E },
+    Case { name: "an open row's mutant names a path that leads above the top",
+        falsifier: "PT1: a row passes whose mutant.path is no path below the top, which the command row refuses at every commit: a reading of mutant.path with no check of its form passes it",
+        head: &[&[Set(E, "rows/1/mutant/path", r#""../a.rs""#)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the command row gives no verdict on the row: it lacks mutant.path: a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect$")], ..ON_E },
     Case { name: "a credited row selects exact tests of the library of a package that the inventory does not list",
         falsifier: "PT1: a row passes as credited whose exact tests the command row refuses at every commit: the lane's run reports a library by its executable's name, and the inventory lists no target for the judge's package under which it could",
         head: &[&[Set(E, JUDGE, J_TESTS_GHOST)], ROW_CREDITED],
@@ -1400,7 +1462,7 @@ const CASES: &[Case] = &[
     Case { name: "a row the base lacks enters credited",
         falsifier: "PT4: an entry the base lacks enters credited",
         base: &[&[Set(E, "rows", "[]")]],
-        head: &[&[Set(E, "rows/0", r#"{"id": "e-unit-one-holds", "status": "credited"}"#), Set(E, "rows/0/judge", J_OWN)]],
+        head: &[&[Set(E, "rows/0", ROW_HELD)]],
         refused: &[("ledger-change", ROW, "enters as credited, not open")], ..BASE_E },
     Case { name: "a status rises beside another edit of the ledger",
         falsifier: "PT4: a status rises beside another edit",
@@ -1409,6 +1471,30 @@ const CASES: &[Case] = &[
     Case { name: "a status rises alone",
         falsifier: "PT4: a credit change that changes statuses alone is refused",
         head: &[ROW_CREDITED], ..BASE_E },
+    Case { name: "a row the base holds comes to read a word that is no status of a row",
+        falsifier: "PT4: a row of the base passes under a misspelled status, which no rule of a credit reads as open or as credited, where a row that enters under it is refused",
+        head: &[&[Set(E, "rows/1/status", r#""creditted""#)]],
+        refused: &[("ledger-change", ROW, "row e-unit-one-holds: the base holds the row, and it reads \"creditted\", not open or credited$")], ..BASE_E },
+    Case { name: "a credited row of the base comes to read a status that is no text",
+        falsifier: "PT4: a credited row sheds its status for a value that no rule reads, and no refusal names it",
+        base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/status", "7")]],
+        refused: &[("ledger-change", ROW, "row e-unit-one-holds: the base holds the row, and it reads no text, not open or credited$")], ..BASE_E },
+    Case { name: "a row the base holds comes to read a status of two lines",
+        falsifier: "PT4: the refusal of a status prints the word as the ledger holds it, so a status with a line feed makes a refusal of two lines, of which the second reads as a line of the run's own",
+        head: &[&[Set(E, "rows/1/status", r#""open\nverify-receipts: credited""#)]],
+        refused: &[("ledger-change", ROW, r#"row e-unit-one-holds: the base holds the row, and it reads "open\nverify-receipts: credited", not open or credited$"#)], ..BASE_E },
+    Case { name: "a row's assumption is the id of a record in one word",
+        falsifier: "a row that names a record by its id alone assumes none, and the run says nothing of the form by which a row names one",
+        head: &[&[Set(E, "rows/1/assumptions", r#"["one caller", "ledger-one"]"#)]],
+        word: "ledger-word: verification/e/ledger.json: row e-unit-one-holds: its assumptions hold \"ledger-one\", the id of a record of verification/obligations.json in one word, which names no record to the rule: a row assumes a record as `verification/obligations.json, record <record id>`", ..ON_E },
+    Case { name: "a row's assumption is one word that is no record's id, beside one of several words that holds an id",
+        falsifier: "the note of a record's id in one word is printed for a word that names no record of the catalog, or for an id inside a sentence",
+        head: &[&[Set(E, "rows/1/assumptions", r#"["DURABLE", "the record ledger-one holds"]"#)]], ..ON_E },
+    Case { name: "a property's intent.ref is the id of a record in one word",
+        falsifier: "a property that names its record by the id alone links none, and the run says nothing of the form by which a property links one",
+        head: &[&[Set(F, REF, r#""binder-unlink-only-after-restores-model""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores",
+        word: "ledger-word: formal/ledger.json: property e-unlink-only-after-restores: its intent.ref is \"binder-unlink-only-after-restores-model\", the id of a record of verification/obligations.json in one word, which links no record: a property links its record as `verification/obligations.json, record <record id>`", ..ON_F },
     Case { name: "a project file whose opening line holds a comment behind the key",
         falsifier: "the frozen paths read empty, and a credited row passes beside a frozen change",
         head: &[&[Write(E_PROJECT, "frozen_paths: # the frozen files\n  - verification/e/statements/\n")]],
@@ -1707,7 +1793,7 @@ const CASES: &[Case] = &[
         refused: &[("ledger-change", ROW, "its witness differs from the base's")], ..BASE_E },
     Case { name: "a member inside a credited row's mutant changes",
         falsifier: "PT4: a credited row's mutant is compared by its presence alone",
-        base: &[ROW_CREDITED, &[Set(E, "rows/1/mutant", r#"{"old": "a", "new": "b"}"#)]],
+        base: &[ROW_CREDITED],
         head: &[&[Set(E, "rows/1/mutant/new", r#""c""#)]],
         refused: &[("ledger-change", ROW, "its mutant differs from the base's")], ..BASE_E },
     Case { name: "the base ref's tip holds the head's change of a record under a credited row",
@@ -1725,12 +1811,12 @@ const CASES: &[Case] = &[
     Case { name: "a ledger the base lacks enters with a credited row",
         falsifier: "PT4: an entry enters credited in a ledger the base lacks",
         base: &[&[Remove(E)]],
-        head: &[&[Write(E, r#"{"rows": [{"id": "e-unit-one-holds", "status": "credited"}]}"#), Set(E, "rows/0/judge", J_OWN)]],
+        head: &[&[Write(E, r#"{"rows": []}"#), Set(E, "rows/0", ROW_HELD)]],
         refused: &[("ledger-change", ROW, "enters as credited, not open")], ..BASE_E },
     Case { name: "a row the base lacks enters open",
         falsifier: "PT4: every entry the base lacks is refused",
         base: &[&[Set(E, "rows", "[]")]],
-        head: &[&[Set(E, "rows/0", r#"{"id": "e-unit-one-holds", "status": "open"}"#), Set(E, "rows/0/judge", J_OWN)]], ..BASE_E },
+        head: &[&[Set(E, "rows/0", ROW_FREE)]], ..BASE_E },
     Case { name: "a property the base lacks enters unchecked",
         falsifier: "PT4: every entry the base lacks is refused",
         base: &[&[Set(F, "properties", "[]")]], head: &[&[Write(F, FORMAL)]], ..BASE_F },
@@ -1773,21 +1859,56 @@ const CASES: &[Case] = &[
         base: &[CREDIT], head: &[&[Set(F, BOUNDS, r#""three binders""#), Set(FILED, "bounds", r#""three binders""#)]],
         refused: &[("ledger-held", P, "its bounds are not its target's bounds text"),
             ("ledger-change", P, "its bounds differs from the base's")], ..BASE_F },
+    Case { name: "a held property comes to hold a text under a standing held status",
+        falsifier: "PT4: a text, which says what a held property's check is about, is written into the property while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""a text""#)]],
+        refused: &[("ledger-held", P, "its text at the commit"),
+            ("ledger-change", P, "its text differs from the base's")], ..BASE_F },
+    Case { name: "a held property comes to hold a form under a standing held status",
+        falsifier: "PT4: a form of its statement is written into a held property while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/form", r#""always""#)]],
+        refused: &[("ledger-held", P, "its form at the commit"),
+            ("ledger-change", P, "its form differs from the base's")], ..BASE_F },
+    Case { name: "the kind of a held property's intent changes under a standing held status",
+        falsifier: "PT4: the kind of source that a held property's statement rests on is rewritten while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/intent/kind", r#""doc""#)]],
+        refused: &[("ledger-held", P, "its intent.kind at the commit"),
+            ("ledger-change", P, "its intent.kind differs from the base's")], ..BASE_F },
+    Case { name: "a held property comes to hold a statement under a standing held status",
+        falsifier: "PT4: a statement is written into a held property while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/statement", r#""a written statement""#)]],
+        refused: &[("ledger-held", P, "its statement at the commit"),
+            ("ledger-change", P, "its statement differs from the base's")], ..BASE_F },
+    Case { name: "a new check at a commit that lacks the head's change of the property's statement",
+        falsifier: "PT2: a check at another commit, which the comparison with the merge base releases, passes while the property's statement differs at that commit",
+        base: &[CREDIT], tip: &[&[Write("notes.md", "a note\n")]],
+        head: &[&[Set(F, "properties/0/statement", r#""a written statement""#), Set(F, NOTED, CHECK_TIP), Write(FILED, RECORD_TIP)]],
+        refused: &[("ledger-held", P, "its statement at the commit")], ..BASE_F },
+    Case { name: "a held property comes to hold a text against a reset",
+        falsifier: "PT4: the reset that passes is refused for the text the property comes to hold",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""a text""#)], RESET], ..BASE_F },
+    Case { name: "a held property comes to hold a text against a fresh credit at a commit that holds it",
+        falsifier: "PT4: the fresh credit that passes is refused for the text the property comes to hold",
+        base: &[CREDIT], tip: &[&[Set(F, "properties/0/text", r#""a text""#)], RESET],
+        head: &[CREDIT, &[Set(F, NOTED, CHECK_TIP), Set(FILED, "check", CHECK_TIP)]], ..BASE_F },
+    Case { name: "a held property comes to write its statement as null, where the base and the check's commit hold no such member",
+        falsifier: "a member that one side lacks and the other writes as null is a changed item, and a ledger that writes the null out loses its credit",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/statement", "null")]], ..BASE_F },
     Case { name: "a credited row's witness changes",
         falsifier: "PT4: a credited row's witness is rewritten while its status stands",
         base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/witness", r#""another witness""#)]],
         refused: &[("ledger-change", ROW, "its witness differs from the base's")], ..BASE_E },
     Case { name: "a credited row's mutant changes",
         falsifier: "PT4: a credited row's mutant is rewritten while its status stands",
-        base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/mutant", r#""another mutant""#)]],
+        base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/mutant", r#"{"path": "quint/binder.qnt", "old": "a", "new": "another line", "expect": "c"}"#)]],
         refused: &[("ledger-change", ROW, "its mutant differs from the base's")], ..BASE_E },
     Case { name: "a credited row's witness changes and the row reads open",
         falsifier: "PT4: the reset that passes is refused",
         base: &[ROW_CREDITED], head: &[ROW_OPEN, &[Set(E, "rows/1/witness", r#""another witness""#)]], ..BASE_E },
     Case { name: "a credited row's statement is rewritten",
         falsifier: "PT4: a credited row's statement is rewritten while its status stands",
-        base: &[ROW_CREDITED, &[Set(E, "rows/1/statement", r#""a unit holds""#)]],
-        head: &[&[Set(E, "rows/1/statement", r#""a unit holds, mostly""#)]],
+        base: &[ROW_CREDITED, &[Set(E, "rows/1/statement/text", r#""a unit holds""#)]],
+        head: &[&[Set(E, "rows/1/statement/text", r#""a unit holds, mostly""#)]],
         refused: &[("ledger-change", ROW, "its statement differs from the base's")], ..BASE_E },
     Case { name: "a credited row's bounds are rewritten",
         falsifier: "PT4: a credited row's bounds are rewritten while its status stands",
@@ -1800,8 +1921,8 @@ const CASES: &[Case] = &[
         refused: &[("ledger-change", ROW, "its oracle differs from the base's")], ..BASE_E },
     Case { name: "a credited row's statement is rewritten and the row reads open",
         falsifier: "PT4: the reset that passes is refused",
-        base: &[ROW_CREDITED, &[Set(E, "rows/1/statement", r#""a unit holds""#)]],
-        head: &[ROW_OPEN, &[Set(E, "rows/1/statement", r#""a unit holds, mostly""#)]], ..BASE_E },
+        base: &[ROW_CREDITED, &[Set(E, "rows/1/statement/text", r#""a unit holds""#)]],
+        head: &[ROW_OPEN, &[Set(E, "rows/1/statement/text", r#""a unit holds, mostly""#)]], ..BASE_E },
     Case { name: "a credited row's members stand in another order",
         falsifier: "PT4: a credited row is compared as the text of its file, where the order of its keys counts",
         base: &[ROW_CREDITED, &[Set(E, "rows/1/bounds", r#"{"units": 4, "hosts": 1}"#)]],
@@ -1809,7 +1930,7 @@ const CASES: &[Case] = &[
     Case { name: "a credited row stands beside a row that the head adds and a row that it amends",
         falsifier: "the rule's stated limit: a row is compared by itself, and no sibling's change resets it",
         base: &[ROW_CREDITED],
-        head: &[&[Set(E, "rows/0/statement", r#""another statement""#), Set(E, "rows/2", ROW_NEW)]], ..BASE_E },
+        head: &[&[Set(E, "rows/0/statement/text", r#""another statement""#), Set(E, "rows/2", ROW_NEW)]], ..BASE_E },
     Case { name: "a row comes to read credited beside a change of its record",
         falsifier: "PT4: a row's first credit changes the record it rests on in the same change",
         head: &[ROW_CREDITED, RECORD_EDIT],
@@ -2317,9 +2438,14 @@ const CASES: &[Case] = &[
     Case { name: "a ledger and its line of the list enter in one change, over a base with no file at the path, with a credited row",
         falsifier: "PT4: a ledger enters the list with the change that writes its file, and its row enters credited",
         base: &[&[Remove(E)]],
-        head: &[&[Write(E, r#"{"rows": [{"id": "e-unit-one-holds", "status": "credited"}]}"#), Set(E, "rows/0/judge", J_OWN),
+        head: &[&[Write(E, r#"{"rows": []}"#), Set(E, "rows/0", ROW_HELD),
             Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E],
         refused: &[("ledger-change", ROW, "the base's list does not name this ledger, so the row enters with it, and it enters as credited, not open$")], ..GOOD },
+    Case { name: "a ledger and its line of the list enter in one change, over a base with no file at the path, with open rows",
+        falsifier: "a ledger that enters the list with the change that writes its file is refused, whatever its rows read",
+        base: &[&[Remove(E)]],
+        head: &[&[Write(E, r#"{"rows": []}"#), Set(E, "rows/0", ROW_FREE),
+            Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
     Case { name: "a list that names another ledger at the base comes to name a ledger whose file the base holds with a credited row",
         falsifier: "PT4: a base's list that names another ledger stands for the ledger that enters, and its credit stands as one the base holds",
         base: &[ROW_CREDITED, &[Write(LIST, "verification/b/ledger.json\n")]],
@@ -2390,6 +2516,11 @@ const CASES: &[Case] = &[
         falsifier: "a second frozen_paths key behind a tag is no key to the guard on a second key, and the rule compares the list one reader gives where the other reads another",
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n!!str frozen_paths:\n  - verification/e/others/\n")]],
         refused: &[("ledger-project", E, "is no plain key with its colon directly behind it")], ..ON_E },
+    Case { name: "a file changes whose name an item of the frozen paths writes as a word that a YAML reader takes for a Boolean",
+        falsifier: "PT4: a reader that leaves out an item it takes for no plain text drops the file of that name from the frozen paths, and the file changes beside a credited row",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - true\n"), Write("true", "a frozen file\n")]],
+        head: &[&[Append("true", "changed\n")]],
+        refused: &[("ledger-change", E, "\"true\", under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds")], ..BASE_E },
     Case { name: "a credited row's judge names a project file whose list reads empty in a flow form, with no base",
         falsifier: "a head judged alone passes a credited row whose judge names a project file with no list the rule reads, on which the command row gives no verdict",
         head: &[&[Write(NAMED, "frozen_paths: []\n"), Set(E, JUDGE, J_NAMED)], ROW_CREDITED],
@@ -2937,13 +3068,13 @@ fn a_checkout_inside_another_repository_is_judged_by_no_commit_of_it() {
     );
 }
 
-/// The same holds for the comparison's base. The enclosing repository holds the fixture at its
-/// own top as well, so the contract comparison, whose reader resolves the base as it always
-/// did, finds its catalog there. No Git child of the rule reads that commit: its first read of
-/// the base, the list of ledgers, ends the run with a crash, where a read through the enclosing
-/// repository would find no list and pass.
-#[test]
-fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
+/// `a_base_of_an_enclosing_repository_names_no_commit` runs `admit` with `words` behind it in a
+/// checkout that holds no repository of its own and stands inside another one, whose one commit
+/// holds the fixture at its own top as well, so a read through the enclosing repository finds a
+/// catalog at that commit. A word `{root}` stands for the commit's id. It fails unless the run
+/// ends at exit 2 with the crash by which the contract comparison says that the base names no
+/// commit of the checkout.
+fn a_base_of_an_enclosing_repository_names_no_commit(words: &[&str]) {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
@@ -2964,29 +3095,54 @@ fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the enclosing repository's commit"]);
     let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
-    let args = ["admit", "--base", root.as_str()].map(OsString::from);
+    let args: Vec<OsString> = std::iter::once("admit")
+        .chain(words.iter().copied())
+        .map(|word| OsString::from(word.replace("{root}", &root)))
+        .collect();
     let (code, stdout, _) =
         CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
     let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
     let report = json::parse(&stdout).unwrap_or(Value::Null);
     let crash = json::line(member(&report, "crash"));
-    let unread = format!("unreadable {LIST} at {root}");
+    let unnamed = format!("--base '{root}' names no commit of this checkout");
     assert!(
-        code == 2 && crash.contains(&unread),
-        "exit {code}, report {stdout}"
+        code == 2 && crash.contains(&unnamed),
+        "{words:?}: exit {code}, crash {crash}"
     );
 }
 
+/// The same holds for the comparison's base, in a run that reads the list of ledgers. The
+/// contract comparison stands ahead of the rule and resolves the base in the checkout's own
+/// repository alone, as the rule's reads do: Git's search ends at the checkout's top, so the
+/// base names no commit of the checkout and the run ends with that crash. A comparison that
+/// resolved the base through the enclosing repository would hold the checkout's catalog to
+/// that repository's commit.
+#[test]
+fn a_base_of_an_enclosing_repository_names_no_commit_to_a_run_that_reads_the_list() {
+    a_base_of_an_enclosing_repository_names_no_commit(&["--base", "{root}"]);
+}
+
+/// A run that names the base and its ledgers ends the same way, at the contract comparison's
+/// first question of the base. A comparison that resolved the base through the enclosing
+/// repository would compare the checkout's catalog with that repository's, ahead of the rule's
+/// first read of a named ledger at the base.
+#[test]
+fn a_base_of_an_enclosing_repository_names_no_commit_to_a_run_that_names_its_ledgers() {
+    let words = ["--base", "{root}", "--ledger", E, "--ledger", F];
+    a_base_of_an_enclosing_repository_names_no_commit(&words);
+}
+
 /// A checkout below a directory whose name holds a colon cannot end Git's search at its top by
-/// the variable that ends it, which separates its entries by colons. The rule then asks Git
+/// the variable that ends it, which separates its entries by colons. The contract comparison and
+/// the rule then ask Git
 /// which repository it finds from the top. A checkout with a repository of its own is judged as
 /// any other: a held status at its root commit passes, and so does a run with a base and no
 /// ledger. A checkout there with no repository of its own, inside another one, is judged by no
 /// commit of that other repository: a held status ends the run with a crash that names the
 /// directory, and with no pass and no refusal. The same holds where the repository above names
 /// the checkout as its work tree by `core.worktree`: Git then prints the checkout's own path as
-/// that repository's top level, and the checkout holds no `.git` entry that names it, so the
-/// rule reads neither a check's commit nor a base of it.
+/// that repository's top level, and the checkout holds no `.git` entry that names it, so
+/// neither the comparison nor the rule reads a check's commit or a base of it.
 #[test]
 fn a_checkout_below_a_directory_with_a_colon_is_judged_in_its_own_repository_alone() {
     let (scratch, _removed) = CommandLine.scratch();

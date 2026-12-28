@@ -95,7 +95,7 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
     }
     assert_eq!(
         read(Some("events"), Some("segment-write")),
-        Err("KESTRIKE_CELL_ARM".to_owned())
+        Err("KESTRIKE_CELL_ARM: events: event or control".to_owned())
     );
     let raw = |name: &str| {
         use std::os::unix::ffi::OsStringExt;
@@ -263,7 +263,7 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
     assert_eq!(named(&seen), Ok(None), "the same value: no state");
     assert_eq!(reads.get(), 1, "the variable is read once");
     let source = include_str!("commands.rs");
-    for command in ["pub(crate) fn owner_under(", "pub(crate) fn start_under<"] {
+    for command in ["pub(crate) fn owner_under(", "pub(crate) fn start_kinded<"] {
         let (_, body) = source.split_once(command).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         let steps = [
@@ -378,11 +378,23 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 .chain(Instant::ALL.map(|instant| instant.name().to_owned()))
                 .collect();
             let one_refusal = |who: &str, told: &str| {
-                let line = "KESTRIKE_CELL_INSTANT: it admits one of ";
+                let line = "cell: KESTRIKE_CELL_INSTANT: it admits one of ";
+                let closing = "cell: refused with 2: KESTRIKE_CELL_INSTANT: it admits one of ";
                 let usage = super::super::cell::exercise::USAGE;
-                for (what, text) in [("line", line), ("words", WORDS), ("usage", usage)] {
+                let texts = [
+                    ("line", line),
+                    ("closing line", closing),
+                    ("words", WORDS),
+                    ("usage", usage),
+                ];
+                for (what, text) in texts {
                     assert_eq!(told.matches(text).count(), 1, "{who}: the {what}: {told}");
                 }
+                let last = told.lines().last().unwrap_or_default();
+                assert!(
+                    told.starts_with(line) && last.starts_with(closing),
+                    "{who}: {told}"
+                );
                 for word in &admitted {
                     assert!(told.contains(word.as_str()), "{who}: {word}: {told}");
                 }
@@ -410,6 +422,31 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 assert_eq!(owned, Some(2), "{arm:?}: {told}");
                 assert!(log.borrow().is_empty(), "{arm:?}: no custody step");
                 one_refusal("the owner", &told);
+            }
+        },
+    );
+}
+
+/// Readers who see only the final line of a status-2 refusal get the first line of `why`.
+#[test]
+fn a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason",
+        std::time::Duration::from_secs(120),
+        || {
+            let usage = super::super::cell::exercise::USAGE;
+            let refusals = [
+                ("KESTRIKE_CELL_STATE", "KESTRIKE_CELL_STATE"),
+                (
+                    "KESTRIKE_CELL_INSTANCE: its rule\nthe case's inputs\non two lines",
+                    "KESTRIKE_CELL_INSTANCE: its rule",
+                ),
+            ];
+            for (why, reason) in refusals {
+                let (status, told) = heard(|| super::commands::usage(why));
+                assert_eq!(status, Some(2), "{told}");
+                let whole = format!("cell: {why}\n{usage}\ncell: refused with 2: {reason}\n");
+                assert_eq!(told, whole);
             }
         },
     );
@@ -510,7 +547,8 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
                    no command or owner still uses the state directory and the device of an earlier cycle is \
                    confirmed handed back, by a stop of the cell that ended with 0 or by a directory that \
                    holds no mappings record; a custody mark of this boot is no wipe's to clear, and the \
-                   cell answers it with a reboot";
+                   cell answers it with a reboot or with a start whose owner makes the proof of a quiet \
+                   controller";
     let refusals = [
         (
             words(None, Some("header-landed")),
@@ -757,17 +795,31 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
 #[test]
 fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_latch() {
     let source = include_str!("commands.rs");
-    let command = &source[source.find("\nfn start_command(").unwrap()..];
+    let command = &source[source.find("\npub(crate) fn start_with(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    assert_eq!(command.matches("start_under(").count(), 1, "{command}");
+    assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
+    assert_eq!(command.matches("    hosted(var, |").count(), 1, "{command}");
+    let hosted = &source[source.find("\npub(super) fn hosted(").unwrap()..];
+    let hosted = &hosted[..hosted.find("\n}\n").unwrap()];
+    let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
+    let wrapped = hosted
+        .find(once)
+        .expect("the start's one reading of its variables");
+    assert!(wrapped < hosted.find("    start(\n").unwrap(), "{hosted}");
+    assert_eq!(hosted.matches("let var").count(), 1, "{hosted}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
-    let worded_start = &source[source.find("\npub(crate) fn start_under<").unwrap()..];
+    let worded_start = &source[source.find("\nfn networked(").unwrap()..];
     let worded_start = &worded_start[..worded_start.find("\n}\n").unwrap()];
-    let kind = "|binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash))";
+    let kind = "worded(var, Cased(binder, crash))";
     assert_eq!(worded_start.matches(kind).count(), 1, "{worded_start}");
     assert_eq!(worded_start.matches("Cased(").count(), 1, "{worded_start}");
+    for start in ["\nfn start_command(", "\npub(crate) fn start_under<"] {
+        let start = &source[source.find(start).unwrap()..];
+        let start = &start[..start.find("\n}\n").unwrap()];
+        assert_eq!(start.matches("&networked").count(), 1, "{start}");
+    }
     let mut cycle = Cycle::new();
     cycle.manifested();
     worded_as(&mut cycle, Some("event"), Some("segment-write"));
@@ -942,7 +994,7 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
 /// cycle. The unit unsets each name that a reader of the start reads: the crash reader's three, the endings
-/// record's, then the arm's.
+/// record's, the arm's and the clock's.
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -955,6 +1007,7 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     let mut names = Given::names();
     names.push(Reader::name(instants::ENDINGS));
     names.push(Reader::name(ARM));
+    names.push(Reader::name(super::clock::CLOCK));
     let rows = [
         (None, None, Some(None)),
         (Some("event"), None, Some(None)),
@@ -1024,6 +1077,7 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
             ),
             armed,
             None,
+            super::clock::Provider::Scripted,
         );
         let mut units = lingering();
         let now = Cell::new(0_u64);
@@ -1075,6 +1129,7 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_refuses_its_instant_ahead_of_every_custody_step",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             cycle.started(1);
@@ -1108,6 +1163,11 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
                 (exit, steps.as_slice()),
                 (1, &["admitted", "bound", "release"].map(String::from)[..])
             );
+            assert_eq!(
+                custody::opened(&cycle.state, 1)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the arena is refused by the case's own refusal of its hugepages"
+            );
             assert!(
                 !cycle.state.join(WRITES).exists(),
                 "a tenure refused at the arena begins no record"
@@ -1132,6 +1192,7 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_no_report_of_its_start",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             worded_as(&mut cycle, None, Some("segment-write"));
@@ -1175,4 +1236,115 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
             );
         },
     );
+}
+
+/// The six words of the fixture owner's fill holds are words of neither gated reader. The crash's reader,
+/// which a gated start and a gated owner call first under either arm, refuses each, and the writes record's
+/// reader refuses each under the event arm.
+#[test]
+fn the_gated_readers_refuse_the_fixture_owner_s_six_words() {
+    let six = [
+        "data-begun",
+        "data-sent",
+        "data-written",
+        "published",
+        "ack-begun",
+        "acked",
+    ];
+    for word in six {
+        for arm in [None, Some("event"), Some("control")] {
+            let var = words(arm, Some(word));
+            let crash = Given::read(&crash_words(&var)).unwrap_err();
+            assert!(
+                crash.starts_with("KESTRIKE_CELL_INSTANT: "),
+                "{word}: {crash}"
+            );
+        }
+        let refused = named(&words(None, Some(word))).unwrap_err();
+        assert!(refused.ends_with(WORDS), "{word}: {refused}");
+    }
+}
+
+fn pointing<'w>(
+    point: &'w str,
+    instant: Option<&'w str>,
+) -> impl Fn(&str) -> Option<OsString> + 'w {
+    move |name: &str| match name {
+        "KESTRIKE_CELL_POINT" => Some(OsString::from(point)),
+        "KESTRIKE_CELL_INSTANT" => instant.map(OsString::from),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_no_state() {
+    use super::super::cell::commands::Owner;
+    let cycle = Cycle::new();
+    let dir = cycle.state.as_path();
+    let (own, held) = (("made-run-1", 4), Instant::SuffixLanded);
+    let point = pointing("suffix-landed", None);
+    assert_eq!(arms(&point, dir, own), Ok(Armed::Pointed(held)));
+    let both = arms(&pointing("suffix-landed", Some("segment-write")), dir, own);
+    let both = both.unwrap_err();
+    assert!(
+        both.starts_with("KESTRIKE_CELL_POINT: it admits no word beside a state"),
+        "{both}"
+    );
+    for (arm, word) in [(Some("control"), "segment-write"), (None, "streaming")] {
+        let worded = pointing("suffix-landed", Some(word));
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+            name => worded(name),
+        };
+        let refused = arms(&var, dir, own).unwrap_err();
+        let beside =
+            "KESTRIKE_CELL_POINT: it admits no word beside a word of KESTRIKE_CELL_INSTANT";
+        assert!(refused.starts_with(beside), "{arm:?} and {word}: {refused}");
+    }
+    for word in ["root-slot-write", "root-slot-landed", "activation-write"] {
+        let refused = arms(&pointing(word, None), dir, own).unwrap_err();
+        assert!(
+            refused.starts_with("KESTRIKE_CELL_POINT: it admits one of segment-write, "),
+            "{word}: {refused}"
+        );
+    }
+    let read = |word| Given::read(&pointing("suffix-landed", Some(word))).unwrap_err();
+    assert_eq!(read("journal-block-header"), read("streaming"));
+    let given = Given::read(&point).unwrap();
+    let binder = || Binder::new(cycle.host.clone(), cycle.state.clone());
+    let plain = super::commands::ebs(binder(), None).unwrap().passed();
+    let scripted = super::clock::Provider::Scripted;
+    let handed = Worded(Cased(binder(), given), Armed::Pointed(held), None, scripted).passed();
+    let own: Vec<_> = (handed.iter())
+        .filter(|pair| !plain.contains(pair))
+        .collect();
+    let word = ("KESTRIKE_CELL_POINT".to_owned(), "suffix-landed".to_owned());
+    assert_eq!(own, [&word], "the unit is handed the point alone");
+    drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
+    assert_eq!(arms(&point, dir, own_cycle()), Ok(Armed::Later(held, 1)));
+    let other = arms(&pointing("header-write", None), dir, own_cycle()).unwrap_err();
+    assert!(
+        other.starts_with("KESTRIKE_CELL_POINT: cell-writes states the instant suffix-landed")
+            && other.ends_with(WORDS),
+        "{other}"
+    );
+    assert!(
+        WORDS.contains("\n  KESTRIKE_CELL_POINT "),
+        "the text names the point"
+    );
+    let later = Worded(
+        Cased(binder(), given),
+        Armed::Later(held, 1),
+        None,
+        scripted,
+    )
+    .passed();
+    let own: Vec<_> = (later.iter())
+        .filter(|pair| !plain.contains(pair))
+        .collect();
+    assert_eq!(own, [&word], "a later start hands the point alone too");
+}
+
+fn own_cycle() -> (&'static str, u64) {
+    ("made-run-1", 4)
 }

@@ -8,7 +8,7 @@
 //! - THE WAITING REQUEST'S REVISIT: only a get or a put that no engine admitted, refused or passed over for a fault at the place where it waited for the engine's room, revisits an earlier endpoint of its slot that now holds the slot's route. It is offered there once, in the turn of that refusal: admitted, it stops; where that engine has no room, it waits at that endpoint; refused there, the refusal is shown to that endpoint's policy and the walk goes on behind the place it had waited at. So a request that waited at a later endpoint while an earlier one took the slot at a higher tenure is served by the earlier one, where it would else end `OwnerUnavailable` though no engine ever admitted it. No admitted operation is walked again. The passed prefix is read only behind such a refusal: not at a first offer, which starts at the slot's first endpoint, and not while the engine's pressure continues. An operation that waits at the earlier endpoint stands there, and where that endpoint later refuses it, it walks on from that place as any waiting operation does, so an endpoint it passed before can be offered it again; none of them admitted it and no frame of it left. An INVALIDATE is never moved back, since one that waited for the engine's room may have reached that endpoint's owner.
 //! - A FAULT IS PASSED OVER AS AN UNROUTED REFUSAL: an endpoint under its slot's fault is offered no request, and each operation that passes it over shows its session policy what a refusal for a route that stands elsewhere shows. The offer that passes the endpoint over is the trigger outside a standby recovery, and the policy's due tick is what opens the session, one opening time later, also where no further offer follows. So the fault ends at the READY of an owner of the declared shard and stands at the READY of any other. While the endpoint answers each opening with a READY of another shard, the cost is at most one handshake each opening time while requests arrive for the slot, and nothing opens while none arrives, but while its slot recovers a standby: there the leaving and each such READY show the endpoint the refusal, and the due tick opens the session once an opening time with no request; an opening it leaves unanswered is followed on the policy's backoff, as at any endpoint that reads down. No request frame goes to the endpoint.
 //! - ONE RECORD A PEER: the session policy keeps one record for each endpoint and decides each by that endpoint's own signals.
-//! - STANDBY RECOVERY, in a slot of more than one endpoint: the walk stops at an endpoint that admits, so a standby listed behind the serving endpoint is offered nothing, and one that reads up over a session the route has left, over one the engine ended or under its slot's fault holds no opening time. The leaving of the endpoint that served is the one event that shows the slot needs it. So when the record of an endpoint leaves up with no fault of its own, its generation was SEEN HOLDING the slot's route or the endpoint still holds it, and no other endpoint of the slot reads up and holds the route, the slot begins standby recovery, in [`Router::signal`]. Each other endpoint that reads up is first shown what an unrouted refusal shows, which takes its record down for one opening time, one under the slot's fault and one with no active session among them. Then each other endpoint of the slot, and no endpoint of another slot, has its record hastened, as [`Record::hastened`] states, once. While the slot recovers, [`Router::check`] classifies each counted activation behind the READY's check of the declared shard, the READY to an opening that was in flight at the leaving among them: an endpoint that reads up and holds the route ends the recovery, and one that reads up and does not is shown the unrouted refusal, so the policy's due tick opens a session with it one opening time later, with no further offer. A showing is the policy's decision alone: it opens no session, offers no request, ends no fault and hastens no one. So these showings start at most one opening of an endpoint each opening time while the time one opening time behind the showing stays below the clock's last value, which bounds the policy's starts for that endpoint and not its handshake frames, the openings behind a lost session or the sum over the slot, and an opening the endpoint leaves unanswered is followed on the policy's backoff. A leaving begins nothing where another endpoint of the slot reads up and holds the route, or where the generation that left was not seen holding it and does not hold it at the leaving: a deposed endpoint that answers at a lower tenure returns to up at each opening and leaves up at the next offer it refuses, and the slot's other endpoints keep their records and their backoff. A faulted endpoint served nothing, so its record's leaving up at a passed-over offer begins nothing either. Idleness begins no recovery, a recovery under way goes on without another offer, and a slot of one endpoint begins none.
+//! - STANDBY RECOVERY, in a slot of more than one endpoint: the walk stops at an endpoint that admits, so a standby listed behind the serving endpoint is offered nothing but the invalidate named below, and one that reads up over a session the route has left, over one the engine ended or under its slot's fault holds no opening time. The one request that passes a serving endpoint is an invalidate that the endpoint's client refused for its spent request numbers: the walk offers that invalidate to the standby, and a refusal by the standby's client is shown to the standby's policy as any offer's is. The leaving of the endpoint that served is the one event that shows the slot needs the standby. So when the record of an endpoint leaves up with no fault of its own, its generation was SEEN HOLDING the slot's route or the endpoint still holds it, and no other endpoint of the slot reads up and holds the route, the slot begins standby recovery, in [`Router::signal`]. Each other endpoint that reads up is first shown what an unrouted refusal shows, which takes its record down for one opening time, one under the slot's fault and one with no active session among them. Then each other endpoint of the slot, and no endpoint of another slot, has its record hastened, as [`Record::hastened`] states, once. While the slot recovers, [`Router::check`] classifies each counted activation behind the READY's check of the declared shard, the READY to an opening that was in flight at the leaving among them: an endpoint that reads up and holds the route ends the recovery, and one that reads up and does not is shown the unrouted refusal, so the policy's due tick opens a session with it one opening time later, with no further offer. A showing is the policy's decision alone: it opens no session, offers no request, ends no fault and hastens no one. So these showings start at most one opening of an endpoint each opening time while the time one opening time behind the showing stays below the clock's last value, which bounds the policy's starts for that endpoint and not its handshake frames, the openings behind a lost session or the sum over the slot, and an opening the endpoint leaves unanswered is followed on the policy's backoff. A leaving begins nothing where another endpoint of the slot reads up and holds the route, or where the generation that left was not seen holding it and does not hold it at the leaving: a deposed endpoint that answers at a lower tenure returns to up at each opening and leaves up at the next offer it refuses, and the slot's other endpoints keep their records and their backoff. A faulted endpoint served nothing, so its record's leaving up at a passed-over offer begins nothing either. Idleness begins no recovery, a recovery under way goes on without another offer, and a slot of one endpoint begins none.
 //! - NO ENDPOINT READS UP BETWEEN TWO CHECKS WHILE ITS SLOT RECOVERS: the recovery's beginning shows every other endpoint that reads up the refusal, and the endpoint that left reads down or opening. Each later activating READY is classified in its own turn, ahead of the next endpoint's poll, where its endpoint ends the recovery or is shown the refusal. The policy brings a record up at an activating READY alone, and an unrouted refusal takes a record that reads up down. So the armed check reads the one endpoint whose READY it classifies: no other endpoint of the slot reads up there, also where a response of a standing session bound a withdrawn route again, and the endpoint that ends a recovery is the one whose READY holds the route.
 //! - SEEN HOLDING is a latch of one generation: [`Router::check`] sets it where it reads the session as holding the slot's route at its counted activation and clears it at the endpoint's next counted activation, and an endpoint that still holds the route at its leaving qualifies whatever the latch reads. The latch is what qualifies a serving endpoint whose session the engine ended, or whose route was withdrawn or raised by a successor no slot lists, since such an endpoint no longer holds the route when its record leaves up.
 //! - THE ROWS' WORD: `rows_changed` reads false only where no member of an endpoint's row, as [`Router::row`] gives it beside its client's observer, was written since the word was last taken, so a caller that reads false holds rows that still stand. The word is true from the build and is set at each place the driver writes a member or calls the engine where the call can write one: the READY check's verdict, here; the session policy's action, here; and, in the driver's turn, a poll that accepted a datagram, dropped one or left its client's state other than it found it, and an INVALIDATE the engine left unsent. A signal that decides no action sets nothing: it changes the policy's record, which is no member of a row. Nothing but the take clears the word. A later writer of a row's member owes a set beside its write. The word rests on one premise about the engine's client, which is read from its code: of the calls the driver makes on a client, only its poll, its `session`, its `abandon_opening` and an `invalidate` at a spent send sequence write what its observer reads.
@@ -20,8 +20,10 @@ use std::sync::Arc;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{Client, SessionObserved};
 use crate::net::datagram::Datagrams;
+use crate::net::frame::OtherVersion;
 use crate::net::ownership::Shard;
 
+use super::asking::Asking;
 use super::config::Slot;
 use super::operation::Turn;
 use super::policy::{self, Action, Bounds, Record, Signal};
@@ -39,6 +41,8 @@ pub struct PeerRow {
     pub fault: Option<Shard>,
     /// The engine client's session as its observer reads it at this call; its `active` is `None` while no session is active.
     pub session: SessionObserved,
+    /// The wire versions of the last owner datagram that a poll of this endpoint's client dropped at the version field. A poll that reports such a datagram replaces the stored versions. A poll that accepts a datagram and reports none clears the field. Every other poll preserves it.
+    pub other_version: Option<OtherVersion>,
 }
 
 /// What the driver holds of one endpoint.
@@ -54,8 +58,12 @@ pub(super) struct Peer {
     fault: Option<Shard>,
     /// SEEN HOLDING: whether the session of the endpoint's last counted activation held its slot's route at that activation.
     routed: bool,
+    other_version: Option<OtherVersion>,
     /// Whether this turn's poll took an activating READY.
     pub(super) activated: bool,
+    /// Whether this turn's poll withheld the endpoint's session: the shard route stopped admitting the session's tenure.
+    pub(super) withheld: bool,
+    asking: Asking,
 }
 
 /// One configured slot.
@@ -80,9 +88,14 @@ pub(super) struct Router {
 
 impl Router {
     /// The router of `slots`, which the driver's build checked, over endpoints whose policy bounds are `bounds` in endpoint order and whose clients share `routes`.
-    pub(super) fn new(slots: &[Slot<'_>], bounds: Vec<Bounds>, routes: Arc<ShardRoutes>) -> Self {
-        let mut peers: Box<[Peer]> = (bounds.into_iter())
-            .map(|bounds| Peer {
+    pub(super) fn new(
+        slots: &[Slot<'_>],
+        bounds: Vec<Bounds>,
+        asking: Vec<Asking>,
+        routes: Arc<ShardRoutes>,
+    ) -> Self {
+        let mut peers: Box<[Peer]> = (bounds.into_iter().zip(asking))
+            .map(|(bounds, asking)| Peer {
                 slot: 0,
                 bounds,
                 record: Record::START,
@@ -91,7 +104,10 @@ impl Router {
                 admitted: false,
                 fault: None,
                 routed: false,
+                other_version: None,
                 activated: false,
+                withheld: false,
+                asking,
             })
             .collect();
         for (at, slot) in slots.iter().enumerate() {
@@ -139,8 +155,39 @@ impl Router {
     }
 
     /// Adds the datagrams a poll of `endpoint`'s client accepted to the endpoint's count.
-    pub(super) fn heard(&mut self, endpoint: usize, accepted: u32) {
-        self.peers[endpoint].accepted += u64::from(accepted);
+    pub(super) fn heard(&mut self, endpoint: usize, accepted: u32, other: Option<OtherVersion>) {
+        let peer = &mut self.peers[endpoint];
+        peer.accepted += u64::from(accepted);
+        if other.is_some() || accepted > 0 {
+            peer.other_version = other;
+        }
+    }
+
+    /// Starting a turn clears `endpoint`'s waiting admissions and preserves its question cooldown.
+    pub(super) fn begin_asking(&mut self, endpoint: usize) {
+        self.peers[endpoint].asking.begin();
+    }
+
+    pub(super) fn waits(&mut self, endpoint: usize, admitted_us: u64) {
+        self.peers[endpoint].asking.waits(admitted_us);
+    }
+
+    #[cfg(test)]
+    pub(super) fn asks_alone(&self, endpoint: usize, admitted_us: u64, now_us: u64) -> bool {
+        let peer = &self.peers[endpoint];
+        planted(Plant::QuestionEachPurge)
+            && peer.record.up()
+            && peer.asking.alone(admitted_us, now_us)
+    }
+
+    /// `asks` returns `true` when `endpoint`'s record is up and its question is due at `now_us`. A `true` result starts the endpoint's next cooldown.
+    pub(super) fn asks(&mut self, endpoint: usize, now_us: u64) -> bool {
+        #[cfg(test)]
+        if planted(Plant::NoQuestion) {
+            return false;
+        }
+        let peer = &mut self.peers[endpoint];
+        peer.record.up() && peer.asking.ask(now_us)
     }
 
     /// The turn at `now_us` as `endpoint`'s operations read it: under its session generation and its count of accepted datagrams.
@@ -332,10 +379,13 @@ impl Router {
         }
     }
 
-    /// The earliest time at which the passed time alone changes an endpoint's record.
+    /// The earliest record transition or question deadline determines the next wake. A question deadline counts only while its endpoint's record is up.
     pub(super) fn wake_us(&self) -> Option<u64> {
         (self.peers.iter())
-            .filter_map(|peer| peer.record.wake_us(&peer.bounds))
+            .flat_map(|peer| {
+                let asks = peer.asking.due_us().filter(|_| peer.record.up());
+                peer.record.wake_us(&peer.bounds).into_iter().chain(asks)
+            })
             .min()
     }
 
@@ -347,6 +397,7 @@ impl Router {
             admitted: peer.admitted,
             fault: peer.fault,
             session,
+            other_version: peer.other_version,
         }
     }
 }

@@ -9,12 +9,13 @@ use std::path::Path;
 
 use super::files::strerror;
 use super::git::{self, Done};
+use super::proof_log::regular;
 use super::stop::Stop;
 use super::store::STORE;
 use super::values::{argument, cause, count, keys, printable, profile_name, strings, text};
 use crate::environ::Environ;
 use crate::json::{self, Integer, Object, Value};
-use crate::ownership::{is_file, is_link};
+use crate::ownership::ignored;
 use crate::text::{Text, strip_str, words};
 
 /// The most bytes `plant.json` or `plant.patch` holds.
@@ -157,18 +158,29 @@ fn rejected(name: &Text, rule: impl Into<Text>) -> Stop {
     Stop::rejected(reason)
 }
 
-/// `bounded` reads `path` up to one byte past [`RECORD_BOUND`] and returns `None` when it holds more.
-fn bounded(name: &Text, path: &Path) -> Result<Option<Vec<u8>>, Stop> {
-    let unreadable = |error: std::io::Error| {
-        let mut reason = Text::from_os(path.file_name().unwrap_or_default());
-        reason.push_str(" is unreadable: ");
-        reason.push_str(&strerror(&error));
-        rejected(name, reason)
-    };
+fn unreadable(name: &Text, path: &Path, error: &std::io::Error) -> Stop {
+    let mut reason = Text::from_os(path.file_name().unwrap_or_default());
+    reason.push_str(" is unreadable: ");
+    reason.push_str(&strerror(error));
+    rejected(name, reason)
+}
+
+/// `opened` returns the handle that [`regular`] checked, so a later replacement of `path` leaves the caller
+/// reading the original file.
+fn opened(name: &Text, path: &Path) -> Result<Option<File>, Stop> {
+    match regular(path, libc::O_NOFOLLOW) {
+        Ok(file) => Ok(file),
+        Err(error) if ignored(&error) || error.raw_os_error() == Some(libc::ENXIO) => Ok(None),
+        Err(error) => Err(unreadable(name, path, &error)),
+    }
+}
+
+/// The extra byte distinguishes an oversized file from one exactly [`RECORD_BOUND`] bytes long.
+fn bounded(name: &Text, path: &Path, file: File) -> Result<Option<Vec<u8>>, Stop> {
     let mut data = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(RECORD_BOUND as u64 + 1).read_to_end(&mut data))
-        .map_err(unreadable)?;
+    file.take(RECORD_BOUND as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| unreadable(name, path, &error))?;
     Ok((data.len() <= RECORD_BOUND).then_some(data))
 }
 
@@ -182,17 +194,18 @@ fn files_and_record(
     let unreadable = |error: &dyn std::fmt::Display| {
         rejected(name, format!("plant.json is unreadable: {error}"))
     };
-    for path in [record, patch] {
-        let regular = is_file(path).map_err(|error| unreadable(&error))?
-            && !is_link(path).map_err(|error| unreadable(&error))?;
-        if !regular {
+    let (record_file, patch_file) = match (opened(name, record), opened(name, patch)) {
+        (Ok(Some(record_file)), Ok(Some(patch_file))) => (record_file, patch_file),
+        (Ok(None), _) | (_, Ok(None)) => {
             return Err(rejected(
                 name,
                 "plant.json and plant.patch are both required, as regular files",
             ));
         }
-    }
-    let (data, patch_bytes) = (bounded(name, record)?, bounded(name, patch)?);
+        (Err(stop), _) | (_, Err(stop)) => return Err(stop),
+    };
+    let data = bounded(name, record, record_file)?;
+    let patch_bytes = bounded(name, patch, patch_file)?;
     let (Some(data), Some(patch_bytes)) = (data, patch_bytes) else {
         return Err(rejected(
             name,
@@ -436,10 +449,15 @@ pub(super) fn load_plant(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     use super::{field, fields, files_and_record, rules};
     use crate::json::{self, Value};
+    use crate::paths::tests::Scratch;
     use crate::text::Text;
 
     const ID: &str = "i6-later-tenure-epoch";
@@ -470,5 +488,42 @@ mod tests {
         let property = r#""miss_cause": {"cause": "property", "evidence": "a sentence"}"#;
         let changed = miss_cause(&stored.replace(member, property));
         assert!(matches!(changed, Value::Object(_)), "{changed:?}");
+    }
+
+    #[test]
+    fn a_record_name_that_changes_to_a_link_during_the_load_yields_no_byte_of_the_links_target() {
+        const LOADS: usize = 20_000;
+        const LIMIT: Duration = Duration::from_secs(60);
+        let scratch = Scratch::new("record-name-changes");
+        let [record, patch, outside, next] =
+            ["plant.json", "plant.patch", "outside.json", "next"].map(|name| scratch.0.join(name));
+        fs::write(&record, "[1]").expect("written");
+        fs::write(&patch, "inside").expect("written");
+        fs::write(&outside, "[2]").expect("written");
+        let done = AtomicBool::new(false);
+        let (mut read, mut refused) = (0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    symlink(&outside, &next).expect("linked");
+                    fs::rename(&next, &record).expect("renamed");
+                    fs::write(&next, "[1]").expect("written");
+                    fs::rename(&next, &record).expect("renamed");
+                }
+            });
+            let (mut foreign, mut loads) = (0, 0);
+            let started = Instant::now();
+            while loads < LOADS || (read == 0 || refused == 0) && started.elapsed() < LIMIT {
+                loads += 1;
+                match files_and_record(&Text::from(ID), &record, &patch) {
+                    Ok((data, ..)) if data == b"[1]" => read += 1,
+                    Ok(_) => foreign += 1,
+                    Err(_) => refused += 1,
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(foreign, 0, "loads that read the link's target of {loads}");
+        });
+        assert!(read > 0 && refused > 0, "read {read} refused {refused}");
     }
 }

@@ -8,11 +8,12 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::shared::{
-    PINS_BYTES, PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank,
-    pin_lines, positive, read_json, same_json,
+    Link, PINS_BYTES, PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank,
+    open_nowait, pin_lines, positive, read_json, same_json,
 };
 use super::test_support::{
-    args, ascii_or_utf8, case, field, fifo_at, items, object, recorded_rows, unwaited,
+    BUFFER_NO_ROOM, ROOM, args, ascii_or_utf8, case, field, fifo_at, items, object, padded,
+    recorded_rows, unwaited,
 };
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -174,6 +175,54 @@ fn a_fifo_with_no_writer_and_a_device_are_no_regular_file_and_get_no_wait() {
     assert_eq!(from_fifo, refused(&fifo));
     let null = Path::new("/dev/null");
     assert_eq!(sentence(read_json(null)), refused(null));
+}
+
+#[test]
+fn a_fifo_that_holds_bytes_is_refused_by_each_reader_with_its_bytes_unread() {
+    use std::io::{Read as _, Write as _};
+    let scratch = Scratch::new("read-queued");
+    let fifo = scratch.0.join("queued.json");
+    fifo_at(&fifo);
+    let mut held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    held.write_all(b"{}\n").unwrap();
+    let shown = fifo.display().to_string();
+    let read = fifo.clone();
+    assert_eq!(
+        unwaited(&fifo, move || sentence(read_json(&read))),
+        format!("unreadable {shown}: it is no regular file")
+    );
+    let read = fifo.clone();
+    let bounded = unwaited(&fifo, move || {
+        bounded_read(open_nowait(&read, Link::Followed).unwrap(), READ_LIMIT)
+    });
+    assert_eq!(
+        bounded,
+        Err(Unread::Refused("it is no regular file".to_owned()))
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let declared = |path: &Path| match crate::scan_barriers::read_declaration(path) {
+            Err(crate::scan_barriers::End::Refused(refusal)) => refusal.sentence().to_string(),
+            _ => panic!("the declaration at {} is read", path.display()),
+        };
+        let read = fifo.clone();
+        assert_eq!(
+            unwaited(&fifo, move || declared(&read)),
+            format!("unreadable declaration {shown}: it is no regular file")
+        );
+        assert_eq!(
+            declared(Path::new("/dev/null")),
+            "unreadable declaration /dev/null: it is no regular file"
+        );
+    }
+    let mut queued = [0u8; 8];
+    assert_eq!(held.read(&mut queued).ok(), Some(3), "a reader took bytes");
+    assert_eq!(&queued[..3], b"{}\n");
 }
 
 #[test]
@@ -340,8 +389,20 @@ fn the_readers_stop_one_byte_past_the_limit() {
     assert_eq!(file.stream_position().unwrap(), 6);
 }
 
+/// A read buffer that finds no room is the crash of the file and the reservation, and the
+/// bounded read's refusal of its own kind.
+///
+/// The last rows hold the read buffer's arm of `read_json` by its words and its mark. The
+/// file is a document with spaces behind it up to twice the thread's limit, so the buffer,
+/// which takes the file in chunks of 8,192 bytes and doubles, is refused the room for one
+/// more chunk ahead of any parse. The crash names the file and that reservation and carries
+/// the mark of a refused reservation (`Crash::found_no_room`); with the limit lifted the same
+/// file is read. The control is a name at which no file stands, whose crash carries no mark.
+/// A read that builds the buffer's crash with no mark fails.
 #[test]
 fn a_buffer_that_finds_no_room_is_a_crash_and_a_refusal_of_its_own_kind() {
+    use crate::heap::{limited, refusals};
+
     let scratch = Scratch::new("read-room");
     let path = scratch.0.join("wide.json");
     fs::write(&path, format!("\"{}\"", "a".repeat(1 << 20))).unwrap();
@@ -359,6 +420,19 @@ fn a_buffer_that_finds_no_room_is_a_crash_and_a_refusal_of_its_own_kind() {
         panic!("a refusal of the buffer's own kind: {bounded:?}")
     };
     assert!(text.ends_with("more bytes do not fit in memory"), "{text}");
+
+    let padded_file = scratch.0.join("padded.json");
+    fs::write(&padded_file, padded(r#"{"id": "wide"}"#)).unwrap();
+    let read = || {
+        let read = read_json(&padded_file);
+        read.map(|read| matches!(read, Value::Object(_)))
+            .map_err(|crash| (crash.to_string(), crash.found_no_room()))
+    };
+    let fault = format!("unreadable {}: {BUFFER_NO_ROOM}", padded_file.display());
+    assert_eq!(refusals(|| limited(ROOM, read)), (Err((fault, true)), 1));
+    assert_eq!(read(), Ok(true));
+    let absent = read_json(&scratch.0.join("absent.json")).expect_err("a crash");
+    assert!(!absent.found_no_room(), "{absent}");
 }
 
 #[test]

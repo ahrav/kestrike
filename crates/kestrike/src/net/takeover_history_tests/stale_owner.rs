@@ -743,7 +743,7 @@ fn refused_flip(
     name: &str,
 ) -> Result<(), &'static str> {
     let request = |volume| {
-        Retirement::new(volume, Role::Active, target, Trigger::Activation)
+        Retirement::new(own.shard, volume, Role::Active, target, Trigger::Activation)
             .expect("a retiring trigger")
     };
     if request(own.active).admit(own) != Ok(Admitted::Flip) {

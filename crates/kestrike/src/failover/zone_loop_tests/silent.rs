@@ -1,8 +1,9 @@
 use crate::failover::reconcile::Reconciler;
-use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Health, Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::{Tick, ZoneLoop};
+use crate::net::ownership::ActivatedEpoch;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{AsReconciler, MemLog};
 
@@ -94,8 +95,8 @@ fn a_standby_whose_entry_leaves_for_less_than_the_bound_stays_protected() {
     }
 }
 
-/// While H3 publishes nothing the shard reads `StandbyUnknown`. The bound restarts at the first survey that reads
-/// H3 live again.
+/// H3 publishes nothing from 50 s to 400 s: the shard reads `StandbyUnknown` through 140 s and `StandbySilent`
+/// from 150 s. The bound restarts at the first survey that reads H3 live again.
 #[test]
 fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the_bound_again() {
     let mut fixture = zone(1);
@@ -103,9 +104,13 @@ fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the
     fixture.stopped.insert((3, 1));
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     assert_eq!(read(&tick(&mut fixture, &[], NAMED), 1).0, PROTECTED);
-    for at in 5..=40 {
+    for at in 5..=14 {
         let quiet = tick(&mut fixture, &[3], NAMED + at * 10 * S);
         assert_eq!(read(&quiet, 1), (unknown, 0, true), "{at}0 s");
+    }
+    for at in 15..=40 {
+        let quiet = tick(&mut fixture, &[3], NAMED + at * 10 * S);
+        assert_eq!(read(&quiet, 1), (SILENT, 1, true), "{at}0 s");
     }
     for at in 41..=50 {
         let back = tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -586,8 +591,8 @@ fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
     fixture.stopped.insert((3, 1));
     for at in 0..=17 {
         match at {
-            6 => assert!(fixture.unhealthy.insert(2)),
-            _ => drop(fixture.unhealthy.remove(&2)),
+            6 => assert!(fixture.health.insert(2, Health::Unhealthy).is_none()),
+            _ => drop(fixture.health.remove(&2)),
         }
         let seen = tick(&mut fixture, &[], NAMED + at * 10 * S);
         let silent = seen.survey.silent().len();
@@ -598,6 +603,74 @@ fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
                 false => (SILENT, 1, true),
             };
             assert_eq!(read(&seen, 1), expected, "{at}0 s");
+        }
+    }
+}
+
+#[test]
+fn an_unhealthy_owner_keeps_the_run_only_where_its_report_shows_the_shard_served_at_the_record_s_tenure()
+ {
+    const GRACE_US: u64 = 60 * S;
+    type Change = fn(&mut VolumeEntry);
+    let later = |e: &mut VolumeEntry| {
+        let (generation, epoch) = e.tenure.expect("the serving entry's tenure");
+        e.tenure = Some((generation, ActivatedEpoch::new(epoch.get() + 2).unwrap()));
+    };
+    let rows: [(&str, bool, Option<Change>, Option<u64>); 6] = [
+        ("a Report at the grace", true, Some(|_| {}), None),
+        (
+            "a Report one microsecond older than the grace",
+            false,
+            Some(|e| e.report_age_us = Some(GRACE_US + 1)),
+            None,
+        ),
+        (
+            "no Report age",
+            false,
+            Some(|e| e.report_age_us = None),
+            None,
+        ),
+        ("another tenure", false, Some(later), None),
+        ("no entry of the shard", false, None, None),
+        (
+            "a Report at the grace until the reports stop",
+            true,
+            Some(|_| {}),
+            Some(15),
+        ),
+    ];
+    for (row, kept, change, stops_at) in rows {
+        let mut fixture = zone(1);
+        designate_all(&mut fixture);
+        fixture.stopped.insert((3, 1));
+        assert!(fixture.health.insert(2, Health::Unhealthy).is_none());
+        let mut served = fixture.serves(2);
+        assert_eq!(served.len(), 1, "{row}: H2 owns shard 1");
+        served[0].report_age_us = Some(GRACE_US);
+        let entries: Vec<VolumeEntry> = match change {
+            Some(change) => {
+                change(&mut served[0]);
+                served
+            }
+            None => Vec::new(),
+        };
+        for at in 0..=25 {
+            let stopped = stops_at.is_some_and(|stops_at| at >= stops_at);
+            for number in (1..=fixture.hosts).filter(|&number| number != 2) {
+                fixture.publish(number, &[]);
+            }
+            if !stopped {
+                fixture.publish(2, &entries);
+            }
+            let directory = Ok(fixture.directory());
+            let now_us = NAMED + at * 10 * S;
+            let seen = fixture.zone.tick(directory, &mut fixture.world, now_us);
+            let fresh = stops_at.is_none_or(|stops_at| at < stops_at + 3);
+            let expected = match kept && at >= 10 && fresh {
+                true => SILENT,
+                false => PROTECTED,
+            };
+            assert_eq!(read(&seen, 1).0, expected, "{row}, at {at}0 s");
         }
     }
 }
@@ -674,4 +747,213 @@ fn a_report_key_that_changes_between_two_surveys_ends_the_run() {
         };
         assert_eq!(read(&seen, 1), expected, "{at}0 s");
     }
+}
+
+#[test]
+fn an_owner_lost_beside_an_unread_standby_reads_blocked_and_fires_shard_blocked() {
+    use std::collections::BTreeMap;
+
+    use crate::failover::report::alarm_tests::{catalog, fired_on_parts};
+    use crate::failover::report::status::{Class, ZonePart};
+    use crate::failover::zone_loop::evidence::InstanceState;
+
+    let history = |unread: bool, lost: bool| {
+        let mut fixture = zone(1);
+        designate_all(&mut fixture);
+        let (mut parts, mut rows, mut classes) = (Vec::new(), Vec::new(), Vec::new());
+        for at in 0..=80 {
+            let mut quiet = Vec::new();
+            if unread && at >= 5 {
+                quiet.push(3);
+            }
+            if lost && at >= 20 {
+                quiet.push(2);
+                fixture.world.instances[1].state = InstanceState::Terminated;
+            }
+            let tick = tick(&mut fixture, &quiet, NAMED + at * 10 * S);
+            rows.push(read(&tick, 1).0);
+            classes.push(tick.classes[0]);
+            parts.push(tick.part);
+        }
+        (parts, rows, classes)
+    };
+    let fired = |parts: &[ZonePart]| -> BTreeMap<String, usize> {
+        let catalog = catalog();
+        let rows = catalog["rows"].as_array().unwrap().iter();
+        let in_records = |row: &&serde_json::Value| row["window"]["reports"].is_u64();
+        let status = rows
+            .filter(|row| row["source"] == "status")
+            .filter(in_records);
+        let ids = status.map(|row| row["id"].as_str().unwrap().to_owned());
+        let counted = ids.map(|id| {
+            let count = fired_on_parts(&id, parts);
+            (id, count)
+        });
+        counted.filter(|(_, count)| *count > 0).collect()
+    };
+    let own = |before: &BTreeMap<String, usize>, behind: &BTreeMap<String, usize>| -> Vec<String> {
+        let new = behind.keys().filter(|row| !before.contains_key(*row));
+        new.cloned().collect()
+    };
+    let blocked = |classes: &[Class]| classes.iter().position(|class| *class == Class::Blocked);
+
+    let (whole, lost) = (history(false, false), history(false, true));
+    assert_ne!(own(&fired(&whole.0), &fired(&lost.0)), Vec::<String>::new());
+    assert_eq!(
+        blocked(&lost.2),
+        None,
+        "a live standby takes the shard over"
+    );
+
+    let (alone, both) = (history(true, false), history(true, true));
+    assert_eq!(blocked(&alone.2), None, "the owner serves");
+    assert_eq!(own(&fired(&alone.0), &fired(&both.0)), ["shard-blocked"]);
+    let unconfirmed = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    assert_eq!(both.1.last(), Some(&unconfirmed));
+    assert_eq!(both.2.last(), Some(&Class::Blocked));
+    assert!(blocked(&both.2).is_some_and(|at| at >= 20), "{:?}", both.2);
+}
+
+#[test]
+fn a_new_boot_of_the_standby_s_host_starts_a_new_bound() {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    for at in 0..=20 {
+        if at == 10 {
+            fixture.stopped.insert((3, 1));
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 20 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
+
+#[test]
+fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agent_restarts_each_100_s()
+ {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=30 {
+        if at > 0 && at % 10 == 0 {
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 10 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
+
+#[test]
+fn the_loop_keeps_the_wait_stamps_of_each_shard_s_named_standby_alone() {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    let sealed = fixture.waits(3).remove(0);
+    assert_eq!(sealed.named, Some(true));
+    for number in 1..=fixture.hosts {
+        let entries = if number == 4 {
+            vec![sealed]
+        } else {
+            Vec::new()
+        };
+        fixture.publish(number, &entries);
+    }
+    let directory = Ok(fixture.directory());
+    fixture.zone.tick(directory, &mut fixture.world, NAMED);
+    let stamp = |number: u64| {
+        let reports = &fixture.zone.reports;
+        reports.waited(host(number), sealed.shard, sealed.volume)
+    };
+    assert_eq!((stamp(3), stamp(4)), (Some(NAMED), None));
+}
+
+#[test]
+fn a_named_standby_whose_wait_entry_reads_its_volume_detached_reads_silent_past_the_bound() {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    let [wait] = fixture.waits(3)[..] else {
+        panic!("one wait entry of host 3");
+    };
+    let blind = VolumeEntry {
+        readiness: Some(crate::storage::Readiness::Detached),
+        ..wait
+    };
+    fixture.stopped.insert((3, 1));
+    let mut read_at = |at: u64| {
+        for number in 1..=fixture.hosts {
+            let entries: &[VolumeEntry] = if number == 3 { &[blind] } else { &[] };
+            fixture.publish(number, entries);
+        }
+        let directory = Ok(fixture.directory());
+        let now_us = NAMED + at * 10 * S;
+        let tick = fixture.zone.tick(directory, &mut fixture.world, now_us);
+        read(&tick, 1)
+    };
+    for at in 0..=9 {
+        assert_eq!(read_at(at), (PROTECTED, 0, false), "{at}0 s");
+    }
+    for at in 10..=20 {
+        assert_eq!(read_at(at), (SILENT, 1, true), "{at}0 s");
+    }
+}
+
+/// QUIET-HOST: H3 sends its last report at the survey that names the run, and a doubt falls on a survey that
+/// reads less than the whole zone. In the first history the shard's record read and H5's report read fail
+/// together at 10 s. In the second H5 sends no report from 60 s to 90 s, so it is silent on the survey at 90 s
+/// alone, whose instance listing fails. Each time the standby reads silent more than the bound behind the first
+/// whole survey that follows the doubt, at 120 s and at 200 s. A run that keeps such a survey with no doubt
+/// reads the standby silent at 100 s.
+#[test]
+fn a_doubt_on_a_survey_that_leaves_the_shard_or_the_listing_unread_starts_the_bound_anew() {
+    use crate::storage::store::sim::Arm;
+    let silent_at = |unread_shard: bool| {
+        let mut fixture = zone(1);
+        designate_all(&mut fixture);
+        for at in 0..=3 {
+            tick(&mut fixture, &[], NAMED + at * 10 * S);
+        }
+        let last_us = NAMED + 30 * S;
+        let mut first = None;
+        for at in 1..=22 {
+            let quiet: &[u64] = match (unread_shard, at) {
+                (false, 6..=9) => &[3, 5],
+                _ => &[3],
+            };
+            match (unread_shard, at) {
+                (true, 1) => {
+                    fixture.store.schedule(Arm::Pass);
+                    fixture.store.schedule(Arm::Unavailable);
+                    fixture.world.faults.reports.insert(host(5));
+                }
+                (false, 9) => fixture.world.faults.instances = true,
+                _ => {
+                    fixture.world.faults.reports.clear();
+                    fixture.world.faults.instances = false;
+                }
+            }
+            let read = read(&tick(&mut fixture, quiet, last_us + at * 10 * S), 1);
+            if read.1 == 1 && first.is_none() {
+                assert_eq!(read.0.1, Some(Blocker::StandbySilent));
+                first = Some(at * 10);
+            }
+        }
+        first
+    };
+    assert_eq!(
+        silent_at(true),
+        Some(120),
+        "an unread shard beside a failed read"
+    );
+    assert_eq!(
+        silent_at(false),
+        Some(200),
+        "an unread listing beside a second silent host"
+    );
 }

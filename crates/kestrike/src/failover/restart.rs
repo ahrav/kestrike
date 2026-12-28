@@ -24,7 +24,11 @@
 //!    standby's registration survives it while the own pair stays the one holder. When Report #1 shows instead a
 //!    pair the volume record read after it records for another host as the one holder, with every other registrant
 //!    recorded or under an ended attach's key (`LineagePreempt::resolve_counted` over the census above), the
-//!    restart takes the lineage arm of steps 6 to 9.
+//!    restart takes the lineage arm of steps 6 to 9 when that record pins the pair to its host's live attach or to
+//!    the `Ended` entry the takeover fence marked (`VolumeRecord::preemptable`). The restart raises
+//!    [`Check::Unfenced`] when the record pins the pair to its host's latest entry and that entry is unmarked and
+//!    `Ended`. The restart raises [`Check::RecordedHolder`] when the record pins the pair to any other entry. Both
+//!    refusals leave the volume active and retained (DEVICE-FAILURE-HOLD).
 //! 6. Bump `E: n -> n + 1` by an exact-version compare-and-swap on the shard record read in step 1, and proceed only
 //!    on its acknowledged success; the session is `g·2^32 + 2n + 2`.
 //! 7. Preempt-and-Abort naming the own key, which requires Success. The lineage arm instead registers the own pair
@@ -80,11 +84,21 @@
 //! - NoPredecessorEffectAfterFB: the ready wait returns only after every request of the earlier incarnation ended at
 //!   the card, the self Preempt-and-Abort aborts what remains under the own registration, and Report #2 confirms
 //!   the own pair still holds. A write of an earlier incarnation that lands, before FB or after it as a stale
-//!   attempt, carries that incarnation's session. A cold rerun's index starts empty and names only its own writes, so
+//!   attempt, carries that incarnation's session in the payload record, root or suffix block it writes. A cold
+//!   rerun's index starts empty and names only its own writes, so
 //!   the read check turns such a landing into a miss; a warm rerun restores the checkpoint's entries of earlier
 //!   sessions, and a read of a restored entry checks its header identity (allocation, session, version, key) and its
 //!   chunk checksums before any byte is exposed, so a landing that changed the bytes misses; one that passes both
-//!   carries that entry's own identity and checksummed bytes.
+//!   carries that entry's own identity and checksummed bytes. A suffix block of an earlier incarnation that lands
+//!   behind the warm load that took its unit for the tail stands at or above the end that load's tenure certifies.
+//!   Once that tenure has recorded its own suffix behind it, no later warm load reads the block (CLOSED-TAIL in
+//!   `storage::recovery::delta_replay`). Until then that tenure publishes no fill and acknowledges no removal of a
+//!   resident entry, so a later load that reads the block, as a block of the record's last suffix, applies it over
+//!   no such change. The tenure can acknowledge an INVALIDATE of a key it does not hold, which consults no suffix;
+//!   a later load that reads the block omits each `(key, version)` that INVALIDATE covers, from the coverage it
+//!   fenced (RETAINED-OR-REFUSED in `storage::volume::warm`). An earlier incarnation's bootstrap clear writes only
+//!   zeros. The end of that incarnation's commands keeps such a clear off a unit that a later tenure's suffix
+//!   wrote.
 //! - HOST-LOSS-KEEPS-VOLUME: a step-2 refusal other than a retained refusal, and the `Local::Unenrolled` or
 //!   `Local::Altered` refusal of the volume record reread at step 5 or 8, leave `flip` `None`, so a retained volume
 //!   stays active through host-local faults.
@@ -181,7 +195,6 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
-use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
     ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
@@ -197,8 +210,6 @@ use crate::storage::{
     SpdkAttachError, WarmSource, parse_extended_report,
 };
 
-/// Rounds of `Fencing::fence_all` a fresh activation, a restart or a takeover runs before it refuses an unresolved
-/// page.
 pub const FENCE_ROUNDS: usize = 4;
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
@@ -342,6 +353,9 @@ pub enum Check {
     /// is a pair recorded for this host. The restart refuses with no flip and carries the record's target in
     /// [`Refused::recovery`]. A registrant the volume record ties to no attach keeps `NotHolding(ForeignHolder)` and
     /// its flip.
+    /// When Report #1 shows another host's recorded pair as the one holder among admitted registrants and
+    /// `VolumeRecord::preemptable` rejects that pair's entry, the restart raises [`Check::Unfenced`] when the record
+    /// pins the pair to its host's latest entry and that entry is `Ended`, and [`Check::RecordedHolder`] otherwise.
     RecordedHolder,
     /// A step of the lineage arm failed: a full registrant table before its bump, which holds with the step-1 target
     /// in [`Refused::recovery`], or a step after its acknowledged bump, which holds with the bumped target there. No
@@ -367,7 +381,7 @@ pub enum Check {
     /// bump or flip request.
     Reach(Reach),
     /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command.
+    /// (`ShardRecord::within_limit`).
     PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a
@@ -591,7 +605,7 @@ impl Restarted {
         let record = read.value();
         let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
         let coverage = fencing
-            .coverage()
+            .shared()
             .expect("a complete fencing of a tenure not withdrawn holds its coverage");
         let warm = WarmSource::new(record, volume.layout, &session, coverage);
         let late = recorded.len().saturating_sub(volume.pairs.len());
@@ -639,7 +653,7 @@ impl Restart<'_> {
     /// # Errors
     ///
     /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
-    pub fn run<S: Store, L: WatermarkLog, D: Device>(
+    pub(crate) fn run<S: Store, L: WatermarkLog, D: Device>(
         &self,
         client: &mut Client<S, L>,
         local: &impl LocalSource,
@@ -868,7 +882,7 @@ impl Restart<'_> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        if foreign(volume.value(), self.shard) {
+        if volume.value().shard != Some(self.shard) {
             let named = Check::Volume(Trigger::VolumeState);
             return Err(Check::Lineage(Lineage::Confirm(Box::new(named))));
         }
@@ -937,6 +951,7 @@ impl Restart<'_> {
         ) {
             None => {}
             Some(Contradiction::Retire(trigger)) => return Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => return Err(Check::Deposed),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
         }
         // Suffixes with no checkpoint form a history the warm read replays only over a checkpoint.
@@ -1077,6 +1092,9 @@ impl Restart<'_> {
     /// Register has no room. A Report the judgment would admit for the self preempt, the own pair holding with every
     /// other row admitted, refuses [`Check::Unobserved`], which holds with no flip: the rerun takes the self preempt
     /// once the table counts `N_reg`.
+    /// When the Report shows another host's recorded pair as the one holder among admitted registrants and
+    /// `VolumeRecord::preemptable` rejects that pair's entry, `above` returns [`Check::Unfenced`] when the record pins
+    /// the pair to its host's latest entry and that entry is `Ended`, and [`Check::RecordedHolder`] otherwise.
     fn above<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -1189,6 +1207,7 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
 /// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    shard.within_limit().map_err(Check::PastLimit)?;
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {
         return Ok(());

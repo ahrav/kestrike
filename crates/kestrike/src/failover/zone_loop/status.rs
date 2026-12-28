@@ -5,8 +5,9 @@
 //!   order: `Unobserved`, `Initial` for a shard with no record and no census slot, `RetirementRequested`
 //!   (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later
 //!   generation, `LossUnconfirmed` (`LossUnconfirmed`), `Replacing`, `ReplacementHeld` or `ReplacementExhausted`
-//!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `Initial` for a record
-//!   at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
+//!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `LossUnconfirmed`
+//!   (`LossUnconfirmed`) for a record of `Instance` or `Attached` reach whose owner's report is stale or absent
+//!   outside warm-up, `Initial` for a record at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
 //!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. A shard whose named standby reads silent
 //!   (SILENT-STANDBY in `plan`) carries `StandbySilent` from the device-hold guard on: it reads `Enrolling` where
@@ -20,9 +21,9 @@
 //!   is unknown, and the plan withholds that step. `Protected` and `Enrolling` otherwise carry
 //!   the shard's host-side blocker, `RestartHeld`, `RecordedHolderHold`, `DeviceFailureHold` or `SelfSuspect`, in
 //!   that order, when it has one. A
-//!   `Protected` shard whose owner reads lost carries `QuorumUnreachable` when its named standby's possible probers
+//!   `Protected` shard whose owner `plan::gone` reads gone carries `QuorumUnreachable` when its named standby's possible probers
 //!   span fewer partitions than any detector quorum counts (QUORUM-PREMISE in `plan`), after the standby's own
-//!   `SelfSuspect` and ahead of the owner-side holds of the lost owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
+//!   `SelfSuspect` and ahead of the owner-side holds of that owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
 //!   `DeviceFailureHold`, after `ControlPlaneUnavailable` and ahead of the host-side blocker. A census slot host that
 //!   displaces a live named standby (SLOT-HOST in `plan`) gives its `Enrolling` shard the blocker `Zone::choose`
 //!   returns for that host, after `DeviceFailureHold` and ahead of the host-side blocker. An `Enrolling` shard in
@@ -31,10 +32,8 @@
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
 //!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
 //!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
-//!   `Enrolling` shard's step, the plan's holds report it. When
-//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` or at
-//!   `attach_starts_per_window`, the shard reads `Enrolling` with no blocker for that limit, and no status field
-//!   names the limit. [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
+//!   `Enrolling` shard's step, the plan's holds report it.
+//!   [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
 //!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
 //!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
 //!   holds a unit and whose host's attach the tick ends passes the limit and adds none. The start window stops a
@@ -43,7 +42,7 @@
 //!   attach record and the attach request of a shard in phase `Reserved` or `Recorded` wait where its census slot
 //!   asked for a unit and found none free (UNITS in `plan`): the slot gave its unit away or the loop had not read
 //!   it, and the slots that kept theirs and those asked ahead of it, fresh need first, then by shard, hold the
-//!   limit.
+//!   limit. When all units are held, a census slot waiting for a unit reports [`Limit::EnrollInflightMax`].
 //!   While a deploy phase is open ([`ZoneStatus::gate`] reads `Some`), the plan also leaves out the start, the
 //!   designation and the release of a shard that an unreleased transfer of the phase holds (TRANSFER-HOLD in
 //!   `plan`), and the survey drops the designation of a host that the deploy gate counts in flight, or that another
@@ -53,6 +52,8 @@
 //!   An `Enrolling` shard in `EnrollPhase::Reserved` whose census slot host `Zone::opens` refuses carries
 //!   `NoEligibleHost`, after `ControlPlaneUnavailable`, that host's `DeviceFailureHold` and the `refused` blocker
 //!   `Zone::choose` returns for a displacing slot host.
+//!   A standby need for which `self.slots.bound(shard)` returns `true` reads `NoCandidate` (`MoveBound`), ahead of
+//!   `OwnerUnknown` (`OwnerNotReady`) in the planner's order.
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
 //!   `Shared` shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live
@@ -75,7 +76,7 @@ use crate::failover::loss::Phase;
 use crate::failover::records::Host;
 use crate::failover::report::status::{Class, positions};
 use crate::failover::retire::Target;
-use crate::failover::rollout::{Reason, State};
+use crate::failover::rollout::GateReading;
 use crate::failover::standbys::{Closed, Need};
 use crate::failover::zone_loop::config::CapBelowShards;
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -100,7 +101,8 @@ pub enum EnrollPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShardState {
     /// A `Shared` record names a standby whose host reads live and has a live attach of the active volume with its
-    /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0`.
+    /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0` while its
+    /// owner's report is fresh or the loop is in warm-up.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -114,12 +116,14 @@ pub enum ShardState {
     /// The need has no host to enroll; the blocker names the filter or the evidence that left none.
     NoCandidate,
     /// `Closed` applies when either condition holds:
-    /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
-    ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
+    /// - [`Closed::reserving`] names a bound, or a pending receipt's flip is owed the row the attach would take, for
+    ///   the host of the shard's current census slot, or for every candidate host that reached the attach check when
+    ///   the shard has no current slot;
     ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
     ///   that has not failed is the one candidate, so its bound names the cause. Each host classified as `Closed`
     ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
-    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
+    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair. Or its attach
+    ///   leaves the volume's record no row for a mark the takeover fence owes.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,
@@ -131,12 +135,16 @@ pub enum ShardState {
     /// entry for the shard and the active volume (SILENT-STANDBY in `zone_loop::silent`). No host holds or takes
     /// the shard's census slot in its place, and the standby stays named.
     StandbySilent,
+    StandbyUnhealthy,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
     VolumeImpaired,
-    /// The active volume reads lost and its loss is unconfirmed: beside another impaired or lost volume before
-    /// `VolumeJudgement::confirmed`, or alone in a view that is incomplete this tick or whose
-    /// `VolumeJudgement::streak` is below `loss_run(loss_ticks)`.
+    /// `LossUnconfirmed` applies when either condition holds:
+    /// - The active volume reads lost and its loss is unconfirmed: beside another impaired or lost volume before
+    ///   `VolumeJudgement::confirmed`, or alone in a view that is incomplete this tick or whose
+    ///   `VolumeJudgement::streak` is below `loss_run(loss_ticks)`.
+    /// - The record states `Instance` or `Attached` reach, so its owner's host alone reaches the device, and that
+    ///   host's report is stale or absent outside warm-up.
     LossUnconfirmed,
     Replacing {
         phase: Phase,
@@ -173,6 +181,7 @@ impl ShardState {
             | Self::Closed
             | Self::StandbyUnknown
             | Self::StandbySilent
+            | Self::StandbyUnhealthy
             | Self::OwnerUnknown => None,
         }
     }
@@ -203,7 +212,8 @@ pub enum Blocker {
     CorrelatedHold,
     RetirementRequested,
     /// A host or volume the need depends on reads unknown, in conflict or lost with its loss unconfirmed
-    /// (`ShardState::LossUnconfirmed`): the named standby, a census slot's host, or the active volume.
+    /// (`ShardState::LossUnconfirmed`): the named standby, a census slot's host, the active volume, or the owner of
+    /// a record of `Instance` or `Attached` reach.
     LossUnconfirmed,
     ReplacementExhausted,
     OwnerNotReady,
@@ -214,26 +224,23 @@ pub enum Blocker {
     /// A designation is displaced while the shard's census entry names another host and the named standby holds a
     /// live attach of the active volume.
     PerHostCap,
-    /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
-    /// tick's verdicts and a retired host's instance and report evidence, span fewer than
-    /// [`QUORUM_MIN`](crate::failover::arbiter::QUORUM_MIN) partitions, so the standby can gather fresh replies from
-    /// too few partitions for any detector quorum to nominate its takeover (QUORUM-PREMISE in `plan`, which states
-    /// what the count leaves out, the votes the standby already holds among them).
     QuorumUnreachable,
     /// The owner's report holds the diagnostic entry of a restart held after a bump whose reply is unknown at the
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
     /// owner's next incarnation restarts and serves, a standby takes it over or an operator acts.
     RestartHeld,
-    /// The named standby's host reads live, and no report of it that the loop accepted inside the bound holds the
-    /// standby's wait entry for the shard and its active volume (SILENT-STANDBY in `zone_loop::silent`), so no
-    /// process on that host waits to take a nomination for the shard. The row carries it through the enrollment
-    /// of a successor, until the record names another standby.
+    /// `ZoneLoop::silent` returned the shard for the survey. The row carries it through the enrollment of a
+    /// successor, until the record names another standby.
     StandbySilent,
+    ForeignVolume,
+    StandbyStalled,
+    /// `MoveBound` applies when the shard needs a standby and `walk.count >= MOVES_MAX`.
+    MoveBound,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 23;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -257,6 +264,9 @@ impl Blocker {
         Self::QuorumUnreachable,
         Self::RestartHeld,
         Self::StandbySilent,
+        Self::ForeignVolume,
+        Self::StandbyStalled,
+        Self::MoveBound,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -284,6 +294,9 @@ impl Blocker {
             quorum_unreachable,
             restart_held,
             standby_silent,
+            foreign_volume,
+            standby_stalled,
+            move_bound,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -306,6 +319,9 @@ impl Blocker {
             Self::QuorumUnreachable => quorum_unreachable,
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
+            Self::ForeignVolume => foreign_volume,
+            Self::StandbyStalled => standby_stalled,
+            Self::MoveBound => move_bound,
         }
     }
 }
@@ -320,6 +336,17 @@ const _: () = {
         at += 1;
     }
 };
+
+/// `Limit` identifies the admission bound delaying a shard's step on this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// The shard's start opens a new attach, and the start window holds `attach_starts_per_window` starts inside
+    /// `attach_window_us`.
+    AttachStartsPerWindow,
+    /// The admission counted `enroll_inflight_max` units ahead of the shard's start, or the shard's census slot
+    /// requested a unit after all units were held.
+    EnrollInflightMax,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Holds {
@@ -364,22 +391,47 @@ impl VerdictCounts {
     }
 }
 
+/// The clock of one shard's time without service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unserved {
+    pub counted_us: u64,
+    /// Whether the shard is down and `counted_us` exceeds the unserved bound.
+    pub past: bool,
+    /// Whether this survey read the shard.
+    pub judged: bool,
+}
+
+/// The owner changes the loop counts for an unserved shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub count: u32,
+    /// The loop time of the last counted change.
+    pub last_us: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardStatus {
     pub shard: Shard,
     pub state: ShardState,
     pub blocker: Option<Blocker>,
+    /// The limit the shard's reservation, attach record or attach request waits behind on this tick.
+    pub limit: Option<Limit>,
     /// The `(g, owner, E)` of the shard's census slot, when the plan read the shard's records and the census lists
     /// a slot for it.
     pub target: Option<Target>,
     /// The bound the shard's active volume stands at for the host the plan judged, when the plan reads the shard
-    /// [`ShardState::Closed`] for that reason (`zone_loop::plan::ShardPlan::closed`).
+    /// [`ShardState::Closed`] for that reason, or `EntryCap` on a `Protected` or an `Enrolling` row that waits for a
+    /// row of the volume's record (`zone_loop::plan::ShardPlan::closed`).
     pub closed: Option<Closed>,
     /// The age of the shard's open exposure clock, `Some(0)` on the tick that opens it, and `None` while the clock is
     /// closed.
     pub exposure_us: Option<u64>,
     /// The open exposure is strictly past `standby_target_us`.
     pub overdue: bool,
+    /// `Some` means the loop holds a clock for the shard.
+    pub unserved: Option<Unserved>,
+    /// The shard's counted owner changes while it is unserved.
+    pub moved: Option<Moved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,6 +450,10 @@ pub struct ZoneStatus {
     /// lost. The count
     /// leaves out the reservations this tick's plan admits. `None` when the tick read no directory or no census.
     pub inflight: Option<usize>,
+    /// The shard and host of each unit the tick's admission counted against `enroll_inflight_max`: the census
+    /// slots `inflight` counts, by shard, then each fresh need the plan charged and each reservation it admitted,
+    /// in admission order.
+    pub holders: Option<Vec<(Shard, Host)>>,
     /// If the directory read fails or is refused, `operator` retains the last admitted directory's hold and
     /// `zone_host` is false.
     pub holds: Holds,
@@ -408,7 +464,7 @@ pub struct ZoneStatus {
     /// `None` without one.
     pub unnamed: Option<u32>,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
-    pub gate: Option<(State, Option<Reason>)>,
+    pub gate: Option<GateReading>,
     /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.
     pub owed: usize,
     /// The survey's sequence number in this loop, 1 for the first survey.
@@ -423,12 +479,24 @@ pub struct Exposure {
     // Each entry pairs the shard's last observed target with the time of the first consecutive observation of
     // that target.
     owners: BTreeMap<Shard, (Target, u64)>,
+    served: BTreeMap<Shard, Served>,
+    parked: BTreeMap<Shard, (Target, u64)>,
+    turns: BTreeMap<Shard, u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Served {
+    target: Target,
+    /// The `read_us` of the `serve` call that opened this entry.
+    since_us: u64,
+    waits: bool,
 }
 
 impl Exposure {
     pub fn observe(&mut self, shard: Shard, protected: bool, now_us: u64) -> Option<u64> {
         if protected {
             self.since.remove(&shard);
+            self.turns.remove(&shard);
             return None;
         }
         let since = *self.since.entry(shard).or_insert(now_us);
@@ -452,8 +520,60 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
+    pub(super) fn served_us(&self, shard: Shard, target: Target, read_us: u64) -> u64 {
+        let owner = |target: Target| (target.generation, target.owner);
+        let stands = |held: &&Served| {
+            held.target == target || (held.waits && owner(held.target) == owner(target))
+        };
+        let held = self.served.get(&shard).filter(stands);
+        held.map_or(read_us, |held| held.since_us)
+    }
+
+    pub(super) fn serve(
+        &mut self,
+        shard: Shard,
+        serving: Option<(Target, u64)>,
+        advanced_us: Option<u64>,
+    ) {
+        if let Some((target, read_us)) = serving {
+            let served = Served {
+                target,
+                since_us: self.served_us(shard, target, read_us),
+                waits: true,
+            };
+            self.served.insert(shard, served);
+        }
+        if let Some(served) = self.served.get_mut(&shard) {
+            served.waits &= advanced_us.is_some_and(|at_us| at_us <= served.since_us);
+        }
+    }
+
+    pub(super) fn parked_us(&self, shard: Shard, target: Target, now_us: u64) -> u64 {
+        let held = self.parked.get(&shard).filter(|(kept, _)| *kept == target);
+        held.map_or(now_us, |&(_, since_us)| since_us)
+    }
+
+    pub(super) fn park(&mut self, shard: Shard, target: Target, refused: bool, now_us: u64) {
+        let since_us = self.parked_us(shard, target, now_us);
+        match refused {
+            true => drop(self.parked.insert(shard, (target, since_us))),
+            false => drop(self.parked.remove(&shard)),
+        }
+    }
+
+    pub fn turn(&self, shard: Shard) -> Option<u64> {
+        self.turns.get(&shard).copied()
+    }
+
+    pub fn took(&mut self, shard: Shard, now_us: u64) {
+        self.turns.insert(shard, now_us);
+    }
+
     pub fn retain(&mut self, listed: impl Fn(Shard) -> bool) {
         self.since.retain(|&shard, _| listed(shard));
         self.owners.retain(|&shard, _| listed(shard));
+        self.served.retain(|&shard, _| listed(shard));
+        self.parked.retain(|&shard, _| listed(shard));
+        self.turns.retain(|&shard, _| listed(shard));
     }
 }

@@ -120,7 +120,7 @@ fn episode(begins: Option<usize>) -> Seen {
     let steps = (2 * u64::from(ATTEMPTS) + 5) * RETRY_US / STEP_US;
     for step in 0..=steps {
         let now_us = step * STEP_US;
-        core.tick(&mut requests, now_us);
+        core.tick(&mut requests, now_us, &0);
         poll(&mut core, &mut requests, wire, now_us, &mut sent);
         let begun = sent
             .iter()

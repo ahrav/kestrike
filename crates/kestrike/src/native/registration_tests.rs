@@ -490,7 +490,7 @@ pub(crate) fn mistranslated<'a>(
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
-/// Undoes `registration` under a generous watchdog.
+/// Undoes `registration` under a watchdog whose deadline stays running.
 pub(crate) fn undone(registration: ArenaRegistration<'_>) -> Unregistered<'_> {
     registration.unregister(&watchdog()).unwrap()
 }
@@ -758,7 +758,16 @@ fn only_a_complete_verified_registration_earns_the_address_witness() {
 }
 
 pub(super) fn watchdog() -> Watchdog {
-    Watchdog::arm(Duration::from_secs(60), Arc::new(Recorder::new())).unwrap()
+    Watchdog::standing()
+}
+
+#[test]
+fn the_cases_watchdog_starts_no_worker_and_each_check_finds_its_deadline_running() {
+    let watchdog = watchdog();
+    assert!(!watchdog.watched());
+    assert!(watchdog.running() && !watchdog.due() && !watchdog.expired());
+    assert_eq!(watchdog.disarm(), super::watchdog::Disarm::Ended);
+    assert!(!watchdog.expired());
 }
 
 const FULL: [Call; 6] = [
@@ -1502,33 +1511,48 @@ fn watchdog_expiry_requests_containment_and_retains_mapped_custody() {
 
 #[test]
 fn an_undo_step_that_returns_at_the_deadline_stops_the_undo_before_its_next_step() {
-    let (env, arena) = (Environment::detached(), new_arena());
-    let fake = Fake::iommu();
-    let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
-    registration.map().unwrap();
-    registration.verify().unwrap();
-    let supervisor = Arc::new(Recorder::new());
-    let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
-    let shared = watchdog.shared();
-    let crossing = Box::new(move || {
-        deadline.cross();
-        assert!(
-            !super::watchdog::expired(&shared),
-            "the worker published no expiry"
+    let undo = [Call::SpdkUnregister, Call::Unmap, Call::ExtmemUnregister];
+    for (crossed, ran, mappings) in [
+        (None, 0, 1),
+        (Some(Call::SpdkUnregister), 1, 1),
+        (Some(Call::Unmap), 2, 0),
+        (Some(Call::ExtmemUnregister), 3, 0),
+    ] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let fake = Fake::iommu();
+        let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
+        let crossing = Box::new(move || deadline.cross());
+        match crossed {
+            Some(call) => fake.0.borrow_mut().inside = Some((call, crossing)),
+            None => crossing(),
+        }
+        let retained = registration.unregister(&watchdog).unwrap_err();
+        assert_eq!(
+            retained.error.step,
+            RegistrationStep::Watchdog,
+            "{crossed:?}"
         );
-    });
-    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, crossing));
-    let retained = registration.unregister(&watchdog).unwrap_err();
-    assert_eq!(retained.error.step, RegistrationStep::Watchdog);
-    assert_eq!(retained.report().mappings, 1, "the unmap stayed unrun");
-    assert_eq!(
-        fake.calls(),
-        [FULL[0], FULL[1], Call::Map, Call::SpdkUnregister]
-    );
-    drop(watchdog);
-    assert_eq!(supervisor.requests(), 1);
-    drop(retained);
-    assert_eq!(release(arena), Err(1));
+        assert_eq!(
+            retained.report().mappings,
+            mappings,
+            "{crossed:?}: the mappings the undo left"
+        );
+        let mut calls = vec![FULL[0], FULL[1], Call::Map];
+        calls.extend_from_slice(&undo[..ran]);
+        assert_eq!(
+            fake.calls(),
+            calls,
+            "{crossed:?}: the undo's steps behind the crossing stayed unrun"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1, "{crossed:?}");
+        drop(retained);
+        assert_eq!(release(arena), Err(1), "{crossed:?}");
+    }
 }
 
 /// The posture truth table: VA with a guest IOMMU and VFIO's IOMMU mode, or,
@@ -2004,7 +2028,10 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
         _ => None,
     };
     let supervisor = Arc::new(Recorder::new());
-    let live = || Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
+    let live = || {
+        let still = Scripted(Arc::new(AtomicU64::new(0)));
+        Watchdog::arm_with(Duration::from_secs(60), supervisor.clone(), still).unwrap()
+    };
     let watchdog = match cut {
         Cut::ExpiredBeforeUndo | Cut::LeasedExpired | Cut::ReturnedExpired => {
             expired_over(supervisor.clone())

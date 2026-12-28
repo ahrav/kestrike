@@ -59,10 +59,16 @@ fn the_recording_holds_each_case_s_fields_argv_and_input_texts_and_each_control_
     assert_eq!(generated.len(), 159);
     recorded_tests::control(RECORDING, "loss", 159);
     let typecheck = forms::typecheck("loss").unwrap();
-    assert_eq!(DISPATCH.family_cases(&typecheck, None).unwrap(), generated);
+    let family = [
+        generated,
+        unfenced::cases().unwrap(),
+        succession::cases().unwrap(),
+    ]
+    .concat();
+    assert_eq!(DISPATCH.family_cases(&typecheck, None).unwrap(), family);
     assert_eq!(
         (LOSS.module.cases)(Some("any witness text")).unwrap(),
-        generated
+        family
     );
 }
 

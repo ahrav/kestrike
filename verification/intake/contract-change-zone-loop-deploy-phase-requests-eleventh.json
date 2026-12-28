@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-deploy-phase-requests-eleventh",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of the obligation record zone-loop-deploy-phase-requests. The old words: \"while its record, attach and end steps and its state stay\". The new words: \"while its state stays, its attach request runs for every host, and its attach record and its End run for the transfer's target alone\". Under an unreleased transfer's hold the plan keeps back each step that writes the shard record back for a host other than the transfer's target, an attach record and an End among them, and an attach request, which writes no record, runs for every host (TRANSFER-HOLD in crates/kestrike/src/failover/zone_loop/plan.rs). The clauses behind this one in the same invariant name those steps as the ones the hold keeps back, so the invariant stated both rules for a withheld shard. No case and no code changes here.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-deploy-phase-requests",
+    "reason": "The invariant states one rule for the steps of a withheld shard. The case failover::zone_loop::tests::survey::a_withheld_shard_plans_no_reservation_designation_or_release_and_no_attach_record_or_end_but_its_target_s, which the record lists, holds the attach request alone for four shards held for another host and the attach record of a shard held for its own target."
+  }
+}

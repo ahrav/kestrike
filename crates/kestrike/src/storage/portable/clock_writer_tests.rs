@@ -34,6 +34,25 @@ fn a_record_line_parses_to_its_members_and_prints_back() {
 }
 
 #[test]
+fn a_record_whose_digest_or_boot_id_is_no_text_prints_a_line_that_parse_refuses() {
+    let digest = WriterRecord {
+        sha256: [0xFF; 64],
+        ..record()
+    };
+    let line = format!("{digest}\n");
+    assert_eq!(line, LINE.replace(DIGEST, &"\\xff".repeat(64)));
+    assert_eq!(WriterRecord::parse(line.as_bytes()), None);
+
+    let boot = WriterRecord {
+        boot: [0xFF; 36],
+        ..record()
+    };
+    let line = format!("{boot}\n");
+    assert_eq!(line, LINE.replace(BOOT, &"\\xff".repeat(36)));
+    assert_eq!(WriterRecord::parse(line.as_bytes()), None);
+}
+
+#[test]
 fn parse_rejects_each_departure_from_the_line() {
     let departures = [
         ("no line feed", LINE.trim_end().to_owned()),
@@ -261,6 +280,33 @@ fn a_record_that_passes_every_clause_admits_its_process() {
         standing_over(&mut Scripted::passing()),
         (true, ClockWriter::Admitted)
     );
+}
+
+/// An owner refusal clears the digest retained from the preceding boot refusal.
+#[test]
+fn an_owner_refusal_drops_the_digest_a_parsed_record_left() {
+    let mut facts = Scripted::passing();
+    facts.boot = Some(b"00000000-88ef-4d44-9227-72b44517e344\n".to_vec());
+    let mut writer = judge();
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        writer.standing(),
+        ClockWriter::RecordRefused(RecordRefusal::Boot)
+    );
+    let parsed = DIGEST.as_bytes().try_into().unwrap();
+    assert_eq!(
+        writer.seen(),
+        Some(parsed),
+        "a record that parses stores its digest before the later clause refuses it"
+    );
+    facts.record.as_mut().unwrap().0 = owned(DAEMON, 0o100_644);
+    facts.now += RECORD_SPACING_NS;
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        writer.standing(),
+        ClockWriter::RecordRefused(RecordRefusal::Owner)
+    );
+    assert_eq!(writer.seen(), None);
 }
 
 /// Each row applies a suffix of `breaks` to test refusal precedence. The assertion distinguishes competing failures only when they produce different `ClockWriter` values.
@@ -610,13 +656,7 @@ fn a_record_that_is_withdrawn_or_replaced_ends_the_admission_of_a_living_process
 fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_reaped() {
     use super::clock_writer::LinuxFacts;
 
-    crate::bind::fixture::assert_exited_children_wait();
-    let quiet = crate::bind::fixture::spawn_quiet();
-    let mut child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
-    drop(quiet);
+    let mut child = super::segment_v2_tests::sleeper();
     let mut process = None;
     let mut facts = LinuxFacts {
         segment: &mut None,

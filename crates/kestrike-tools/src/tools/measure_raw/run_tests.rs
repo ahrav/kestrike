@@ -25,6 +25,7 @@ fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
     let job = fio::job_file(&read).expect("the golden workload gives a job file");
     let now = Instant::now();
     let admitted = Admitted {
+        opened: Opened::Block { rdev: 66305 },
         kind: read.kind().to_owned(),
         workload_sha256: read.sha256().to_owned(),
         job_sha256: sha256::hex(job.as_bytes()),
@@ -1124,6 +1125,119 @@ fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bou
     assert_eq!(read, b"a line\n");
 }
 
+fn reported(report: Option<&str>) -> Scratch {
+    let scratch = Scratch::new("measure-raw-write-cache");
+    let (disk, nodes) = (scratch.0.join("disk"), scratch.0.join("dev/block"));
+    fs::create_dir_all(disk.join("queue")).expect("the disk's queue is made");
+    fs::create_dir_all(disk.join("part")).expect("the partition is made");
+    fs::write(disk.join("part/partition"), "1\n").expect("the partition's number is written");
+    fs::create_dir_all(&nodes).expect("the device numbers are made");
+    std::os::unix::fs::symlink("../../disk", nodes.join("259:7")).expect("the disk is linked");
+    std::os::unix::fs::symlink("../../disk/part", nodes.join("259:8"))
+        .expect("the partition is linked");
+    if let Some(report) = report {
+        fs::write(disk.join("queue/write_cache"), report).expect("the report is written");
+    }
+    scratch
+}
+
+#[test]
+fn an_unflushed_run_is_admitted_to_a_block_device_whose_report_reads_write_through_alone() {
+    let (disk, part) = (libc::makedev(259, 7), libc::makedev(259, 8));
+    let through = reported(Some("write through\n"));
+    for rdev in [disk, part] {
+        assert_eq!(unflushed(&through.0, "/dev/cell", rdev), Ok(()), "{rdev}");
+    }
+    let needs = "rates.raw_flush of the workload is false, and a run that flushes no write \
+                 times durable writes only where that report, the kernel's reading of the cache \
+                 as the device's driver set it, reads \"write through\"";
+    for held in [
+        "write back\n",
+        "write through",
+        "write through\n\n",
+        " write through\n",
+        "",
+    ] {
+        let sys = reported(Some(held));
+        for (rdev, node) in [(disk, "259:7"), (part, "259:8/..")] {
+            let report = sys.0.join("dev/block").join(node).join("queue/write_cache");
+            assert_eq!(
+                unflushed(&sys.0, "/dev/cell", rdev),
+                Err(format!(
+                    "KESTRIKE_CELL_DEVICE \"/dev/cell\": its write-cache report {report:?} holds \
+                     {held:?}; {needs}"
+                )),
+                "{held:?} under {node}"
+            );
+        }
+    }
+    let absent = reported(None);
+    let gone = io::Error::from_raw_os_error(libc::ENOENT);
+    for (rdev, node) in [
+        (disk, "259:7"),
+        (part, "259:8/.."),
+        (libc::makedev(8, 0), "8:0"),
+    ] {
+        let report = absent
+            .0
+            .join("dev/block")
+            .join(node)
+            .join("queue/write_cache");
+        assert_eq!(
+            unflushed(&absent.0, "/dev/cell", rdev),
+            Err(format!(
+                "KESTRIKE_CELL_DEVICE \"/dev/cell\": its write-cache report {report:?} does not \
+                 read: {gone}; {needs}"
+            )),
+            "{node}"
+        );
+    }
+    let long = reported(Some(&format!("write through\n{}", "x".repeat(4096))));
+    let refused = unflushed(&long.0, "/dev/cell", disk).expect_err("a longer report");
+    assert!(
+        refused.len() < 512,
+        "the refusal holds the report's first bytes: {refused}"
+    );
+}
+
+#[test]
+fn a_regular_file_and_a_flushed_run_are_asked_for_no_write_cache_report() {
+    let scratch = Scratch::new("measure-raw-writable");
+    let device = scratch.0.join("device.img");
+    fs::write(&device, b"").expect("the device file is written");
+    let device = device.to_str().expect("the path is UTF-8");
+    let empty = scratch.0.join("sys");
+    for flushed in [false, true] {
+        let status = fs::metadata(device).expect("the device file is read");
+        let opened = Opened::Regular {
+            dev: status.dev(),
+            ino: status.ino(),
+        };
+        assert_eq!(writable(device, flushed, &empty), Ok(opened), "{flushed}");
+    }
+    assert!(USAGE.contains(
+        "where the workload's rates.raw_flush is\nfalse and the opened file is a block device, \
+         reads the device's write-cache report,\nqueue/write_cache below \
+         /sys/dev/block/<major>:<minor>, the whole disk's for a partition, and\nrefuses a \
+         report that is anything but the one line write through"
+    ));
+    assert!(USAGE.contains(
+        "The report is the kernel's reading of\nthe queue: a write to that file changes the \
+         reading and leaves the device's cache as it is,\nso the caller leaves the report as the \
+         driver set it, and a report that reads write through\nis a condition of durable writes \
+         that this command checks and no proof of them."
+    ));
+    assert_eq!((SYS, THROUGH), ("/sys", "write through"));
+    let order = [
+        "opens the device for reading and writing",
+        "reads the device's write-cache report",
+        "with the one word --version",
+    ];
+    let places = order.map(|words| USAGE.find(words));
+    assert!(places.iter().all(Option::is_some), "{places:?}");
+    assert!(places.is_sorted(), "the admission's order: {places:?}");
+}
+
 /// The cases of `measure-raw` run in a child of the test executable, and the child's standard
 /// error stays empty.
 #[test]
@@ -1142,4 +1256,26 @@ fn the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty() {
         &case_id(module_path!(), NAME),
         &cases,
     );
+}
+
+#[test]
+fn the_admission_asks_the_report_of_an_unflushed_block_device_alone() {
+    let (disk, file) = (libc::makedev(259, 7), Opened::Regular { dev: 5, ino: 77 });
+    let device = Opened::Block { rdev: disk };
+    let block = Ok(device);
+    let back = reported(Some("write back\n"));
+    let through = reported(Some("write through\n"));
+    let at = |sys: &Scratch, opened, flushed| identified(opened, flushed, &sys.0, "/dev/cell");
+    assert_eq!(at(&through, Some(device), false), block);
+    assert_eq!(at(&back, Some(device), true), block);
+    let refused = at(&back, Some(device), false).expect_err("a volatile write cache");
+    assert!(refused.contains("holds \"write back\\n\""), "{refused}");
+    for flushed in [false, true] {
+        assert_eq!(at(&back, Some(file), flushed), Ok(file), "{flushed}");
+        let neither = at(&through, None, flushed).expect_err("another kind of file");
+        assert!(
+            neither.contains("names neither a block device"),
+            "{neither}"
+        );
+    }
 }

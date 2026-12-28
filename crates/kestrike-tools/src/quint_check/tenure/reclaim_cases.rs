@@ -403,7 +403,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         name,
         "rejudgeEnd",
         recipe,
-        &[processes(5), unfenced()].concat(),
+        &takeover_unwaited(),
         &extra,
         REJUDGED_HOLDER_END,
     )?);
@@ -519,7 +519,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         ("witnessKeptBesideEnded", kept_beside, Vec::new()),
         ("witnessOwnerEntryEnded", OWNER_ENDED.clone(), Vec::new()),
         ("witnessReclaimPollRetires", FOREIGN_POLL.clone(), Vec::new()),
-        ("witnessEndedPreemptMovesHolder", ENDED_PREEMPT_MOVES.clone(), [processes(5), unfenced()].concat()),
+        ("witnessEndedPreemptMovesHolder", ENDED_PREEMPT_MOVES.clone(), takeover_unwaited()),
     ];
     for (witness, recipe, mutations) in witnesses {
         let unreached = format!("  val unreached = not({witness})\n");
@@ -531,5 +531,134 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
             &unreached,
         ))?);
     }
+    Ok(cases)
+}
+
+/// The family appends these cases after the reclaim cases, preserving their listed order.
+pub fn ready_cases() -> Result<Vec<Case>, Refusal> {
+    let safety = format!(
+        "  val reclaimSafety = {}\n",
+        RECLAIM_INVARIANTS.join(" and ")
+    );
+    let run = |name: &str, recipe: &[String], constants: &[(String, String)], end: &str| {
+        let len = recipe.len();
+        let extra = format!(
+            "{safety}  val runSafety = reclaimSafety and (turn == {len} implies ({end}))\n"
+        );
+        let name = format!("tenure-run-{name}");
+        reached(&name, "runSafety", recipe, constants, &extra, end)
+    };
+    let dropped =
+        |constants: &[(String, String)], wait: Replacement| [constants, &[edit(wait)]].concat();
+    let mutant = |name: &str, recipe: &[String], mutations: Vec<(String, String)>| {
+        let name = format!("tenure-mutant-reclaim-{name}");
+        let f = directed(name, "EndedPreemptSparesLiveAttach", recipe, mutations, "");
+        violated(f)
+    };
+    let mut cases = Vec::new();
+
+    let own_fence = processes(6);
+    let recipe = offered(&RESTART_BEHIND_DECISION, "restartReady(5)");
+    let end = waited(5, "records");
+    cases.extend(run(
+        "readyWaitsOutDecidedPreempt",
+        &recipe,
+        &own_fence,
+        &end,
+    )?);
+    let name = "tenure-run-readyWaitsOutDecidedPreempt-ignores-preempt";
+    let extra = ending("waitEnd", recipe.len(), &end);
+    let mutations = dropped(&own_fence, READY_WAITS);
+    cases.push(violated(directed(
+        name, "waitEnd", &recipe, mutations, &extra,
+    ))?);
+
+    let landed = acts(&[
+        "endedPreemptLands(true)",
+        "restartReady(5)",
+        "restartReport1(5)",
+    ]);
+    let recipe = [RESTART_BEHIND_DECISION.clone(), landed, arm(5)].concat();
+    let end = concat!(
+        "fb.keys().contains(5) and holder == \"h1\" and rc.regs == Set(\"h1\") ",
+        "and rc.spared == Set((\"h2\", false, false)) and rec.owner == \"h1\" and rec.e == 6 ",
+        "and preempts.contains((\"h1\", \"h2\", true)) and not(retired.contains(\"v1\"))",
+    );
+    cases.extend(run(
+        "restartBehindLandedPreemptReachesFb",
+        &recipe,
+        &own_fence,
+        end,
+    )?);
+
+    let moves = acts(&["endedPreemptLands(true)"]);
+    let recipe = [
+        RESTART_BEHIND_DECISION.clone(),
+        acts(&TO_ARM_REGISTER),
+        moves.clone(),
+    ]
+    .concat();
+    let unwaited = dropped(&own_fence, PREEMPT_STANDS);
+    cases.push(mutant("no-wait-on-decided-preempt", &recipe, unwaited)?);
+    let recipe = [RESTART_BEHIND_DECISION.clone(), moves.clone()].concat();
+    let unchecked = dropped(&own_fence, LANDING_ISSUER);
+    cases.push(mutant("landing-ignores-issuer", &recipe, unchecked)?);
+
+    let unfenced = unfenced_processes(5);
+    let recipe = offered(&TAKEOVER_BEHIND_DECISION, "takeoverReport1(3)");
+    let end = waited(3, "bumped");
+    cases.extend(run(
+        "takeoverRegisterWaitsOutDecidedPreempt",
+        &recipe,
+        &unfenced,
+        &end,
+    )?);
+    let mutations = dropped(&unfenced, TAKEOVER_REGISTER_WAITS);
+    let name = "takeover-register-ignores-decided-preempt";
+    cases.push(mutant(name, &ENDED_PREEMPT_MOVES, mutations)?);
+
+    let unfenced = unfenced_processes(7);
+    let recipe = offered(&ARM_BEHIND_DECISION, "restartRegister(5)");
+    let end = waited(5, "bumped");
+    cases.extend(run(
+        "armRegisterWaitsOutDecidedPreempt",
+        &recipe,
+        &unfenced,
+        &end,
+    )?);
+    let recipe = [
+        ARM_BEHIND_DECISION.clone(),
+        acts(&["restartRegister(5)"]),
+        moves,
+    ]
+    .concat();
+    let mutations = dropped(&unfenced, ARM_REGISTER_WAITS);
+    cases.push(mutant(
+        "arm-register-ignores-decided-preempt",
+        &recipe,
+        mutations,
+    )?);
+
+    let unfenced = unfenced_processes(5);
+    let prefix = DECIDED_PREEMPT.as_slice();
+    let name = "tenure-reclaim-afterDecidedPreempt";
+    let bound = bounded(name, prefix.len(), SEARCH_TURNS)?;
+    let extra = format!("{RECLAIM_INIT}{}{safety}", prefixed(prefix, None));
+    let unwaited = dropped(&unfenced, PREEMPT_STANDS);
+    let f = declared(name, "reclaimSafety", unfenced);
+    cases.push(passing(searched(f, bound, extra.clone()), bound)?);
+    let name = format!("{name}-mutant-no-wait-on-decided-preempt");
+    let f = declared(name, "EndedPreemptSparesLiveAttach", unwaited);
+    cases.push(beyond(searched(f, bound, extra), prefix.len())?);
+
+    let name = "tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision";
+    let unreached = "  val unreached = not(witnessEndedPreemptMovesHolder)\n";
+    cases.push(violated(directed(
+        name,
+        "unreached",
+        &REGISTER_AHEAD_OF_DECISION,
+        unfenced_processes(7),
+        unreached,
+    ))?);
     Ok(cases)
 }

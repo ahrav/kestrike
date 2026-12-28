@@ -207,6 +207,13 @@ fn the_lane_script_s_read_waits_for_no_writer_and_stops_at_the_read_limit() {
             "ValueError: {shown}: it holds more than {READ_LIMIT} bytes"
         ))
     );
+    fs::write(&path, b"\xff\n").expect("the script is written");
+    assert_eq!(
+        read(&scratch.0),
+        Err(format!(
+            "UnicodeDecodeError: {shown}: invalid utf-8 sequence of 1 bytes from index 0"
+        ))
+    );
 }
 
 /// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:
@@ -238,7 +245,8 @@ fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
 /// and without it. An import that parsed with the form that takes no refusal would end the
 /// test executable at the refused reservation, through the allocation error handler, and one
 /// that worded the refused reservation as a receipt that is no document would fail the
-/// sentence.
+/// sentence. The crash carries the mark of a refused reservation (`Fault::found_no_room`)
+/// and the control's carries none; an import that builds its crash with no mark fails.
 #[test]
 fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_the_reservation() {
     let scratch = Scratch::new("verify-receipts-import-no-room");
@@ -248,19 +256,20 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     let read = || {
         let read = imported(path.as_os_str());
         read.map(|read| matches!(read, Value::Object(_)))
-            .map_err(|fault| fault.to_string())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
     fs::write(&path, receipt("0")).expect("the receipt is written");
     let fault = format!("Crash: unreadable {shown}: {}", no_room(&receipt("0")));
-    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    let under = refusals(|| heap::limited(ROOM, read));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(), Ok(true));
 
     fs::write(&path, receipt("nope")).expect("the receipt is written");
     let blamed = read();
     let opens = format!("Crash: unreadable {shown}: ");
     assert!(
-        matches!(&blamed, Err(fault) if fault.starts_with(&opens) && !fault.contains("fit in memory")),
+        matches!(&blamed, Err((fault, false)) if fault.starts_with(&opens) && !fault.contains("fit in memory")),
         "{blamed:?}"
     );
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
@@ -543,10 +552,19 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
     let returned = format!("{LANE}# a comment\rLIBRARY_PEAK_MIB=1\n");
     let bounds = declared("bounds-returned-peak", &returned).expect("a comment assigns nothing");
     assert_eq!(bounds.peak_mib, 64u64.into());
-    let ended = LANE.replace("LIBRARY_PEAK_MIB=64\n", "LIBRARY_PEAK_MIB=64\r\n");
+    assert_eq!(crate::args::integer(&"64\r".into()), Ok(64u64.into()));
+    for ended in ["\nLIBRARY_PEAK_MIB=64", "\nLIBRARY_TREE_PEAK_MIB=128"] {
+        assert_eq!(LANE.matches(ended).count(), 1, "{ended}");
+        let returned = LANE.replace(ended, &format!("{ended}\r"));
+        let bounds = declared("bounds-returned-end", &returned)
+            .unwrap_or_else(|fault| panic!("{ended}: {fault}"));
+        let read = (bounds.peak_mib, bounds.tree_mib);
+        assert_eq!(read, (64u64.into(), Some(128u64.into())), "{ended}");
+    }
+    let returned = LANE.replace("unit::one\n", "unit::one\r\n");
     assert_eq!(
-        declared("bounds-returned-end", &ended).map(|_| ()),
-        Err("AttributeError: scripts/rust-lane.sh declares no LIBRARY_PEAK_MIB".to_owned())
+        declared("bounds-returned-case", &returned).map(|_| ()),
+        Err("AttributeError: scripts/rust-lane.sh declares no CONTRACT_CASE".to_owned())
     );
     let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
     assert_eq!(LANE.matches(listed).count(), 1);
@@ -555,6 +573,30 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
             .unwrap_or_else(|fault| panic!("{empty:?}: {fault}"));
         assert!(bounds.processes.is_empty(), "{empty:?}");
     }
+}
+
+#[test]
+fn a_mount_case_behind_a_carriage_return_in_a_comment_is_no_case_that_credit_asks_for() {
+    let script = format!(
+        "{LANE}# a comment\rMOUNT_CASE=other::case\nMOUNT_CASE=(\n  unit::one\n  unit::two\n)\n"
+    );
+    let bounds = declared("bounds-returned-mount", &script).expect("a comment assigns nothing");
+    let gap = |name: &str, unheld: &str| {
+        let scratch = Scratch::new(name);
+        fs::write(scratch.0.join("unheld.txt"), unheld).expect("the output is written");
+        let digest = python::hexdigest(unheld.as_bytes());
+        let inputs = json::parse(&format!(r#"{{"unheld.txt": "{digest}"}}"#)).unwrap();
+        super::unheld_gap(&bounds.script, &scratch.0, &inputs)
+            .expect("the inputs are an object")
+            .map(|gap| gap.to_string())
+    };
+    let listed = "test unit::one ... ok\ntest unit::two ... ok\n";
+    assert_eq!(gap("unheld-listed", listed), None);
+    let other = gap("unheld-other", "test other::case ... ok\n").expect("a gap");
+    assert!(
+        other.ends_with("not the one passing run of unit::one and of unit::two outside the hold"),
+        "{other}"
+    );
 }
 
 #[test]
@@ -649,6 +691,10 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             "UNIT_TEST_PROCESSES[${at[0]:-0}]=x\n",
         ),
         ("UNIT_TEST_PROCESSES", ": \"${UNIT_TEST_PROCESSES[5]=x}\"\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[@]=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[@]+=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[*]=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[*]+=x\n"),
         (
             "LIBRARY_PEAK_MIB",
             "echo \"$LIBRARY_PEAK_MIB\"; LIBRARY_PEAK_MIB=1\n",
@@ -660,9 +706,15 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
+    let mounts = format!("{LANE}MOUNT_CASE=unit::one\nMOUNT_CASE=(\n  unit::two\n)\n");
+    assert_eq!(
+        declared("bounds-two-mounts", &mounts).map(|_| ()),
+        Err("AttributeError: scripts/rust-lane.sh assigns MOUNT_CASE on 2 lines".to_owned())
+    );
     let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
                 echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
-                for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n";
+                for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n\
+                for process in \"${UNIT_TEST_PROCESSES[*]}\"; do seen[$process]=1; done\n";
     assert!(declared("bounds-comment", &format!("{LANE}{read}")).is_ok());
 }
 
@@ -699,4 +751,74 @@ fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
             "{parted:?}"
         );
     }
+}
+
+/// A refused reservation in the credit of an imported receipt is the command's fault, and no
+/// credit of the derived receipt in its place. The imported receipt binds an evidence file
+/// that stands with spaces behind it up to twice the thread's limit and that the derivation
+/// does not read, so the receipt differs from the derived one and the credit of the imported
+/// receipt is the first read of that file. Under the limit its buffer is refused the one
+/// reservation that would take it past the limit, room for one more chunk of 8,192 bytes, and
+/// the judgment ends with that read's fault. With the limit lifted the same receipt is judged
+/// and refused for differing from the derived one. A judgment that takes the fault as one of
+/// the imported receipt credits the derived receipt in its place and ends with refusals.
+#[test]
+fn a_refused_reservation_in_the_credit_of_an_imported_receipt_is_the_command_s_fault() {
+    use crate::environ::Environ;
+    use crate::verify_receipts::receipt::COMMITTED;
+    use crate::verify_receipts::test_support::{BUFFER_NO_ROOM, padded};
+
+    let scratch = Scratch::new("verify-receipts-second-credit-no-room");
+    let top = scratch.0.join("top");
+    let inventory = r#"{"qualified": {"isa-x86-64": {"target": "isa", "rows": []}}}"#;
+    for name in COMMITTED {
+        let path = top.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = if name == super::INVENTORY {
+            inventory
+        } else {
+            "committed\n"
+        };
+        fs::write(path, text).unwrap();
+    }
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).unwrap();
+    let wide = padded("kept");
+    let extra = evidence.join("extra.txt");
+    fs::write(&extra, &wide).unwrap();
+    let receipt = scratch.0.join("receipt.json");
+    let bound = format!(
+        r#"{{"job": "isa-x86-64", "module": null, "inputs": {{"extra.txt": "{}"}}}}"#,
+        python::hexdigest(wide.as_bytes())
+    );
+    fs::write(&receipt, bound).unwrap();
+    let checkout = Checkout {
+        top: &top,
+        quint: Runner::new(Starts::own(&top)),
+        declaration: QuintDeclaration::new(&top),
+        catalog: json::parse(r#"{"records": []}"#).unwrap(),
+        inventory: json::parse(inventory).unwrap(),
+        fuzz: Vec::new(),
+        qualified: vec![Text::from("isa-x86-64")],
+    };
+    let (job, revision, environ) = (Text::from("isa-x86-64"), Text::from("r1"), Environ::new());
+    let credit = || {
+        let imported = Some(receipt.as_os_str());
+        let lane = ("credit", &job, None, evidence.as_path(), imported, true);
+        let judged = super::judged(&checkout, lane, Vec::new(), &revision, &environ);
+        let codes = |judged: super::Judged| -> Vec<&'static str> {
+            judged.refusals.iter().map(|refused| refused.code).collect()
+        };
+        judged
+            .map(codes)
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let fault = format!("OSError: {}: {BUFFER_NO_ROOM}", extra.display());
+    assert_eq!(
+        refusals(|| heap::limited(ROOM, credit)),
+        (Err((fault, true)), 1)
+    );
+    let codes = credit().expect("with room the imported receipt is judged");
+    assert_eq!(codes.first(), Some(&"unbound-input"), "{codes:?}");
 }

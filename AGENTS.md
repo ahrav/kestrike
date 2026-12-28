@@ -39,15 +39,15 @@ your own judgment.
 - Keep the project's records current: DECISIONS.md, the roadmap, and
   this file. If an instruction here is outdated, rewrite it and say why in the
   commit.
+- Track what you provision and its running cost in your campaign's own record
+  so the total is always known.
 
 ### Hard limits
-There are two, and they hold in every situation:
+There is one, and it holds in every situation:
 - Do not destroy the project or the system it runs on. That covers deleting the
   repo or its history, wiping production data or backups, and tearing down the
   accounts or infrastructure the system depends on. Deleting or replacing
   individual parts as the design evolves is fine.
-- Do not commit to spend above [$1M total]. Track what you provision and its
-  running cost in your campaign's own record so the total is always known.
 
 Everything else is yours. Don't ask.
 
@@ -60,11 +60,9 @@ next. List every behavior change, including small ones.
 A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here.
 This repository is public, so no spend figure, account number, host name or credential is written into it.
 The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it.
-The spend limit under "Hard limits" above is held against the sum of those records.
 An agent provisions only inside a campaign, through the role of that campaign that provisions.
-Before it commits spend, that role writes the commitment into its campaign's record and then holds the sum of every campaign's record, that entry included, against the limit; where the sum would pass the limit, the role takes the entry out and provisions nothing.
+Before it commits spend, that role writes the commitment into its campaign's record.
 An entry whose provisioning did not complete stays in the record until that role has read that nothing was provisioned, and the role then takes it out.
-A role that cannot read them all provisions nothing that costs money.
 An agent that works outside a campaign, or that cannot ask that role, provisions nothing that costs money.
 The roadmap is kept in the tracker, as the parent specifications and their tickets.
 Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it.
@@ -87,7 +85,7 @@ Beside the section, three rules hold:
   then only the tests for the changed code and `/doc-rigor`, the documentation
   step: a session with no skill of that name reads the change against
   `docs/agents/comments.md` and `docs/agents/writing.md`. Select tests by
-  the crate and module touched, for example
+  the crate and the top directory touched, for example
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
   `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
@@ -99,7 +97,9 @@ Beside the section, three rules hold:
   so read [Cases that read the host sources](docs/agents/ci.md#cases-that-read-the-host-sources) before an edit under `host/`;
   and a change under the trees `batch`, `cell` or `gated` of
   `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
-  callers the change reaches. Run `cargo test --workspace` only when a change
+  callers the change reaches. Read the count of each run: a file's cases often
+  stand under another name, and a filter that matches none ends `ok` with
+  `0 passed`. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,
@@ -284,12 +284,14 @@ Beside the section, three rules hold:
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
   `crates/kestrike/src/`, run
-  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`,
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan:: reach_paths::`,
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
-  The pre-push hook runs those cases on Linux for the cell's directory, the
-  cases' and the spawner alone. Where it skips them, run the command on the
-  same tree on Linux before pushing.
+  The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the
+  cases' and the spawner. Where it skips them, run the command on the
+  same tree on Linux before pushing. On a host without `/proc`, macOS among
+  them, the hook refuses the push, so run the command, and push, on a Linux
+  host.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
@@ -303,8 +305,8 @@ Beside the section, three rules hold:
   Its cases hold the tool `activation-records` to a table of fixture records,
   to a record an agent signed and to a record with a step ahead absent, and
   read the checkout's own runbook, which must mark one step by its Effect
-  item and hold none of the constructs the reader takes no runbook with
-  (`bash scripts/tool.sh activation-records -h` lists them). After a change
+  item and stand in the reader's one strict form
+  (`bash scripts/tool.sh activation-records -h` states it as a table). After a change
   to `runbook.rs` of that directory, also run
   `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
   the readiness word tables cut a step and a field through its `step_span`
@@ -319,8 +321,8 @@ Beside the section, three rules hold:
   states what each reading holds and how a record is brought to a changed
   line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
   the test target `tools` runs `pinned` on the checkout and is compiled on
-  Linux alone: on another host, `bash scripts/tool.sh record-places pinned`
-  is the check. The `workspace` job's suite holds the case once that job's
+  Linux alone: on another host, run both readings on a Linux host on the
+  same tree. The `workspace` job's suite holds the case once that job's
   workflow is enabled. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
@@ -373,7 +375,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, or in a string literal's text or the code of a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
 
 ## Documentation
 

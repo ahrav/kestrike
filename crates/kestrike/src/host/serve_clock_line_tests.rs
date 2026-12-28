@@ -19,6 +19,7 @@ use crate::host::fallback::Verdict;
 use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status, StatusCell};
 use crate::host::recover_tests::own_holds;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, arena_with};
@@ -126,6 +127,7 @@ fn incarnation_on(
         holder: holder_of(a_host()),
         shard: shard(),
         run,
+        ended: None,
         status: &link.status,
         recovery: attempts,
         tries: 8,
@@ -134,7 +136,7 @@ fn incarnation_on(
     let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock: physical,
@@ -243,7 +245,7 @@ fn held_for_the_clock(ended: &Ended, reason: ClockReason) -> VolumeEntry {
     let load = ended.load.expect("the refused load");
     assert_eq!(
         (load.refusal, load.cause),
-        (LoadRefusal::Unrestorable, Some(LoadCause::Clock))
+        (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock))
     );
     assert_eq!(ended.reason, Some(reason));
     assert_eq!(
@@ -684,7 +686,7 @@ fn an_earlier_refusal_of_another_cause_under_an_untrusted_clock_records_no_reaso
     let load = ended.load.expect("the refused load");
     assert_eq!(
         (load.refusal, load.cause, ended.reason),
-        (LoadRefusal::StaleWrite, Some(LoadCause::Saved), None)
+        (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved), None)
     );
     assert_eq!(ended.open, "LoadRefusal::StaleWrite cause=Saved");
     assert!(

@@ -187,7 +187,6 @@
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
 //! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
-//! [`revived`] fails a live hit in a later activation's tenure with [`EXCLUSION_REVIVED`] when the cut that [`dropped_by`] counts as dropped captured the hit's acquired key and label before the drop, unless [`Member::held`] finds that the hit's tenure holds that key and label behind the drop before the hit.
 //!
 //! A `LoadRefused` row records that a tenure's load of the cut refused whole on a damaged journal history, and names
 //! the device unit of one journal block that the load read. It excuses no entry by itself: a damage row that names
@@ -207,6 +206,7 @@ use super::candidates::{
     ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
 };
 use super::coverage::Cover;
+use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::ledger::EXCLUSION_REVIVED;
@@ -214,9 +214,9 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog, Place};
-use super::verdict::{Activations, Inconclusive, Violation};
+use super::verdict::{Activations, Inconclusive, RuleText, Violation};
 
-const fn fail(op: OpId, rule: &'static str) -> Violation {
+const fn fail(op: OpId, rule: RuleText) -> Violation {
     Violation {
         obligation: Obligation::Restart,
         op,
@@ -851,6 +851,22 @@ fn uses_cut(rows: &[&Row], log: &ActivationLog, tenure: Tenure, cut: CutId) -> b
             && row.records_event()
             && log.tag(row) == tenure
     })
+}
+
+/// `used_drops` returns one flag per drop in `history`, in row order. The flag is `true` if the drop's tenure used
+/// the index it loaded from the dropped cut ([`uses_cut`]).
+pub(crate) fn used_drops(history: &History) -> Vec<bool> {
+    let rows: Vec<&Row> = history.rows().iter().collect();
+    let log = ActivationLog::of(&rows);
+    let of_a_cut = |row: &&&Row| matches!(row.kind, ActionKind::Dropped | ActionKind::LoadRefused);
+    let drops = rows.iter().filter(of_a_cut);
+    let used = drops.map(|drop| {
+        let (Ok(log), Some(tenure), Some(cut)) = (&log, drop.tenure, drop.cut) else {
+            return false;
+        };
+        uses_cut(&rows, log, tenure, cut)
+    });
+    used.collect()
 }
 
 /// `behind_drop` returns the latest activation before `activation` that
@@ -1537,9 +1553,8 @@ impl Member<'_> {
         any_held([published, both].into_iter())
     }
 
-    /// Whether `capture` was recorded in a tenure activated behind the drop
-    /// that held the member before `capture` responded. Real time orders
-    /// each publication against the capture's response.
+    /// `carried` checks whether the tenure that recorded `capture` activated behind the drop and held the member
+    /// before `capture` responded.
     fn carried(&self, capture: &Row) -> Result<bool, Inconclusive> {
         let row = std::ptr::from_ref(capture) as usize;
         if let Some(&known) = self.carried.borrow().get(&row) {
@@ -1957,7 +1972,7 @@ fn revived(
                 }
             })
     })?;
-    Some(fail(hit.op, EXCLUSION_REVIVED))
+    Some(fail(hit.op, rule!(EXCLUSION_REVIVED)))
 }
 
 /// `judge_revived` fails `activation` with the first [`revived`] violation
@@ -2089,7 +2104,10 @@ pub(crate) fn judge_retention(
         let retired = (drops.iter())
             .any(|(dropper, _)| dropper.at < activation.at && dropper.cut == Some(cut));
         if retired {
-            return Err(fail(op, "host loss activated a cut no capture recorded"));
+            return Err(fail(
+                op,
+                rule!("host loss activated a cut no capture recorded"),
+            ));
         }
         judge_revived(rows, log, activation, &drops, &bound, &mut *search)?;
         let captured = captured_in(rows, activation, cut);
@@ -2138,9 +2156,9 @@ fn judge_cold_start(
     Err(fail(
         op,
         if activation.cut.is_some() {
-            "host loss activated a cut no capture recorded"
+            rule!("host loss activated a cut no capture recorded")
         } else {
-            "host loss replaced a retained cut with a cold start"
+            rule!("host loss replaced a retained cut with a cold start")
         },
     ))
 }
@@ -2190,9 +2208,9 @@ fn judge_cut(
             return Err(fail(
                 entry.op,
                 if stale {
-                    "a recovery-time stale refusal stood in for a recorded eviction"
+                    rule!("a recovery-time stale refusal stood in for a recorded eviction")
                 } else {
-                    "a retained entry outside every damage set was lost on host loss"
+                    rule!("a retained entry outside every damage set was lost on host loss")
                 },
             ));
         }
@@ -2205,7 +2223,7 @@ fn judge_cut(
     }) {
         return Err(fail(
             restore.op,
-            "a recovery restored an entry its cut never captured",
+            rule!("a recovery restored an entry its cut never captured"),
         ));
     }
     // Every restore left names an entry the cut captured.
@@ -2248,7 +2266,7 @@ fn judge_cut(
         })
     };
     if let Some(row) = restored.or_else(read) {
-        return Err(fail(row.op, "a recovery restored a live-only entry"));
+        return Err(fail(row.op, rule!("a recovery restored a live-only entry")));
     }
     Ok(())
 }

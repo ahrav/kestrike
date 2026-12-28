@@ -3,9 +3,9 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock, the counters and the endpoints' rows stay readable through a handle behind a stop.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for two: [`Handle::counters`] waits beside it for the lock of the polling thread's last report, and [`Handle::peers`] waits for that lock alone. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for two: [`Handle::counters`] waits beside it for the lock of the polling thread's last report, and [`Handle::peers`] waits for that lock alone, as the C boundary's call of the rows does through [`Handle::peers_with`]. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy, which the boundary's call makes into its caller's array; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next turn of the polling thread to reach its pickup takes the note: a note left behind a turn's pickup waits for the next turn's. A close of admission that a turn sees at its drain prevents that turn's pickup, and a close behind the drain does not; a stop begins with that close, and behind a stop that has ended no turn takes a note. A service that never calls the counters causes no read of the port, and neither does the C boundary's call of the counters, which copies the snapshot and leaves no note, nor [`Handle::peers`], which copies the rows and leaves none.
-//! - NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints stand in storage of one row an endpoint that [`Shell::new`] allocates, on the thread that starts the runtime. A turn's report writes its rows within that storage, under the lock of the report, and [`Handle::peers`] copies them into the caller's slice under the same lock, whole or not at all. Neither allocates.
+//! - NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints stand in storage of one row an endpoint that [`Shell::new`] allocates, on the thread that starts the runtime. A turn's report writes its rows within that storage, under the lock of the report, and [`Handle::peers`] copies them into the caller's slice under the same lock, whole or not at all, as the C boundary's call does into its caller's array through [`Handle::peers_with`]. None of the three allocates.
 //! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads. That write carries the port's two counts of its recoveries as the same look found them, so the snapshot of the look that ends the seven counts the recovery that ended them.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
@@ -27,7 +27,7 @@ pub use super::lock::{Refused, Submitted};
 pub use crate::net::driver::table::Ticket;
 pub use crate::net::driver::{Outcome, PeerRow, Refusal};
 
-/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters and each endpoint's row as the last turn left them, the client port's counts as its last read gave them, the port's recoveries as the last look counted them, and the count of the reports the table refused. Beside the two locks stands the note a call of the counters leaves for the polling thread, which no lock guards.
+/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters and each endpoint's row as the last turn left them, the count of those turns, the client port's counts as its last read gave them, the port's recoveries as the last look counted them, and the count of the reports the table refused. Beside the two locks stands the note a call of the counters leaves for the polling thread, which no lock guards.
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
     turns: Mutex<Turns>,
@@ -59,11 +59,13 @@ struct Turns {
     engine: Option<driver::Counters>,
     /// One row for each endpoint, in endpoint order, as the last finished turn left them: written with the counters of the last turn that could have changed one, and kept by every turn since; no row until a turn has recorded them. NO ROW IS ALLOCATED BEHIND THE START: the capacity is the count of endpoints the shell was made for, and a report writes within it.
     peers: Vec<PeerRow>,
+    /// The finished turns, one for each report: written in the report's own section and by nothing else, so neither a stop nor a session's loss or return sets it back.
+    poll_turns: u64,
     /// The client port's counts and their instant, as the last look that wrote them left them.
     port: PortRead,
     /// The client port's recoveries as the last look that wrote them counted them; absent until a look has written them, and for the runtime's life over a transport with no port.
     recoveries: Option<Recoveries>,
-    /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
+    /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key, the admission ahead of the terminal and the retirement behind it.
     refused_reports: u64,
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
@@ -77,7 +79,7 @@ struct Turns {
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
-    /// The driver's row of the runtime's one endpoint as the last finished turn of the serving loop left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn of the serving loop has finished: a turn of the planted start's wait writes none.
+    /// The driver's row of the runtime's first endpoint as the last finished turn of the serving loop left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn of the serving loop has finished: a turn of the planted start's wait writes none.
     #[cfg(test)]
     peer: Option<driver::PeerRow>,
     /// What the polling side's body left behind its return, once it returned.
@@ -107,9 +109,9 @@ impl Shell {
         })
     }
 
-    /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
+    /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, one turn more in the count of the finished turns, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
     ///
-    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. So each read finds what one finished turn left. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
+    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. So each read finds what one finished turn left. The same take of the lock adds the turn to the count, so a snapshot holds the counters and the count of one report. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
     ///
     /// THE REPORT STANDS INLINE IN THE TURN: the counters are some hundreds of bytes that the turn sums in registers. Inline, the turn stores them once, under the lock; out of line it stores them to its stack and this function copies them again, which an idle turn pays in every pass. With the rows' trait object among its parameters the compiler left this function out of line at the turn's call, so the attribute forces it.
     #[inline(always)]
@@ -126,6 +128,7 @@ impl Shell {
             turns.peers.clear();
             turns.peers.extend(rows.take(reserved));
         }
+        turns.poll_turns = turns.poll_turns.saturating_add(1);
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
     }
 
@@ -209,14 +212,14 @@ impl Shell {
         turns.leases_held
     }
 
-    /// Notes the driver's row of the runtime's one endpoint as a polling turn left it.
+    /// Notes the driver's row of the runtime's first endpoint as a polling turn left it.
     #[cfg(test)]
     pub(crate) fn peered(&self, row: Option<driver::PeerRow>) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.peer = row;
     }
 
-    /// The driver's row of the runtime's one endpoint as the last finished turn of the serving loop left it, or `None` while no turn of that loop has finished.
+    /// The driver's row of the runtime's first endpoint as the last finished turn of the serving loop left it, or `None` while no turn of that loop has finished.
     #[cfg(test)]
     pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
@@ -260,11 +263,11 @@ pub enum Taken {
 /// One owned snapshot of the runtime's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
-    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn.
+    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn. The classes are the engine's decisions and count no completion: a get the engine completed and the driver then ended `Failed`, for fragments whose manifest names allocation zero, counts as complete.
     pub fetch: Option<FetchReport>,
     /// The gets the engine refused at admission, by cause, as the last finished turn left them; absent until a turn has finished. Each field counts a get once, at its first admission offer that the engine refuses for that cause: later refusals of that get for that cause add nothing, one get can count in more than one field, and a turn that does not offer a get does not refuse it. So each field is the number of gets the engine refused at least once for its cause, at most the gets callers submitted. No field tells how many gets waited or how long one waited, and none counts callers, `Busy` calls that got no ticket, lost packets or the peer's refusals. The request driver keeps the four counts, and the engine's own counts of refused offers reach no field.
     pub refusals: Option<AdmissionRefusals>,
-    /// Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. A count, at the width the contract gives every count.
+    /// Entries that hold something at this call, each once: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. An entry outside the count is not thereby free: one that retired at its last generation, and one a proven stop discharged with its buffer gone, take no further request. A count, at the width the contract gives every count.
     pub entries_in_use: u64,
     /// Calls refused `Busy`.
     pub busy: u64,
@@ -294,6 +297,8 @@ pub struct Counters {
     pub port_resets: Option<u64>,
     /// The recoveries of the client's port that left its link up: every stage succeeded and the watchdog was disarmed before it expired. It equals [`port_resets`](Self::port_resets) or is one less. One less means that the last recovery left the link down or lost, and the counters do not tell which; each poll then fails at its receive, so from the next finished turn on [`failed_polls`](Self::failed_polls) rises at every finished turn and [`last_failure`](Self::last_failure) reads `Some(None)`.
     pub port_recoveries: Option<u64>,
+    /// The turns of the polling thread that ended in a report, over the runtime's life: 0 until a turn has finished and one more behind each, whatever the turn did, an idle turn, one whose poll failed and one over a transport with no port alike. The count never falls and never starts again, across a session's loss and its return and behind a stop, where it reads the last turn's count; at the largest count it stands. A pass of the polling thread that finds admission closed returns ahead of the driver's turn, makes no report and is not counted.
+    pub poll_turns: u64,
 }
 
 /// A handle to one runtime's requests, for any thread: `Send`, `Sync` and `Clone`.
@@ -332,7 +337,7 @@ impl Handle {
         self.shell.leases_held()
     }
 
-    /// The driver's row of the runtime's one endpoint as the last finished turn of the polling thread's serving loop left it, which stays readable behind the runtime's stop: `None` while no turn of that loop has finished. A case reads here the session that the client's last activating READY left, and the count of its activating READYs. A READY frame that its transport handed in activated no session while neither shows it: a READY the client dropped changes neither, and no more does a repeat of the active session's READY, which the client accepts.
+    /// The driver's row of the runtime's first endpoint as the last finished turn of the polling thread's serving loop left it, which stays readable behind the runtime's stop: `None` while no turn of that loop has finished. A case reads here the session that the client's last activating READY left, and the count of its activating READYs. A READY frame that its transport handed in activated no session while neither shows it: a READY the client dropped changes neither, and no more does a repeat of the active session's READY, which the client accepts.
     #[cfg(test)]
     pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
         self.shell.peer()
@@ -403,7 +408,7 @@ impl Handle {
 
     /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`. So a put the polling thread has taken reads `Expired` here where this call writes its terminal at the deadline, whether or not a frame of it was offered, and the request driver's ending where the polling thread's turn ended it first; the table writes `NotStarted` only where the put still waited in its entry. A service treats each expired put as possibly published.
     ///
-    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls [`take`](Self::take).
+    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion. The polling thread makes that wake, at the end of the turn that published the completion, and every other request of the runtime waits for that wake. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller that polls [`take`](Self::take) spares itself its own wake and not another caller's. A service held to the product's latency has every caller of the runtime poll `take`, through every handle of it, a clone among them: the handles share the runtime's one polling thread. A caller that must sleep polls `take` up to a bound of its own and then calls `wait`.
     pub fn wait(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.wait(ticket))
     }
@@ -413,7 +418,7 @@ impl Handle {
         self.shell.lock.cancel(ticket)
     }
 
-    /// An owned snapshot of the counters: the table's at this call, the engine's fetch counters and the request driver's counts as the last finished turn left them, the client port's as its last read gave them, and the port's recoveries as the last look at the port counted them.
+    /// An owned snapshot of the counters: the table's at this call, the engine's fetch counters and the request driver's counts as the last finished turn left them, with the count of those turns, the client port's as its last read gave them, and the port's recoveries as the last look at the port counted them.
     ///
     /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next turn to reach its pickup takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue command; a service that never calls this causes no such read. A note left behind a turn's pickup waits for the next turn's, which a stop can forestall. The read can overlap the call that left its note: the polling thread can take the note and write the read while this call still copies, so the call can return that read's numbers.
     pub fn counters(&self) -> Counters {
@@ -448,6 +453,7 @@ impl Handle {
             last_failure: engine.and_then(|engine| engine.last_failure),
             port_resets: recoveries.map(|counted| counted.begun),
             port_recoveries: recoveries.map(|counted| counted.left_up),
+            poll_turns: turns.poll_turns,
         }
     }
 
@@ -456,11 +462,18 @@ impl Handle {
     /// A slice that holds fewer rows than the count is written none: the call returns the count, and the caller calls again with a slice that holds it. A longer slice keeps what stood behind the rows. The call waits for the lock of the turn's report alone, which is held for the copy, and allocates nothing. A NOTE WAKES NO THREAD: it leaves no note for the polling thread, so it causes no read of the client's port. The rows stay readable behind a stop, as the last turn left them.
     #[must_use = "the count says what was written: no row ahead of the first turn, and none into a slice that holds fewer rows than the count"]
     pub fn peers(&self, rows: &mut [PeerRow]) -> usize {
+        self.peers_with(|held| {
+            if let Some(room) = rows.get_mut(..held.len()) {
+                room.copy_from_slice(held);
+            }
+            held.len()
+        })
+    }
+
+    /// The rows [`peers`](Self::peers) copies, handed to `read` under the lock of the turn's report: the last finished turn's, in endpoint order, and none until a turn has finished. The C boundary's call of the rows reads through it, so it forms each row of the caller's record from the row held here with no copy between. `read` runs under the report's lock, which a turn's report waits for: it takes no lock and makes no call of the handle.
+    pub(super) fn peers_with<R>(&self, read: impl FnOnce(&[PeerRow]) -> R) -> R {
         let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(room) = rows.get_mut(..turns.peers.len()) {
-            room.copy_from_slice(&turns.peers);
-        }
-        turns.peers.len()
+        read(&turns.peers)
     }
 
     fn taken(&self, taken: table::Taken) -> Taken {
@@ -531,9 +544,11 @@ impl Lent {
         // The buffer stands until this call or the drop takes it, and this call consumes the loan.
         let lent = self.lent.take().expect("a lent buffer is put once");
         let declared = u64::from(metadata_len).checked_add(u64::from(body_len));
+        // A BUFFER MOVES: this value pairs its loan with the table that lent it, so the table hands no loan of it back.
+        let paired = "a loan is put through the table that lent it";
         // THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: the declared lengths sum to exactly what this loan wrote.
         if declared != Some(self.written as u64) {
-            return Err(self.shell.lock.refuse(lent));
+            return Err(self.shell.lock.refuse(lent).expect(paired));
         }
         let request = Request::Put {
             version: CacheVersion(version),
@@ -541,14 +556,17 @@ impl Lent {
             body_len,
             ttl_ms,
         };
-        (self.shell.lock).put(lent, key, request, intended_us, deadline_us)
+        (self.shell.lock)
+            .put(lent, key, request, intended_us, deadline_us)
+            .expect(paired)
     }
 }
 
 impl Drop for Lent {
     fn drop(&mut self) {
         if let Some(lent) = self.lent.take() {
-            self.shell.lock.unlend(lent);
+            // A BUFFER MOVES: the loan goes back to the table that lent it, which hands none of its own back. A loan it did hand back ends here, behind the table's lock, with no panic inside a drop.
+            drop(self.shell.lock.unlend(lent));
         }
     }
 }
@@ -580,7 +598,7 @@ impl Completion {
         self.done().terminal().outcome
     }
 
-    /// The wire status, as the driver's terminal carries it: the engine's retained reason, which can be local, as on a failed get with no endpoint; a failed put's is the owner's. Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry one. Absent, the driver observed no status: it does not say that the owner gave none, and it is never the number 0.
+    /// The wire status, as the driver's terminal carries it: the engine's retained reason, which can be local, as on a failed get with no endpoint; a failed put's is the owner's; and the driver's own integrity status on a get the engine completed whose fragments came under a manifest that names allocation zero. Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry one. Absent, the driver observed no status: it does not say that the owner gave none, and it is never the number 0.
     pub fn status(&self) -> Option<u16> {
         (self.done().terminal().status).map(|status| status as u16)
     }
@@ -653,7 +671,8 @@ impl std::fmt::Debug for Completion {
 impl Drop for Completion {
     fn drop(&mut self) {
         if let Some(done) = self.done.take() {
-            self.shell.lock.release(done);
+            // A BUFFER MOVES: the terminal goes back to the table it was taken from, which hands none of its own back. One it did hand back ends here, behind the table's lock, with no panic inside a drop.
+            drop(self.shell.lock.release(done));
         }
     }
 }

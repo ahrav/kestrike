@@ -1,6 +1,6 @@
 //! Admission of a recovered checkpoint: a warm start loads every entry, a cold start loads none.
 //!
-//! `load_guard` checks the whole entry set against the pool's limits, and the named-slot reader's decode checks the same rules, in the same order, as its windows decode, then the rules a final set of the slot's entries and its suffix's can fail; `guarded_load` turns the batch verdict into either the entries themselves or one eviction event per entry plus one alarm naming the refusal. Admission is all-or-nothing, so a loaded pool holds distinct keys, distinct in-range slots, and pairwise disjoint extents whose total fits the payload minus the reserve.
+//! `load_guard` checks the whole entry set against the pool's limits, and the named-slot reader's decode checks the same rules, in the same order, as its windows decode, then `Entries` over the final set of the slot's entries and its suffix's; the warm install holds the units of the entries it restores to the capacity at its marks; `guarded_load` turns the batch verdict into either the entries themselves or one eviction event per entry plus one alarm naming the refusal. Admission is all-or-nothing, so a loaded pool holds distinct keys, distinct in-range slots, and pairwise disjoint extents whose total fits the payload minus the reserve.
 
 use super::super::IO_UNIT;
 use super::super::extent::{ExtentLocator, LOCATOR_LEN_LIMIT};

@@ -226,24 +226,24 @@ mod tests {
         kept.stints = 2;
         let build = &kept.build;
         let archive = crate::build::archive(&state, build);
-        std::fs::create_dir_all(&archive).expect("the archive directory");
-        std::fs::write(archive.join("build"), "b").expect("the build record");
-        std::fs::write(crate::build::campaign(&state, build), "c").expect("the binary");
+        crate::file::private_dir(&archive).expect("the archive directory");
+        crate::file::replace(&archive.join("build"), b"b").expect("the build record");
+        crate::file::replace(&crate::build::campaign(&state, build), b"c").expect("the binary");
         let commit = crate::build::Commit {
             format: 1,
             commit: "a".repeat(40),
             build: build.clone(),
             campaign: crate::file::sha256(b"c"),
         };
-        std::fs::write(
-            crate::build::record(&state, build),
-            serde_json::to_vec(&commit).expect("the commit record"),
+        crate::file::replace(
+            &crate::build::record(&state, build),
+            &serde_json::to_vec(&commit).expect("the commit record"),
         )
         .expect("the commit record");
         let dir = crate::state::roots(&state).join(kept.campaign());
-        std::fs::create_dir_all(dir.join("confirm")).expect("the confirm directory");
+        crate::file::private_dir(&dir.join("confirm")).expect("the confirm directory");
         std::fs::write(dir.join("sweep.json"), "{}").expect("the sweep state");
-        std::fs::write(dir.join("confirm/confirmed"), "5").expect("the cursor");
+        crate::file::replace(&dir.join("confirm/confirmed"), b"5").expect("the cursor");
         let mut earlier = kept.clone();
         earlier.stints = observed_stint;
         let observation = crate::snapshot::Observation {

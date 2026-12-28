@@ -402,7 +402,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 .filter(|record| matches!(record.stage, Stage::Verifying(_)))
                 .map(|record| record.authority);
             let authorized = verifying.is_none_or(|authority| {
-                self.admit_authority(crate::failover::serving::Operation::Read, authority)
+                self.admit_authority_at_sample(crate::failover::serving::Operation::Read, authority)
                     .is_ok()
             });
             let Some((generation, record)) = self.reads.slot_mut(slot) else {
@@ -531,6 +531,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         ReadStatus::ChunkMismatch { .. } => report.chunk_mismatch += 1,
                         ReadStatus::Complete => {
                             report.complete += 1;
+                            let expected = &record.expected;
+                            report.complete_earlier +=
+                                u64::from(expected.identity.session != expected.reader);
                             self.recovery.completed_read(&self.storage.readiness);
                         }
                         _ => {}

@@ -20,6 +20,7 @@ mod contract_provider_tests;
 mod expiry;
 #[cfg(test)]
 mod expiry_tests;
+pub(crate) mod owner_clock;
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;
@@ -45,7 +46,9 @@ mod segment_v2_tests;
 
 #[cfg(test)]
 pub(crate) use clock::sealed as clock_seal;
-pub use clock::{ClockScale, PhysicalClock, Reading, Trust, Untrusted};
+pub use clock::{
+    ClockScale, PhysicalClock, ProviderShape, Reading, StartReading, Trust, Untrusted,
+};
 pub use clock_record::{MAPPING_WAIT, inspect_writer};
 pub use clock_writer::{
     AUDITED_WRITERS, AuditedWriter, ClockWriter, RecordRefusal, WriterRecord, living_start,
@@ -59,7 +62,8 @@ pub use expiry::Absent;
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};
+pub(crate) use segment_v2::START_IDLE_NS;
 pub use segment_v2::{
-    DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, MarkerRead, START_WAIT, SegmentV2,
-    SegmentV2Error, SegmentV2Inputs,
+    DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, MarkerRead, READ_ATTEMPTS_MAX,
+    START_WAIT, SegmentV2, SegmentV2Error, SegmentV2Inputs, StartClock,
 };
