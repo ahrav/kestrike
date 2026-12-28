@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::building::{
     LINE_LIMIT, LINK, Link, NAMES, NATIVE, RECIPE_LIMIT, Rename, Said, Staged, TURN, artifact,
-    bounded, built, finish, finish_by, lines, measure_words, passed, refused, regulars, unpublish,
+    bounded, built, built_by, finish_by, lines, measure_words, passed, refused, regulars,
+    sync_directory, withdraw,
 };
 use crate::custody::Lock;
 use crate::custody_tests::Scratch;
@@ -329,23 +330,21 @@ fn a_measure_changed_at_its_rename_or_behind_a_failed_sync_is_withdrawn() {
     let wanted = "/kestrike-tools is another file than the staged one";
     assert!(refusal.ends_with(wanted), "{refusal}");
     let core = || vec![vetted(), copied("kestrike-tools"), copied("check")];
-    let unsynced = |_: &Path| Err("no sync".to_owned());
-    let refusal = finish_by(&out, core(), &held, undriven, unsynced).expect_err("refused");
-    assert_eq!(refusal, "no sync");
-    assert!(NAMES.iter().all(|name| !out.join(name).exists()));
-    let syncs = std::cell::Cell::new(0);
-    let second = |_: &Path| {
-        syncs.set(syncs.get() + 1);
-        match syncs.get() {
-            1 => Ok(()),
-            _ => Err("no sync".to_owned()),
-        }
-    };
+    let syncs = Syncs::failing(&out, 0);
+    let refusal = finish_by(&out, core(), &held, undriven, |path| syncs.sync(path));
+    let both = "no sync 1; the withdrawal behind it failed: no sync 2";
+    assert_eq!(refusal, Err(both.to_owned()));
+    assert_eq!(standing(&out), NONE);
+    let seen = [CORE, NONE].map(|names| (out.clone(), names));
+    assert_eq!(*syncs.seen.borrow(), seen);
+    let syncs = Syncs::failing(&out, 1);
     let driven = || Ok(Some(copied("driver")));
-    let refusal = finish_by(&out, core(), &held, driven, second).expect_err("refused");
-    assert_eq!(refusal, "no sync");
-    let stand = NAMES.map(|name| out.join(name).exists());
-    assert_eq!(stand, [true, true, true, false], "{NAMES:?}");
+    let refusal = finish_by(&out, core(), &held, driven, |path| syncs.sync(path));
+    let both = "no sync 2; the withdrawal behind it failed: no sync 3";
+    assert_eq!(refusal, Err(both.to_owned()));
+    assert_eq!(standing(&out), CORE);
+    let seen = [CORE, [true; 4], CORE].map(|names| (out.clone(), names));
+    assert_eq!(*syncs.seen.borrow(), seen);
     fs::remove_file(out.join("measure")).expect("removed");
     fs::create_dir(out.join("measure")).expect("a directory at a published name");
     let refusal = finish(&out, core(), &held, undriven).expect_err("refused");
@@ -387,6 +386,77 @@ fn a_link_in_a_directory_others_may_write_is_refused_before_its_lock_is_made() {
     let path = path.to_str().expect("UTF-8");
     assert!(Link::point(path, &scratch.0, Duration::ZERO).is_err());
     assert!(!shared.join("link.lock").exists());
+}
+
+fn finish(
+    out: &Path,
+    staged: Vec<Staged>,
+    held: &Link,
+    driver: impl FnOnce() -> Result<Option<Staged>, String>,
+) -> Result<(), String> {
+    finish_by(out, staged, held, driver, sync_directory)
+}
+
+fn standing(out: &Path) -> [bool; 4] {
+    NAMES.map(|name| out.join(name).exists())
+}
+
+/// `Syncs` records the path of each sync and the names that stand at the call, and fails each call from the `sound`th on.
+struct Syncs<'a> {
+    out: &'a Path,
+    sound: usize,
+    seen: std::cell::RefCell<Vec<(PathBuf, [bool; 4])>>,
+}
+
+impl<'a> Syncs<'a> {
+    fn failing(out: &'a Path, sound: usize) -> Self {
+        let seen = std::cell::RefCell::default();
+        Self { out, sound, seen }
+    }
+
+    fn sync(&self, path: &Path) -> Result<(), String> {
+        let mut seen = self.seen.borrow_mut();
+        seen.push((path.to_owned(), standing(self.out)));
+        match seen.len() > self.sound {
+            true => Err(format!("no sync {}", seen.len())),
+            false => Ok(()),
+        }
+    }
+}
+
+const NONE: [bool; 4] = [false; 4];
+
+const CORE: [bool; 4] = [true, true, true, false];
+
+#[test]
+fn a_build_withdraws_the_earlier_executables_ahead_of_a_sync_that_fails() {
+    for sound in 0..3 {
+        let scratch = Scratch::new("withdrawn-first");
+        let (top, out) = (scratch.0.clone(), earlier(&scratch));
+        assert_eq!(standing(&out), [true; 4]);
+        let syncs = Syncs::failing(&out, sound);
+        let limit = Duration::from_secs(30);
+        let recipe = Path::new("absent.md");
+        let refusal = built_by(&top, recipe, false, limit, |path| syncs.sync(path));
+        assert_eq!(refusal, Err(format!("no sync {}", sound + 1)));
+        assert_eq!(standing(&out), NONE);
+        let places = [out.clone(), top.clone(), top.join("target")];
+        let wanted = places.map(|path| (path, NONE));
+        assert_eq!(*syncs.seen.borrow(), wanted[..=sound]);
+    }
+}
+
+#[test]
+fn a_sync_opens_a_directory_alone_and_waits_for_no_writer() {
+    let scratch = Scratch::new("sync");
+    assert_eq!(sync_directory(&scratch.0), Ok(()));
+    let (pipe, file) = (scratch.0.join("fifo"), scratch.0.join("file"));
+    fifo(&pipe);
+    fs::write(&file, b"").expect("written");
+    for path in [pipe, file] {
+        let refusal = inside(move || sync_directory(&path)).expect_err("no directory");
+        assert!(refusal.contains("Not a directory"), "{refusal}");
+    }
 }
 
 fn bench(top: &Path) -> Result<(), String> {
@@ -532,20 +602,23 @@ fn a_staged_executable_publishes_its_bytes_at_mode_0755_and_leaves_no_staged_nam
 }
 
 #[test]
-fn unpublishing_removes_the_four_names_and_refuses_a_directory() {
-    let scratch = Scratch::new("unpublish");
+fn a_withdrawal_removes_the_four_names_and_refuses_a_directory() {
+    let scratch = Scratch::new("withdraw");
     for name in ["measure", "kestrike-tools", "check"] {
         fs::write(scratch.0.join(name), b"x").expect("written");
     }
-    unpublish(&scratch.0).expect("unpublished");
+    withdraw(&scratch.0, &NAMES, sync_directory).expect("unpublished");
     for name in ["measure", "kestrike-tools", "check"] {
         assert!(!scratch.0.join(name).exists(), "{name}");
     }
     fs::create_dir(scratch.0.join("driver")).expect("a directory stands");
-    assert!(unpublish(&scratch.0).is_err_and(|refusal| refusal.contains("is a directory")));
+    assert!(
+        withdraw(&scratch.0, &NAMES, sync_directory)
+            .is_err_and(|refusal| refusal.contains("is a directory"))
+    );
     fs::create_dir(scratch.0.join("measure")).expect("a directory stands at the first name");
     fs::write(scratch.0.join("check"), b"x").expect("written");
-    let refusal = unpublish(&scratch.0).expect_err("two directories stand");
+    let refusal = withdraw(&scratch.0, &NAMES, sync_directory).expect_err("two directories stand");
     assert_eq!(refusal.matches("is a directory").count(), 2, "{refusal}");
     assert!(!scratch.0.join("check").exists());
     let file = scratch.0.join("file");

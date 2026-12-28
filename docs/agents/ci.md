@@ -747,11 +747,11 @@ Pull requests and pushes to `main` run, in dependency order:
    `nvme` cells. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
-   lane exports: the check's build refuses an environment that sets
-   `CARGO_INCREMENTAL` or a `CARGO_PROFILE_` variable other than the two
-   profile values, and a case of the check runs that build under the
-   environment of its test process. Neither package holds a build script
-   or a procedural macro, so the first variable changes no unit of theirs. In three runs of the step's text from an
+   lane exports. No case needs that: the check's build refuses an
+   environment that sets one of the three, and its cases either run it in
+   a child with a cleared environment or take that refusal. Neither
+   package holds a build script or a procedural macro, so the first
+   variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
    at two Cargo jobs and four test threads in a cgroup with a four-CPU
    quota, a 16 GiB memory maximum and no swap, the four commands took 22
