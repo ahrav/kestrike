@@ -12805,6 +12805,8 @@ fn a_hit_of_right_bytes_at_another_version_than_its_get_s_is_mismatched_where_th
         assert_eq!(ops.start(id, at(Op::Get, version)), None);
         assert_eq!(drained(&mut ops, || {}), [(id, outcome)]);
     }
+    let measured = include_str!("phases.rs");
+    assert_eq!(measured.matches("ops.holds_version = true;").count(), 1);
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
