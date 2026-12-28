@@ -868,45 +868,53 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "in commands of the attach shape's length, {} bytes on an EBS volume and a rotating disk and {} \
-         on an NVMe device, two outstanding at the most, under a recovery share of {} MiB a second",
+         on an NVMe device, two outstanding at the most",
         grouped(long),
-        grouped(short),
-        share.bytes >> 20
+        grouped(short)
     ));
-    let burst = long + share.bytes / 64;
-    assert_eq!(burst / long, 5);
     page.states(&format!(
-        "On an EBS volume the share admits a first burst of {} bytes, five commands.",
-        grouped(burst)
+        "The plan's recovery share of {} MiB a second is its one owner's, and these reads run outside a \
+         share of one owner",
+        share.bytes >> 20
     ));
     let read = |objects: u64| {
         let units = crate::failover::records::slot_units(objects);
         let ahead = long / unit - crate::failover::records::FIRST_SLOT_UNIT;
-        let (bytes, commands) = (units * unit, 1 + (units - ahead).div_ceil(long / unit));
-        (bytes, commands, (bytes - burst) * 1_000 / share.bytes)
+        (units * unit, 1 + (units - ahead).div_ceil(long / unit))
     };
     let most = u64::from(sized(volumes[0].0, keys[0], 4096).layout.entries);
-    let ((small, few, soon), (large, many, late)) = (read(131_072), read(most));
-    assert_eq!((few, soon, many, late), (51, 175, 700, 2_712));
+    let ((small, few), (large, many)) = (read(131_072), read(most));
+    assert_eq!((few, many), (51, 700));
     page.states(&format!(
-        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, which the share admits in 0.18 \
-         s, and one of {} objects, the most a plan admits, is {} bytes in {many} commands, which it admits \
-         in 2.7 s.",
+        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, the most \
+         a plan admits, is {} bytes in {many} commands.",
         grouped(small),
         grouped(most),
         grouped(large)
     ));
-    assert_eq!(long * 1_000_000 / share.bytes, 3_906);
+    assert_eq!((many * 1_000 / 2, many * 10_000 / 2), (350_000, 3_500_000));
     page.states(&format!(
-        "One command at a time keeps up with it on a device that answers {} bytes inside 3.9 ms, and two \
-         inside 7.8 ms.",
+        "for the {many} commands 0.35 s where the device answers {} bytes in 1 ms, and 3.5 s where it takes 10 ms.",
+        grouped(long)
+    ));
+    assert_eq!(
+        (
+            large * 1_000 / share.bytes,
+            2 * long * 1_000_000 / share.bytes
+        ),
+        (2_731, 7_812)
+    );
+    page.states(&format!(
+        "a part of {} MiB a second admits the {} bytes in 2.7 s. Two commands keep up with that part on a \
+         device that answers {} bytes inside 7.8 ms",
+        share.bytes >> 20,
+        grouped(large),
         grouped(long)
     ));
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
-    assert_eq!((journal - burst) * 1_000 / share.bytes, 980);
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
-         {} bytes, two outstanding, which the recovery share below admits in 0.98 s.",
+         {} bytes, two outstanding.",
         grouped(delta),
         grouped(long)
     ));
