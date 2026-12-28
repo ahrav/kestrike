@@ -5802,6 +5802,48 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
 }
 
 #[test]
+fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows_with_it() {
+    let keyed = |volume_bytes, keys_max, engine_bytes| {
+        planned(&Config {
+            volume_bytes,
+            keys_max,
+            object_bytes: KIB,
+            engine_bytes,
+            ..configured()
+        })
+    };
+    let grown = 73 << 20;
+    let rows = [
+        (8_u64 << 30, 1_834_172, ENGINE_BYTES, false),
+        (64 << 30, 8_000_000, 2 << 30, true),
+    ];
+    for (bytes, keys, engine, past) in rows {
+        let plan = keyed(bytes, keys, engine).expect("the sizing plans");
+        let layout = plan.layout();
+        let volume = plan.storage.volume();
+        let payload = bytes as usize / IO_UNIT - layout.units as usize;
+        let guard = volume.recovery.input_bytes;
+        let mut side = EngineBudget::new(usize::MAX);
+        CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+        let arena = plan.dataplane().arena.validate();
+        let backing = arena.expect("the arena validates").charge();
+        assert!(backing >= 19 * (2 << 20), "{backing}");
+        let terms = |backing| {
+            let fixed = (side.used(), backing);
+            super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
+        };
+        assert_eq!(plan.allowance(), terms(backing).max(BUDGET), "{keys}");
+        assert_eq!(BUDGET < terms(backing), past, "{keys}");
+        assert_eq!(
+            terms(backing + grown) - terms(backing),
+            grown + grown / 32,
+            "{keys}"
+        );
+        assert!(BUDGET < terms(backing + grown), "{keys}");
+    }
+}
+
+#[test]
 fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_the_engine_budget_and_none_of_one_more()
  {
     let largest = [
