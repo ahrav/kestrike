@@ -101,12 +101,14 @@
 //!   host's count, read
 //!   behind the end record, equals the recorded first count and the end
 //!   record reads a release that ran to its end behind a start that met
-//!   its own rule with the host's count as its third. `check` tries the
-//!   lock once and answers at once, so its `check:running` names any
-//!   holder: a start that has not exited, a concurrent `check`, another
+//!   its own rule with the host's count as its third. `check` waits for
+//!   the lock for at most `CHECK_WAIT`, a tenth of a second, which
+//!   another `check`'s one read ends inside, so two checks of one
+//!   directory both answer from the record. Its `check:running` names a
+//!   holder that kept the lock for that time: a start that has not
+//!   exited, another
 //!   program that locks the directory, or, for a state directory `kestrike-bind`
-//!   wrote, that tool's bind or release. A monitor runs one `check` at a time for one state
-//!   directory. `check` renders its line under the lock and gives the
+//!   wrote, that tool's bind or release. `check` renders its line under the lock and gives the
 //!   lock back ahead of the line's write, so a monitor that takes none of
 //!   the line holds no lock and no start beside it. The line goes out
 //!   through a duplicate of standard output that `check` takes ahead of the
@@ -562,8 +564,14 @@ const PROGRAM: &str = "kestrike-client";
 /// one count, so a start that begins beside one finds the lock free well
 /// inside this bound.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-/// How long a waiting start pauses between two tries of that lock.
+/// How long a waiting start, or a waiting `check`, pauses between two tries of that lock.
 const LOCK_TURN: Duration = Duration::from_millis(10);
+/// How long a `check` waits for the state directory's lock while another
+/// holder has it: ten turns, which outlast another `check`'s read of one
+/// record and one count, so two checks of one directory both answer from
+/// the record. A start keeps the lock until its process exits, so a
+/// `check` beside one answers `check:running` at this bound.
+pub(crate) const CHECK_WAIT: Duration = Duration::from_millis(100);
 /// The record value of an arena's backing where the words give the arena no
 /// valid configuration.
 const UNBACKED: &str = "none";
@@ -2915,33 +2923,46 @@ fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
 }
 
 /// Takes the lock of `held`, the directory the step's walk judged at
-/// `directory`, which a refusal names as `what`. Where
-/// another holder has it, the lock is tried again every [`LOCK_TURN`] until
-/// it is free or `wait` has passed. Each try comes back at once, so the
-/// wait ends at its bound, and a wait of zero is one try.
+/// `directory`. Where another holder has it, the lock is tried again every
+/// [`LOCK_TURN`] until it is free or `wait` has passed. Each try comes
+/// back at once, so the wait ends at its bound, and a wait of zero is one
+/// try.
+///
+/// # Errors
+///
+/// `WouldBlock` for a lock another holder kept for the whole of `wait`,
+/// and the error of a lock that cannot be taken, which is not tried again.
+fn tried(held: &HeldDirectory, directory: &Path, wait: Duration) -> std::io::Result<OwnerLock> {
+    let began = Instant::now();
+    loop {
+        let kept = match OwnerLock::acquire_held(held, directory) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => error,
+            taken => return taken,
+        };
+        let left = wait.checked_sub(began.elapsed());
+        let Some(left) = left.filter(|left| !left.is_zero()) else {
+            return Err(kept);
+        };
+        std::thread::sleep(left.min(LOCK_TURN));
+    }
+}
+
+/// [`tried`] for a start, whose refusal names the directory as `what`.
 ///
 /// # Errors
 ///
 /// The line of a lock another holder kept for the whole of `wait`, and of
-/// a lock that cannot be taken, which is not tried again.
+/// a lock that cannot be taken.
 fn taken(
     held: &HeldDirectory,
     directory: &Path,
     what: &str,
     wait: Duration,
 ) -> Result<OwnerLock, String> {
-    let began = Instant::now();
-    loop {
-        let waited = match OwnerLock::acquire_held(held, directory) {
-            Ok(lock) => return Ok(lock),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => began.elapsed(),
-            Err(error) => return Err(format!("{what}: {}", unlocked(directory, &error))),
-        };
-        let Some(left) = wait.checked_sub(waited).filter(|left| !left.is_zero()) else {
-            return Err(format!("another holder has the lock of {what}"));
-        };
-        std::thread::sleep(left.min(LOCK_TURN));
-    }
+    tried(held, directory, wait).map_err(|error| match error.kind() {
+        std::io::ErrorKind::WouldBlock => format!("another holder has the lock of {what}"),
+        _ => format!("{what}: {}", unlocked(directory, &error)),
+    })
 }
 
 fn unlocked(directory: &Path, error: &std::io::Error) -> String {
@@ -3474,7 +3495,7 @@ pub(crate) fn checked(
     counts: &mut dyn FnMut() -> Option<Free>,
     out: &mut dyn Write,
 ) -> u8 {
-    // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
+    // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is waited for at most `CHECK_WAIT`, which another `check`'s one read ends inside, so a `check` beside a `check` answers from the record and a `check` beside a start answers `check:running` at that bound.
     let mut report = Vec::new();
     let lock = trust()
         .and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)))
@@ -3482,7 +3503,7 @@ pub(crate) fn checked(
         .and_then(|(admitted, trusted)| {
             let lock = admitted
                 .held
-                .and_then(|held| OwnerLock::acquire_held(&held, state));
+                .and_then(|held| tried(&held, state, CHECK_WAIT));
             let mut lock = lock.map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
                     "another holder has the lock, and this step cannot tell which: it can be a start that names this directory and has not exited, another check, a kestrike-bind bind or release where kestrike-bind wrote this directory, or another program that locks it"

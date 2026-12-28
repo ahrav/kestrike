@@ -328,10 +328,11 @@
 //! prints one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
 //! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`.
 //! A monitor that takes none of that line holds no lock and no start.
-//! It tries the lock once and answers at once: a start beside it waits for
-//! the lock, `check` does not. A monitor runs one `check` at a time for
-//! one state directory, since a second `check` that runs at the same
-//! moment finds the lock held and answers `check:running` with no start up.
+//! It waits for the lock for at most a tenth of a second and then answers:
+//! a second `check` that runs at the same moment holds the lock for one
+//! read, which ends inside that time, so both answer from the record, and
+//! a holder that keeps the lock for all of it, as a start does, is
+//! answered `check:running`.
 //! `ok` is true only where the state directory was admitted and its lock
 //! was free, it read both,
 //! the host's count equals the recorded first count, the record reads a
