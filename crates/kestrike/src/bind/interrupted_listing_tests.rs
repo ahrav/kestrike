@@ -339,6 +339,11 @@ impl Torn {
     /// kind of its arrays from them.
     fn start_arrays(&self, settled: bool, listing: &str) -> io::Result<Box<dyn Started>> {
         crate::exact_child::child_only();
+        assert!(
+            !self.runs.starts_with("ticking") || listing.contains("\"expires\":3000"),
+            "premise: the arrays of a ticking run hold the member `expires` of 3000 that the \
+             stand-in counts down"
+        );
         let at = self.starts.replace(self.starts.get() + 1);
         let file = |name: &str| {
             let path = self.noted.join(format!("{at}{name}"));
@@ -2097,6 +2102,12 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
         (rule("linkdown"), rule("dead")),
     ];
     for (one, other) in &apart {
+        for output in [one, other] {
+            assert!(
+                (compared(output, SHOWS6).iter()).all(|unit| matches!(unit, Unit::Element { .. })),
+                "premise: {output:?} reads as one array for each command"
+            );
+        }
         assert_ne!(
             compared(one, SHOWS6),
             compared(other, SHOWS6),
@@ -2118,6 +2129,7 @@ type Change = Box<dyn Fn(&str) -> String>;
 /// whose last array is cut short, one that holds a member's name twice
 /// and one with text behind its last array. An arm that read the
 /// elements out of such an output would pass their moving numbers over.
+/// A fourth array triggers line-by-line comparison of the entire output.
 #[test]
 fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
     let route = "default via fe80::1 dev ens5 proto ra metric 100";
@@ -2149,7 +2161,7 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
         "premise: the three arrays whole differ in nothing the compare counts"
     );
     // Each change takes the output out of the closed form for the three commands.
-    let changes: [(&str, Change); 4] = [
+    let changes: [(&str, Change); 5] = [
         (
             "two arrays for three commands",
             Box::new(|output| {
@@ -2171,6 +2183,10 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
             "text behind the last array",
             Box::new(|output| format!("{output}\n")),
         ),
+        (
+            "four arrays for three commands",
+            Box::new(|output| format!("{output}[]\n")),
+        ),
     ];
     for (name, change) in &changes {
         let (one, other) = (change(&whole), change(&later));
@@ -2180,10 +2196,16 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
             compared(&other, SHOWS6),
             "{name}: {one:?} and {other:?}"
         );
-        assert!(
-            (compared(&one, SHOWS6).iter()).all(|unit| matches!(unit, Unit::Line(_))),
-            "{name}: each unit is a line"
-        );
+        for output in [&one, &other] {
+            let lines: Vec<Unit> = (output.split('\n'))
+                .map(|line| Unit::Line(line.to_owned()))
+                .collect();
+            assert_eq!(
+                compared(output, SHOWS6),
+                lines,
+                "{name}: each printed line is one unit, in the printed order"
+            );
+        }
     }
 }
 
