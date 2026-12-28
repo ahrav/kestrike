@@ -187,11 +187,29 @@ escalate to `{escalation_owner}` with the rows.
   under the lock and the time recorded for that read as the execution's name on every claim; if they do not
   distinguish it (as when another relying run of that runbook for this zone records the same two names and the
   same time at its first read under the lock), leave the hold set, release the lock and stop. Before the write
-  of this execution's first claim, and at no later claim, search `{evidence_store}` by this execution's name for
-  claims of this `zone` at any `version`, in the one uninterrupted holding of the lock in which that claim is
-  written and, where required, read back; where the search returns a claim that this run did not record, also
-  one whose completion, rollback or abandonment is already recorded, or where the search cannot be completed,
-  leave the hold set, release the lock and stop.
+  of each claim of this execution until one claim under its name counts as read back, each of them a first
+  claim, and at no claim behind that one, search `{evidence_store}` by this execution's name for claims of this
+  `zone` at any `version`, in the one uninterrupted holding of the lock in which that claim is written and,
+  where required, read back; where the search returns a claim that this run did not record, also one whose
+  completion, rollback or abandonment is already recorded, or where the search cannot be completed, leave the
+  hold set, release the lock and stop. A claim counts as read back where the pass that wrote it read it back as
+  this Action states, or where a later pass's search by the execution's name, completed under every property
+  that this Action asks of the store, returns it as the run's own and returns no claim that this run did not
+  record. A claim that a pass wrote and did not read back in that holding, the search for the read-back not
+  completed, the claim not returned by it, or the pass ended past `{evidence_store_wait}` with the write or the
+  read-back open, is a claim in doubt while no claim of the execution counts as read back, and the run writes no
+  further claim ahead of the search by name of its next pass. A claim that this search returns is the run's own
+  only where it names this execution and carries the `zone`, the `version` and the time of the read under the
+  lock of the pass that wrote it, as the persons of that pass hold them; every other claim under the name, also
+  one of which the persons cannot say what that pass read, is a claim that this run did not record. The run's
+  own claim so returned by a search so completed and returning no claim that this run did not record settles
+  which claim was the first and counts as read back from that search on; it stands in the place of no claim and
+  of no read-back that this Action orders of the pass for its own read under the lock, behind which alone a pass
+  goes on under an inherited hold, nor of the read for abandonment required of a stopped run, and it is no
+  record that the run went on behind its stop. Where the search is completed under every property that this
+  Action asks of the store and returns no claim under the name, the pass writes its claim as a first claim and
+  reads it back in that holding. A pass that this search stopped ahead of any write wrote no claim, and the next
+  pass makes the search again.
   Before releasing the lock, the run uses the same search in `{evidence_store}` as for a clear, by
   `zone` starting at the directory `version` it read (inclusive). Several claims can have that `zone` and
   `version`; only the one among the returned claims at that `zone` and `version` that names this execution
@@ -422,14 +440,17 @@ escalate to `{escalation_owner}` with the rows.
   this read under the lock; without that read-back it leaves the hold
   set, releases the lock and stops. With the next write `{evidence_store}` takes from this run, record here that
   the claim's read-back failed and when the run released the lock and stopped. If the store takes no write, the
-  stop stands whether recorded or not. An abandonment of that run is recorded here as well, as the Action states
-  it. For each question this step sends to this runbook's escalation owner, the persons who sent it record here,
-  with the next write `{evidence_store}` takes from this run, the hold it was sent for (`zone` and directory
-  `version`), its ground, the time it was sent and their names: no question waits for that record, and no stop
-  and no release of the lock waits for the question, for an answer or for that record; only a later read that
-  finds that record for the same hold and the same ground sends no second question; and the record changes no
-  ground on which the hold stays set and is no evidence of an end of reliance and no permission to clear or to
-  resume.
+  stop stands whether recorded or not. Where the search by this execution's name of a later pass, completed
+  under every property that the Action asks of the store, returns that claim as the run's own and returns no
+  claim that this run did not record, record here with the next write `{evidence_store}` takes from this run the
+  claim as returned, with its `zone`, its `version` and its time, and that it counts as read back from that
+  search. An abandonment of that run is recorded here as well, as the Action states it. For each question this
+  step sends to this runbook's escalation owner, the persons who sent it record here, with the next write
+  `{evidence_store}` takes from this run, the hold it was sent for (`zone` and directory `version`), its ground,
+  the time it was sent and their names: no question waits for that record, and no stop and no release of the
+  lock waits for the question, for an answer or for that record; only a later read that finds that record for
+  the same hold and the same ground sends no second question; and the record changes no ground on which the hold
+  stays set and is no evidence of an end of reliance and no permission to clear or to resume.
 
 ### Step 2: Watch what waits
 
@@ -471,9 +492,12 @@ escalate to `{escalation_owner}` with the rows.
   digit. Where that document cannot be read, reads `directory_version` null or not equal to that `version` digit
   for digit, or reads in `run.invocation` null or another value than the first reply's `InvocationID`, also
   where the pass writes no flag, it is no document of this check: read no hold, do not rely on the hold, write
-  nothing, release the lock and run step 1 again. This reading holds where the review's document reads a higher
-  `tick` than the pass's document and both documents read in `run.invocation` the `InvocationID` of the first
-  reply and of the second reply.
+  nothing, release the lock and, where that document reads `directory_version` null and reads in
+  `run.invocation` the first reply's `InvocationID`, follow first what the rule on a null version below says of
+  that tick and of the refused file, recording no displayed hold and taking no review by that rule; then, unless
+  step 1's Rollback, so followed, stops the run, run step 1 again. This reading holds where the review's
+  document reads a higher `tick` than the pass's document and both documents read in `run.invocation` the
+  `InvocationID` of the first reply and of the second reply.
   Together the two show one invocation of the unit from the first reply to the second, the one under which step
   1's target proof counted its document on that pass. For documents read from the state directory it holds, it
   published the review's document and the pass's document, under the limits of step 1's target proof. They do

@@ -115,15 +115,16 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   of RB-zone-hold names this run as setter; otherwise record it as inherited with its reason and go on under it.
   On the first or any
   repeated read under the directory lock, if this run goes on under an inherited hold, record the claim and
-  read it back through the search as step 1 of RB-zone-hold states, before releasing the lock (ahead of this
-  run's first claim, and at no later claim, first make that step's search by this execution's name, in the same
-  holding of the lock; for that search and for a failed read-back, and where this step's operations in
-  `{evidence_store}` under the lock take in sum longer than `{evidence_store_wait}` as that step counts them,
-  follow the stops in that step): beside the three things in this step's Evidence, name this execution and
-  record the `zone` and `version` just read, the time of that read under the lock, and that this run relies on
-  the hold from that read on. The run that set an inherited hold can clear it only if the read of other runs'
-  Evidence under the lock in step 1 of RB-zone-hold shows none of their claims still stands. That step reads a
-  hold that another run changed since as an inherited one, whatever this run recorded.
+  read it back through the search as step 1 of RB-zone-hold states, before releasing the lock (ahead of each
+  claim of this run until one claim of it counts as read back as that step counts it, and at no claim behind
+  that one, first make that step's search by this execution's name, in the same holding of the lock; for that
+  search and for a failed read-back, and where this step's operations in `{evidence_store}` under the lock take
+  in sum longer than `{evidence_store_wait}` as that step counts them, follow the stops in that step): beside
+  the three things in this step's Evidence, name this execution and record the `zone` and `version` just read,
+  the time of that read under the lock, and that this run relies on the hold from that read on. The run that set
+  an inherited hold can clear it only if the read of other runs' Evidence under the lock in step 1 of
+  RB-zone-hold shows none of their claims still stands. That step reads a hold that another run changed since as
+  an inherited one, whatever this run recorded.
   So read `holds.operator` wherever the return relies on the hold,
   whoever set it: in the document of each repetition of step 2, right before each start of step 3, with each
   report read in the preconditions of steps 3 and 5 (pending entries and further reads for no advance included),
@@ -191,8 +192,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   keeps no other run from clearing the hold: the read ahead of a clear does not find a claim that the store did
   not keep.
   Escalate that stop to `{escalation_owner}`, and at each review of the return stopped so take the Action's
-  repeat under the lock on a fresh admitted sample, even where the versions match, until a pass reads this run's
-  claim back or finds the hold its own; the retry by itself starts no host.
+  repeat under the lock on a fresh admitted sample, even where the versions match, until a pass, which writes no
+  claim ahead of the search by this execution's name where the Action orders that search, reads this run's claim
+  back or finds the hold its own; the retry by itself starts no host.
   At rollback, clear the hold where this run is the run that set it, as step 1 of RB-zone-hold
   finds that run under the lock. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
