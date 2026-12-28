@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use crate::building::{
-    LINE_LIMIT, LINK, Link, NAMES, NATIVE, RECIPE_LIMIT, Said, Staged, TURN, artifact, bench,
-    bounded, built, finish, lines, measure_words, passed, refused, unpublish,
+    LINE_LIMIT, LINK, Link, NAMES, NATIVE, RECIPE_LIMIT, Said, Staged, TURN, artifact, bounded,
+    built, finish, lines, measure_words, passed, refused, regulars, unpublish,
 };
 use crate::custody::Lock;
 use crate::custody_tests::Scratch;
@@ -292,6 +292,14 @@ fn a_link_in_a_directory_others_may_write_is_refused_before_its_lock_is_made() {
     assert!(!shared.join("link.lock").exists());
 }
 
+fn bench(top: &Path) -> Result<(), String> {
+    let driver = Path::new("campaign-perf/bench");
+    regulars(
+        top,
+        &["Cargo.lock", "src/main.rs"].map(|name| driver.join(name)),
+    )
+}
+
 #[test]
 fn a_missing_bench_lock_leaves_the_two_products_published_and_names_its_cause() {
     let scratch = Scratch::new("bench-lock");
@@ -418,6 +426,11 @@ fn a_staged_executable_publishes_its_bytes_at_mode_0755_and_leaves_no_staged_nam
     let refusal = inside(move || Staged::copy(&source, &place, "tools").err());
     let refusal = refusal.expect("a FIFO is refused");
     assert!(refusal.contains("is no regular file"), "{refusal}");
+    let least = b"new bytes".len() as u64;
+    assert!(Staged::copied(&built, &out, "tools", least).is_ok());
+    let refusal = Staged::copied(&built, &out, "tools", least - 1).err();
+    let refusal = refusal.expect("a file above the limit is refused");
+    assert!(refusal.ends_with("built: it passes 8 bytes"), "{refusal}");
     assert!(!out.join(".tools.staged").exists());
 }
 
@@ -693,7 +706,7 @@ const CARGO: &str = r#"#!/bin/sh
 set -e
 scratch="$CHECK_STAND_IN_BUILD"
 mode="$(cat "$scratch/mode")"
-printf '%s | target %s\n' "$*" "$CARGO_TARGET_DIR" >> "$scratch/cargo.log"
+{ printf '[%s]' "$@"; printf ' | target %s | incremental %s\n' "$CARGO_TARGET_DIR" "$CARGO_INCREMENTAL"; } >> "$scratch/cargo.log"
 case "$*" in
   "build "*" --bin kestrike-measure --message-format=json-render-diagnostics")
     name=kestrike-measure ;;
@@ -717,7 +730,7 @@ if [ "$mode $name" = "cargo kestrike-measure" ]; then exit 101; fi
 
 const TOOLS_BODY: &str = r#"#!/bin/sh
 mode="$(cat "$CHECK_STAND_IN_BUILD/mode")"
-printf '%s\n' "$*" >> "$CHECK_STAND_IN_BUILD/tools.log"
+{ printf '[%s]' "$@"; echo; } >> "$CHECK_STAND_IN_BUILD/tools.log"
 if [ "$2" = cargo-config ]; then
   if [ "$mode" = config ]; then echo 'cargo-config: the cargo configuration sets profile'; exit 1; fi
   exit 0
@@ -749,6 +762,12 @@ impl StandIn {
         fs::create_dir_all(&sources).expect("made");
         fs::write(sources.join("main.rs"), b"fn main() {}\n").expect("written");
         fs::write(top.join("campaign-perf/bench/Cargo.lock"), b"").expect("written");
+        fs::write(top.join("Cargo.toml"), b"[workspace]\n").expect("written");
+        match mode {
+            "lock" => std::os::unix::fs::symlink("Cargo.toml", top.join("Cargo.lock")),
+            _ => fs::write(top.join("Cargo.lock"), b""),
+        }
+        .expect("the lock file is laid");
         let line = crate::recipe::command();
         let recipe = format!("{}\n\n```bash\n{line}\n```\n", crate::recipe::SECTION);
         fs::write(top.join("recipe.md"), recipe).expect("written");
@@ -797,6 +816,11 @@ impl StandIn {
     }
 }
 
+/// The stand-ins log each argument in brackets. No argument here holds a space.
+fn framed(words: &str) -> String {
+    words.split(' ').map(|word| format!("[{word}]")).collect()
+}
+
 #[test]
 fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
     if let Some(scratch) = std::env::var_os(STAND_IN) {
@@ -819,19 +843,32 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
     let shown = target.display();
     let json = "--message-format=json-render-diagnostics";
     let runs = [
-        format!(
-            "build --locked --release {json} --manifest-path {link}/Cargo.toml -p kestrike-tools \
-             --bin kestrike-tools | target {shown}/{NATIVE}"
+        (
+            format!(
+                "build --locked --release {json} --manifest-path {link}/Cargo.toml -p kestrike-tools \
+                 --bin kestrike-tools"
+            ),
+            NATIVE,
         ),
-        format!(
-            "build --manifest-path {link}/Cargo.toml -v --locked --release -p kestrike --features measure \
-             --bin kestrike-measure {json} | target {shown}/{NATIVE}"
+        (
+            format!(
+                "build --manifest-path {link}/Cargo.toml -v --locked --release -p kestrike --features measure \
+                 --bin kestrike-measure {json}"
+            ),
+            NATIVE,
         ),
-        format!(
-            "build --locked --release {json} --manifest-path {link}/campaign-perf/bench/Cargo.toml \
-             --bin driver | target {shown}/campaign-perf-bench"
+        (
+            format!(
+                "build --locked --release {json} --manifest-path {link}/campaign-perf/bench/Cargo.toml \
+                 --bin driver"
+            ),
+            "campaign-perf-bench",
         ),
-    ];
+    ]
+    .map(|(words, target)| {
+        let framed = framed(&words);
+        format!("{framed} | target {shown}/{target} | incremental 0")
+    });
     assert_eq!(whole.cargo_runs(), runs);
     let out = target.join("campaign-perf");
     for (name, body) in [
@@ -846,9 +883,12 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
         let top = stand_in.scratch.0.join("top");
         let staged = top.join("target/campaign-perf/.measure.staged");
         let (top, staged) = (top.display(), staged.display());
-        let config =
-            format!("{top} cargo-config check --directory {top} --assigned CARGO_TARGET_DIR");
-        format!("{config}\n{top} measure-symbols {staged}\n")
+        let config = format!(
+            "{top} cargo-config check --directory {top} --assigned CARGO_TARGET_DIR \
+                 --assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG"
+        );
+        let symbols = format!("{top} measure-symbols {staged}");
+        format!("{}\n{}\n", framed(&config), framed(&symbols))
     };
     let tools_log = |stand_in: &StandIn| {
         fs::read_to_string(stand_in.scratch.0.join("tools.log")).expect("reads")
@@ -869,7 +909,7 @@ fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environm
     let environment = |name: &'static str| [(name, "x")];
     let survey = [(SURVEY, "1")];
     let digest = "the measure executable of SHA-256";
-    let bytes = "holds other bytes than measure-symbols passed";
+    let bytes = ".measure.staged holds other bytes than measure-symbols passed";
     let kept = "exited exit status: 1, and its output reaches 65536 bytes; it opens:";
     for (case, environment, refusal, runs) in [
         ("refused", &[][..], digest, 2),
@@ -887,6 +927,7 @@ fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environm
         ("config", &survey, "the cargo configuration sets profile", 1),
         ("stranger", &[], "Cargo names 0 executables", 2),
         ("cargo", &[], "exited exit status: 101", 2),
+        ("lock", &survey, "Cargo.lock is no regular file", 0),
         ("good", &environment("RUSTFLAGS"), "sets RUSTFLAGS", 0),
         (
             "good",

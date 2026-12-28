@@ -65,6 +65,7 @@ const TAIL: [&str; 9] = [
 pub(crate) fn measure_build(text: &str) -> Result<(), Refusal> {
     let lines: Vec<&str> = text.lines().collect();
     let fence = |at: usize| lines[at].trim_start().starts_with("```");
+    let comment = |at: usize| lines[at].trim_start().starts_with('#');
     let mut inside = false;
     let mut headings = Vec::new();
     for (at, line) in lines.iter().enumerate() {
@@ -92,11 +93,10 @@ pub(crate) fn measure_build(text: &str) -> Result<(), Refusal> {
             at += 1;
             continue;
         }
-        let comment = lines[at].trim_start().starts_with('#');
         let mut logical = String::new();
         while let Some(body) = lines[at]
             .strip_suffix('\\')
-            .filter(|_| fenced && !comment && at + 1 < end && !fence(at + 1))
+            .filter(|_| fenced && !comment(at) && at + 1 < end && !fence(at + 1))
         {
             logical.push_str(body);
             at += 1;
@@ -115,17 +115,18 @@ pub(crate) fn measure_build(text: &str) -> Result<(), Refusal> {
     }
 }
 
-/// `measures` finds a literal `cargo`, also quoted or behind `$(`, with a later word that names the binary or the feature `measure`.
+/// `measures` finds a literal `cargo`, also quoted, behind `$(` or at the end of a path, with a later word that names the binary or the feature `measure`.
 fn measures(words: &[&str]) -> bool {
     let literal = |word: &str| word.trim_matches(['"', '\'']).to_owned();
     let cargo = |word: &&str| {
         word.rsplit("$(")
             .next()
-            .is_some_and(|word| literal(word) == "cargo")
+            .is_some_and(|word| literal(word).rsplit('/').next() == Some("cargo"))
     };
     let measure = |word: &&str| {
         let word = literal(word);
-        word.contains("kestrike-measure") || word == "measure" || word.ends_with("=measure")
+        let mut names = word.split(['=', ',', '/']);
+        word.contains("kestrike-measure") || names.any(|name| name == "measure")
     };
     let at = words.iter().position(cargo);
     at.is_some_and(|at| words[at + 1..].iter().any(measure))

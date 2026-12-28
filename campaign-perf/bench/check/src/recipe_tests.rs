@@ -56,6 +56,8 @@ fn a_measure_build_in_another_spelling_counts_beside_the_known_line_and_is_refus
         ),
         format!("measured=\"$({line})\""),
         "cargo rustc --bin 'kestrike-measure'".to_owned(),
+        line.replace("cargo ", "/usr/bin/cargo "),
+        "cargo build --features kestrike/measure,x".to_owned(),
     ] {
         let both = recipe(&format!("{line}\n{other}"));
         assert_eq!(measure_build(&both), Err(Refusal::Lines(2)), "{other}");
@@ -105,6 +107,8 @@ fn a_comment_in_the_block_neither_ends_the_section_nor_joins_the_line_behind_it(
     assert_eq!(measure_build(&commented), Ok(()));
     let second = recipe(&format!("{line}\n## again\n# note\\\n{other}"));
     assert_eq!(measure_build(&second), Err(Refusal::Lines(2)));
+    let folded = recipe(&format!("true \\\n  # note \\\n{line}"));
+    assert_eq!(measure_build(&folded), Ok(()));
     let titled = format!("```text\n{SECTION}\n```\n{}", recipe(&line));
     assert_eq!(measure_build(&titled), Ok(()));
 }
