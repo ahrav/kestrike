@@ -4565,7 +4565,7 @@
         "native::hosted::runtime_tests::a_second_start_in_the_process_returns_started_also_behind_a_stop",
         "native::hosted::runtime_tests::a_failed_stage_returns_its_error_with_every_release_run",
         "native::hosted::runtime_tests::a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_value_starts",
-        "native::hosted::runtime_tests::a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s_stage",
+        "native::hosted::runtime_tests::a_budget_that_holds_the_entries_and_not_the_backing_is_refused_at_load_naming_the_arena_backing",
         "native::hosted::runtime_tests::a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readable",
         "native::hosted::handle_tests::a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_the_stop"
       ],

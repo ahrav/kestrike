@@ -2210,7 +2210,7 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
+fn a_words_budget_that_holds_the_entries_alone_is_refused_at_load_with_no_stage_called() {
     let state = scratch("budget");
     // The budget holds the completion table's entries and no byte more, so the arena's stage would make the first charge past it.
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
@@ -5830,7 +5830,7 @@ fn failed_under(budget: usize) -> (String, Vec<String>) {
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runtime_s_own_stages() {
+fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_is_refused_at_load() {
     // What the entries and the bring-up's stages charge: the entries by the configuration's own debit, and the stages by the bring-up cases' own figures for the same dataplane and its one peer.
     let state = scratch("staged");
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
