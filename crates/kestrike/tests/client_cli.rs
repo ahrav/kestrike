@@ -1837,10 +1837,90 @@ fn a_start_bounds_its_core_at_one_byte_under_a_soft_limit_of_zero() {
         .lines()
         .find_map(|line| line.strip_prefix("Max core file size"))
         .unwrap();
+    if hard == 0 {
+        println!(
+            "skipped: the hard core limit of this process is zero, the state of the hard-zero case"
+        );
+        return;
+    }
     let read: Vec<&str> = line.split_whitespace().take(2).collect();
-    let bound = hard.min(1).to_string();
-    assert_eq!(read, [bound.as_str(), bound.as_str()], "{line}");
+    assert_eq!(read, ["1", "1"], "{line}");
     assert_eq!(output.status.code(), Some(1));
+}
+
+fn core_limited(command: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
+    use std::os::unix::process::CommandExt;
+    let limited = move || {
+        let limit = libc::rlimit {
+            rlim_cur: soft,
+            rlim_max: hard,
+        };
+        // SAFETY: `setrlimit` reads `limit`, which lives on this stack through the call.
+        match unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    };
+    // SAFETY: between `fork` and `exec` the closure calls `setrlimit`, which changes the child's core limit alone.
+    unsafe { command.pre_exec(limited) };
+}
+
+/// Another instance's mappings trigger a startup failure after the core-limit warning. The client records
+/// `failed=unstarted` in `end` and exits with status 1.
+#[test]
+fn a_start_says_that_a_hard_core_limit_of_zero_stays_and_goes_on() {
+    let mut probe = Command::new("/bin/true");
+    core_limited(&mut probe, 0, 0);
+    core_limited(&mut probe, 1, 1);
+    let raised = alone(|| probe.status());
+    match raised {
+        Ok(status) => {
+            assert!(status.success(), "{status}");
+            println!("skipped: a child of this process may raise a hard core limit of zero");
+            return;
+        }
+        Err(refused) => assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}"),
+    }
+    let root = scratch("core-zero");
+    let [state, bound] = ["state", "bound"].map(|name| root.join(name));
+    for made in [&state, &bound] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    foreign_mappings(&mappings);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    command
+        .env_clear()
+        .args(start("serve", &state, &mappings))
+        .stdin(Stdio::null());
+    core_limited(&mut command, 0, 0);
+    let output = ran(&mut command);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = "kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may not \
+                raise it: where the core pattern pipes to a collector, the kernel still hands it this \
+                process's memory";
+    assert_eq!(stderr.lines().next(), Some(said), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("the start failed: "), "{stderr}");
+    let end = fs::read_to_string(state.join("end")).unwrap();
+    assert!(end.contains("\nfailed=unstarted\n"), "{end}");
+    let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    limited
+        .env_clear()
+        .args(start("serve", &state, &mappings))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(root.join("err")).unwrap());
+    core_limited(&mut limited, 0, 0);
+    let limited = ran(capped(&mut limited, 0));
+    assert_eq!(
+        (limited.status.signal(), limited.status.code()),
+        (None, Some(1)),
+        "the line's write at the file size limit fails as a write"
+    );
+    assert_eq!(fs::read(root.join("err")).unwrap(), b"");
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Whether a child of this process stays, as a zombie once it has exited,
