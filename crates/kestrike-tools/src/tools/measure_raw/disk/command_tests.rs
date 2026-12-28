@@ -986,10 +986,10 @@ fn a_sweep_climbs_every_load_and_size_to_its_plateau_in_the_condition_it_made() 
 #[test]
 fn a_sweep_on_queues_of_one_half_goes_on_to_the_plateau_of_both() {
     let served = "[[ \"$*\" == *--numjobs=[48]\\ * ]] && cap=8";
-    for (first, second, other) in [(0, 2, 1), (1, 3, 0)] {
+    for map in [[0, 2, 1, 3, 4, 5, 6, 7], [1, 3, 0, 2, 4, 5, 6, 7]] {
         let cell = Cell::new("measure-raw-halves");
         cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
-        cell.mapped([first, second, other, other, other, other, other, other]);
+        cell.mapped(map);
         cell.fact(0, "device/sqsize", "3\n");
         cell.write(
             "behavior",
@@ -1013,7 +1013,7 @@ fn a_sweep_on_queues_of_one_half_goes_on_to_the_plateau_of_both() {
             ("rungs.4.device_in_flight", 3 + 3),
             ("rungs.5.queues", 4),
             ("rungs.5.asked_in_flight", 16),
-            ("rungs.5.device_in_flight", 3 + 3 + 3),
+            ("rungs.5.device_in_flight", 4 * 3),
         ];
         for (member, count) in counts {
             assert_eq!(*of(climb, member), Value::Integer(count), "{member}");
@@ -1021,7 +1021,7 @@ fn a_sweep_on_queues_of_one_half_goes_on_to_the_plateau_of_both() {
         let drive = of(&record, "drives.0");
         assert_eq!(*of(drive, "queue_entries"), Value::Integer(4));
         assert_eq!(*of(drive, "command_bytes"), Value::Integer(131_072));
-        let pair = [1, u64::from(second)].map(Value::Integer);
+        let pair = [1, u64::from(map[1])].map(Value::Integer);
         assert_eq!(items(of(drive, "processor_queues.1")), pair);
     }
 }
@@ -1277,6 +1277,41 @@ fn a_sweep_s_deepest_rung_fits_the_memory_that_is_available() {
     let least = 2 * 2 * 256 * 1_024;
     assert!(run(least).contains("ended with error 5"));
     assert!(run(least - 1).contains("fio's buffers take 536870912 bytes at depth 256 on 2 queues"));
+}
+
+#[test]
+fn a_climb_that_stands_on_every_device_queue_ends_behind_two_flat_doublings() {
+    let cell = Cell::new("measure-raw-every-queue");
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+    cell.mapped([0, 1, 0, 1, 0, 1, 0, 1]);
+    let served = "[[ \"$*\" == *--numjobs=1\\ * ]] && cap=2";
+    let ends = "[ \"$count\" -gt 13 ] && error=5";
+    cell.write("behavior", &format!("{served}\n{ends}\n"));
+    let line = format!(
+        "{} --condition fresh --cpus 0-7 --limit-s 600",
+        cell.drive(0)
+    );
+    cell.run(Word::Sweep, &line)
+        .expect_err("the first climb's end");
+    let record = cell.record();
+    let climb = of(&record, "climbs.0");
+    assert_eq!(*of(climb, "bound"), text("drive"));
+    let rungs = items(of(climb, "rungs")).iter();
+    let shapes: Vec<_> = rungs
+        .map(|rung| (of(rung, "depth").clone(), of(rung, "queues").clone()))
+        .collect();
+    let walked = [
+        (1, 1),
+        (2, 1),
+        (4, 1),
+        (2, 2),
+        (4, 2),
+        (2, 4),
+        (2, 8),
+        (2, 2),
+    ];
+    let walked = walked.map(|(depth, queues)| (Value::Integer(depth), Value::Integer(queues)));
+    assert_eq!(shapes, walked);
 }
 
 #[test]
