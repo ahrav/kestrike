@@ -4772,7 +4772,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
-  one namespace. It needs read and write access to the drive's node and no other right.
+  one namespace. On the kernel's road it needs read and write access to the drive's node and no other
+  right.
 - Read a climb's `ceiling` alone. It is the rate that the drive holds: the rung that a climb ended on,
   run once more behind the doublings that raised nothing. `best_rung` can stand above it, since a
   drive can serve a burst to the first load that asks for more than it holds. `least_in_flight` is the
@@ -4805,6 +4806,75 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   size with fio's own depth levels. A rung of N queues ran on the first N of its drive's
   `processor_queues`, which pairs each processor with its device queue, each over `region_bytes`.
   `exit` is 1 and `refusal` holds the cause where the command ended early or a climb is unsettled.
+
+### The road through SPDK
+
+`point` reaches the drive through the kernel's block device by default, which adds its own time to a
+p99. `point --road spdk` runs the same fio on SPDK's NVMe driver, the one that the cache uses.
+
+The repository's installed SPDK is configured without fio and stays as it is. Build the engine in a
+directory of its own, from the top of this checkout. Install libaio's development package first:
+fio's `configure` passes without it and leaves the kernel's engine out.
+
+```sh
+work=$(mktemp -d) &&
+pin=$(sed -n 's/^SPDK_COMMIT=//p' crates/spdk-sys/native/install.sh) && [ -n "$pin" ] &&
+git clone --branch fio-3.32 --depth 1 https://github.com/axboe/fio "$work/fio" &&
+(cd "$work/fio" && ./configure && grep -Fqx CONFIG_LIBAIO=y config-host.mak && make -j"$(nproc)") &&
+git clone https://github.com/spdk/spdk "$work/spdk" &&
+git -C "$work/spdk" checkout "$pin" &&
+git -C "$work/spdk" submodule update --init dpdk isa-l isa-l-crypto &&
+bash scripts/tool.sh native-install apply crates/spdk-sys/native "$work/patches" "$work/spdk" &&
+(cd "$work/spdk" && ./configure --with-fio="$work/fio" --disable-tests --disable-unit-tests \
+  --disable-apps --without-nvme-cuse --without-vhost --without-virtio \
+  && make -j"$(nproc)" && make -C app/fio/nvme) &&
+echo "built in $work"
+```
+
+The last line prints only where every step passed. On a Neoverse V3 host, whose part number the pinned
+DPDK does not list, give the first `make` in `$work/spdk` the argument
+`DPDKBUILD_FLAGS=-Dplatform=v2`, as `install.sh` does.
+
+`$work/fio/fio` is the program for `--fio` and `$work/spdk/build/fio/spdk_nvme` the object for
+`--plugin`. The engine loads into the fio that it was built against. The record holds its digest.
+
+```sh
+bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme1n1=SERIAL \
+  --condition fresh --span 68719476736 --load random-read --size 4096 --depth 32 --queues 4 \
+  --cpus 0-3 --limit-s 900 --fio "$work/fio/fio" \
+  --plugin "$work/spdk/build/fio/spdk_nvme" --bind /usr/local/bin/kestrike-bind \
+  --wc-manifest /etc/kestrike/wc-manifest --allow-no-iommu --record point.json
+```
+
+- The command runs as root, as `kestrike-bind` does. The host meets that program's requirements, which
+  `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the point's
+  buffers, which are its queues times its depth times its request size over every drive. With `--allow-no-iommu` it holds
+  no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0.
+- A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
+  them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
+- Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
+  none it ends with `identity: unverifiable`. The command then exits 1, since that is no answer on the
+  drive. It does so too where another program holds the drive open for 180 s. The command asks the bind
+  again for that long: udev keeps an event for each writer that closed the drive under the command's
+  lock, and holds the drive for about 90 ms for each once the lock is gone. `bind_asks` in the record
+  counts the asks. A refusal of the drive itself, by its kind, its namespaces, its IOMMU group or the
+  host's IOMMU posture, stands in `refused`.
+- A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
+  kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse
+  another program's use of the drive are not read around such a rung.
+- Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
+  no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
+  that may still drive the disk, or `fio_killed_by` the signal that ended fio.
+- `drives[].spdk` holds the state directory of the bind. `stands` reads `unknown` where a
+  `kestrike-bind` did not end in its 600 s: wait for the end of the process in `running_bind`. It reads
+  `bound` where the drive did not come back to the kernel. Where no reboot is asked, release it with
+  `kestrike-bind --release --state-dir DIR`, with the directory that the record names. It reads
+  `unheld` where the bind is off the record and the command could not hold the drive again: there is
+  nothing to release.
+- A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
+  `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
+  with `kestrike-measure-raw-`. Release it once both have ended. Where fio was killed too or its end is
+  not known, reboot the host in place of the release.
 
 ## The tool lane-supervise
 

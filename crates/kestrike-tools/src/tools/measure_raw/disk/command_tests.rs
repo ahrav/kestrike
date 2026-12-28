@@ -1048,3 +1048,6 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     assert!(refusal.contains("under one request a second"), "{refusal}");
     assert_eq!(cell.starts(), 1);
 }
+
+#[path = "command_spdk_tests.rs"]
+mod spdk;

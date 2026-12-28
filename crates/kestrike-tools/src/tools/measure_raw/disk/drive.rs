@@ -1,5 +1,5 @@
-//! `Drive` is a whole block device whose serial the caller named. While a `Drive` lives, the command
-//! holds the device open with `O_EXCL` and holds its `flock`.
+//! `Drive` is a whole block device whose serial the caller named. From `marked` or `retake` to
+//! `let_go` the command holds the device open with `O_EXCL` and holds its `flock`.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -178,8 +178,15 @@ pub(super) struct Drive {
     pub(super) facts: Facts,
     pub(super) bytes: u64,
     pinned: String,
-    hold: DeviceHold,
-    _pin: File,
+    hold: Option<(DeviceHold, File)>,
+}
+
+/// The kernel's `queue_count` counts one admin queue plus `io_queues` I/O queues.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Controller {
+    pub(super) model: String,
+    pub(super) address: String,
+    pub(super) io_queues: u64,
 }
 
 impl Drive {
@@ -211,14 +218,80 @@ impl Drive {
             facts,
             bytes,
             pinned,
-            hold,
-            _pin: file,
+            hold: Some((hold, file)),
         };
         drive.unchanged(host).map(|()| drive)
     }
 
     pub(super) fn word(&self) -> &str {
         &self.pinned
+    }
+
+    pub(super) fn controller(&self) -> Result<Controller, String> {
+        let stated = |name: &str| line(&self.facts.node.join("device").join(name));
+        let (address, count) = (stated("address")?, stated("queue_count")?);
+        let digits = |c: char| c.is_ascii_hexdigit() || matches!(c, ':' | '.');
+        if !address.chars().all(digits) {
+            return Err(format!("{:?} is at {address:?}, no PCI address", self.path));
+        }
+        let io_queues = count.parse::<u64>().ok().and_then(|all| all.checked_sub(1));
+        Ok(Controller {
+            model: stated("model")?,
+            address,
+            io_queues: io_queues
+                .filter(|count| *count > 0)
+                .ok_or_else(|| format!("{:?}: its queue_count reads {count:?}", self.path))?,
+        })
+    }
+
+    pub(super) fn let_go(&mut self) {
+        self.hold = None;
+    }
+
+    /// `retake` can reacquire the same drive after its block-device name changes by matching its
+    /// serial, namespace ID, and PCI address.
+    pub(super) fn retake(&mut self, host: &Host, address: &str) -> Result<(), String> {
+        let blocks = host.root.join("sys/block");
+        let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
+        for entry in fs::read_dir(&blocks).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let states =
+                |name: &str, own: &str| line(&entry.path().join(name)).map(|stated| stated == own);
+            if !states("device/serial", &self.facts.serial).unwrap_or(false)
+                || !states("device/address", address)?
+                || !states("nsid", &self.facts.nsid.to_string())?
+            {
+                continue;
+            }
+            let path = host.root.join("dev").join(entry.file_name());
+            let path = path.to_str().ok_or(format!("{path:?} is not UTF-8"))?;
+            let now = Drive::marked(
+                host,
+                path,
+                &self.facts.serial,
+                Instant::now() + LOCKED_WITHIN,
+            )?;
+            let then = Facts {
+                node: now.facts.node.clone(),
+                ..self.facts.clone()
+            };
+            if now.facts != then || now.bytes != self.bytes {
+                return Err(format!(
+                    "{path:?} came back changed: {then:?} of {} bytes then, {:?} of {} now",
+                    self.bytes, now.facts, now.bytes
+                ));
+            }
+            let at = now.controller()?.address;
+            if at != address {
+                return Err(format!("{path:?} came back at {at} and not at {address}"));
+            }
+            *self = now;
+            return Ok(());
+        }
+        Err(format!(
+            "no block device of serial {:?} stands at {address}",
+            self.facts.serial
+        ))
     }
 
     pub(super) fn queues(&self, cpus: &[u32]) -> Result<Vec<u64>, String> {
@@ -255,7 +328,9 @@ impl Drive {
 
     pub(super) fn unchanged(&self, host: &Host) -> Result<(), String> {
         let texts = ["at the hold", "at this read"];
-        let bytes = self.hold.read_again("behind the command's hold", texts)?;
+        let let_go = || format!("the command let go of {:?}", self.path);
+        let (hold, _) = self.hold.as_ref().ok_or_else(let_go)?;
+        let bytes = hold.read_again("behind the command's hold", texts)?;
         for name in [&self.path, &self.pinned] {
             let now = Facts::of(host, Path::new(name))?;
             if (&now, bytes) != (&self.facts, self.bytes) {

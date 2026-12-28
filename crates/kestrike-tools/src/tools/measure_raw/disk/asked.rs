@@ -15,7 +15,11 @@ pub(super) const SIZE_LEAST: u64 = 4096;
 pub(super) const DEPTH_MAX: u64 = 256;
 const CPUS_MAX: u32 = 4096;
 const RATE_MAX: u64 = 1_000_000_000;
-const FLAGS: [&str; 12] = [
+const SPDK_SETTLE: Duration = Duration::from_secs(180);
+const SPDK_GRACE: Duration = Duration::from_secs(60);
+const SPDK_ANSWER: Duration = Duration::from_secs(600);
+const NO_IOMMU: &str = "--allow-no-iommu";
+const FLAGS: [&str; 17] = [
     "--condition",
     "--cpus",
     "--limit-s",
@@ -23,6 +27,11 @@ const FLAGS: [&str; 12] = [
     "--record",
     "--span",
     "--workload",
+    "--road",
+    "--kind",
+    "--plugin",
+    "--bind",
+    "--wc-manifest",
     "--load",
     "--size",
     "--depth",
@@ -93,6 +102,18 @@ pub(super) struct Point {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Spdk {
+    pub(super) kind: String,
+    pub(super) plugin: String,
+    pub(super) bind: PathBuf,
+    pub(super) manifest: PathBuf,
+    pub(super) allow_no_iommu: bool,
+    pub(super) settle: Duration,
+    pub(super) grace: Duration,
+    pub(super) answer: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Asked {
     pub(super) drives: Vec<(String, String)>,
     pub(super) condition: Condition,
@@ -102,6 +123,7 @@ pub(super) struct Asked {
     pub(super) record: PathBuf,
     pub(super) span: Option<u64>,
     pub(super) workload: Option<PathBuf>,
+    pub(super) spdk: Option<Spdk>,
     pub(super) point: Option<Point>,
 }
 
@@ -135,9 +157,16 @@ fn drive(word: Option<&OsString>) -> Result<(String, String), String> {
 }
 
 pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
-    let (mut drives, mut rest) = (Vec::new(), Vec::new());
-    for pair in args.chunks(2) {
-        match pair[0] == "--drive" {
+    let (mut drives, mut rest, mut allow_no_iommu) = (Vec::new(), Vec::new(), false);
+    let mut words = args;
+    while let Some((first, behind)) = words.split_first() {
+        if first == NO_IOMMU && !allow_no_iommu {
+            (allow_no_iommu, words) = (true, behind);
+            continue;
+        }
+        let (pair, behind) = words.split_at(words.len().min(2));
+        words = behind;
+        match first == "--drive" {
             true => drives.push(drive(pair.get(1))?),
             false => rest.extend_from_slice(pair),
         }
@@ -185,6 +214,46 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
     };
     let list = needed("--cpus")?;
     let workload = of("--workload").map(PathBuf::from);
+    let absolute = |flag: &str| {
+        let path = needed(flag)?;
+        let stands = path.starts_with('/').then_some(path);
+        stands.ok_or(format!("{flag} {path:?} is no absolute path"))
+    };
+    let spdk = match of("--road").unwrap_or("kernel") {
+        "kernel" => {
+            let own = ["--kind", "--plugin", "--bind", "--wc-manifest"];
+            let stated = own.into_iter().find(|flag| of(flag).is_some());
+            if let Some(flag) = stated.or(allow_no_iommu.then_some(NO_IOMMU)) {
+                return Err(format!("{name} takes no {flag} on the kernel's road"));
+            }
+            None
+        }
+        "spdk" => {
+            let kind = needed("--kind")?;
+            if !["ebs", "nvme", "hdd"].contains(&kind) {
+                return Err(format!("--kind {kind:?} is none of ebs, nvme and hdd"));
+            }
+            let plugin = absolute("--plugin")?;
+            // The Linux dynamic linker splits LD_PRELOAD on spaces and colons and expands $ORIGIN, $LIB
+            // and $PLATFORM in it.
+            if plugin.contains(|c: char| matches!(c, ':' | '$') || c.is_whitespace()) {
+                return Err(format!(
+                    "--plugin {plugin:?} holds a colon, a dollar sign or white space"
+                ));
+            }
+            Some(Spdk {
+                kind: kind.to_owned(),
+                plugin: plugin.to_owned(),
+                bind: PathBuf::from(absolute("--bind")?),
+                manifest: PathBuf::from(absolute("--wc-manifest")?),
+                allow_no_iommu,
+                settle: SPDK_SETTLE,
+                grace: SPDK_GRACE,
+                answer: SPDK_ANSWER,
+            })
+        }
+        other => return Err(format!("{name} takes no --road {other:?}")),
+    };
     let point = match word {
         Word::Sweep | Word::Condition => None,
         Word::Point => {
@@ -214,12 +283,56 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
         record: PathBuf::from(needed("--record")?),
         span: sized("--span", MIB, u64::MAX)?,
         workload,
+        spdk,
         point,
     })
 }
 
+macro_rules! roads {
+    () => {
+        concat!(
+            "Roads:
+  kernel  fio's libaio engine on the drive's block device; the road without --road
+  spdk    SPDK's fio engine, the shared object that --plugin names, on SPDK's NVMe driver, the one
+          that the cache uses. docs/agents/tools.md gives its build.
+On the road through SPDK the command makes each condition on the kernel's road first. It then lets go
+of the drive and binds it with PROGRAM, which is kestrike-bind and runs as root alone, under --kind
+and the module manifest --wc-manifest. --allow-no-iommu is handed on, and with it the host may hold
+no hugepage outside its reserved pools. The bind has a new state directory below /run for each drive.
+A local disk is bound by its serial and a volume name made of it, an EBS volume by its ID.
+The bind takes the place of the command's hold. Ahead of fio the command compares the bind's record
+with the marked drive; it reads no counters and no identity around a rung. Behind the last rung it
+releases the drive, waits up to 60 s for its block device, which can carry another name, and holds
+and checks it again. Where it cannot, it exits 1: stands reads bound with the state directory, or
+unheld where no bind is on record any more.
+fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
+to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
+gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
+as overstayed_fio and exits 1: reboot the host ahead of the next bind. It does the same where a
+signal ended fio, and fio_killed_by holds that signal.
+A bind or a release has 600 s. One that runs on is left alone: stands reads unknown, running_bind
+holds its process ID, and the command exits 1. These waits can end behind --limit-s. A SIGKILL of the
+command can leave the drive bound with fio or kestrike-bind at work, and docs/agents/tools.md says
+when a release is safe.
+udev keeps an event for each writer that closed the drive while the command held its lock, and opens
+the drive for about 90 ms for each once the lock is gone. So where kestrike-bind reads the drive as
+in use, the command asks again every 200 ms, for 180 s and no longer than --limit-s, and bind_asks
+counts the asks. Behind many write climbs that takes a minute or more.
+kestrike-bind refuses a drive by its kind, its namespaces, its IOMMU group or the host's IOMMU
+posture. A bind that stays in use or fails in another way ends the command with exit 1, as on
+a host that keeps starting processes: end those and start again.
+SPDK's driver gives a queue 256 entries, or the drive's count where that is fewer, and keeps a
+quarter free. A request above the drive's largest transfer takes several entries, and what finds none
+waits in that driver, so device_in_flight is null. A drive takes as many queues as the kernel holds
+for it. The record holds both counts, and queue_ids names the queues of each rung. Each run asks for
+free 2 MiB pages: its queues times depth times largest request over every drive, and 512 MiB more.
+"
+        )
+    };
+}
+
 macro_rules! usage {
-    ($word:literal, $lines:literal, $about:literal, $after:literal) => {
+    ($word:literal, $lines:literal, $about:literal, $after:expr) => {
         concat!(
             "usage: measure-raw ",
             $word,
@@ -241,6 +354,7 @@ counters of the drive with what its own fio moved, for each run and between two 
 drive that moved more or that has requests in flight behind fio. fio's own count covers its reads of
 every disk, so foreign reads up to that many can pass. The flock keeps udev from reading the drive
 behind each run. Behind each run the command reads the drive's identity and length again.
+A drive bound to a user-space driver has no path and is refused as absent.
   --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB;
                  the whole drive without it. Each queue takes an equal part of it in whole
                  requests, region_bytes, and what is left over is not used
@@ -261,9 +375,9 @@ Conditions, made by the command:
                   128 KiB stay as they are.
 ",
             $after,
-            "Each run of fio has its own seconds and 30 more, then a kill and no second try. A run that writes
-the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHUP, the limit and a
-refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
+            "On the kernel's road each run of fio has its own seconds and 30 more, then a kill and no second
+try. A run that writes the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM,
+SIGHUP, the limit and a refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
 steps of the condition hold no refused or cut step, which changed the drive all the same. A stop
 ahead of the record's making leaves none. A SIGKILL of the command leaves fio to its own end. An
 empty record is that of a command that was killed or could not write it.
@@ -337,7 +451,9 @@ behind that repeat, the fewest in flight first, until one holds the ceiling.
                          --load random-read|sequential-write|mixed-95-5
                          --size BYTES|--workload FILE --depth N --queues N [--rate N]
                          [--condition fresh|preconditioned|sustained] --cpus LIST --limit-s N
-                         --fio PATH --record FILE [--span BYTES]",
+                         --fio PATH --record FILE [--span BYTES] [--road kernel]
+                         [--road spdk --kind ebs|nvme|hdd --plugin FILE --bind PROGRAM
+                         --wc-manifest FILE [--allow-no-iommu]]",
             "Measures one raw point for 10 s behind 2 s of warm-up, on each named drive at the same time.
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts. The
 loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
@@ -347,14 +463,18 @@ of that workload file in its place.
 record holds what the jobs offered together. Rounding shifts the mix and the split at a low rate.
 Pacing is linear. fio waits for the requests in flight ahead of each pause, so how many are in
 flight follows from the rate and the drive, and the record holds fio's own depth levels. At a rate
-each size of a workload runs as a job of its own with the whole --depth, so a queue's processor
-serves one job of each size. parts holds the rates and the percentiles of each size, and the payload
+each size of a workload runs as a job of its own with the whole --depth, so on the kernel's road a
+queue's processor serves one job of each size. Through SPDK each such job polls, so it takes --queues
+processors of its own. parts holds the rates and the percentiles of each size, and the payload
 is counted from what each size moved.",
-            "  sustained       as measure-raw sweep --help states it.
+            concat!(
+                "  sustained       as measure-raw sweep --help states it.
 Without --condition the record reads as-found, which is no condition for a ceiling or a share. A
 block that was never written can answer a read without the medium. A drive that was idle can serve a
 burst above the rate it holds, and the 2 s of warm-up need not spend it.
-"
+",
+                roads!()
+            )
         ),
         Word::Condition => usage!(
             "condition",

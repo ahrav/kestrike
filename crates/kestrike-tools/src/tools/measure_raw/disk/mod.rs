@@ -3,6 +3,7 @@ mod climb;
 mod command;
 mod drive;
 mod rung;
+mod spdk;
 mod split;
 
 pub(super) use asked::Word;

@@ -226,3 +226,46 @@ fn threads_that_need_not_have_run_half_the_span_together_are_refused() {
         "{refusal}"
     );
 }
+
+const SPDK_RECORDED: &str = include_str!("rung_spdk_recorded.json");
+
+#[test]
+fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percentiles() {
+    let bound = Job {
+        name: "read".to_owned(),
+        word: "trtype=PCIe traddr=0000.31.00.0 ns=1".to_owned(),
+        depth: 32,
+        region: 8_589_934_592,
+        timed: Some((2, 10)),
+        cpus: vec![2, 3],
+        ..job(Load::Read)
+    };
+    let jobs = std::slice::from_ref(&bound);
+    let ran = Duration::from_secs(13);
+    let engine = Engine::Spdk { memory_mib: 1024 };
+    let read = groups_on(engine, SPDK_RECORDED.as_bytes(), jobs, ran).expect("fio's own output");
+    assert_eq!(read[0].queue_ids, [1, 2]);
+    let figures = [50, 90, 99].map(|percent| read[0].sides[0].percentile_ns(percent));
+    assert_eq!(figures, [115_200, 130_560, 138_240].map(Some));
+    assert_eq!(read[0].sides[0].requests_per_s, 568_626);
+    let refused = |engine, output: &str| {
+        groups_on(engine, output.as_bytes(), jobs, ran).expect_err("another run's output")
+    };
+    let one = SPDK_RECORDED.split_once('\n').expect("a line").1;
+    assert_eq!(
+        refused(engine, one),
+        "read: the engine names the queues [2] for its 2"
+    );
+    let other = Engine::Spdk { memory_mib: 1025 };
+    assert!(refused(other, SPDK_RECORDED).contains("\"mem_size_mb\""));
+    assert!(refused(Engine::Libaio, SPDK_RECORDED).starts_with("the output: "));
+    for id in [0, 1] {
+        let other = SPDK_RECORDED.replacen(" qid 2\n", &format!(" qid {id}\n"), 1);
+        let expected = format!("read: the engine names the queues [1, {id}] for its 2");
+        assert_eq!(refused(engine, &other), expected);
+    }
+    let noted = |text: &str| format!("fio: a notice\n{text}");
+    assert!(refused(engine, &noted(SPDK_RECORDED)).starts_with("the output: "));
+    let kernel = groups(noted(RECORDED).as_bytes(), &[job(Load::Mixed)], ran);
+    assert!(kernel.expect_err("a notice").starts_with("the output: "));
+}
