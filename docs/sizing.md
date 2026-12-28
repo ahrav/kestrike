@@ -206,8 +206,34 @@ make a roll due:
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
   PUT's publication, an invalidation, an eviction and an expiry are each a
-  change, and behind the log's opening one client's changes, a round trip
-  apart, take a block each. The roll is due 32 blocks ahead of the last.
+  change. The log seals a block when the next record no longer fits it. It
+  also seals a block whose oldest record has reached the age the plan gives
+  the device's kind, once every block sealed before it is written
+  (`flush_due` in `crates/kestrike/src/storage/recovery/suffix.rs`,
+  `suffix_flush_ns` in `crates/kestrike/src/storage/device/shape.rs`), so
+  the changes that arrive behind a journal write share the next block. On
+  an EBS volume and a rotating disk that age is one nanosecond: the block
+  is sealed at the poll behind its first record, so behind the log's
+  opening one client's changes, a round trip apart, take a block each. On
+  an NVMe device the age is 100 microseconds: changes less than 100
+  microseconds apart share a block, and a removed object's units return
+  that much later. The roll is due 32 blocks ahead of the last.
+  Runs of this journal on a simulated device that answers a block's write
+  inside 20 microseconds, with fills that each record an eviction and a
+  publication, one fill behind another: at 5,000 fills a second each fill
+  took a block under both ages, and the blocks ended the tenure behind
+  16,386 fills, 3.28 s behind the first. At 25,000 fills a second a block
+  sealed at the poll behind its first record carried 3 records, the
+  recovery share held the log to 16,642 blocks a second, and the blocks
+  ended the tenure behind 24,604 fills, 0.98 s. Sealed at 100 microseconds
+  a block carried 6 records, and the blocks ended the tenure behind 49,158
+  fills, 1.97 s. At 95,000 fills a second the blocks ended the tenure
+  behind 93,459 fills under the first age, and the records' bytes and the
+  checkpoint slots below ended it behind 94,498 fills under the second,
+  each inside one second. Where the device answers a block's write in 500
+  microseconds the two ages gave the same rows: the records gather behind
+  the write in flight, so the EBS volume and the rotating disk keep their
+  age.
 - **The records' bytes.** Changes that arrive together share a block, and
   the records of one tenure above its last checkpoint's cut fill at most the
   room of 1,027 blocks: 4,087,460 bytes with their part headers, which is
@@ -246,7 +272,9 @@ So the delta blocks bound what an owner takes in the long run:
   records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
-  10 of those changes a second. Past that pace the tenure reaches its last
+  10 of those changes a second. Changes that share a block raise those
+  counts, as changes less than 100 microseconds apart do on an NVMe device.
+  Past that pace the tenure reaches its last
   block, and until its roll each PUT ends failed and each removal that
   needs a record is refused.
 

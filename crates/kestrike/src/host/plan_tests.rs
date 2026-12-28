@@ -56,7 +56,7 @@ use crate::net::{
     Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
     Status, UploadOutcome,
 };
-use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
+use crate::storage::checkpoint::{Checkpoint, SlotReader, SuffixBounds, encode};
 use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
     Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media,
@@ -1413,6 +1413,8 @@ struct Stepping {
     /// With `Some((nth, commit))`, the threaded lane's store returns `Unknown` for the `nth` shard-record write of
     /// the load, counted from one, and commits that write when `commit` is true.
     lost: Option<(u64, bool)>,
+    /// `Some(bounds)` overrides the plan's suffix bounds for the tenure's duties.
+    bounds: Option<SuffixBounds>,
 }
 
 const LAB: Stepping = Stepping {
@@ -1422,6 +1424,7 @@ const LAB: Stepping = Stepping {
     threaded: false,
     load_after: 0,
     lost: None,
+    bounds: None,
 };
 
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
@@ -1814,6 +1817,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 periods.expect("periods the lab's bounds admit"),
             );
             let gates = (&gate, StandbyGate::qualified());
+            let bounds = stepping.bounds.unwrap_or(bounds);
             let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
             duties.period_only = stepping.period_only;
             if stepping.store_us > 0 && !stepping.threaded {
@@ -2565,6 +2569,9 @@ fn at_its_journals_bound(keys_max: u64) {
 
 #[path = "plan_roll_tests.rs"]
 mod roll;
+
+#[path = "plan_flush_tests.rs"]
+mod flush;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];

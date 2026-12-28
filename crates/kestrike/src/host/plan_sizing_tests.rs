@@ -444,6 +444,35 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(least),
         grouped(delta)
     ));
+    let age = |kind: Option<crate::bind::DeviceKind>| {
+        let entry = kind.map(crate::host::recover_reach_tests::mapped);
+        let config = configured(GIB, 1024, 4096).unwrap();
+        let plan = Plan::of(&config, CpuSet::empty(), entry.as_ref()).expect("the kind plans");
+        let plane = Plane(Box::new(fresh_tests::plane()));
+        plan.serving(plane, config.periods).bounds.limits.flush_ns
+    };
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    assert_eq!([None, Some(Ebs), Some(Hdd)].map(age), [1; 3]);
+    page.states("On an EBS volume and a rotating disk that age is one nanosecond");
+    let wait = age(Some(Nvme)) / 1_000;
+    page.states(&format!(
+        "On an NVMe device the age is {wait} microseconds: changes less than {wait} microseconds apart share a \
+         block"
+    ));
+    page.states(&format!(
+        "as changes less than {wait} microseconds apart do on an NVMe device"
+    ));
+    page.states(&format!(
+        "inside 20 microseconds, with fills that each record an eviction and a publication, one fill behind \
+         another: at 5,000 fills a second each fill took a block under both ages, and the blocks ended the \
+         tenure behind 16,386 fills, 3.28 s behind the first. At 25,000 fills a second a block sealed at the \
+         poll behind its first record carried 3 records, the recovery share held the log to 16,642 blocks a \
+         second, and the blocks ended the tenure behind 24,604 fills, 0.98 s. Sealed at {wait} microseconds a \
+         block carried 6 records, and the blocks ended the tenure behind 49,158 fills, 1.97 s. At 95,000 \
+         fills a second the blocks ended the tenure behind 93,459 fills under the first age, and the records' \
+         bytes and the checkpoint slots below ended it behind 94,498 fills under the second, each inside one \
+         second. Where the device answers a block's write in 500 microseconds the two ages gave the same rows"
+    ));
     let (paid, cap) = (SUFFIX_PAYLOAD_BLOCKS, suffix_payload_cap());
     let margin = SUFFIX.margin;
     page.states(&format!(
