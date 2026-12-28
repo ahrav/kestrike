@@ -18573,9 +18573,57 @@
         {
           "test": "mint-mutant-crossing-under-the-record",
           "violation": "violation CrossBehindMint"
+        },
+        {
+          "test": "mint-mutant-sender-adopts-the-committed-value",
+          "violation": "violation MintAfterBump"
+        },
+        {
+          "test": "mint-mutant-acknowledgment-names-the-next-value",
+          "violation": "violation MintAfterBump"
+        },
+        {
+          "test": "mint-mutant-write-replaces-the-initial-value",
+          "violation": "violation InDomain"
+        },
+        {
+          "test": "mint-mutant-issue-skips-a-value",
+          "violation": "violation InDomain"
+        },
+        {
+          "test": "mint-mutant-write-keeps-the-version",
+          "violation": "violation InDomain"
+        },
+        {
+          "test": "mint-mutant-write-clears-the-binding",
+          "violation": "violation InDomain"
+        },
+        {
+          "test": "mint-mutant-write-binds-the-slot-nobody-numbers",
+          "violation": "violation InDomain"
+        },
+        {
+          "test": "mint-mutant-mint-under-the-earlier-session",
+          "violation": "violation InDomain"
+        },
+        {
+          "test": "mint-mutant-crossing-under-the-earlier-session",
+          "violation": "violation InDomain"
+        },
+        {
+          "test": "mint-mutant-crossing-under-another-slots-session",
+          "violation": "violation CrossBehindMint"
+        },
+        {
+          "test": "mint-mutant-fresh-bumps-commit-behind-the-write",
+          "violation": "violation NoEpochReuse"
+        },
+        {
+          "test": "mint-mutant-restart-bumps-commit-behind-the-write",
+          "violation": "violation NoEpochReuse"
         }
       ],
-      "reference": "quint/mint.qnt at the constants crates/kestrike-tools/src/quint_check/mint.rs states; crates/kestrike-tools/src/quint_check/mint.rs holds the three directed runs and the nineteen mutants of the model's copy; quint/README.md states the finite instance, what counts toward the 28 steps and the trusted base; the check holds for the model alone, and the Rust tests of b-mint-after-acknowledged-bump check the single-reach sequences"
+      "reference": "quint/mint.qnt at the constants crates/kestrike-tools/src/quint_check/mint.rs states; crates/kestrike-tools/src/quint_check/mint.rs holds the three directed runs and the thirty-one mutants of the model's copy; quint/README.md states the finite instance, what counts toward the 28 steps and the trusted base; the check holds for the model alone, and the Rust tests of b-mint-after-acknowledged-bump check the single-reach sequences"
     },
     {
       "id": "miri-abandoned-fill-held-until-terminal",
@@ -19284,6 +19332,10 @@
         },
         {
           "test": "overlap-W-mutant-failedReadReplaces-H3",
+          "violation": "violation noH3"
+        },
+        {
+          "test": "overlap-W-mutant-anyRecord-H3",
           "violation": "violation noH3"
         }
       ],
@@ -22868,6 +22920,14 @@
           "violation": "AdmitAuthorized"
         },
         {
+          "test": "recover-unpublished-successor",
+          "violation": "XBeforeV"
+        },
+        {
+          "test": "recover-late-landing",
+          "violation": "AdmitAuthorized"
+        },
+        {
           "test": "recover-invalidated",
           "violation": "ServeFresh"
         },
@@ -22880,7 +22940,7 @@
           "violation": "ServeFresh"
         }
       ],
-      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg; the controls let Recover bind an unpublished record, a record a replayed invalidation names and a record whose replayed invalidation stands above the floor, and let FreshAck trim the acknowledged entries from the feed; a client observes an acknowledgment only while the incarnation that sent it lives, so the floor stands fixed at the crash"
+      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg; the controls let Recover bind an unpublished record, checked against AdmitAuthorized and, beside the label's published and unexcluded root, against XBeforeV, an unpublished record behind a late landing of the dead incarnation's write, a record a replayed invalidation names and a record whose replayed invalidation stands above the floor, and let FreshAck trim the acknowledged entries from the feed; a client observes an acknowledgment only while the incarnation that sent it lives, so the floor stands fixed at the crash"
     },
     {
       "id": "recovered-binding-names-durable-evidence",
@@ -23311,7 +23371,7 @@
           "violation": "ExcludedStayOut"
         }
       ],
-      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg (one key, declared in tla/README.md) with the replacement hypothesis and the fence off; witnesses are inverted invariants in tla/RecoveryMC.tla; verification/models/links.json maps each action to a cut site or a declared abstraction; XBeforeV has an instance under the replacement configuration alone; the default, the two-invalidation and the fence configurations check it vacuously (no bound label with a different published root is reachable there, as a probe showed); the positive run recovery-replacement reaches the conjunct and passes Safety; the witness NoVisibleSuccessor fails its own witness property while Safety is checked; of the mutations, successor-before-exclusion alone is checked against XBeforeV; these three cases run without catalog credit until the replacement decision is accepted"
+      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg (one key, declared in tla/README.md) with the replacement hypothesis and the fence off; witnesses are inverted invariants in tla/RecoveryMC.tla; verification/models/links.json maps each action to a cut site or a declared abstraction; in the unmutated model, XBeforeV has an instance under the replacement configuration alone; the default, the two-invalidation and the fence configurations check it vacuously (no bound label with a different published root is reachable there, as a probe showed); the positive run recovery-replacement reaches the conjunct and passes Safety; the witness NoVisibleSuccessor fails its own witness property while Safety is checked; these two and the mutation successor-before-exclusion run without catalog credit until the replacement decision is accepted; the mutation recover-unpublished-successor, a control of recovered-binding-is-authorized-and-fresh, breaks XBeforeV under the default configuration"
     },
     {
       "id": "recovery-records-v2-codec-and-successors",

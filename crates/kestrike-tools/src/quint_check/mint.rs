@@ -100,6 +100,21 @@ const ADOPTION: &[&str] = &["read(1)", "read(2)", "ready(1)", "ready(2)", "issue
 const REFUSAL: &[&str] = &["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "decide(1)",
                            "decide(2)", "deliver(2, 2)", "mint(2)"];
 #[rustfmt::skip]
+const LONE: &[&str] = &["read(1)", "ready(1)", "issue(1)", "decide(1)", "deliver(1, 1)", "mint(1)"];
+#[rustfmt::skip]
+const LONE_CROSSING: &[&str] = &["read(1)", "ready(1)", "issue(1)", "decide(1)", "deliver(1, 1)", "mint(1)", "crossing(1)"];
+#[rustfmt::skip]
+const LATER_MINT: &[&str] = &["read(1)", "ready(1)", "issue(1)", "decide(1)", "deliver(1, 1)", "mint(1)", "read(2)",
+                              "ready(2)", "issue(2)", "decide(2)", "deliver(2, 2)", "mint(2)", "crossing(1)"];
+#[rustfmt::skip]
+const FRESH_BEHIND_WRITE: &[&str] = &["read(1)", "read(2)", "issue(1)", "issue(2)", "write", "decide(1)", "decide(2)",
+                                      "deliver(1, 1)", "deliver(2, 2)", "ready(1)", "ready(2)", "mint(1)", "mint(2)",
+                                      "crossing(1)", "crossing(2)"];
+#[rustfmt::skip]
+const RESTART_BEHIND_WRITE: &[&str] = &["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "write",
+                                        "decide(1)", "decide(2)", "deliver(1, 1)", "deliver(2, 2)", "mint(1)", "mint(2)",
+                                        "crossing(1)", "crossing(2)"];
+#[rustfmt::skip]
 const HELD: &[&str] = &["NoEpochReuse", "MintAfterBump", "EndedMintsNothing", "CrossBehindMint", "InDomain"];
 const ACCEPTED: &str = r#"val accepted = target == slot and i.phase == "issued" and i.sent == 0"#;
 const CAN_MINT: &str = r#"pure def canMint(i: Inc): bool = i.phase == "acknowledged" and i.ready"#;
@@ -110,6 +125,10 @@ const LATE: (&str, &str) = (ACCEPTED,
 const BINDS: (&str, &str) = ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: 1}}}");
 #[rustfmt::skip]
 const SKIPS: (&str, &str) = ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}");
+const STALE: (&str, &str) = (
+    "val commits = st.rec.ver == i.ver",
+    "val commits = st.rec.ver == i.ver or st.wrote",
+);
 
 #[rustfmt::skip]
 const fn free(name: &'static str, invariant: &'static str, after: u64, mutation: (&'static str, &'static str))
@@ -159,6 +178,30 @@ const MUTANTS: &[Mutant<'static>] = &[
     free("mint-mutant-crossing-under-the-record", "CrossBehindMint", 11,
         ("crossings: st.crossings.union(Set((slot, epoch(i.e))))",
          "crossings: st.crossings.union(Set((slot, epoch(st.rec.e - 1))))")),
+    free("mint-mutant-sender-adopts-the-committed-value", "MintAfterBump", 6,
+        (r#"{...i, bump: "committed"}"#, r#"{...i, bump: "committed", e: i.e + 1}"#)),
+    free("mint-mutant-acknowledgment-names-the-next-value", "MintAfterBump", 6,
+        ("st.acks.union(Set((target, i.e)))", "st.acks.union(Set((target, i.e + 1)))")),
+    directed("mint-mutant-write-replaces-the-initial-value", "InDomain", &["write"], 1,
+        ("wrote: true, rec: {...st.rec, ver: st.rec.ver + 1}}}",
+         "wrote: true, start: 2, rec: {...st.rec, e: 2, ver: st.rec.ver + 1}}}")),
+    directed("mint-mutant-issue-skips-a-value", "InDomain", &["read(1)", "issue(1)", "decide(1)"], 0,
+        (r#"{...i, phase: "issued", bump: "pending"}"#, r#"{...i, phase: "issued", bump: "pending", e: i.e + 1}"#)),
+    free("mint-mutant-write-keeps-the-version", "InDomain", 1,
+        ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: st.rec}}")),
+    directed("mint-mutant-write-clears-the-binding", "InDomain", &["write"], 1,
+        ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: NOBODY}}}")),
+    directed("mint-mutant-write-binds-the-slot-nobody-numbers", "InDomain", &["write"], 0,
+        ("rec: {...st.rec, ver: st.rec.ver + 1}}}",
+         "rec: {...st.rec, ver: st.rec.ver + 1, bind: if (SLOTS.contains(NOBODY)) NOBODY else 1}}}")),
+    directed("mint-mutant-mint-under-the-earlier-session", "InDomain", LONE, 1,
+        ("mints: st.mints.union(Set((slot, epoch(i.e))))", "mints: st.mints.union(Set((slot, epoch(i.e - 1))))")),
+    directed("mint-mutant-crossing-under-the-earlier-session", "InDomain", LONE_CROSSING, 1,
+        ("crossings: st.crossings.union(Set((slot, epoch(i.e))))", "crossings: st.crossings.union(Set((slot, epoch(i.e - 1))))")),
+    directed("mint-mutant-crossing-under-another-slots-session", "CrossBehindMint", LATER_MINT, 1,
+        ("crossings: st.crossings.union(Set((slot, epoch(i.e))))", "crossings: st.crossings.union(Set((slot, epoch(i.e + 1))))")),
+    directed("mint-mutant-fresh-bumps-commit-behind-the-write", "NoEpochReuse", FRESH_BEHIND_WRITE, 0, STALE),
+    directed("mint-mutant-restart-bumps-commit-behind-the-write", "NoEpochReuse", RESTART_BEHIND_WRITE, 1, STALE),
 ];
 
 /// Returns the typecheck, the safety check and the held invariants, `mint-bound`, one reach case for each witness
