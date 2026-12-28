@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
@@ -350,9 +350,11 @@ pub(super) struct Pace {
 
 impl Pace {
     pub(super) fn read(&self, clock: u64, cap: u64) -> u64 {
-        if !self.begun.swap(true, Ordering::AcqRel) {
+        if !self.begun.load(Ordering::Acquire) {
             self.first.store(clock, Ordering::Release);
             self.last.store(clock, Ordering::Release);
+            // The release store to `begun` publishes the initialized `last` to a `spent` whose acquire load reads `true`.
+            self.begun.store(true, Ordering::Release);
         }
         let was = self.last.swap(clock, Ordering::AcqRel);
         let counted = self.counted.load(Ordering::Acquire);
@@ -664,6 +666,30 @@ fn a_pace_spends_its_capped_advances_and_the_whole_span_since_its_last_reading()
     assert_eq!((pace.spent(1_250), pace.spent(1_254)), (10, 14));
     assert_eq!(pace.spent(1_200), 10, "a clock below the last reading");
     assert_eq!(pace.read(1_254, 10), 1_014, "an advance below the cap");
+}
+
+/// `spent(CLOCK)` returns 0 before the first `read` and 0 after `read(CLOCK, _)`, so a concurrent call during
+/// that `read` returns 0.
+#[test]
+fn a_thread_beside_a_pace_s_first_reading_reads_nothing_spent_at_that_reading_s_clock() {
+    const CLOCK: u64 = 1 << 40;
+    let paces: Vec<Pace> = (0..1 << 18).map(|_| Pace::default()).collect();
+    let read = AtomicUsize::new(0);
+    let most = std::thread::scope(|threads| {
+        let beside = threads.spawn(|| {
+            let mut most = 0;
+            while let Some(pace) = paces.get(read.load(Ordering::Acquire)) {
+                most = most.max(pace.spent(CLOCK));
+            }
+            most
+        });
+        for (index, pace) in paces.iter().enumerate() {
+            pace.read(CLOCK, PACE_US);
+            read.store(index + 1, Ordering::Release);
+        }
+        beside.join().unwrap()
+    });
+    assert_eq!(most, 0, "the most a thread beside a first reading read");
 }
 
 struct Counted(BootClock, Rc<Cell<u32>>);
