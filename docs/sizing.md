@@ -717,21 +717,6 @@ the device posted:
   blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
-  On a rotating disk one write command carries up to 64 sealed blocks
-  (`suffix_run` in `crates/kestrike/src/storage/device/shape.rs`). A sealed
-  block waits up to 215 milliseconds for more and goes at once when 64
-  blocks wait, at a pass's cut, at a planned exit, when half the queue's
-  blocks wait and when the Headroom stage waits for a retired extent. A
-  plan on a rotating disk whose delta region holds 1,024 blocks or more
-  lets 144 sealed blocks await their write, where a plan on a device of
-  another kind lets 8. On the plan's
-  simulated disk, which answered each command in 3,356 microseconds, 7,150
-  fills a second filled 306 blocks a second. With one block a command and
-  the bounds of 8 and 64 blocks the journal made 294 commands a second and
-  refused 5 percent of the fills at its queue. With 64 blocks a command it
-  made 5 commands a second and refused none, and a record's block was
-  durable 108 milliseconds behind the record at the median and 213 at the
-  most. One run each; no device ran for these figures.
   With blocks sealed at one nanosecond, one client that holds 64 changes in
   flight and a store that takes 10 milliseconds a call, the bounds of 64
   blocks failed 56 PUTs in 100 behind their bytes and the bounds of 256

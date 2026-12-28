@@ -77,7 +77,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (2, 2)),
+    ("SuffixRun", (0, 2), (0, 0)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +163,7 @@ const MAPPINGS_READER: Versions = Versions {
     writes: (4, 4),
 };
 
-const BREAKS: [Break; 35] = [
+const BREAKS: [Break; 34] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -500,21 +500,6 @@ const BREAKS: [Break; 35] = [
                 writes: (2, 2),
             },
             road: GRADE_ROAD,
-        },
-    },
-    Break {
-        family: "SuffixRun",
-        change: "block-names-its-command",
-        migration: Migration::Owed {
-            before: Versions {
-                reads: (0, 1),
-                writes: (0, 0),
-            },
-            after: Versions {
-                reads: (0, 2),
-                writes: (2, 2),
-            },
-            work: "format-step-migrations",
         },
     },
 ];
@@ -1058,43 +1043,45 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn this_build_writes_named_runs_and_is_refused_beside_each_build_that_reads_run_forms_below_2() {
+fn this_build_reads_named_runs_and_writes_single_blocks_so_it_stands_beside_the_landed_build_and_beside_a_writer_of_named_runs()
+ {
     let current = FormatSet::current();
     let run = Family::SuffixRun;
-    let row = current.versions(run);
-    assert_eq!((row.reads, row.writes), ((0, 2), (2, 2)));
-    let with = |row: Versions| {
+    let with = |reads: (u32, u32), writes: u32| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[run.position()] = row;
+        rows[run.position()] = Versions {
+            reads,
+            writes: (writes, writes),
+        };
         FormatSet::new(rows).expect("a set that reads what it writes")
     };
-    let reader = with(Versions {
-        reads: (0, 2),
-        writes: (0, 0),
-    });
-    let by_distance = with(Versions {
-        reads: (0, 1),
-        writes: (0, 0),
-    });
-    let single = with(Versions::one(0));
+    let landed = with((0, 1), 0);
+    let reader = with((0, 2), 0);
+    let writer = with((0, 2), 2);
+    let single = with((0, 0), 0);
+    assert_eq!(
+        current, reader,
+        "this build reads run forms 0 to 2 and writes form 0"
+    );
     for rollback in [false, true] {
-        assert_eq!(compatible(&current, &reader, rollback), Ok(()));
-        assert_eq!(compatible(&reader, &current, rollback), Ok(()));
-        assert_eq!(compatible(&by_distance, &single, rollback), Ok(()));
-        assert_eq!(compatible(&single, &by_distance, rollback), Ok(()));
-        for (earlier, named) in [
-            (&by_distance, "run forms 0 to 1"),
-            (&single, "single blocks"),
+        for (one, other, named) in [
+            (&landed, &reader, "the landed build and this build"),
+            (&reader, &writer, "this build and a writer of named runs"),
+            (&single, &reader, "a reader of single blocks and this build"),
         ] {
+            assert_eq!(compatible(one, other, rollback), Ok(()), "{named}");
+            assert_eq!(compatible(other, one, rollback), Ok(()), "{named}");
+        }
+        for (earlier, named) in [(&landed, "run forms 0 to 1"), (&single, "single blocks")] {
             assert_eq!(
-                compatible(&current, earlier, rollback),
+                compatible(&writer, earlier, rollback),
                 Err(FormatRefusal::TargetReads(run)),
-                "a rollback or a start from this build to a reader of {named}"
+                "a rollback or a start from a writer of named runs to a reader of {named}"
             );
             assert_eq!(
-                compatible(earlier, &current, rollback),
+                compatible(earlier, &writer, rollback),
                 Err(FormatRefusal::PresentReads(run)),
-                "a start or a rollback of this build over a reader of {named}"
+                "a start or a rollback of a writer of named runs over a reader of {named}"
             );
         }
     }
