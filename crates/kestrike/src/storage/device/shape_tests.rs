@@ -147,6 +147,7 @@ fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: None,
     }
 }
 
@@ -390,6 +391,7 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     write_buffers: 8,
                     gets: 8,
                     puts: 4,
+                    small_puts: 0,
                     open_writes: write_commands + 1 + lent,
                     maintain: 1,
                 };
@@ -528,6 +530,7 @@ fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() 
             clients: stream.below(8) as u16,
             extents: 1 + stream.below(3) as u32,
             open_writes: None,
+            free_slots: None,
         };
         let (large, small) = (stream.below(1_100) as u32, stream.below(1_100) as u32);
         let (large, small) = (large.max(small), large.min(small));
@@ -598,6 +601,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             clients: stream.below(40) as u16,
             extents: stream.below(5) as u32,
             open_writes: (stream.below(4) == 0).then(|| stream.below(300) as u32),
+            free_slots: None,
         };
         let today =
             AttachShape::derive(Some(kind), &driver, CHUNK, &HostGrant::UNSTATED).expect("today");
@@ -764,6 +768,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         write_buffers: 96,
         gets: 8,
         puts: 32,
+        small_puts: 0,
         open_writes: 32,
         maintain: 1,
     };
@@ -803,6 +808,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
             write_buffers: 8,
             gets: 8,
             puts: 4,
+            small_puts: 0,
             open_writes: 8,
             maintain: 1,
         };
@@ -816,6 +822,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         write_buffers: 8,
         gets: 8,
         puts: 4,
+        small_puts: 0,
         open_writes: 6,
         maintain: 1,
     };

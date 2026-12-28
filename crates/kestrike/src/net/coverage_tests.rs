@@ -665,6 +665,8 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
         put: PutConfig {
             puts: derived.puts as u32,
             peer_puts: derived.peer_puts as u32,
+            small_puts: 0,
+            peer_small_puts: 0,
             run_waiters: derived.puts as u32,
             run_wait_us: 30_000_000,
             get_backlog: u32::MAX,

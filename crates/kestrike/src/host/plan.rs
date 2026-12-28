@@ -189,7 +189,7 @@ use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{
     Caps, EndpointConfig, EndpointConfigError, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig,
-    ServeConfig,
+    SMALL_FRAGMENTS, ServeConfig,
 };
 
 use crate::storage::checkpoint::{
@@ -204,9 +204,9 @@ use crate::storage::{
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
     HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
-    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    VolumeWatermarks,
+    ReservationLimits, SMALL_EXTENT, SMALL_UNITS, ServingClock, ShapeRefusal, Shaped, SpdkConfig,
+    Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
+    VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -639,23 +639,27 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 struct Requests {
     gets: u32,
     puts: u32,
+    small_puts: u32,
     /// GET places of one client.
     peer_gets: u32,
     /// GETs of one session.
     session_gets: u32,
     /// PUTs of one client.
     peer_puts: u32,
+    peer_small_puts: u32,
 }
 
 impl Requests {
     fn of(shaped: &Shaped, clients: usize) -> Self {
-        let (gets, puts) = (shaped.gets, shaped.puts);
+        let (gets, large, small) = (shaped.gets, shaped.puts, shaped.small_puts);
         Self {
             gets,
-            puts,
+            puts: large + small,
+            small_puts: small,
             peer_gets: if clients <= 1 { gets } else { gets / 2 },
             session_gets: gets / 2,
-            peer_puts: puts / 2,
+            peer_puts: large / 2 + small / 2,
+            peer_small_puts: small / 2,
         }
     }
 
@@ -688,6 +692,8 @@ impl Requests {
             put: PutConfig {
                 puts: self.puts,
                 peer_puts: self.peer_puts,
+                small_puts: self.small_puts,
+                peer_small_puts: self.peer_small_puts,
                 run_waiters: self.puts,
                 ..config.put
             },
@@ -731,6 +737,8 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         put: PutConfig {
             puts: 0,
             peer_puts: 0,
+            small_puts: 0,
+            peer_small_puts: 0,
             run_waiters: 0,
             run_wait_us: u64::from(UPLOAD_ATTEMPTS) * UPLOAD_RETRY_US,
             get_backlog: u32::MAX,
@@ -772,26 +780,30 @@ pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) ->
 pub(crate) fn watermarked(
     mut config: StorageConfig,
     keys: usize,
-    (requests, puts): (u32, u32),
+    (requests, puts): (u32, (u32, u32)),
 ) -> Result<(StorageConfig, ValidatedConfig), String> {
     let refused = |error| format!("storage config: {error:?}");
+    let (large, small) = puts;
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
     let payload = bare.geometry().payload_units();
-    let charges = |objects: u64| objects.checked_mul(2)?.checked_mul(largest)?.checked_add(1);
+    let charges = |units: Option<u64>| units?.checked_mul(2)?.checked_add(1);
+    let promised = u64::from(large)
+        .checked_mul(largest)
+        .zip(u64::from(small).checked_mul(largest.min(SMALL_UNITS)))
+        .and_then(|(large, small)| large.checked_add(small));
     // The device that joins writes gathers a run of log blocks ahead of each command, so the removals of a whole
     // run wait for one command and hold their units until it ends.
     let gathered = match config.volume.write_join {
         0 => 1,
         _ => AttachShape::suffix_run(crate::storage::DeviceKind::Hdd),
     };
-    let retired = charges(u64::from(puts))
-        .zip(charges(removes_a_block() * gathered))
+    let retired = charges(promised)
+        .zip(charges((removes_a_block() * gathered).checked_mul(largest)))
         .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(requests) + 1).checked_mul(largest);
     let slots = config.volume.slot_count;
-    let free =
-        (slots.checked_sub(keys)).map(|spare| spare.max((slots / SLOT_SHARE).min(FREE_SLOTS_MOST)));
+    let free = free_slots(slots, keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -806,7 +818,7 @@ pub(crate) fn watermarked(
     };
     config.volume.maintenance = Some(marks(bare.placeable_ceiling()));
     let floor = (config.validate().map_err(refused)?)
-        .structural_floor(puts)
+        .structural_floor_classed(large, small)
         .map_err(refused)?;
     config.volume.maintenance = Some(marks(floor));
     let validated = config.validate().map_err(refused)?;
@@ -819,6 +831,10 @@ pub(crate) fn watermarked(
         ));
     }
     Ok((config, validated))
+}
+
+fn free_slots(slots: usize, keys: usize) -> Option<usize> {
+    (slots.checked_sub(keys)).map(|spare| spare.max((slots / SLOT_SHARE).min(FREE_SLOTS_MOST)))
 }
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
@@ -913,6 +929,15 @@ pub struct Plan {
 }
 
 impl Plan {
+    fn free(config: &Config) -> Option<u32> {
+        let largest = (usize::try_from(config.object_bytes).ok())
+            .filter(|_| config.object_bytes <= OBJECT_LIMIT)?
+            .checked_add(METADATA_CAP)?;
+        let layout = layout(config.keys_max, largest as u64, SPARE).ok()?;
+        let keys = usize::try_from(config.keys_max).ok()?;
+        u32::try_from(free_slots(layout.entries as usize, keys)?).ok()
+    }
+
     pub fn starting(
         config: &Config,
         recovery: CpuSet,
@@ -980,6 +1005,7 @@ impl Plan {
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             open_writes: OPEN_WRITES,
+            free_slots: Self::free(config),
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);
@@ -1062,7 +1088,7 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let marked = (requests.slots(), requests.puts);
+        let marked = (requests.slots(), (shaped.puts, shaped.small_puts));
         let (configured, storage) = watermarked(storage, keys, marked).map_err(&sizing)?;
         let index = index(&storage, requests.puts as usize).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
@@ -1592,7 +1618,7 @@ struct Next {
 
 impl Next {
     fn of(plan: &Plan, hosted: Hosted) -> Self {
-        let fills = plan.shaped.puts as usize;
+        let fills = (plan.shaped.puts + plan.shaped.small_puts) as usize;
         let (limits, fills) = shards(&plan.storage, fills);
         let mut priced = EngineBudget::new(plan.allowance);
         let side_list_bytes = match CapturePolicy::new(plan.capture, 0, &mut priced) {
@@ -1664,7 +1690,8 @@ impl Composes for Next {
 fn receive(shaped: &Shaped) -> u32 {
     let windows = PUTS_MAX
         .min(shaped.write_buffers / 2)
-        .saturating_mul(WINDOW);
+        .saturating_mul(WINDOW)
+        .saturating_add(shaped.small_puts.saturating_mul(SMALL_FRAGMENTS));
     RECEIVE.0.max(RECEIVE.1.saturating_add(windows))
 }
 
@@ -1679,7 +1706,9 @@ fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
     };
     let report = (report.max(4096)).next_power_of_two();
     let buffer_bytes = shaped.shape.buffer_bytes;
-    vec![
+    let small = (shaped.small_puts > 0)
+        .then(|| pool(PoolKind::ReceiveSmall, shaped.small_puts, SMALL_EXTENT));
+    let pools = vec![
         pool(PoolKind::ReadResponse, shaped.read_buffers, buffer_bytes),
         pool(PoolKind::ReceiveWrite, shaped.write_buffers, buffer_bytes),
         pool(
@@ -1690,7 +1719,8 @@ fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
         pool(PoolKind::PacketReceive, receive(shaped), BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),
-    ]
+    ];
+    pools.into_iter().chain(small).collect()
 }
 
 /// The plan's words for a refusal of the attach shape's rule under the grant `driver` of the plan's kind.
