@@ -461,6 +461,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A checkpoint pass is due the room of {margin} blocks ahead of that bound, at {} bytes",
         grouped(cap - margin * delta_room() as u64)
     ));
+    let fill = 73 + 96;
+    let lasts_ms = (margin * delta_room() as u64 * 1_000).div_ceil(95_000 * fill);
+    page.states(&format!(
+        "At 95,000 fills a second, each with its eviction, the room of {margin} blocks lasts {lasts_ms} \
+         milliseconds: a pass over 4,096 keys settles inside it on a simulated device and refused 1 change in \
+         100, and the unit commands of a pass over 917,440 keys take 2.7 seconds there, so about 1 change in \
+         12 is taken while it runs."
+    ));
     page.states(&format!(
         "each {} blocks end a tenure in a restart",
         grouped(delta - margin)

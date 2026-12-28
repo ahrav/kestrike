@@ -3073,6 +3073,121 @@ fn a_tenure_whose_records_reach_their_bytes_publishes_and_takes_three_times_thos
     assert!(record.cut > 0, "the last publication's cut");
 }
 
+struct LostPublish {
+    inner: Shared,
+    armed: Rc<Cell<bool>>,
+    commit: bool,
+}
+
+impl Store for LostPublish {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        let (Write::Create(value) | Write::Exact { value, .. }) = write;
+        let named = ShardRecord::decode(value).map(|record| record.checkpoint);
+        let publish = matches!(key, Key::Shard(_))
+            && named.is_ok_and(|named| named != fresh_tests::shard_now(&self.inner).checkpoint);
+        if publish && self.armed.replace(false) {
+            let arm = Arm::Timeout {
+                commit: self.commit,
+            };
+            self.inner.0.borrow_mut().schedule(arm);
+        }
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize, (u32, u32)) {
+    const ROOM: u64 = 4_087_460 / 73;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let armed = Rc::new(Cell::new(false));
+    let commits = || {
+        let shard = Key::Shard(crate::storage::store_tests::shard());
+        volume.store.0.borrow().commit_count(&shard)
+    };
+    let (mut taken, mut rounds, mut open) = (0_u64, 0_u64, false);
+    let (mut lost, mut resumed) = (None::<(usize, u64)>, None::<(u64, usize)>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            armed.set(open);
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if lost.is_none() && !armed.get() {
+            lost = Some((commits(), taken));
+        }
+        let before = taken;
+        for _ in 0..8 {
+            taken += u64::from(matches!(
+                round.storage.probe_append(round.now * 1_000),
+                Some(Ok(_))
+            ));
+        }
+        if let Some((at, _)) = lost
+            && resumed.is_none()
+            && taken > before
+            && before >= ROOM
+        {
+            resumed = Some((before, commits() - at));
+        }
+        if taken >= ROOM + 1_000 || rounds > CEILING_ROUNDS {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure_over(
+        &plan,
+        config.volume_bytes,
+        fresh,
+        (1, Some(LAB)),
+        script,
+        |_, _, storage| {
+            let store = LostPublish {
+                inner: volume.store.clone(),
+                armed: Rc::clone(&armed),
+                commit,
+            };
+            let client = StoreClient::open(store, MemLog::default());
+            Lane::inline(client.unwrap(), storage)
+        },
+        None,
+    );
+    let (stood, behind) = resumed.expect("the log takes a record again");
+    let named = volume.shard().checkpoint.expect("a checkpoint");
+    (stood, behind, (named.slot, named.capture))
+}
+
+#[test]
+fn the_bytes_behind_a_publish_the_store_left_unanswered_stand_until_a_settled_record_names_its_cut()
+{
+    let (stood, behind, named) = bytes_behind_a_publish_the_store_left_unanswered(true);
+    assert!(
+        stood == 55_992 && behind >= 1 && named == (1, 2),
+        "the Publish landed: {stood} REMOVEs stand until a commit behind it, {behind} commits, {named:?}"
+    );
+    let (stood, behind, named) = bytes_behind_a_publish_the_store_left_unanswered(false);
+    assert!(
+        stood == 55_992 && behind >= 2 && named == (2, 3),
+        "the Publish did not land: {stood} REMOVEs stand until the next Publish, {behind} commits, {named:?}"
+    );
+}
+
 fn lab() -> (Config, Plan) {
     let config = Config {
         endpoint: OWNER.endpoint,
