@@ -12,7 +12,7 @@ use crate::storage::{CacheVersion, Session, session_at};
 
 const VERSIONS: [u64; 4] = [0, 5, 7, u64::MAX];
 
-fn key(page: u16, n: u8) -> [u8; 32] {
+pub(super) fn key(page: u16, n: u8) -> [u8; 32] {
     let pages = record().pages;
     let mut key = [n; 32];
     let head = u64::from(page) + u64::from(pages.get()) * u64::from(n);
@@ -21,7 +21,7 @@ fn key(page: u16, n: u8) -> [u8; 32] {
     key
 }
 
-fn entry(page: u16, n: u8) -> Entry {
+pub(super) fn entry(page: u16, n: u8) -> Entry {
     let interval = Interval::new(CacheVersion(5), CacheVersion(9)).unwrap();
     (key(page, n), interval)
 }
@@ -42,11 +42,11 @@ fn fenced(client: &mut Client<Shared, MemLog>, session: &Session) -> Fencing {
     fencing
 }
 
-fn cover(fencing: &mut Fencing, client: &mut Client<Shared, MemLog>, entry: Entry) {
+pub(super) fn cover(fencing: &mut Fencing, client: &mut Client<Shared, MemLog>, entry: Entry) {
     assert_eq!(fencing.cover_page(client, &[entry]), Ok(Progress::Done));
 }
 
-fn refuses_every_version(fencing: &Fencing, key: &[u8; 32]) -> bool {
+pub(super) fn refuses_every_version(fencing: &Fencing, key: &[u8; 32]) -> bool {
     VERSIONS
         .iter()
         .all(|&version| !fencing.admits(key, CacheVersion(version)))

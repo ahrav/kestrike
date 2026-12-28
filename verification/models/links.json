@@ -662,7 +662,7 @@
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn hold(&mut self, (key, interval): Entry)", "digest": "992a4f6294a85272f770bf2deae6592c7f43dfc8271575fed8b70b25079e1970"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn spares(&self, entry: Entry, version: CacheVersion) -> bool", "digest": "686a55b5892a1b0f089504033a48e6166416a5ab35eb29c4beb9368373d787d9"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn admits(&self, key: &[u8; 32], version: CacheVersion) -> bool", "digest": "b112583d9284e5db0eb136a114918aba2263f955bf4230b9adc32614c20e7044"},
-        {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_begin(&mut self, entries: &[Entry]) -> Result<Option<PageRequest>, Withdraw>", "digest": "3a7999f752dee622eb31b0cbeed6e33fa232216dcea0e9abb0c700697fbab42d"},
+        {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_begin(&mut self, entries: &[Entry]) -> Result<Option<PageRequest>, Withdraw>", "digest": "1f1034b2202479ad72be0bf40a5f9c800df141833e72561589a958c11196aa31"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn run<S: Store, L: WatermarkLog>(self, client: &mut Client<S, L>) -> PageReply", "digest": "36217593a5eb84ee96547da2f5e21ae1d5bcaae008333013f89a36efa47ca87b"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn issue(&mut self, page: u16, op: Op) -> PageRequest", "digest": "4a3ae5245b247920dbd2276185ff670c9e60f7770344e9de964dac805eb8967e"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn settle(", "digest": "58040a7d6bbe0975eed6aa0132c96df644ef5237bc5f1d7145b55643e0efa227"},
