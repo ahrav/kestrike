@@ -333,8 +333,8 @@ impl PossiblyNamed {
     /// Whether a checkpoint-unit write of `staged` is admitted: the set holds the reservation for its slot and
     /// checkpoint.
     pub fn admits(&self, staged: &StagedCheckpoint) -> bool {
-        let left = self.quarantined.contains(&staged.slot);
-        self.holds_stage(staged) && (self.reuses() || !left)
+        let slot = staged.slot;
+        self.holds_stage(staged) && (self.reuses() || !self.quarantined.contains(&slot))
     }
 
     fn holds_stage(&self, staged: &StagedCheckpoint) -> bool {
