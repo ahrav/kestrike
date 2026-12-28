@@ -23,6 +23,9 @@ RestartPreventExitStatus=2 9
 KillMode=control-group
 KillSignal=SIGTERM
 TimeoutStopSec=40
+# A kernel memory kill of the owner leaves the supervisor running. The supervisor reads the kill as its child's
+# end and starts the next incarnation under its policy.
+OOMPolicy=continue
 # The owner locks its hugepage arena.
 LimitMEMLOCK=infinity
 # A dump of an owner holds the wire key ring, the store client's credentials and cached object bytes. The limit is

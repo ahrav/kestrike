@@ -37,6 +37,7 @@
 //! profiles deny regardless of capabilities.
 
 use std::ffi::CStr;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr::NonNull;
 
 use super::init::InitPhase;
@@ -240,6 +241,16 @@ pub unsafe trait Platform: Sync {
     /// `LinuxPlatform` also answers `EINVAL`, ahead of the mapping call, for
     /// a `len` that is no positive multiple of `size`.
     fn map_hugepages(&self, len: usize, size: HugepageSize) -> Result<NonNull<u8>, OsCode>;
+
+    /// `map_held_hugepages` maps the first `len` bytes of `file` with `MAP_SHARED` and `PROT_NONE`.
+    fn map_held_hugepages(
+        &self,
+        _file: BorrowedFd<'_>,
+        _len: usize,
+        _size: HugepageSize,
+    ) -> Result<NonNull<u8>, OsCode> {
+        Err(OsCode(libc::ENOSYS))
+    }
 
     /// Requests transparent huge pages for the faults that populate the
     /// mapping. An EINVAL result is accepted when access observes ENOENT
@@ -790,17 +801,13 @@ pub(crate) fn read_at(file: &std::fs::File, bytes: &mut [u8], at: u64) -> Option
 /// so stays inaccessible and unpopulated; a hugepage mapping left so keeps its `len` bytes of the hugepage pool
 /// reserved, with any charge the kernel made for them, and no engine budget is charged for them.
 fn map_anonymous(len: usize, flags: libc::c_int) -> Result<NonNull<u8>, OsCode> {
-    // SAFETY: an anonymous private mapping with a null hint, no file descriptor and no `MAP_FIXED` has no memory preconditions.
-    let base = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_NONE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | flags,
-            -1,
-            0,
-        )
-    };
+    mapped(len, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | flags, -1)
+}
+
+/// Callers must keep the `MAP_FIXED` bit clear so the kernel chooses the mapping address.
+fn mapped(len: usize, flags: libc::c_int, fd: libc::c_int) -> Result<NonNull<u8>, OsCode> {
+    // SAFETY: the kernel chooses the address and validates `fd`.
+    let base = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, fd, 0) };
     if base == libc::MAP_FAILED {
         return Err(last_os_code());
     }
@@ -897,6 +904,18 @@ unsafe impl Platform for LinuxPlatform {
             HugepageSize::OneGiB => libc::MAP_HUGE_1GB,
         };
         map_anonymous(len, libc::MAP_HUGETLB | encoding)
+    }
+
+    fn map_held_hugepages(
+        &self,
+        file: BorrowedFd<'_>,
+        len: usize,
+        size: HugepageSize,
+    ) -> Result<NonNull<u8>, OsCode> {
+        if len == 0 || !len.is_multiple_of(size.bytes()) {
+            return Err(OsCode(libc::EINVAL));
+        }
+        mapped(len, libc::MAP_SHARED, file.as_raw_fd())
     }
 
     unsafe fn advise_huge_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
@@ -1058,7 +1077,9 @@ unsafe impl Platform for LinuxPlatform {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinuxPlatform, Platform, parse_node_list, read_at, ticks_of};
+    use super::{
+        HugepageSize, LinuxPlatform, OsCode, Platform, parse_node_list, read_at, ticks_of,
+    };
 
     #[test]
     fn ticks_use_checked_arithmetic_and_reject_negative_fields() {
@@ -1145,5 +1166,45 @@ mod tests {
         assert_eq!(read_at(&file, &mut bytes, 10), Some(0));
         assert_eq!(read_at(&write_only, &mut bytes, 0), None);
         assert_eq!(read_at(&file, &mut bytes, 1 << 63), None);
+    }
+
+    #[test]
+    fn a_held_mapping_writes_its_file_and_the_file_keeps_the_bytes_behind_the_unmap() {
+        use std::os::fd::AsFd;
+
+        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "os-held", 0o700);
+        let path = dir.join("arena");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let size = HugepageSize::TwoMiB;
+        let len = size.bytes();
+        file.set_len(len as u64).unwrap();
+        let mapped = |len| LinuxPlatform.map_held_hugepages(file.as_fd(), len, size);
+        assert_eq!(mapped(0), Err(OsCode(libc::EINVAL)));
+        assert_eq!(mapped(len + 4096), Err(OsCode(libc::EINVAL)));
+        let base = mapped(len).unwrap();
+        // SAFETY: The test has exclusive access to the entire live mapping `base..base + len`.
+        unsafe {
+            LinuxPlatform.protect_read_write(base, len).unwrap();
+            base.as_ptr().write_bytes(0xa5, 16);
+            base.add(len - 1).write(0x5a);
+        }
+        let mut bytes = [0; 16];
+        assert_eq!(read_at(&file, &mut bytes, 0), Some(16));
+        assert_eq!(
+            bytes, [0xa5; 16],
+            "a private mapping leaves the file zeroed"
+        );
+        // SAFETY: The test has exclusive access to the entire live mapping `base..base + len`.
+        unsafe { LinuxPlatform.unmap(base, len) }.unwrap();
+        drop(file);
+        let kept = std::fs::read(&path).unwrap();
+        assert_eq!(kept.len(), len);
+        assert_eq!((&kept[..16], kept[len - 1]), (&[0xa5; 16][..], 0x5a));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

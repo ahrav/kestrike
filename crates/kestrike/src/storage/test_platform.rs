@@ -449,6 +449,21 @@ unsafe impl Platform for TestPlatform {
         }
     }
 
+    fn map_held_hugepages(
+        &self,
+        file: std::os::fd::BorrowedFd<'_>,
+        len: usize,
+        size: HugepageSize,
+    ) -> Result<NonNull<u8>, OsCode> {
+        self.record(Op::MapHuge(size), None, 0, len)?;
+        match self.backing {
+            Backing::Linux(linux) => {
+                self.note_mapped(linux.map_held_hugepages(file, len, size)?, None)
+            }
+            Backing::Heap { .. } => self.heap_map(len, size.bytes(), 0),
+        }
+    }
+
     unsafe fn advise_huge_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
         self.record(Op::AdviseHuge, None, base.as_ptr() as usize, len)?;
         match self.backing {

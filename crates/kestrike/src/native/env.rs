@@ -60,6 +60,12 @@ pub struct EnvConfig<'a> {
     pub allowed: &'a [PciAddress],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Files {
+    Unlinked,
+    Named,
+}
+
 /// A refused or failed initialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvError {
@@ -786,6 +792,26 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
+        Self::initialize_files(config, steps, reserved, kept, Files::Unlinked)
+    }
+
+    /// The native library keeps named hugepage files in `config.hugepage_dir`.
+    pub(crate) fn initialize_named(
+        config: &EnvConfig<'_>,
+        reservation: &mut Option<Reservation<'static>>,
+        kept: Option<&mut String>,
+    ) -> Result<Self, EnvError> {
+        Self::initialize_files(config, &mut Native, Some(reservation), kept, Files::Named)
+            .inspect_err(|_| super::log::written())
+    }
+
+    fn initialize_files(
+        config: &EnvConfig<'_>,
+        steps: &mut impl EnvSteps,
+        reserved: Option<&mut Option<Reservation<'_>>>,
+        kept: Option<&mut String>,
+        files: Files,
+    ) -> Result<Self, EnvError> {
         let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
@@ -828,6 +854,7 @@ impl Environment {
         opts.core_mask = core_mask.as_ptr();
         opts.main_core = main_core;
         opts.shm_id = -1;
+        opts.hugepage_single_segments = files == Files::Named;
         opts.hugedir = dir.as_ptr();
         opts.env_context = PROBE_LOG_LEVEL.as_ptr().cast_mut().cast();
         opts.no_pci = allowed.is_empty();
