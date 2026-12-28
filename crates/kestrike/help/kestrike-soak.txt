@@ -604,10 +604,11 @@ page by itself, since the volume's controller keeps each page's physical
 address: `CmaTotal` of /proc/meminfo at 0 kB, or no such line, and
 `vm.enable_soft_offline` at 0. To get there take `numa_cma=` off the kernel's
 command line, add `cma=0` there, boot the host, and set
-`vm.enable_soft_offline=0`. Without them the run ends at exit status 2 ahead
-of its environment, on a line that starts `kestrike-soak: registration:
-Frames: no IOMMU pins a huge page here` and names what stood. A reading that
-fails refuses the run as well. On a host with a guest IOMMU neither is read.
+`vm.enable_soft_offline=0`. Without them a run that allows no IOMMU ends at
+exit status 2 ahead of its environment, on a line that starts `kestrike-soak:
+registration: Frames: no IOMMU pins a huge page here` and names what stood. A
+reading that fails refuses the run as well. On a host with a guest IOMMU
+neither is read.
 
 The device acceptance mode:
 

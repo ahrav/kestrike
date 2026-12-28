@@ -58,6 +58,23 @@ fn a_start_with_no_iommu_on_a_host_that_moves_its_pages_reaches_no_stage_and_lay
     next.release.expect("the release ran to its end");
 }
 
+/// A host with no IOMMU that the start's policy does not list is refused for its posture, and the refusal names no
+/// setting: a reader who made both and booted the host would meet the same refusal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_host_whose_posture_the_policy_forbids_is_told_of_no_setting() {
+    let mut process = Process::new();
+    process.script.physical.set(true);
+    process.script.movable.set(true);
+    let (ended, log) = served(&mut process, &config());
+    let line = "Dma(DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None })";
+    assert_eq!(words(&ended), line);
+    assert_eq!(log, [], "no stage ran");
+}
+
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

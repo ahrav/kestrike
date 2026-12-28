@@ -322,7 +322,7 @@ pub(crate) trait DmaPort {
 }
 
 /// The production [`DmaPort`]: the native calls of the initialized
-/// environment. Two of its readers need no environment and read no state of
+/// environment. Four of its readers need no environment and read no state of
 /// one, so a start calls them ahead of its environment's stage
 /// ([`DmaObserved::read`]). [`guest_iommu`](DmaPort::guest_iommu) reads the
 /// calling thread's mount table, by which no mount covers the kernel's
@@ -334,6 +334,9 @@ pub(crate) trait DmaPort {
 /// module parameter `enable_unsafe_noiommu_mode` ([`vfio_no_iommu_at`])
 /// and calls no function of the native libraries, so neither read of it,
 /// a start's ahead of its arena or the registration's, writes a log line.
+/// [`contiguous_memory`](DmaPort::contiguous_memory) and
+/// [`soft_offline`](DmaPort::soft_offline) read the kernel's own entries
+/// under `/proc`, each behind the same look at the mount table.
 /// The other calls into DPDK and SPDK need the initialized environment.
 pub(crate) struct NativeDma;
 
@@ -1007,6 +1010,25 @@ mod tests {
             _ => None,
         };
         assert_eq!(NativeDma.vfio_no_iommu(), dpdk);
+    }
+
+    /// The production port reads this host's own two settings: the areas' size as the text of `/proc/meminfo` states
+    /// it, and the switch as its entry reads. A port that answers a constant fails on a host of the other value.
+    #[test]
+    fn the_production_port_reads_the_host_s_contiguous_memory_and_its_soft_offline_switch() {
+        let meminfo = fs::read_to_string("/proc/meminfo").unwrap();
+        let line = meminfo.lines().find_map(|line| line.strip_prefix("CmaTotal:"));
+        let kib = line.map_or(0, |line| {
+            line.trim().trim_end_matches(" kB").parse::<u64>().unwrap()
+        });
+        assert_eq!(NativeDma.contiguous_memory().unwrap(), kib * 1024);
+        let vm = std::path::Path::new("/proc/sys/vm");
+        let switch = match fs::read_to_string(vm.join("enable_soft_offline")) {
+            Ok(text) => Some(text.trim() == "1"),
+            Err(_) if vm.join("memory_failure_recovery").exists() => None,
+            Err(_) => Some(false),
+        };
+        assert_eq!(NativeDma.soft_offline().unwrap(), switch);
     }
 
     #[test]

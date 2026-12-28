@@ -149,7 +149,7 @@
 //!   ([`frames_held`](super::dma::frames_held)). It
 //!   asks the registration's rule whether any decided address mode would
 //!   be admitted for them under its policy ([`DmaObserved::admitted`]).
-//!   Where none would, the start returns [`StartError::Dma`] with both
+//!   Where none would, the start returns [`StartError::Dma`] with its
 //!   readings and its reservation given back, and reaches no stage:
 //!   nothing is mapped, a start that keeps the boot's mark lays none,
 //!   and the environment, whose probe maps, enables
@@ -158,7 +158,9 @@
 //!   calling thread's mount table, by which no mount covers the kernel's
 //!   IOMMU class, a directory read of that class, `/sys/class/iommu`, and
 //!   a read of one byte of VFIO's module parameter
-//!   `enable_unsafe_noiommu_mode`, which calls no native library:
+//!   `enable_unsafe_noiommu_mode`, and under the no-IOMMU posture a read of
+//!   `/proc/meminfo` and of one or two entries of `/proc/sys/vm`, each
+//!   behind that mount table, which calls no native library:
 //!   it opens no VFIO container, group or device and no PCI resource,
 //!   changes no driver binding and writes no entry of the host. It
 //!   refuses nothing the registration would admit, since both ask the one
@@ -1661,7 +1663,12 @@ where
     let observed = stages.observed();
     if !observed.admitted(config.dma) {
         reservation.give_back();
-        return unstarted(StartError::Dma(observed));
+        // Where the policy forbids the posture, no change of the kernel's two settings would admit it.
+        let movable = observed.movable.filter(|_| config.dma.allow_no_iommu);
+        return unstarted(StartError::Dma(DmaObserved {
+            movable,
+            ..observed
+        }));
     }
     let laid = mark.map(|lock| lock.lay_boot_mark(boot).map(|laid| (lock, laid)));
     let laid = match laid.transpose() {
