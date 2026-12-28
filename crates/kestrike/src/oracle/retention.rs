@@ -480,7 +480,7 @@ fn records_expiry(row: &Row) -> bool {
 /// rows in which it landed ([`landing`]); no landing is forced here.
 ///
 /// Each invalidation is read with the label's publications that explain no
-/// use refused ([`refusing`]): a witnessed one whose sample fits no clock,
+/// use refused ([`refusing`]): one whose sample fits no clock,
 /// and beside a timed-out invalidation a timed-out one above the tenure of
 /// the capture. An acknowledged one above that tenure did land and still
 /// explains a use.
@@ -530,7 +530,7 @@ fn removed(
     live.iter().copied().any(|row| {
         let certain = row.outcome == Some(Outcome::Acknowledged);
         let refuse = |published: &Row, segment: Tenure| {
-            !sample_fits(live, log, published, segment)
+            !sampled_in(live, log, published, segment)
                 || (!certain && published.pending_effect() && segment > log.tag(entry))
         };
         row.kind == ActionKind::Invalidate
@@ -1935,19 +1935,13 @@ fn landing<T>(
     Some(read(&rows, &landed))
 }
 
-/// Whether `published` may have landed in `segment` by its own clock sample
-/// ([`sampled_in`]), asked of a publication with the witness alone.
-fn sample_fits(live: &[&Row], log: &ActivationLog, published: &Row, segment: Tenure) -> bool {
-    published.provider.is_none() || sampled_in(live, log, published, segment)
-}
-
 /// Whether the cut of captured `entry` can hold `published`, a publication
 /// of its key and label that may take hold in `segment`: in the tenure of
-/// the capture or below it, and where its sample fits ([`sample_fits`]). One
+/// the capture or below it, and where its sample fits ([`sampled_in`]). One
 /// invoked behind the capture in its tenure counts, since no search orders
 /// the capture.
 fn held(live: &[&Row], log: &ActivationLog, entry: &Row, published: &Row, segment: Tenure) -> bool {
-    segment <= log.tag(entry) && sample_fits(live, log, published, segment)
+    segment <= log.tag(entry) && sampled_in(live, log, published, segment)
 }
 
 /// `read` over `live` with each publication of `entry`'s key and label that
@@ -2333,7 +2327,8 @@ fn judge_cold_start(
 /// ([`damages`]), and no restore names an entry the cut never captured. No
 /// row of the tenure shows a live-only entry ([`Owed::Omission`],
 /// [`judge_live_only`]). A cut that captured one key and label in two
-/// tenures holds one entry: it is live-only where each of its captures is.
+/// tenures holds one entry: it is live-only where each of its captures is,
+/// and its latest capture bounds what the cut can hold ([`held`]).
 fn judge_cut(
     rows: &[&Row],
     log: &ActivationLog,
@@ -2400,10 +2395,10 @@ fn judge_cut(
     let alike = |a: &Row, b: &Row| a.key() == b.key() && a.label == b.label;
     let mut live_only: Vec<&Row> = Vec::new();
     for entry in of_class(Owed::Omission) {
-        let known = live_only.iter().any(|known| alike(known, entry));
-        let restorable =
-            (owed.iter()).any(|&(other, class)| class != Owed::Omission && alike(other, entry));
-        if !known && !restorable {
+        let covered = owed.iter().any(|&(other, class)| {
+            alike(other, entry) && (class != Owed::Omission || log.tag(entry) < log.tag(other))
+        });
+        if !covered && !live_only.iter().any(|known| alike(known, entry)) {
             live_only.push(entry);
         }
     }

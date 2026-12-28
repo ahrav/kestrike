@@ -1662,6 +1662,27 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     };
     assert_eq!(failed(&twice), first(&twice, ActionKind::VisibilityEnded));
 
+    const CLOSES: Rows = |s| {
+        s.close_cache(ACK);
+    };
+    let shown = Due::LiveOnly(ActionKind::VisibilityEnded);
+    for (case, t0, due) in [
+        ("a late cover tagged T0", OMITS, Due::Passes),
+        ("a late cover tagged T0, closed", CLOSES, shown),
+    ] {
+        let history = live_only_beside_c(t0, |s| {
+            restore_c(s);
+            s.ended(K, A, Expiry);
+            s.in_tenure(Some(Tenure::INITIAL));
+            let mut cover = s.begin_invalidate(K);
+            cover.set_covers(Cover::Range { lo: 1, hi: 1 });
+            cover.set_target(Place::AtLeast(Tenure::INITIAL));
+            s.close_custody(cover, TIMED_OUT);
+            s.in_tenure(None);
+        });
+        judges(case, &history, due);
+    }
+
     use super::tenure_golden::{CUT, T1};
     let mut s = Script::new();
     witnessed_attempt(&mut s, None);
@@ -1793,7 +1814,8 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
 /// Without the cover T2 owes A, which T1 restored. Beside a witnessed
 /// publication in T0, T1's attempt makes the omission at T2 no loss and
 /// explains no restore of A there. Where T1 captured A into the cut again,
-/// that capture can hold the attempt, and T2 owes A.
+/// that capture can hold the attempt: T2 owes A beside an attempt without
+/// the witness, and an end of A at T2 may report a cover of one with it.
 #[test]
 fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     use super::tenure_golden::{CUT, T1, T2};
@@ -1820,9 +1842,38 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
     };
     const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
+    const DATED: Rows = |s| witnessed_attempt(s, Some(5));
+    const WITNESSES_AGAIN: Rows = |s| {
+        s.untrusted_next(K);
+        attempt(s, 3, Some(5));
+    };
+    const WITNESSES_AND_RECAPTURES: Rows = |s| {
+        WITNESSES_AGAIN(s);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    };
+    const ENDS_BEHIND_A_COVER: Rows = |s| {
+        invalidate_version(s, 3, ACK);
+        s.ended(K, A, super::outcome::VisibilityCause::Expiry);
+    };
     let live_only = Due::LiveOnly(ActionKind::Restore);
     for (case, published, t0, t1, t2, due) in [
         ("covered", PLAIN, COVERS, RETRIES, OMITS, Due::Passes),
+        (
+            "live-only, ended behind a cover of T1's attempt",
+            DATED,
+            OMITS,
+            WITNESSES_AGAIN,
+            ENDS_BEHIND_A_COVER,
+            Due::LiveOnly(ActionKind::VisibilityEnded),
+        ),
+        (
+            "recaptured, ended behind a cover of T1's attempt",
+            DATED,
+            OMITS,
+            WITNESSES_AND_RECAPTURES,
+            ENDS_BEHIND_A_COVER,
+            Due::Passes,
+        ),
         (
             "restored once",
             PLAIN,
@@ -2604,7 +2655,8 @@ fn an_exclusion_read_without_a_dropped_clock_sample_is_unknown() {
 /// and A is live-only. At second one A is held to the rules of every other
 /// entry: its omission is a loss, or an unknown exclusion where a timed-out
 /// invalidation behind the capture may have removed A. It explains no hit
-/// of A either, so beside a plain publication the hit keeps A owed.
+/// of A either, with the witness or without it, so beside a plain
+/// publication the hit keeps A owed.
 #[test]
 fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
     use super::preservation::preserved;
@@ -2644,70 +2696,129 @@ fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
     let unknown = Inconclusive::UnknownExclusion { op: captured };
     assert_eq!(exclusion, Err(Verdict::Inconclusive(unknown)));
 
-    let beside = |ahead: Rows, behind: Rows, t1: Rows| {
+    let beside = |own: Option<(bool, u64)>, ahead: Rows, behind: Rows, t1: Rows| {
         let mut s = Script::new();
         ahead(&mut s);
         let mut other = s.begin_publish(J, C, BODY, None);
         other.set_clock(ClockSample::Seconds(8));
         s.close_custody(other, TIMED_OUT);
-        s.untrusted_next(K);
-        let mut witnessed = s.begin_publish(K, A, BODY, None);
-        witnessed.set_version(3);
-        witnessed.set_clock(ClockSample::Seconds(1));
-        witnessed.set_target(Place::AtLeast(Tenure::INITIAL));
+        let own = own.map(|(witnessed, seconds)| {
+            if witnessed {
+                s.untrusted_next(K);
+            }
+            let mut own = s.begin_publish(K, A, BODY, None);
+            own.set_version(3);
+            own.set_clock(ClockSample::Seconds(seconds));
+            own.set_target(Place::AtLeast(Tenure::INITIAL));
+            own
+        });
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         behind(&mut s);
         s.activate(RECOVERED, Some(T1), Some(CUT));
         t1(&mut s);
-        s.close_custody(witnessed, TIMED_OUT);
+        if let Some(own) = own {
+            s.close_custody(own, TIMED_OUT);
+        }
         s.finish()
     };
     const PLAIN: Rows = |s| attempt(s, 1, None);
     const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
-    let both_may_be_covered = beside(
-        PLAIN,
-        |s| {
-            invalidate_version(s, 1, TIMED_OUT);
-            invalidate_version(s, 3, TIMED_OUT);
-            hit_at(s, 8);
-        },
-        OMITS,
-    );
-    judges(
-        "timed-out covers and a hit",
-        &both_may_be_covered,
-        Due::Lost,
-    );
-    let overlapped = beside(
-        |s| {
-            let invalidation = s.begin_invalidate(K);
-            let publication = s.begin_publish(K, A, BODY, None);
-            s.close(invalidation, Some(ACK));
-            s.close_custody(publication, TIMED_OUT);
-        },
-        |s| hit_at(s, 8),
-        OMITS,
-    );
-    judges("an overlapping cover and a hit", &overlapped, Due::Lost);
-    let covered = beside(PLAIN, COVERS, OMITS);
-    judges("the plain one covered", &covered, Due::Passes);
-    let republished = beside(PLAIN, COVERS, |s| {
+    const COVERS_ALL: Rows = |s| {
+        COVERS(s);
+        invalidate_version(s, 3, ACK);
+    };
+    const MAY_COVER_AND_HIT: Rows = |s| {
+        invalidate_version(s, 1, TIMED_OUT);
+        invalidate_version(s, 3, TIMED_OUT);
+        hit_at(s, 8);
+    };
+    const OVERLAPPED: Rows = |s| {
+        let invalidation = s.begin_invalidate(K);
+        let publication = s.begin_publish(K, A, BODY, None);
+        s.close(invalidation, Some(ACK));
+        s.close_custody(publication, TIMED_OUT);
+    };
+    const HIT: Rows = |s| hit_at(s, 8);
+    const REPUBLISHES: Rows = |s| {
         let mut publication = s.begin_publish(K, A, BODY, None);
         publication.set_version(4);
         s.close(publication, Some(ACK));
-    });
-    judges("covered and republished", &republished, Due::Passes);
-    let later_sampled = beside(
-        |s| {
-            let mut publication = s.begin_publish(K, A, BODY, None);
-            publication.set_clock(ClockSample::Seconds(7));
-            s.close_custody(publication, TIMED_OUT);
-            s.invalidate(K, ACK);
-        },
-        OMITS,
-        OMITS,
+    };
+    const SAMPLED_AND_COVERED: Rows = |s| {
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_clock(ClockSample::Seconds(7));
+        s.close_custody(publication, TIMED_OUT);
+        s.invalidate(K, ACK);
+    };
+    for own in [None, Some((true, 1)), Some((false, 1))] {
+        for (case, ahead, behind, t1, due) in [
+            (
+                "covers and a hit",
+                PLAIN,
+                MAY_COVER_AND_HIT,
+                OMITS,
+                Due::Lost,
+            ),
+            ("an overlapping cover", OVERLAPPED, HIT, OMITS, Due::Lost),
+            ("covered", PLAIN, COVERS, OMITS, Due::Passes),
+            ("republished", PLAIN, COVERS, REPUBLISHES, Due::Passes),
+            (
+                "a later sample",
+                SAMPLED_AND_COVERED,
+                OMITS,
+                OMITS,
+                Due::Passes,
+            ),
+        ] {
+            let history = beside(own, ahead, behind, t1);
+            judges(&format!("{case}, beside {own:?}"), &history, due);
+        }
+    }
+    for (seconds, due) in [(1, Due::Lost), (8, Due::Passes)] {
+        let history = beside(Some((true, seconds)), OMITS, COVERS_ALL, REPUBLISHES);
+        judges(&format!("alone, sampled at {seconds}"), &history, due);
+    }
+    let fits = Some((true, 8));
+    let kept = beside(fits, PLAIN, COVERS, REPUBLISHES);
+    judges("republished, beside a sample that fits", &kept, Due::Lost);
+    let live_only = beside(fits, SAMPLED_AND_COVERED, OMITS, OMITS);
+    judges(
+        "a later sample, beside one that fits",
+        &live_only,
+        Due::Passes,
     );
-    judges("a later sample covered", &later_sampled, Due::Passes);
+}
+
+/// A timed-out retry of A filled in T1 with no recorded segment samples no
+/// known clock, and the cut of T0 holds none of it. Its second nine says
+/// nothing of B, which T1 may still publish by second five and a hit of B at
+/// second four then read. So the timed-out cover of both, ended ahead of
+/// that hit, removed nothing and T1 lost A.
+#[test]
+fn a_retry_the_cut_cannot_hold_dates_no_other_publication() {
+    use super::tenure_golden::{CUT, T1};
+    for retried in [false, true] {
+        let mut s = Script::new();
+        attempt(&mut s, 1, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if retried {
+            let mut retry = s.begin_publish(K, A, BODY, None);
+            retry.set_version(2);
+            retry.set_clock(ClockSample::Seconds(9));
+            retry.set_target(Place::AtLeast(Tenure::INITIAL));
+            s.close_custody(retry, TIMED_OUT);
+        }
+        let mut other = s.begin_publish(K, B, BODY, Some(5));
+        other.set_version(3);
+        s.close_custody(other, TIMED_OUT);
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo: 1, hi: 3 });
+        s.close_custody(cover, TIMED_OUT);
+        let read = s.begin_lookup(K, ClockSample::Seconds(4));
+        s.end_lookup(read, HIT, Some(B));
+        judges(&format!("retried {retried}"), &s.finish(), Due::Lost);
+    }
 }
 
 /// The reduced view of the preservation account takes out timed-out rows
