@@ -468,6 +468,15 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   pass at the 60 s time ceiling of its capture policy at the latest, once it is ready (`CAPTURE_CEILING_NS` in
   `host/plan.rs`, `checkpoint_current` in `host/duties_capture.rs`). A handoff stands outside the rule: its
   owner withdraws only behind a checkpoint that its own drain publishes.
+  The rule holds the checkpoint unit alone. A volume also keeps, from an earlier build, its root pair with the
+  clock contract of the roots' deadlines, and the header of each cached record and of each suffix block. No
+  record names the build that wrote one of those, the gate reads no device, and it compares none of them with a
+  build that no fresh report names: step 1's stop on the root versions and its stop on a record header or a
+  clock contract version hold them, by the list of the builds that have attached a device of the zone. Of the
+  steps of a format that this tree records as owed a migration (`BREAKS` in
+  `crates/kestrike/src/failover/rollout_tests/landed.rs`), those of the link, of the host report and of the
+  client protocol's frame are of forms that no volume holds; the one step of a volume form is the checkpoint
+  unit's, which this rule and the gate's refusal of the two builds beside each other hold.
 - A restart that stays unreleased holds the gate. The gate reads no evidence for a restart whose delivery it
   refuses or whose owner parked, so that restart stays unreleased: the gate refuses the `Start` or `Rollback`
   of every other release `busy` while it stands, and past the progress bound it halts `progress-unverified`.
@@ -729,7 +738,14 @@ Beside this step: [what the code does](#the-code-at-step-1).
   [RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root) defines one, an entry whose kind reads unknown
   among them, and `0x8005` lies outside the recovery block read
   range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
-  the target does not decode: the wave ends here the same way. A build of this revision declares writes of `0x8005` in every build, so each entry of one counts as a possible writer by its declared range, and while a host reports such a build the gate's own comparison refuses a target whose declared read range leaves `0x8005` out. Where a listed build's declared format set cannot
+  the target does not decode: the wave ends here the same way. A build of this revision declares writes of `0x8005` in every build, so each entry of one counts as a possible writer by its declared range, and while a host reports such a build the gate's own comparison refuses a target whose declared read range leaves `0x8005` out.
+  The stop on a record header or a clock contract version: where a build of the second list declares writes of a
+  version of the row `family=RecordHeader` or of the row `family=ClockContract` that lies outside the range the
+  target's set declares it reads in that row, an entry whose kind reads unknown among them, a device the zone
+  retains may hold a cached record, a suffix block or a root's deadlines of that version, which the target does
+  not decode: the wave ends here the same way. Each build of this revision reads and writes record header
+  version 3 and clock contract version 2 alone, so between two builds of this revision the stop ends no wave.
+  Where a listed build's declared format set cannot
   be read, the wave ends here the same way: a set that was not read shows none of that build's writes. The stop
   on a list that cannot be read holds whatever the target's set declares, also for a target that reads volume
   format 4, shard record formats up to 7 and the sealed root version, which no build of either list could stop:
