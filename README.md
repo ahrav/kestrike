@@ -72,6 +72,24 @@ a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`.
 
+Read that directory ahead of the command: a record's name is its target and
+its core, with `-asan` behind the core of an address-sanitized install. On
+AArch64 the core is the one DPDK compiles for on the build host:
+`neoverse-v1` on Graviton3, and `neoverse-v2` on Graviton4 and, by the
+command's own option, on Graviton5. On x86-64 each record named `native`
+holds the header digest of one host's `-march=native` build, and the record
+named `x86-64-v2` is of the portable install, which `--target-arch=x86-64-v2`
+behind `PREFIX` makes. The command builds SPDK whole ahead of its last step,
+so a host learns only there that no record takes its install: an install for
+another core, one for DPDK's platform `generic`, which the pinned SPDK chooses
+on AArch64 where `uname -p` prints `unknown`, and one whose headers differ
+from its record's. `cargo build` refuses such an install as well. Each
+refusal says to regenerate: `crates/spdk-sys/regenerate.sh` makes the record
+of an install. Its head lists what it needs, `bindgen` 0.73.2 and the `clang`
+15.0.7 of Amazon Linux 2023 among them, and it holds that `clang` to the
+version line of the distribution's package, so it runs on that distribution
+alone.
+
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak
