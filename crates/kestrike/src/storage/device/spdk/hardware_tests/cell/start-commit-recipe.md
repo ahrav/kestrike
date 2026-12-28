@@ -100,9 +100,10 @@ head's write room changes, three items of the owner's cases (`cell/owner_tests.r
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
 nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in two
 cases of rule 5 (`cell/rules_tests.rs`).
-The first item of the binding cases is the five block-device methods of the case
-kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
-start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`
+The first item of the binding cases is six methods of the case kernel `Settled`: the start of a settled listing
+(`start_settled_listing`) and the five block-device methods (`open_device`, `device_geometry`, `block_size`,
+`set_block_size` and `sync_device`). The start commit's `Kernel` declares none of the six, so the start tree
+compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
 of `hardware_tests/gated/`, a module the start tree does not hold. The three cases of the write room are the
 commands in flight at the cut of
