@@ -2282,6 +2282,6 @@
   {"case": "the_committed_hold_device_runbook_gives_the_act_for_a_host_id_step_past_the_driver_limit",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "H2", "field": "Expected invariant"}],
-   "in": ["the volume stays active, retained and attached as it stands"],
+   "in": ["the volume stays active, retained and attached to the owner's host, and this step changes no record and no attachment."],
    "out": ["no other host attaches the volume"]}
 ]}

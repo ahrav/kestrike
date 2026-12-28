@@ -360,8 +360,8 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
   standby named on another host ends the hold by its takeover, and a row that reads `Enrolling` shows a
   standby's enrollment under way. A record with no standby and a row with no enrollment leave the owner's
   starts as the one end of the hold: name that in the escalation.
-- **Expected invariant:** the volume stays active, retained and attached as it stands, and the shard record
-  and the volume record read as step H1 read them.
+- **Expected invariant:** the volume stays active, retained and attached to the owner's host, and this step
+  changes no record and no attachment. A standby's enrollment and a takeover write the records by themselves.
 - **Timeout:** none.
 - **Deviation:** the owner's entry reads `serving` on a later report: a start came through, and the hold is
   over; record its time behind the first refusal. The shard record names another owner at a later `E`: a
