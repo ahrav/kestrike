@@ -11,7 +11,7 @@
 //! builds holds the read to the command lines of `READ6`, which the
 //! scripts answer.
 
-use super::eni::{EniError, NetState};
+use super::eni::{EniClass, EniError, NetState};
 use super::fake_links::{self, Link};
 use super::fake_routes::{self, Hop, LISTED, READ6, Route, Rule};
 use super::fixture::{ENI_MAC, FakeKernel, Fixture};
@@ -435,6 +435,73 @@ fn a_route_s_device_is_the_one_link_of_its_name_and_its_index_decides() {
     ];
     for listed in outside {
         assert_eq!(read(listed, &[]), IP, "{listed:?}");
+    }
+}
+
+/// What a capture answers, with the class of rules a bind prints behind
+/// it, where the IPv6 program's link listing is `links` and the host's
+/// IPv6 rules are the two it holds until one is added and `rules` behind
+/// them. The device's address listing stays the fixture's own.
+fn listed_beside(links: &[Link], rules: &[Rule]) -> (Captured, EniClass) {
+    let (fixture, kernel) = host6();
+    kernel.routes6.replace(own6());
+    let listed = Some(fake_links::json_numeric(links));
+    (kernel.outputs.borrow_mut()).insert(READ6[0].to_owned(), listed);
+    let all: Vec<Rule> = (fake_routes::host_rules().into_iter())
+        .chain(rules.iter().cloned())
+        .collect();
+    kernel.rules6.replace(all);
+    let (state, listings) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+    (state, listings.classes().rules)
+}
+
+/// An IPv6 rule names the ENI where it selects by a name that the link at
+/// the ENI's index holds in the link listing of the rules' own process,
+/// beside the names of the device's address listing. The two listings are
+/// two processes, and an alternative name the device gains between them
+/// stands in one alone. Here the IPv6 program's link listing gives the
+/// ENI the alternative name `late` and the address listing gives it none:
+/// a rule that selects by `late`, as `iif` and as `oif`, refuses the
+/// capture with `rules` and stands in the class of rules a bind prints.
+/// The same rule beside a link listing that gives the name to no device,
+/// or to another device, refuses nothing. A read that holds a rule
+/// against the names of the address listing alone admits the rule.
+#[test]
+fn an_ipv6_rule_names_the_device_by_a_name_of_its_link_in_the_rules_own_process() {
+    let (lo, ens5) = (
+        Link::ether(1, "lo", "00:00:00:00:00:00"),
+        Link::ether(5, "ens5", "0a:00:00:00:00:01"),
+    );
+    let plain = [lo.clone(), ens5.clone(), fake_links::ens6()];
+    let named = [lo.clone(), ens5.clone(), fake_links::ens6().altname("late")];
+    let other = [lo, ens5.altname("late"), fake_links::ens6()];
+    let alone = listed_beside(&plain, &[]).0;
+    assert!(alone.is_ok(), "premise: {alone:?}");
+    for selector in ["iif", "oif"] {
+        let rule = match selector {
+            "iif" => Rule::lookup(32765, 7).iif("late"),
+            _ => Rule::lookup(32765, 7).oif("late"),
+        };
+        let (state, class) = listed_beside(&named, std::slice::from_ref(&rule));
+        assert_eq!(
+            (state, class.listed, class.whole),
+            (
+                RULES,
+                vec![format!(
+                    "priority 32765 src all {selector} late table 7 protocol 3"
+                )],
+                true
+            ),
+            "the ENI's link holds the name: {rule:?}"
+        );
+        for links in [&plain, &other] {
+            let (state, class) = listed_beside(links, std::slice::from_ref(&rule));
+            assert_eq!(
+                (state, class.listed, class.whole),
+                (alone.clone(), vec![], true),
+                "no link, or another device's, holds the name: {rule:?}"
+            );
+        }
     }
 }
 

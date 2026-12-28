@@ -596,7 +596,7 @@ impl<'v> Link<'v> {
 
     /// Whether the device holds `word` as its name or among its
     /// alternative names, each compared whole.
-    fn holds(&self, word: &str) -> bool {
+    pub(crate) fn holds(&self, word: &str) -> bool {
         self.name == word || self.altnames.contains(&word)
     }
 

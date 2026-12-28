@@ -520,7 +520,7 @@ impl Listings {
                 false => rules.clear(),
             }
         }
-        let (whole6, rules6) = self.classes6(&mut classes, device.as_ref());
+        let (whole6, ruled6, rules6) = self.classes6(&mut classes, device.as_ref());
         whole &= whole6;
         let names = rule_names(
             netdev,
@@ -531,8 +531,8 @@ impl Listings {
         let naming = (rules.iter())
             .filter(|rule| names_device(rule, &names, own))
             .map(|rule| rule.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
-        classes.rules.whole = led && device.is_some() && rules6.is_some();
-        classes.rules.listed = naming.chain(rules6.unwrap_or_default()).collect();
+        classes.rules.whole = led && device.is_some() && ruled6;
+        classes.rules.listed = naming.chain(rules6).collect();
         (classes.defaults.whole, classes.tables.whole) = (whole, whole);
         classes
     }
@@ -540,38 +540,49 @@ impl Listings {
     /// The IPv6 half of [`classes`](Self::classes): the device's IPv6
     /// default routes of the main table and its IPv6 routes of other
     /// tables go into `classes`, each as the listing shows it member by
-    /// member ([`listing::Route::words`]), and the answer is whether those
-    /// two classes were read whole, with the IPv6 rules that name the
-    /// device, or `None` where the rule listing was not read. `device` is
-    /// the device's address listing where it was read: it gives the
-    /// device's interface index and its alternative names.
+    /// member ([`listing::Route::words`]). The answer is whether those two
+    /// classes were read whole, whether the IPv6 rules that name the
+    /// device were, and those rules, none where the rule listing was not
+    /// read. `device` is the device's address listing where it was read:
+    /// it gives the device's interface index and its alternative names.
+    /// The rules are held against those names and against the names of
+    /// the link at that index in the IPv6 program's own link listing
+    /// ([`names6`]). Where that listing is outside its row or holds no
+    /// link at the index, the rules read are listed all the same, by the
+    /// address listing's names, and do not count as read whole.
     fn classes6(
         &self,
         classes: &mut EniClasses,
         device: Option<&listing::Addressed>,
-    ) -> (bool, Option<Vec<String>>) {
+    ) -> (bool, bool, Vec<String>) {
         let Some(output) = self.output6.as_deref() else {
-            return (false, None);
+            return (false, false, Vec::new());
         };
         // A host without IPv6 was fed no command and holds no IPv6 entry.
         if !self.listed6 {
-            return (true, Some(Vec::new()));
+            return (true, true, Vec::new());
         }
         let Ok([links, routes, rules]) = listing::arrays(output) else {
-            return (false, None);
+            return (false, false, Vec::new());
         };
         let altnames = device.map_or(&[][..], |device| &device.altnames);
+        let links = listing::links(&links).ok();
+        let own = device
+            .zip(links.as_deref())
+            .and_then(|(device, links)| (links.iter()).find(|link| link.index == device.index));
         let rules = listing::rules(&rules).ok().map(|rules| {
             (rules.iter())
-                .filter(|rule| names6(rule, &self.netdev, altnames, self.link_local))
+                .filter(|rule| names6(rule, &self.netdev, altnames, own, self.link_local))
                 .map(listing::Rule::words)
-                .collect()
+                .collect::<Vec<String>>()
         });
-        let (Some(device), Ok(links)) = (device, listing::links(&links)) else {
-            return (false, rules);
+        let ruled = rules.is_some() && own.is_some();
+        let rules = rules.unwrap_or_default();
+        let (Some(device), Some(links)) = (device, links.as_deref()) else {
+            return (false, ruled, rules);
         };
-        let Ok(routes) = listing::routes(&routes, &links) else {
-            return (false, rules);
+        let Ok(routes) = listing::routes(&routes, links) else {
+            return (false, ruled, rules);
         };
         let before = (classes.defaults.listed.len(), classes.tables.listed.len());
         let (mut whole, mut witnessed) = (true, false);
@@ -596,9 +607,9 @@ impl Listings {
         if !witnessed {
             classes.defaults.listed.truncate(before.0);
             classes.tables.listed.truncate(before.1);
-            return (false, rules);
+            return (false, ruled, rules);
         }
-        (whole, rules)
+        (whole, ruled, rules)
     }
 
     fn routes<'o>(
@@ -2228,6 +2239,9 @@ fn ipv6_state(
     let [links, routes, rules] =
         listing::arrays(output).map_err(|_| EniError::Unverifiable("ip"))?;
     let links = listing::links(&links).map_err(|_| EniError::Unverifiable("ip"))?;
+    // By which names a rule selects the device rests on the link at the device's index, beside
+    // the names of the device's address listing.
+    let own = links.iter().find(|link| link.index == index);
     let routes = listing::routes(&routes, &links).map_err(|refusal| match refusal {
         listing::Refusal::Route("table") => EniError::Unverifiable("tables"),
         _ => EniError::Unverifiable("routes"),
@@ -2246,24 +2260,35 @@ fn ipv6_state(
             return Err(EniError::Unverifiable("routes"));
         }
     }
-    if (rules.iter()).any(|rule| names6(rule, netdev, altnames, link_local)) {
+    if (rules.iter()).any(|rule| names6(rule, netdev, altnames, own, link_local)) {
         return Err(EniError::Unverifiable("rules"));
     }
     Ok(witnessed)
 }
 
-/// Whether `rule` selects by the device `netdev` or one of its
-/// alternative names `altnames`, or holds the device's link-local address
-/// `link_local` as its source or its destination. The kernel keeps the
-/// name a rule selects by as the rule was given it, and the tool prints
-/// it whole as the member `iif` or `oif`, so a name is compared whole.
+/// Whether `rule` selects by the device `netdev`, by one of its
+/// alternative names `altnames`, as the device's address listing gives
+/// them, or by a name that `link` holds, the link at the device's index
+/// in the link listing of the rules' own process; or holds the device's
+/// link-local address `link_local` as its source or its destination. The
+/// kernel keeps the name a rule selects by as the rule was given it, and
+/// the tool prints it whole as the member `iif` or `oif`, so a name is
+/// compared whole. The two listings are two processes: a name the device
+/// gains between them stands in one alone, and a rule that selects by a
+/// name of either is the device's. A name the device gains behind both is
+/// in neither.
 fn names6(
     rule: &listing::Rule<'_>,
     netdev: &str,
     altnames: &[String],
+    link: Option<&listing::Link<'_>>,
     link_local: Option<Ipv6Addr>,
 ) -> bool {
-    let named = |name: &str| name == netdev || altnames.iter().any(|held| held == name);
+    let named = |name: &str| {
+        name == netdev
+            || altnames.iter().any(|held| held == name)
+            || link.is_some_and(|link| link.holds(name))
+    };
     let local = |address: &str| {
         (address.parse().ok()).is_some_and(|address: Ipv6Addr| link_local == Some(address))
     };
