@@ -140,6 +140,13 @@ impl Window {
         self.phase == Phase::Rest
     }
 
+    pub(super) fn rested(&mut self) {
+        self.rest = self.rest.saturating_sub(1);
+        if self.rest == 0 {
+            self.end();
+        }
+    }
+
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;
@@ -499,10 +506,7 @@ impl Window {
                     self.end();
                 }
                 Phase::Rest => {
-                    self.rest = self.rest.saturating_sub(1);
-                    if self.rest == 0 {
-                        self.end();
-                    }
+                    self.rested();
                     return (Stepped::Resting, scanned, None);
                 }
             }

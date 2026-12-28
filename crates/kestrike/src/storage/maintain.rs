@@ -1158,6 +1158,9 @@ impl<P: Platform> Storage<P> {
                 }
                 let admit = match read.admit() {
                     Admit::Place(_) if read.low_short() && self.maintain.window().resting() => {
+                        if first {
+                            self.maintain.window().rested();
+                        }
                         Admit::Policy
                     }
                     admit => admit,
