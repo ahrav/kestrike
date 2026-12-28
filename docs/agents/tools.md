@@ -744,10 +744,13 @@ fields, argv and input texts. The mint family's case
 `mint-mutant-write-skips-a-version-at-the-write` takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares. Each other added mint case takes the
 argv of a recorded case of its form under its own invariant, and holds its `mint.qnt` and its
-`case.qnt` to digests of its own. The join family's case takes its
+`case.qnt` to digests of its own. The join family's mutant
+`join-coverage-preserve-mutant-acknowledged-entry-stays-live` takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
-recorded `joins.qnt`.
+recorded `joins.qnt`. The eleven cases of the projection `coverage-replacement` take their fields and argv
+from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
+invariants and replacements, and hold each `case.qnt` to a digest of its own.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the

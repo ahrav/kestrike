@@ -230,6 +230,17 @@
 {"family": "mint", "name": "mint-mutant-crossing-under-another-slots-session", "after": "mint-mutant-crossing-under-the-earlier-session"},
 {"family": "mint", "name": "mint-mutant-fresh-bumps-commit-behind-the-write", "after": "mint-mutant-crossing-under-another-slots-session"},
 {"family": "mint", "name": "mint-mutant-restart-bumps-commit-behind-the-write", "after": "mint-mutant-fresh-bumps-commit-behind-the-write"},
-{"family": "overlap", "name": "overlap-W-mutant-anyRecord-H3", "after": "overlap-W-mutant-failedReadReplaces-H3"}
+{"family": "overlap", "name": "overlap-W-mutant-anyRecord-H3", "after": "overlap-W-mutant-failedReadReplaces-H3"},
+{"family": "join", "name": "join-coverage-replacement-safety", "after": "join-prefix-saturation-mutant-floor-at-capture"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessOldDiskReopened", "after": "join-coverage-replacement-safety"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessNewDiskReopened", "after": "join-coverage-replacement-reach-witnessOldDiskReopened"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessReturnThenServes", "after": "join-coverage-replacement-reach-witnessNewDiskReopened"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessReturnBehindLabel", "after": "join-coverage-replacement-reach-witnessReturnThenServes"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessLateReply", "after": "join-coverage-replacement-reach-witnessReturnBehindLabel"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessUnknownCommit", "after": "join-coverage-replacement-reach-witnessLateReply"},
+{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-clears-the-pages", "after": "join-coverage-replacement-reach-witnessUnknownCommit"},
+{"family": "join", "name": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries", "after": "join-coverage-replacement-mutant-generation-write-clears-the-pages"},
+{"family": "join", "name": "join-coverage-replacement-mutant-refused-write-acknowledged", "after": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries"},
+{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"}
 ]
 }

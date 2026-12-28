@@ -15325,6 +15325,42 @@
       "reference": "the world's content registry judged against each owner's bindings and raw media at every stopped boundary, and each history's own exact bytes, bound and the stopped owner's request, buffer, read and command counts"
     },
     {
+      "id": "join-acknowledged-invalidation-through-replacement-model",
+      "property": "I1; I2; I5; f-invalidation-holds-across-generation; f-superseded-state-never-served; NoCoveredBytes; NoCoveredBytesOnceAdopted; ObservedIsAdopted; OldDiskStaysClosed",
+      "transition": "the coverageReplacement projection of quint/joins.qnt: one shard record, two coverage pages and two disks, from tenure 1 of generation 1 with both pages fenced and the cut S = {1, 2} published and settled on disk 1; then the page write of an INVALIDATE of key 0 by the newest tenure or by the tenure that the generation write displaced, the store's commit or failed condition, the reply's adoption or its loss, the client's receipt, a repeat answered from the tenure's own acknowledged page value, re-reads, one crash of generation 1 and its restart from disk 1, the generation write that names disk 2 with the label and the checkpoint cleared, over a tenure that serves or one that has opened no disk, each tenure's fence writes of both pages, the label compare at the open of the disk under the name, one return of disk 1 to a tenure of generation 2 ahead of disk 2's enrollment or behind it, the next tenure behind a refused open or a crash of generation 2, the warm load that leaves out the entries its tenure's fenced coverage covers, and FILLs, a capture and its Publish on disk 2; at most three tenures, one lost reply and one return a history",
+      "invariant": "for the model alone, in each of the 11,169,485 distinct states reached from the root: behind an acknowledgment of key 0's version that a client observed, and already behind the reply that the host adopted, neither the acknowledging tenure nor a later one holds an entry of that version for a GET, through a FILL, a warm load of either disk, the generation write or the return of disk 1, a page reply that a displaced tenure adopts late included; a client observes adopted acknowledgments alone; no tenure of generation 2 serves from disk 1; and both source models' safety holds. The search empties its queue at depth 52, BOUND + 1, and a search with BOUND 60 ends at the same depth with the same count, so the bound cuts no history of the instance, and the limit of 13 page requests is never the end of one. Reach cases show the old disk and the new disk each reopened warm with the uncovered key kept and the acknowledged version left out; an open that refused disk 1 followed by a tenure that serves the uncovered key from disk 2 under coverage of the version generation 1 acknowledged; disk 1 refused under disk 2's label; a displaced tenure's INVALIDATE acknowledged while generation 2 serves; and generation 2 serving under coverage of a page write that committed with its reply lost and no acknowledgment. Each control changes one step of the module's copy: a generation write that clears both pages and keeps their fences and versions ends in a FILL of the acknowledged version on disk 2; a warm load that takes no exclusion from the coverage hands out the acknowledged version from disk 1; an INVALIDATE acknowledged on a page write that the successor's fence refused is followed by a FILL of its version on disk 2; and a generation write that keeps disk 1's label lets generation 2 serve disk 1's saved entries",
+      "job": "quint",
+      "tests": [
+        "join-typecheck",
+        "join-coverage-replacement-safety",
+        "join-coverage-replacement-reach-witnessOldDiskReopened",
+        "join-coverage-replacement-reach-witnessNewDiskReopened",
+        "join-coverage-replacement-reach-witnessReturnThenServes",
+        "join-coverage-replacement-reach-witnessReturnBehindLabel",
+        "join-coverage-replacement-reach-witnessLateReply",
+        "join-coverage-replacement-reach-witnessUnknownCommit"
+      ],
+      "controls": [
+        {
+          "test": "join-coverage-replacement-mutant-generation-write-clears-the-pages",
+          "violation": "violation NoCoveredBytes"
+        },
+        {
+          "test": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries",
+          "violation": "violation NoCoveredBytes"
+        },
+        {
+          "test": "join-coverage-replacement-mutant-refused-write-acknowledged",
+          "violation": "violation NoCoveredBytes"
+        },
+        {
+          "test": "join-coverage-replacement-mutant-generation-write-keeps-the-label",
+          "violation": "violation OldDiskStaysClosed"
+        }
+      ],
+      "reference": "quint/joins.qnt module coverageReplacement, instances of quint/coverage.qnt at TENURES 3 with FENCED_FIRST and REQUESTS 13 and of quint/preserve.qnt, with the prefix crates/kestrike-tools/src/quint_check/join.rs declares; the steps stand for Owner::hold_invalidation and Owner::cover_end of net/owner.rs, Fencing::fence_pages, cover_begin and cover_end of storage/cache/coverage.rs, superseded of failover/flip.rs with Client::supersede of storage/store/client.rs, decide_under and warm_gate_under of storage/recovery/root.rs and convert of storage/volume/warm.rs (RETAINED-OR-REFUSED), read at the change that adds the module. PREMISES: the store applies a page write or a record write exactly at its version, tells the truth in each reply it gives and never rolls a page back; a completed write stays on its disk (DURABLE); the attach of a disk ends every command of the tenure that ran from it, and a restart on one disk follows the end of the process before it; the two disks carry different format identifiers and disk 2 is blank ahead of its enrollment; and a later tenure's session is above every earlier one's, across the generation write as well. LIMITS: of I1 the case holds the clause on acknowledged invalidations alone; one key is invalidated, at one version on a page of its own, so version intervals, hulls, saturation and a size rejection stay with the coverage model and the Rust tests of storage/cache/coverage.rs; the statement covers the acknowledging tenure and those behind it, and a tenure that was displaced ahead of the acknowledgment can still serve from disk 1 until its window ends, which overlap-W-H3, overlap-W-H4 and the record a-new-generation-waits-out-the-displaced-owner hold; the enrollment's two roots and its pending label are one step with the open; the generation write is one step with its decider's read and the next tenure's bump; device landings, barriers, eviction, expiry, damage and the suffix journal are outside the joint scheduler. The case is an exhaustive search of this instance, no inductive or refinement proof, and maps no step to the code by a check; the Rust histories of single-reach-invalidation-holds-across-generation and single-reach-replacements-check-the-old-owner-and-the-old-device run the code"
+    },
+    {
       "id": "join-capture-cut-durable-suffix-model",
       "property": "p3-p5-p7-conditional-on-end; P-N-338; LiveAgrees; CutIsCapture; AllocatorHonorsHold; CheckpointRecovered",
       "transition": "the captureSuffix projection of quint/joins.qnt: one suffix tenure runs one multi-step capture pass of the capture model, from two entries whose INSERT blocks are durable, up to BOUND 24 joint steps counted from the initial state and so 16 after the eight-step prefix: capture allocation, publication with its INSERT append, removal, which saves an unvisited snapshot member, with its REMOVE append, release of a unit to the allocator once the suffix holds it no longer, the pass's start with the suffix's cut seal, the scan, completion with the suffix's publication of the pass, refused appends, block seal, landing before and after host loss, completion, certification, extension, host loss mid-pass or after it and the successor's recovery",

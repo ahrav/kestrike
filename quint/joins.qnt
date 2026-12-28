@@ -4,6 +4,8 @@
 /// other's. Each module's `safety` is both source models' `safety` and the joint invariants that state the interface
 /// between them. `turn` counts joint steps up to `BOUND`; each source model counts its own actions against the same
 /// `BOUND`, which therefore never binds before the joint count does.
+/// `coverageReplacement` has steps beyond these: they write a disk's image by the module's own text, and the module's
+/// comment names them.
 
 /// Capture cut and durable suffix (P3, P5). One tenure of `suffix` runs one multi-step capture pass of `capture`:
 /// - `bind` is the capture's allocation of a slot and unit; `publish` is the capture's publication together with the
@@ -321,4 +323,218 @@ module prefixSaturation {
   /// A warm recovery of a named capture whose success the host never learned, with the floor below its cut.
   val witnessUnknownNamedRecovered = took and P::recovered == "warm" and P::committed.contains(P::namedId)
     and not(P::succeeded.contains(P::namedId)) and S::log.floor < cutOf.get(P::namedId)
+}
+
+/// Acknowledged invalidation through a replacement and the return of the old disk (I1, I2, I5). One shard record, its
+/// two coverage pages and two disks. Disk 1 serves generation 1, the generation write names disk 2, and the pages keep
+/// what they hold. `P::st` is the image of the disk under the device name with the shard record's fields, and `away` is
+/// the image of the other disk. A preservation tenure is the coverage tenure of its number in both generations:
+/// - `invalidate` and `invalidateAway` submit the page write of an INVALIDATE of key 0, by the newest tenure and by the
+///   tenure that runs on from the displaced disk. The same step takes the entry out of the tenure's live set and leaves
+///   the disk's rows and payloads, so a later load can bring the entry back;
+/// - `apply` is the store's commit or failed condition, `reply` the host's adoption of that result, which acknowledges
+///   a committed coverage write, and `observe` the client's receipt of the acknowledgment. `repeat` acknowledges from a
+///   page value that the tenure's own acknowledged write holds;
+/// - the `reply` that fences a tenure's last page also gives the warm load its exclusions: the entries of the named cut
+///   that the tenure's coverage covers enter `P::st.acked`, and `recover` leaves them out;
+/// - `lose` and `restart` are a crash and the next tenure of the same generation, and `restart` alone follows a refused
+///   open;
+/// - `supersede` is the generation write with the bump behind it: it names disk 2 one tenure and one version on, clears
+///   the label and the checkpoint, and leaves both pages as they are. A tenure that serves at that step runs on from
+///   disk 1, and a write of the record that it still has in flight fails its version. A generation write behind a crash
+///   is the history in which that tenure takes no further step;
+/// - `open` compares the record's label with the disk under the name, once the tenure fenced both pages, and enrolls
+///   disk 2 where the record holds no label. `openOld` puts disk 1 under the name of a tenure of generation 2;
+/// - `fill`, `capture` and `publish` are the newest tenure's on the disk it opened. `settle` stands in a prefix alone.
+/// The removals, the exclusions, `supersede` and `openOld` write an image by this module's own text. A GET changes
+/// nothing that a later step reads, so no step stands for one: the invariants read, in each state, what a GET admitted
+/// there is handed. Preservation key `k` is coverage key `k + 1` at version 1 on page `k`. Key 0 alone is invalidated,
+/// and key 1 is the uncovered witness.
+module coverageReplacement {
+  const BOUND: int
+  import coverage(BOUND = BOUND, TENURES = 3, FENCED_FIRST = true) as C from "./coverage"
+  import preserve(BOUND = BOUND) as P from "./preserve"
+  var turn: int
+  /// The number of generation 1's last tenure from the generation write on, and 0 ahead of it.
+  var base: int
+  /// The disk whose label the shard record holds, 0 for none, and the disk under the device name.
+  var label: int
+  var disk: int
+  var away: P::State
+  /// The tenure whose open refused disk 1, 0 for none.
+  var held: int
+  /// The acknowledgments a client observed, as `(tenure, k, v)`.
+  var observed: Set[(int, int, int)]
+
+  /// Every coverage variable but the pages.
+  action keepRequests = all {
+    C::inflight' = C::inflight, C::results' = C::results, C::pending' = C::pending, C::nextId' = C::nextId,
+    C::fenced' = C::fenced, C::cov' = C::cov, C::known' = C::known, C::stale' = C::stale, C::oversized' = C::oversized,
+    C::withdrawn' = C::withdrawn, C::resident' = C::resident, C::refused' = C::refused, C::acks' = C::acks,
+    C::adoptions' = C::adoptions, C::succeeded' = C::succeeded, C::timedOut' = C::timedOut, C::prevCov' = C::prevCov,
+    C::turn' = C::turn,
+  }
+  action keepC = all { C::pages' = C::pages, keepRequests }
+  action keepP = all { P::st' = P::st, P::prior' = P::prior, P::ev' = P::ev, P::turn' = P::turn }
+  action keepRecord = all { base' = base, label' = label, disk' = disk, held' = held }
+  action joint = all { turn < BOUND, turn' = turn + 1 }
+  action joined = all { joint, keepRecord, away' = away, observed' = observed }
+
+  /// Tenure `t` serves from the disk under the name.
+  def serves(t: int): bool = P::st.phase == "serving" and P::st.srv == t and C::live(t)
+  /// Tenure `t` runs on from the displaced disk.
+  def runsOn(t: int): bool = base > 0 and away.srv == t and C::live(t)
+  /// Tenure `t` is the newest one and stands ahead of its open.
+  def starts(t: int): bool = P::st.phase == "bumped" and P::st.ten == t and held != t and C::live(t)
+  def runs(t: int): bool = serves(t) or runsOn(t) or starts(t)
+  /// Page 0's value as tenure `t` knows it blocks key 0's version and is the value of an acknowledged write of `t`.
+  def answers(t: int): bool = C::blocked(0, C::known.get(t).get(0)).contains((1, 1)) and C::succeeded.exists(i =>
+    C::results.get(i).t == t and C::results.get(i).p == 0 and C::results.get(i).page == C::known.get(t).get(0))
+  /// Tenure `t` writes page 0 for an INVALIDATE: no acknowledged write of its own answers it, and the re-read behind a
+  /// write that failed or timed out is done.
+  def covers(t: int): bool = not(answers(t)) and not(C::stale.contains((t, 0)))
+  /// The entries of image `s`'s named cut that coverage `c` covers, which a warm load leaves out.
+  def omitted(s: P::State, c: C::Cov): Set[int] = s.cuts.get(s.named).ws.map(r => s.meta.get(r).ref)
+    .filter(w => w != 0 and C::covered(c, s.meta.get(w).key + 1, 1))
+
+  action init = all { C::init, P::init, turn' = 0, base' = 0, label' = 1, disk' = 1, away' = P::INIT, held' = 0,
+    observed' = Set() }
+  action fill(k: int): bool = all {
+    serves(P::st.ten), P::st.live.get(k) == 0, P::st.free.intersect(P::PAYLOAD) != Set(),
+    not(C::covered(C::cov.get(P::st.ten), k + 1, 1)), joined, C::fill(P::st.ten, k + 1, 1), P::fill(k),
+  }
+  action invalidate = all {
+    serves(P::st.ten), covers(P::st.ten), joined, C::invalidate(P::st.ten, 1, 1),
+    P::tick("invalidate"), P::st' = { ...P::st, live: P::st.live.set(0, 0) },
+  }
+  action invalidateAway = all {
+    runsOn(away.srv), covers(away.srv), joint, keepRecord, observed' = observed, C::invalidate(away.srv, 1, 1), keepP,
+    away' = { ...away, live: away.live.set(0, 0) },
+  }
+  action repeat = all {
+    serves(P::st.ten), not(C::acks.exists(a => a.t == P::st.ten)), joined, C::repeat(P::st.ten, 1, 1),
+    P::tick("invalidate"), P::st' = { ...P::st, live: P::st.live.set(0, 0) },
+  }
+  /// A pass adopts its results in page order, behind its last submission.
+  def due(r: C::Req): bool = runs(r.t) and (r.kind == "cover" or if (r.page == 0)
+    C::awaiting(r.t, 1) or C::fenced.get(r.t).contains(1) else not(C::awaiting(r.t, 0)))
+  action apply(i: int): bool = all { joined, C::applyId(i), keepP }
+  /// At most one reply of a history is lost.
+  action timeout(i: int): bool = all {
+    C::timedOut == Set(), C::pending.exists(r => r.id == i and due(r)), joined, C::timeoutId(i), keepP,
+  }
+  action reply(i: int): bool = {
+    nondet r = C::pending.filter(r => r.id == i).oneOf()
+    val ok = C::results.keys().contains(i) and C::results.get(i).ok
+    val fences = ok and r.kind != "cover" and C::fenced.get(r.t).union(Set(r.page)) == C::PAGES
+    all { due(r), joined, C::replyId(i),
+      if (fences) all { P::tick("source"), P::st' = { ...P::st,
+        acked: P::st.acked.union(omitted(P::st, C::extend(C::cov.get(r.t), r.page, r.value))) } }
+      else keepP }
+  }
+  def unobserved: Set[(int, int, int)] = C::acks.map(a => (a.t, a.k, a.v)).exclude(observed)
+  action observe = {
+    nondet a = unobserved.oneOf()
+    all { joint, keepRecord, away' = away, observed' = observed.union(Set(a)), keepC, keepP }
+  }
+  /// A pass over the pages submits page 0's fence write and then page 1's, each where the page is unfenced.
+  action pageFence(p: int): bool = all {
+    starts(P::st.ten), not(C::awaiting(P::st.ten, 1)),
+    p == 0 or C::awaiting(P::st.ten, 0) or C::fenced.get(P::st.ten).contains(0),
+    joined, C::fence(P::st.ten, p), keepP,
+  }
+  action reread(p: int): bool = { nondet t = C::tenures.oneOf() all { runs(t), joined, C::reread(t, p), keepP } }
+  /// A disk takes one capture, of one live entry or more.
+  action capture = all {
+    P::st.named < 0, P::st.pend == Set(), P::KEYS.exists(k => P::st.live.get(k) != 0), joined, keepC, P::capture,
+  }
+  action publish = { nondet p = P::st.inflight.oneOf() all { p.at == P::st.ver, joined, keepC, P::applyPub(p) } }
+  action settle = { nondet p = P::st.pend.oneOf() all { joined, keepC, P::ackPub(p) } }
+  /// Generation 1 crashes at most once, and the last tenure of the instance stays up.
+  action lose = all {
+    P::st.phase == "serving", P::st.ten < C::TENURES, base > 0 or P::st.ten == 1, joined, keepC, P::lose,
+  }
+  action restart = all {
+    P::st.phase == "lost" or held == P::st.ten, P::st.ten < C::TENURES, joined, keepC, P::takeover,
+  }
+  action supersede = all {
+    base == 0, Set("serving", "bumped").contains(P::st.phase), P::st.ten < C::TENURES, joint, observed' = observed,
+    held' = held, keepC, base' = P::st.ten, label' = 0, disk' = 2,
+    away' = { ...P::st, srv: if (P::st.phase == "serving") P::st.srv else 0 },
+    P::tick("supersede"), P::st' = { ...P::INIT, ten: P::st.ten + 1, ver: P::st.ver + 1, srv: 0, phase: "bumped",
+      issued: P::st.issued.union(Set(P::st.ten + 1)), snap: P::st.snap },
+  }
+  /// The label compare: disk 1 carries its label from the start, and disk 2 is blank until a tenure enrolls it.
+  def admits(d: int): bool = label == d or (label == 0 and d == 2)
+  def opens: bool = starts(P::st.ten) and C::fenced.get(P::st.ten) == C::PAGES
+  action open = all {
+    opens, admits(disk), joint, base' = base, label' = disk, disk' = disk, held' = held, away' = away,
+    observed' = observed, keepC, P::fence,
+  }
+  /// The attach of disk 1 ends the tenure that runs on from it, and an admitted open takes its image under the record's
+  /// tenure and version. A history holds one return.
+  action openOld = all {
+    base > 0, held == 0, opens, joint, base' = base, label' = label, observed' = observed, keepC,
+    if (admits(1)) all { disk' = 1, held' = held, away' = P::st, P::tick("fence"), P::st' = { ...away, ten: P::st.ten,
+      ver: P::st.ver, srv: 0, phase: "fenced", att: Set(), issued: P::st.issued,
+      acked: away.acked.union(omitted(away, C::cov.get(P::st.ten))) } }
+    else all { disk' = disk, held' = P::st.ten, away' = { ...away, srv: 0 }, keepP },
+  }
+  action recover = all { joined, keepC, P::recover }
+  /// A step of the store or of another tenure commutes with `restart` behind a crash and with `recover` behind an open,
+  /// so nothing stands between the two steps of either pair. The client observes an acknowledgment at once: the
+  /// invariant holds each state behind the receipt, so the earliest receipt asks the most.
+  action step =
+    if (P::st.phase == "lost") restart
+    else if (P::st.phase == "fenced") recover
+    else if (unobserved != Set()) observe
+    else any {
+      nondet k = P::KEYS.oneOf()
+      fill(k),
+      invalidate, invalidateAway, repeat,
+      nondet i = 1.to(C::REQUESTS).oneOf()
+      any { apply(i), timeout(i), reply(i) },
+      nondet p = C::PAGES.oneOf()
+      any { pageFence(p), reread(p) },
+      capture, publish, lose, restart, supersede, open, openOld,
+    }
+
+  /// A GET of key `k` admitted in this state by tenure `t` or a later one is handed an entry.
+  def handed(t: int, k: int): bool =
+    (P::st.live.get(k) != 0 and P::st.srv >= t and serves(P::st.srv))
+    or (away.live.get(k) != 0 and away.srv >= t and runsOn(away.srv))
+  /// I1, I2: behind an acknowledgment that a client observed, neither the acknowledging tenure nor a later one, over a
+  /// restart, the generation write or the return of disk 1, fills or hands out the covered version. An earlier tenure
+  /// that runs on from disk 1 stands outside this: configuration `W` of `overlap.qnt` checks its window.
+  val NoCoveredBytes = observed.forall(a => not(handed(a._1, a._2 - 1)))
+  /// The same from the adopted reply on, ahead of the client's receipt.
+  val NoCoveredBytesOnceAdopted = C::acks.forall(a => not(handed(a.t, a.k - 1)))
+  /// A client observes adopted acknowledgments alone.
+  val ObservedIsAdopted = observed.subseteq(C::acks.map(a => (a.t, a.k, a.v)))
+  /// I5: no tenure of generation 2 serves from disk 1.
+  val OldDiskStaysClosed = not(base > 0 and disk == 1 and P::st.phase == "serving")
+  /// The request limit ends no history.
+  val RequestsSuffice = C::nextId <= C::REQUESTS
+  val safety = C::safety and P::safety and NoCoveredBytes and NoCoveredBytesOnceAdopted and ObservedIsAdopted
+    and OldDiskStaysClosed and RequestsSuffice
+
+  /// The last step loaded the named cut, kept key 1's entry and left out the entry of a version whose acknowledgment a
+  /// client observed.
+  def omits: bool = P::ev == "recover" and P::st.recovered.map(w => P::m(w).key) == Set(1)
+    and observed.exists(a => P::refs(P::st.named).exists(w => P::m(w).key == a._2 - 1))
+  val witnessOldDiskReopened = base == 0 and omits
+  val witnessNewDiskReopened = base > 0 and omits
+  /// A completed replacement and the return of disk 1: an open refused disk 1, and a later tenure serves key 1 from
+  /// disk 2 while its coverage holds the version that generation 1 acknowledged to a client.
+  val witnessReturnThenServes = held > 0 and serves(P::st.ten) and P::st.live.get(1) != 0
+    and observed.exists(a => a._1 <= base and C::covered(C::cov.get(P::st.ten), a._2, a._3))
+  /// Disk 1 is refused under disk 2's label.
+  val witnessReturnBehindLabel = held == P::st.ten and label == 2 and observed != Set()
+  /// A displaced tenure acknowledges its INVALIDATE while a tenure of generation 2 serves.
+  val witnessLateReply = serves(P::st.ten) and unobserved.exists(a => runsOn(a._1))
+  /// A tenure of generation 2 serves under coverage of a version whose page write committed in generation 1 and whose
+  /// reply was lost, with no acknowledgment.
+  val witnessUnknownCommit = base > 0 and serves(P::st.ten) and C::acks == Set() and C::timedOut.exists(i =>
+    C::results.keys().contains(i) and C::results.get(i).ok and C::results.get(i).kind == "cover"
+    and C::results.get(i).t <= base)
 }

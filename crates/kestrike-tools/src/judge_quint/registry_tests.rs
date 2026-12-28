@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 86] = [
+const CITED: [(&str, &str, &str); 90] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -845,6 +845,26 @@ const CITED: [(&str, &str, &str); 86] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "join-acknowledged-invalidation-through-replacement-model",
+        "join-coverage-replacement-mutant-generation-write-clears-the-pages",
+        "violation NoCoveredBytes",
+    ),
+    (
+        "join-acknowledged-invalidation-through-replacement-model",
+        "join-coverage-replacement-mutant-warm-load-keeps-covered-entries",
+        "violation NoCoveredBytes",
+    ),
+    (
+        "join-acknowledged-invalidation-through-replacement-model",
+        "join-coverage-replacement-mutant-refused-write-acknowledged",
+        "violation NoCoveredBytes",
+    ),
+    (
+        "join-acknowledged-invalidation-through-replacement-model",
+        "join-coverage-replacement-mutant-generation-write-keeps-the-label",
+        "violation OldDiskStaysClosed",
     ),
     (
         "join-coverage-ack-recovered-membership-model",

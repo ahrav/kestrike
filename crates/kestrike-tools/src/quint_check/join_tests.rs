@@ -44,7 +44,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 27);
+    assert_eq!(cases.len(), 38);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -106,6 +106,155 @@ fn the_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_re
         if holds(name) {
             assert_eq!(hex(body.as_bytes()), digest, "{name}");
         }
+    }
+}
+
+type Replaced = Option<(&'static str, &'static str)>;
+
+/// Each row gives a case of `coverage-replacement` as its name, its invariant or witness, its replacement and the
+/// SHA-256 of its `case.qnt`.
+const REPLACEMENT: [(&str, &str, Replaced, &str); 11] = [
+    (
+        "safety",
+        "safety",
+        None,
+        "e2fcf01178140386263da08f496454abece11a3c349340433c83b5770679ba6f",
+    ),
+    (
+        "reach-witnessOldDiskReopened",
+        "witnessOldDiskReopened",
+        None,
+        "4b50cf144b83ee2a302addb220cb91be82f7748f1f8f69018901a07b5ed0dbfb",
+    ),
+    (
+        "reach-witnessNewDiskReopened",
+        "witnessNewDiskReopened",
+        None,
+        "848e140c39fa7ddee2e384a624727c10057d98c432a3c6dd85747ed7f539d263",
+    ),
+    (
+        "reach-witnessReturnThenServes",
+        "witnessReturnThenServes",
+        None,
+        "d83ac7d3e30868d343406ecf1df640623e6d630bea734065e2fad4cd45bad12b",
+    ),
+    (
+        "reach-witnessReturnBehindLabel",
+        "witnessReturnBehindLabel",
+        None,
+        "8864cd4e3339f3ba83bcf419f318de4e71f1f49c0b8aa6bbe7548264acc8eadf",
+    ),
+    (
+        "reach-witnessLateReply",
+        "witnessLateReply",
+        None,
+        "ed55acb4863d6db5e5156bdb0b756540f43d2f2629ce62f1cf9fc1fa40b89d43",
+    ),
+    (
+        "reach-witnessUnknownCommit",
+        "witnessUnknownCommit",
+        None,
+        "82e4b3b9b0cca755a21a9ab9e3890d7be83f1733386e596f8d9778dd2a907b92",
+    ),
+    (
+        "mutant-generation-write-clears-the-pages",
+        "NoCoveredBytes",
+        Some((
+            "keepC, base' = P::st.ten,",
+            concat!(
+                "keepRequests, C::pages' = C::PAGES.mapBy(p => { ...C::pages.get(p), entries: Set(), sat: false }), ",
+                "base' = P::st.ten,"
+            ),
+        )),
+        "8ead2cd010d21a985dd3664122df9924e2cf61636df2cdd72d38ba603b38c60f",
+    ),
+    (
+        "mutant-warm-load-keeps-covered-entries",
+        "NoCoveredBytes",
+        Some((
+            "acked: P::st.acked.union(omitted(P::st, C::extend(C::cov.get(r.t), r.page, r.value))) }",
+            "acked: P::st.acked }",
+        )),
+        "d97e19151f7afec1083a1e48105d174e33efcd40100318d5789d3baf71799934",
+    ),
+    (
+        "mutant-refused-write-acknowledged",
+        "NoCoveredBytes",
+        Some((
+            "all { due(r), joined, C::replyId(i),",
+            concat!(
+                "all { due(r), joint, keepRecord, away' = away, C::replyId(i), ",
+                "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
+            ),
+        )),
+        "17afee548ebd7272dbe423bf3d492eee84ee25c88b456c0986f85687e2315b06",
+    ),
+    (
+        "mutant-generation-write-keeps-the-label",
+        "OldDiskStaysClosed",
+        Some(("label' = 0, disk' = 2,", "label' = label, disk' = 2,")),
+        "fff2385c30a349b23321a2d64fb90723fc13fe84cb4687820f6d8901e4c86418",
+    ),
+];
+
+#[test]
+fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_their_own_module() {
+    let recorded = |name: &str| {
+        let name = format!("join-coverage-preserve-{name}");
+        let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == name;
+        object(RECORDED.cases.iter().find(named).unwrap())
+    };
+    let cases = DISPATCH.cases(&source()).unwrap();
+    let prefix = "join-coverage-replacement-";
+    let listed: Vec<&Case> = (cases.iter())
+        .filter(|case| case.fields().name.starts_with(prefix))
+        .collect();
+    assert_eq!(listed.len(), REPLACEMENT.len());
+    let model = |name| read(&source(), name).unwrap();
+    let limit = "  pure val REQUESTS = 6\n";
+    assert_eq!(model("coverage.qnt").matches(limit).count(), 1);
+    let coverage = model("coverage.qnt").replace(limit, "  pure val REQUESTS = 13\n");
+    for (case, (name, property, replaced, digest)) in listed.into_iter().zip(REPLACEMENT) {
+        let witness = "witnessAckedExcludedRetained";
+        let twin = match name.split('-').next().unwrap() {
+            "safety" => "safety",
+            "reach" => "reach-witnessAckedExcludedRetained",
+            _ => "mutant-fallback-before-page-fence",
+        };
+        let recorded = recorded(twin);
+        let mut wanted = fields(recorded.get("fields").unwrap());
+        let invariant = wanted.invariant.clone().unwrap();
+        wanted.name = format!("{prefix}{name}");
+        wanted.settings.insert("BOUND".into(), "51".into());
+        wanted.extra = wanted.extra.replace(witness, property);
+        if name == "safety" {
+            wanted.depth = Some(Depth::from(crate::json::Integer::from(52_u64)));
+        }
+        if let Some((old, new)) = replaced {
+            wanted.invariant = Some(property.into());
+            wanted.mutations = vec![(old.into(), new.into())];
+        }
+        assert_eq!(case.fields(), &wanted);
+
+        let argv = array(recorded.get("argv").unwrap()).iter().map(text);
+        let wanted: Vec<OsString> = argv
+            .map(|word| match replaced {
+                Some(_) if word == invariant => property.into(),
+                _ => word.into(),
+            })
+            .collect();
+        let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
+        let got = DISPATCH.command(case, quint, evidence, Some(1), None);
+        assert_eq!(got.unwrap(), wanted, "{name}");
+
+        let texts = DISPATCH.inputs(case, &source()).unwrap();
+        let [first, second, (file, body)] = &texts[..] else {
+            panic!("{name}: a replacement case holds two models and its module")
+        };
+        assert_eq!(first, &("coverage.qnt".to_owned(), coverage.clone()));
+        assert_eq!(second, &("preserve.qnt".to_owned(), model("preserve.qnt")));
+        assert_eq!(file, "case.qnt");
+        assert_eq!(hex(body.as_bytes()), digest, "{name}");
     }
 }
 
@@ -519,7 +668,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 8);
+    assert_eq!(mutated(&join), 12);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join

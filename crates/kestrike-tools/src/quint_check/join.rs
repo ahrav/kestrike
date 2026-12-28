@@ -188,6 +188,68 @@ const PROJECTIONS: &[Row] = &[
             ),
         ],
     },
+    Row {
+        name: "coverage-replacement",
+        module: "coverageReplacement",
+        sources: ["coverage.qnt", "preserve.qnt"],
+        reductions: &[(
+            "coverage.qnt",
+            "pure val REQUESTS = 6",
+            "pure val REQUESTS = 13",
+        )],
+        prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
+        step: "step",
+        bound: "51",
+        witnesses: &[
+            "witnessOldDiskReopened",
+            "witnessNewDiskReopened",
+            "witnessReturnThenServes",
+            "witnessReturnBehindLabel",
+            "witnessLateReply",
+            "witnessUnknownCommit",
+        ],
+        mutants: &[
+            (
+                "generation-write-clears-the-pages",
+                "NoCoveredBytes",
+                "witnessReturnThenServes",
+                &[(
+                    "keepC, base' = P::st.ten,",
+                    concat!(
+                        "keepRequests, C::pages' = C::PAGES.mapBy(p => ",
+                        "{ ...C::pages.get(p), entries: Set(), sat: false }), base' = P::st.ten,"
+                    ),
+                )],
+            ),
+            (
+                "warm-load-keeps-covered-entries",
+                "NoCoveredBytes",
+                "witnessOldDiskReopened",
+                &[(
+                    "acked: P::st.acked.union(omitted(P::st, C::extend(C::cov.get(r.t), r.page, r.value))) }",
+                    "acked: P::st.acked }",
+                )],
+            ),
+            (
+                "refused-write-acknowledged",
+                "NoCoveredBytes",
+                "witnessLateReply",
+                &[(
+                    "all { due(r), joined, C::replyId(i),",
+                    concat!(
+                        "all { due(r), joint, keepRecord, away' = away, C::replyId(i), ",
+                        "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
+                    ),
+                )],
+            ),
+            (
+                "generation-write-keeps-the-label",
+                "OldDiskStaysClosed",
+                "witnessReturnThenServes",
+                &[("label' = 0, disk' = 2,", "label' = label, disk' = 2,")],
+            ),
+        ],
+    },
 ];
 
 fn projection(row: &Row) -> Projection {

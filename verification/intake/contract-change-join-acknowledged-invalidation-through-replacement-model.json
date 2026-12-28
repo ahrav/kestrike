@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-join-acknowledged-invalidation-through-replacement-model",
+  "kind": "contract-change",
+  "changed": "One new module, coverageReplacement of quint/joins.qnt, and one new obligation record, join-acknowledged-invalidation-through-replacement-model, of the quint job. The join family gains the projection coverage-replacement with eleven cases: the safety case, six reach cases and four controls. verification/quint/expected.json gains their rows and quint/README.md their bounds, reductions and premises. The three modules that stood, the source models, every other record's invariant, the rule texts and each line that a build of the cache compiles stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "join-acknowledged-invalidation-through-replacement-model",
+    "reason": "Before this change no model carried an acknowledged invalidation through a generation write with both disks in it. The projection coverage-preserve holds one disk and takes recovery's exclusions from the acknowledged set, and the Rust histories of the replacement run one schedule a seed. The record adds a bounded check that can fail: the safety case completes at depth 52 with 11,169,485 distinct states, a generation write that clears the pages ends in a FILL of an acknowledged version, and three further controls end in their declared violations. The check holds for the model alone and maps no step to the code."
+  }
+}

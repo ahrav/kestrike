@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,074 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,085 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -4882,7 +4882,9 @@ bounds, and the record `recovery-history-saturation-witnesses` lists them.
 ## Cross-model joins
 
 cross-model-invariants asks for the cross-model safety obligations that the single-model
-cases leave as assumptions, at three interfaces. [joins.qnt](joins.qnt)
+cases leave as assumptions, at three interfaces. A fourth interface is an
+acknowledged invalidation through the replacement of a single-reach disk.
+[joins.qnt](joins.qnt)
 checks each with one composed projection, and the coverage map below names,
 for every part of each interface, the exact existing case that checks it at
 the same interleaving abstraction or the join case that does. The
@@ -4898,8 +4900,10 @@ of the floor rule or of the prefix model's shrink condition reads the other.
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
 source action with every variable of the other model unchanged, or one
-action of each model taken together; the projection adds a ghost map from
-one model's state to the other's and its joint invariants, and its `safety`
+action of each model taken together, but for the steps of
+`coverageReplacement` that its reduction map marks as the module's own; the
+projection adds a ghost map from one model's state to the other's and its
+joint invariants, and its `safety`
 is both source models' `safety` with those invariants. `turn` counts joint
 steps to `BOUND`, and each source model counts its own actions against the
 same `BOUND`, which never binds first. A violation of a join case is a
@@ -4916,13 +4920,13 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
   `BOUND + 1` with an empty queue.
 - `join-<name>-reach-<witness>` must reach the witness, checked as the
   inverted invariant, in a state after the prefix. Every witness holds at a
-  recovery, a refusal, a learned success or an append past a settled floor,
-  not at the root.
+  recovery, a refusal, a FILL, a learned success or an append past a settled
+  floor, not at the root.
 - `join-<name>-mutant-<mutant>` replaces text of the projection module and
   must break its named joint invariant after the prefix, within `BOUND + 1`
   states, with states labelled 1 to N in order.
 
-`join-typecheck` typechecks the three modules beside the six source models.
+`join-typecheck` typechecks the four modules beside the six source models.
 
 ### Coverage map
 
@@ -4942,10 +4946,14 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 3. One owner per recovered unit and key in a replay | `suffix-OneOwner`, `suffix-mutant-blind-skip` | suffix alone: cited |
 | 3. Log and slot accounting within their typed domains | `saturation-inductive-log`, `saturation-inductive-slots` | saturation, each part alone |
 | 3. The floor rises only at a success that settles the set, so no block at or above a cut the store names or may still commit is reused, with Confirms and unknown outcomes | `join-prefix-saturation-safety` (`FloorBelowReachable`, `ReachableHistoryIntact`, prefix's `NoStaleLoad`); reach `witnessReuseAfterSettle`, `witnessConfirmSettles`, `witnessPendingKeepsFloor`, `witnessUnknownNamedRecovered`; mutants `floor-on-unknown-outcome`, `floor-at-capture` | new: prefix with saturation's log |
+| 4. Behind an acknowledgment that a client observed, neither the acknowledging tenure nor a later one fills or hands out the covered version, over a restart, the generation write and the return of the old disk, with a page reply that a displaced tenure adopts late | `join-coverage-replacement-safety` (`NoCoveredBytes`, `NoCoveredBytesOnceAdopted`, `ObservedIsAdopted`); reach `witnessOldDiskReopened`, `witnessNewDiskReopened`, `witnessReturnThenServes`, `witnessLateReply`, `witnessUnknownCommit`; mutants `generation-write-clears-the-pages`, `warm-load-keeps-covered-entries`, `refused-write-acknowledged` | new: coverage at three tenures with preservation's image of each of two disks |
+| 4. No tenure of the new generation serves from the old disk | `join-coverage-replacement-safety` (`OldDiskStaysClosed`); reach `witnessReturnThenServes`, `witnessReturnBehindLabel`; mutant `generation-write-keeps-the-label` | new: the same projection; the label's two roots and its pending state stay with `tla/Device.tla` |
+| 4. A tenure displaced ahead of the acknowledgment stops serving before its successor's first acknowledgment | `overlap-W-H3`, `overlap-W-H4` | overlap alone: cited, and outside the replacement projection |
 
 Records: `join-capture-cut-durable-suffix-model`,
-`join-coverage-ack-recovered-membership-model` and
-`join-named-slots-settled-floor-reuse-model`.
+`join-coverage-ack-recovered-membership-model`,
+`join-named-slots-settled-floor-reuse-model` and
+`join-acknowledged-invalidation-through-replacement-model`.
 
 ### Reduction maps
 
@@ -5013,6 +5021,46 @@ captures carry one entry; saturation's slot part stays at its initial value,
 since prefix holds the slots; the takeover's version bump ends every Publish
 in flight, and prefix takes no step after it.
 
+`coverageReplacement` (coverage.qnt as `C` at `TENURES = 3`, `FENCED_FIRST`
+and `REQUESTS = 13`, a text replacement of the coverage copy; preserve.qnt as
+`P`, whose `st` is the image of the disk under the device name, with `away`
+as the image of the other disk). A step marked "own" writes an image by the
+module's text:
+
+| Joint step | Source actions | Own text |
+|---|---|---|
+| `invalidate`, `invalidateAway` | `C::invalidate(t, 1, 1)` by the newest tenure, or by the tenure that the generation write displaced | own: key 0's entry leaves the tenure's live set and stays on the disk |
+| `repeat` | `C::repeat(t, 1, 1)` by the newest tenure | own: the same removal |
+| `apply(i)`, `timeout(i)`, `reply(i)` | `C::applyId(i)`; `C::timeoutId(i)`, once a history; `C::replyId(i)` | own at the reply that fences a tenure's last page: the entries of the named cut that its coverage covers enter `P::st.acked`, which `P::recover` leaves out |
+| `observe` | none | the client's receipt of an adopted acknowledgment enters `observed` |
+| `pageFence(p)`, `reread(p)` | `C::fence(t, p)` by the newest tenure ahead of its open, page 0 submitted first; `C::reread(t, p)` | |
+| `fill(k)` | `C::fill(t, k + 1, 1)` and `P::fill(k)` where coverage admits it; a refused FILL changes nothing and has no step | |
+| `capture`, `publish`, `settle` | `P::capture`, `P::applyPub`, `P::ackPub`; `settle` in the prefix alone | |
+| `lose`, `restart`, `recover` | `P::lose`, `P::takeover`, `P::recover` | |
+| `supersede` | none | own: `away` takes disk 1's image, `P::st` a blank one with the record one version and one tenure on, and the label is cleared; both pages stay |
+| `open` | `P::fence` once the tenure fenced both pages and the label admits the disk | the label names the disk |
+| `openOld` | none | own: disk 1's attach ends the tenure that runs on from it, and the open is refused; an admitted one, which only the mutant `generation-write-keeps-the-label` reaches, swaps the images |
+
+State map: preservation key `k` is coverage key `k + 1` at version 1 on page
+`k`; a preservation tenure is the coverage tenure of its number, and the
+numbers run on across the generation write. A page write is committed in
+`C::results`, adopted in `C::acks` and observed in `observed`, three states
+that the invariants and the witnesses tell apart. Reductions: only key 0 is
+invalidated, once a tenure; a history holds three tenures at most, and at most
+one crash of generation 1, one lost reply and one return of disk 1; each disk
+takes one capture; the generation write is one step with its decider's read
+and the next tenure's bump, since a lost reply of either is settled by the
+next read of the record;
+the enrollment's pending label and its two roots are one step with the open;
+a tenure adopts its fence replies in page order behind its last submission,
+as `Fencing::fence_pages` does. Four orders are fixed because the steps
+commute or the fixed order asks the most of the invariants: `restart` follows
+`lose` at once, `recover` follows `open` at once, the client observes an
+acknowledgment at once, and a generation write behind a crash is the history
+in which the displaced tenure takes no further step. Version intervals, the
+saturated page, a size rejection, attempt landings, barriers, eviction, expiry
+and damage stay with each model's own cases.
+
 ### Bounds, states and seconds
 
 | Case | Root | `BOUND` | After the root | Distinct states | Depth | Seconds |
@@ -5020,6 +5068,15 @@ in flight, and prefix takes no step after it.
 | `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 241,513 | 25 | 29.9 |
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 5,851,736 | 20 | 149.6 |
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
+| `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,169,485 | 52 | 438.7 |
+
+The last row's seconds are one run at eight TLC workers on a 32-vCPU Graviton4
+(Neoverse V2) host with nothing else running, under Quint 0.33.0 and Apalache
+0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and Temurin
+21.0.12.1. Its longest history has 51 steps, so the bound cuts none. The same
+model with two lost replies in place of one, a page-request limit of 18 and
+`BOUND` 90 finished with no violation at 230,962,390 distinct states and depth
+63, in 63 minutes at 22 workers on that host; no case holds that run.
 
 Steps of each reach and mutant trace, the states after the initial one, from
 one run at eight TLC workers at revision 0a296d414; a parallel search need
@@ -5030,18 +5087,33 @@ and `fallback-before-page-fence` came with the fallback, whose 1,014 more
 distinct states the `join-coverage-preserve-safety` row counts, and their
 steps are from a run of that text; `acknowledged-entry-stays-live`, whose
 acknowledgment adds the entry to `acked` and leaves it live, is from one
-run of this text on aarch64:
+run of this text on aarch64, and the row of coverage-replacement is from the
+run that its bounds row names:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
 | capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
 | coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
+| coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
-fallback's two cases and the `acknowledged-entry-stays-live` mutant; these
-are not lane measurements.
+fallback's two cases and the `acknowledged-entry-stays-live` mutant. The
+eleven cases of coverage-replacement took 574 seconds one case at a time in
+the run that its bounds row names. These are not lane measurements.
+
+The mutant `generation-write-clears-the-pages` breaks by this history: tenure
+1 writes page 0 for its INVALIDATE of key 0, the write commits, tenure 1
+adopts the reply and the client observes the acknowledgment; the generation
+write clears both pages; tenure 2 fences the two empty pages, enrolls disk 2
+and fills key 0 at the acknowledged version. `warm-load-keeps-covered-entries`
+breaks at the warm load of disk 1 behind the same acknowledgment and one
+crash, whose cut still holds key 0's entry. `refused-write-acknowledged`
+breaks once tenure 2's fence of page 0 commits ahead of tenure 1's page write:
+tenure 1 answers its INVALIDATE on the refused write, and tenure 2 fills the
+version on disk 2. `generation-write-keeps-the-label` breaks at tenure 2's
+load of disk 1, which the kept label admits.
 
 ### What the joins establish
 
@@ -5074,6 +5146,34 @@ is the retention the witness shows, and key 0's load is a model outcome the
 Rust load does not produce: an implementation replay of this case
 differs from the model at that entry, and the projection leaves open whether
 a committed, unacknowledged INVALIDATE removes its entry from S.
+
+The coverage-replacement projection derives recovery's exclusions from the
+recovering tenure's fenced coverage, as the Rust warm load does, so a covered
+entry stays out of a load whether or not its INVALIDATE was acknowledged. Its
+statement: behind an acknowledgment that a client observed, no restart, no
+generation write and no return of the old disk lets the acknowledging tenure
+or a later one fill the covered version or hand it to a GET, and no tenure of
+the new generation serves from the old disk. The search is exhaustive for the
+instance, since its queue empties at depth 52 under `BOUND` 51 and under
+`BOUND` 60 alike. It rests on five premises. The store applies a page write or
+a record write exactly at its version, answers truthfully where it answers,
+and never rolls a page back. A completed write stays on its disk (DURABLE).
+The attach of a disk ends every command of the tenure that ran from it, and a
+restart on one disk follows the end of the process before it. The two disks
+carry different format identifiers, and disk 2 is blank ahead of its
+enrollment. A later tenure's session is above every earlier one's, across the
+generation write as well. Of I1 the projection holds the clause on
+acknowledged invalidations alone.
+
+Two mutants separate what the pages hold from what the label holds. With the
+pages cleared at the generation write, the label compare and every fence stand,
+and the new generation fills the acknowledged version. With the old label kept,
+generation 2 serves the old disk's saved entries, and the pages still keep the
+acknowledged version out: a finished search of that mutant for
+`NoCoveredBytes` ends with no violation. A tenure that the generation write
+displaced ahead of the acknowledgment is outside the statement. It can serve
+from the old disk until its window ends, which `overlap-W-H3` and
+`overlap-W-H4` hold.
 
 ## Key-operation model
 

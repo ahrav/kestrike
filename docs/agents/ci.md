@@ -2292,6 +2292,10 @@ when the step's test selection or the nightly pin changes.
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,
+  the eleven join cases of the projection `coverage-replacement`, which took
+  574 case-seconds at eight workers one case at a time on that host under the
+  same versions, `join-coverage-replacement-safety` 439 seconds for 11,169,485
+  distinct states,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
