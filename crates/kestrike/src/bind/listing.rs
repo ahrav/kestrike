@@ -14,7 +14,7 @@
 //!
 //! | Text | Taken | Refused |
 //! |---|---|---|
-//! | The line of `ip -V` | `ip utility, iproute2-X.Y.Z` and a newline, alone or with `, libbpf A.B.C` ahead of the newline, each of the six a decimal number with no sign and no leading zero, at or above [`FLOOR`] as three numbers | every other text; a lower version |
+//! | The line of `ip -V` | `ip utility, iproute2-X.Y.Z` and a newline, alone or with `, libbpf ` and one, two or three numbers divided by dots (`A`, `A.B` or `A.B.C`) ahead of the newline, each number a decimal number with no sign and no leading zero, the tool's version at or above [`FLOOR`] as three numbers | every other text; a lower version |
 //! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a leading plus sign, and a word that is no number, as a bare hexadecimal word; text behind an array's close; deeper nesting; another count of arrays |
 //! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
 //! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
@@ -132,7 +132,7 @@ impl fmt::Display for Refusal {
         match self {
             Self::VersionLine => f.write_str(
                 "`ip -V` printed another text than `ip utility, iproute2-X.Y.Z`, alone or with \
-                 `, libbpf A.B.C`",
+                 `, libbpf ` and one, two or three numbers",
             ),
             Self::Below(Version(major, minor, patch)) => {
                 let Version(x, y, z) = FLOOR;
@@ -217,6 +217,21 @@ fn three(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
+/// Whether `text` is one, two or three numbers divided by dots, each with
+/// no sign and no leading zero and inside 32 bits: the libbpf version of
+/// a version line. The tool prints there what stands behind `libbpf.so.`
+/// in the name of the library file it has mapped, the library's whole
+/// version or, where a host lays the library under its soname alone, one
+/// number. The part decides nothing of the floor, so its form is held and
+/// its numbers are not read.
+fn library_version(text: &str) -> bool {
+    let mut numbers = 0;
+    text.split('.').all(|number| {
+        numbers += 1;
+        numbers <= 3 && canonical_number::<u32>(number.as_bytes()).is_some()
+    })
+}
+
 /// The version `output` names, what `ip -V` printed, where it is at or
 /// above [`FLOOR`].
 ///
@@ -233,7 +248,7 @@ pub(crate) fn admitted(output: &str) -> Result<Version, Refusal> {
         Some((version, libbpf)) => (version, Some(libbpf)),
         None => (named, None),
     };
-    if libbpf.is_some_and(|libbpf| three(libbpf).is_none()) {
+    if libbpf.is_some_and(|libbpf| !library_version(libbpf)) {
         return Err(Refusal::VersionLine);
     }
     let [major, minor, patch] = three(version).ok_or(Refusal::VersionLine)?;
