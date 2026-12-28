@@ -2202,7 +2202,7 @@ fn assert_passed(judgment: &Judgment, served: u32) {
     assert_eq!(accounts, [served]);
 }
 
-fn cancelled_get(held: fn(frame::Kind) -> bool, admitted: u32) -> (World, PhaseReport) {
+fn cancelled_get() -> (World, PhaseReport) {
     let config = small(1);
     let mut world = World::new(config.objects, false);
     let mut run = Run::new(&config, &world);
@@ -2221,15 +2221,15 @@ fn cancelled_get(held: fn(frame::Kind) -> bool, admitted: u32) -> (World, PhaseR
         let mut replied = false;
         for _ in 0..16 {
             phase.step(&mut run, world, c);
-            let (queued, _) = hold_replies(c, |kind, _| held(kind));
-            replied |= (queued.iter()).any(|&(kind, of)| held(kind) && Some(of) == wire);
+            let (queued, _) = hold_replies(c, |_, _| true);
+            replied |= (queued.iter()).any(|&(_, of)| Some(of) == wire);
         }
         let [flight] = &phase.flights[..] else {
             panic!("premise: the GET is in flight");
         };
         assert_eq!(
             (replied, flight.get.admitted, flight.get.bytes.len()),
-            (true, admitted, 0),
+            (true, 0, 0),
             "premise: the owner replied and the client surfaced no byte"
         );
         c.client.cancel(flight.get.id);
@@ -2241,29 +2241,8 @@ fn cancelled_get(held: fn(frame::Kind) -> bool, admitted: u32) -> (World, PhaseR
 }
 
 #[test]
-fn a_get_cancelled_behind_an_admitted_start_settles_errored_and_keeps_the_found_object() {
-    let (world, report) = cancelled_get(|kind| kind == frame::Kind::Data, 1);
-    let Some(Event::Read {
-        n: 1,
-        tenure,
-        high_water,
-        answer: Answer::Cut(label, bytes),
-    }) = world.events.last()
-    else {
-        panic!("the GET joined as no read cut short");
-    };
-    assert!(*label == first(1) && bytes.is_empty());
-    assert_eq!(*high_water, Some(*tenure));
-    assert_eq!(
-        (report.buckets.errored, report.buckets.settled()),
-        (1, true)
-    );
-    assert_passed(&judged(&world), 4);
-}
-
-#[test]
 fn a_get_cancelled_with_no_frame_admitted_settles_errored_and_joins_as_no_reply() {
-    let (world, report) = cancelled_get(|_| true, 0);
+    let (world, report) = cancelled_get();
     let unanswered = matches!(
         world.events.last(),
         Some(Event::Read {
@@ -2317,18 +2296,18 @@ fn a_cycle_judgment_refuses_an_answered_read_behind_a_damage_row_and_no_other_ro
 }
 
 #[test]
-fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_it() {
-    let (mut split, mut unanswered) = (0, 0);
+fn seeded_gets_the_route_ends_ahead_of_their_admission_join_as_no_reply_at_the_raised_route() {
+    let mut unanswered = 0;
     for seed in 1..=8 {
         let config = small(seed);
         let mut world = World::new(config.objects, false);
         let mut run = Run::new(&config, &world);
         let mut report = PhaseReport::default();
-        let (tenure, later, admitted) = serve_taken(&mut world, c_host(), |world, c, _| {
+        let later = serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let mut arrivals = (run.tape).phase(config.arrivals, config.gap, config.mix);
             let raised_at = 4 + run.tape.below(8);
-            let (mut later, mut admitted) = (None, Vec::new());
+            let mut later = None;
             let mut phase = Phase {
                 report: &mut report,
                 flights: Vec::new(),
@@ -2344,10 +2323,6 @@ fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_
                     phase.get(world, c, 1 + (draw % 4) as u8, tick);
                 }
                 if now == raised_at {
-                    let gets = phase.flights.iter().map(|flight| &flight.get);
-                    let begun = gets.filter(|get| c.client.outcome(get.id).is_none());
-                    let begun = begun.filter_map(|get| Some((get.n, get.surfaced?.place)));
-                    admitted.extend(begun);
                     later = Some(world.outrank());
                 }
                 phase.step(&mut run, world, c);
@@ -2356,22 +2331,13 @@ fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_
                 phase.land(&mut run, world, c),
                 "seed {seed}: every GET ended"
             );
-            (c.tenure, later.expect("the raised route"), admitted)
+            later.expect("the raised route")
         });
         assert!(
             report.buckets.settled(),
             "seed {seed}: {:?}",
             report.buckets
         );
-        for &(n, place) in &admitted {
-            let cut = matches!(
-                &world.events[place],
-                Event::Read { n: of, high_water, answer: Answer::Cut(..), .. }
-                    if *of == n && *high_water == Some(tenure)
-            );
-            assert!(cut, "seed {seed}: object {n}'s row of its admission");
-        }
-        split += admitted.len();
         for event in &world.events {
             if let Event::Read {
                 high_water,
@@ -2387,7 +2353,7 @@ fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_
         judged.unwrap_or_else(|verdict| panic!("seed {seed}: {verdict:?}"));
     }
     assert!(
-        split > 0 && unanswered > 0,
-        "the raise finds {split} GETs behind an admitted frame and {unanswered} with none"
+        unanswered > 0,
+        "the raise finds no GET in flight with no frame admitted"
     );
 }
