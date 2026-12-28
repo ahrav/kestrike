@@ -28,10 +28,10 @@
     "crates/kestrike/src/storage/extent/summary_tests.rs": "bf63212fc0777cb946c26a32845b50ff94af6c956030a02e536acca2b6d40d8b",
     "crates/kestrike/src/storage/extent/allocator_tests.rs": "22cfdf8161e6c232fe7e58656591c3ca709f939f3265927aba2805d48ea7b339",
     "crates/kestrike/src/storage/extent/ordered_tests.rs": "db423d234a672ea24737e5791342f80d26cd9670f57703794cd0d9166749056a",
-    "crates/kestrike/src/storage/device/table.rs": "6340963dd40421ccec47371f7cfbdcea27f41a7c63ed9660df162cc0b0dfc7cd",
+    "crates/kestrike/src/storage/device/table.rs": "77cf642dc6bab370ff6ad296cbfe8a2a59c1091226ad6c618f44d42805704279",
     "crates/kestrike/src/storage/device/pool.rs": "2aa5cea76618b5ae470f7f64d9972d721a769d88673bb9ad971e84ce58a5f72b",
     "crates/kestrike/src/storage/device/disk.rs": "9ea2389a3a99ecfddcb070daded680f25e93148c6bd490c58b1ac9f68e0ce25a",
-    "crates/kestrike/src/storage/device/table_tests.rs": "fcde55bde8bed9705794b696d71541e30286622e1382c06079145ae6689486d4",
+    "crates/kestrike/src/storage/device/table_tests.rs": "edb5de93ebdbc0a07bd9cf907d38fb4835d7e0456dd4f85063cc46f72dafc729",
     "crates/kestrike/src/net/upload.rs": "264c71a02ca4cb5af50182d49cd34ddaf856f0be5a7d8736b8e86cfd95e1bf3d",
     "crates/kestrike/src/storage/device/nic_tests.rs": "bd53aec3b269e9383dbddfc0c45e35cbe5aba51f525da85b7b8510826f58a3ee",
     "crates/kestrike/src/net/upload_tests.rs": "e32e3dfb0be9eb755fdb436c7ee1eb51108e969724ad4881a29af6da5b89a90a",
@@ -53,7 +53,7 @@
     "crates/kestrike/src/storage/extent/partition.rs": "ed17938377fe70fec853142119127c4a82e47a907624e3bb84d75d8c08b09a37",
     "crates/kestrike/src/storage/image.rs": "e16578982e47da76c7af29debf28902d123c3097c50d60d21e2ae4e47d47654d",
     "crates/kestrike/src/storage/volume/write.rs": "5c63207e165fc902da853c9675ec7ef7abaf37d806d91b8ddfd1eb95166359e9",
-    "crates/kestrike/src/storage/volume/attach.rs": "271c3f090d942b8b972e2bf293f46b68e3d3ead7ef90d9480c3b82fe0894cfc2",
+    "crates/kestrike/src/storage/volume/attach.rs": "0b801c4fb2aa74c33097412882678200fe72e49dc2ff7e66c3eead1ee96040ab",
     "crates/kestrike/src/storage/recovery/layout.rs": "67a59fea5141024ea9b2edf25c15a0996127871bef98b5d9eedbb5e1dd31a614",
     "crates/kestrike/src/storage/volume/metadata.rs": "9ca0bd09358b09f67cb80bb63bd9e9c6fc50209368fde334f842050ced2f8b0f",
     "crates/kestrike/src/storage/recovery/root.rs": "9f35f89e7090dd60304f2a3499bd8cdea42e170af7acd710571dd4b29357cb03",
@@ -65,7 +65,7 @@
     "crates/kestrike/src/storage/coverage/step.rs": "109e128e1595098041fadba8a086ff271f63604a0cf4d13592b7267bbded42d5",
     "crates/kestrike/src/storage/coverage/epochs.rs": "da316e314f580612ddc0f5355c6e63ccffccdf18fb3b4bee7fcf23663419e911",
     "crates/kestrike/src/storage/volume/clock.rs": "159911209b66d94f5e127982a8c596db42f1fc11e9c1924919ac3f93c20c12df",
-    "crates/kestrike/src/storage/volume/following.rs": "2b10a19704f8f429b6ced33dd96458e0e9e07761f17c6001ed3c928ebdfd8e54"
+    "crates/kestrike/src/storage/volume/following.rs": "4767b8de3456c901cc319e6f5a62f6e6e757d9387db14fd69f20ca4b9404e3fb"
   },
   "rows": [
     {"item": "window::contains: exact half-open interval membership", "source": "crates/kestrike/src/failover/window.rs", "class": "verified"},

@@ -749,6 +749,40 @@ fn the_sizing_page_states_the_plan_s_figures() {
         today.shaped().gets,
         today.shaped().puts
     ));
+    // The rated plan keeps free the units its 32 puts place, and refuses a volume that holds no object of the
+    // largest size beside them. The least volume it admits is searched in steps of one unit.
+    let low = |plan: &Plan| {
+        let marks = plan.storage.volume().maintenance;
+        marks.expect("the plan's watermarks").low_units
+    };
+    let over = |config: &Config, bytes: u64| {
+        let sized = Config {
+            volume_bytes: bytes,
+            ..config.clone()
+        };
+        Plan::of(&sized, CpuSet::empty(), None)
+    };
+    let (mut refused, mut least) = (0, GIB);
+    while least - refused > IO_UNIT as u64 {
+        let middle = (refused + least) / 2 / IO_UNIT as u64 * IO_UNIT as u64;
+        match over(&rated, middle) {
+            Ok(_) => least = middle,
+            Err(_) => refused = middle,
+        }
+    }
+    let small = over(&rated, refused).expect_err("a volume under the rated plan's least");
+    assert_eq!(small.keys, ["volume_bytes", "keys_max", "object_bytes"]);
+    assert!(over(&unstated, refused).is_ok(), "no rate plans the volume");
+    assert!(low(&today) < low(&raised), "the rated plan keeps more free");
+    page.states(&format!(
+        "its low-unit mark is {} units, {} bytes.",
+        grouped(low(&raised)),
+        grouped(low(&raised) * IO_UNIT as u64)
+    ));
+    page.states(&format!(
+        "With 1,024 keys and objects of 253,888 bytes that is a volume under {} bytes.",
+        grouped(least)
+    ));
 
     let crowd = |clients: u8| Config {
         clients: (2..2 + clients).map(client).collect(),

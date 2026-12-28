@@ -1627,6 +1627,81 @@ fn a_restart_reaches_its_fencing_boundary_through_the_install_on_the_withheld_at
     assert!(!attached().contains("0000:b7:15.0"));
 }
 
+/// A [`Ticking`] clock that, at its first reading behind a restart's first Report, leaves the controller's
+/// next completions unanswered, so the command the restart sends next never completes.
+struct StallsBehindTheReport(Ticking, std::cell::Cell<bool>);
+
+impl crate::storage::ServingClock for StallsBehindTheReport {
+    fn now_us(&self) -> Option<u64> {
+        if !self.1.get() && reservation_calls().len() == 1 {
+            self.1.set(true);
+            SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 1 << 12]));
+        }
+        self.0.now_us()
+    }
+}
+
+/// The stop behind each of two refused restarts is proven, and the controller detaches, which gives the device
+/// lock back. The first restart's install sends a Host Identifier command that outlasts the admin timeout:
+/// the sequence refuses at its host ID step with no flip, and the fencer hands the driver back with the
+/// request still allocated. The second restart's self Preempt-and-Abort never completes: the sequence refuses
+/// `Preempt(Failed(None))` at the preempt's deadline, and the fencer hands back the table that owns the
+/// command. A stop that stayed unproven behind either would keep the owner's process, and no next start
+/// would follow.
+#[test]
+fn the_stop_behind_a_restart_refused_at_its_host_id_step_or_at_its_preempt_is_proven() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::host::HostGate;
+    use crate::host::fencer::{Fencer, Release};
+    use crate::host::inputs::restart;
+    use crate::storage::store_tests::client;
+    for (bdf, stalled_preempt) in [("0000:b9:06.0", false), ("0000:b9:07.0", true)] {
+        let rig = rig(bdf);
+        let local = rig.local();
+        let (records, inputs) = restart_records(&local);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock =
+            StallsBehindTheReport(Ticking::default(), std::cell::Cell::new(!stalled_preempt));
+        let (held, leased) = (&slot, &registration);
+        let connect = move || {
+            SCRIPT.with_borrow_mut(|script| script.set_feature_held = !stalled_preempt);
+            let pending = held.borrow_mut().take().expect("the connect runs once");
+            pending.install_restart(leased, local)
+        };
+        let mut fencer = Fencer::new(
+            &HostGate::qualified(),
+            connect,
+            limits(),
+            &rig.arena,
+            &clock,
+        );
+        let refused = restart(&inputs, &[])
+            .run(&mut client(&records), &rig.setup.lock, &mut fencer)
+            .unwrap_err();
+        assert_eq!(refused.flip, None, "{bdf}");
+        let handed = match (stalled_preempt, fencer.release()) {
+            (false, Release::Driver(disk)) => {
+                assert!(matches!(refused.check, Check::HostId(_)), "{refused:?}");
+                assert_eq!(reservation_calls(), [], "{bdf}");
+                Handed::Driver(disk)
+            }
+            (true, Release::Outstanding(table)) => {
+                assert_eq!(refused.check, Check::Preempt(Failed(None)), "{bdf}");
+                assert_eq!(
+                    reservation_calls(),
+                    [(Call::Report, 0), (Call::Acquire, 2)],
+                    "{bdf}"
+                );
+                Handed::Table(table)
+            }
+            (_, released) => panic!("{bdf}: the fencer released {released:?}"),
+        };
+        released(handed, registration);
+        assert!(!attached().contains(bdf), "{bdf}");
+    }
+}
+
 /// The wrong pair: a connect that installs under another record than the one the state directory holds, of
 /// another host identifier or of the same identifier under another key, refuses at the install, ahead of every
 /// command. A fencer compares the connected pair's identifier alone, so the second record would pass its step:

@@ -868,6 +868,7 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             left,
             cycle,
             install,
+            late,
         } => {
             let mut line = format!("ended {}: {exit:?}", word(Some(Label::from(&exit))));
             if let Some(left) = &left {
@@ -875,6 +876,9 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             }
             if let Some(install) = install {
                 line.push_str(&format!("; the connect's install is refused: {install}"));
+            }
+            if let Some(late) = late {
+                line.push_str(&format!("; a device command passed its deadline: {late}"));
             }
             let ended = match cycle {
                 Cycle::Whole => return (End::of(&exit, left.as_ref()), line),
