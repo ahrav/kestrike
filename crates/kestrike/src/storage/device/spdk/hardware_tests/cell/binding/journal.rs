@@ -267,7 +267,10 @@ impl Journal {
             let flush_ns = AttachShape::suffix_flush_ns(facts.kind);
             suffix_bounds(
                 flush_ns,
-                AttachShape::suffix_uncertified(facts.kind),
+                (
+                    AttachShape::suffix_uncertified(facts.kind),
+                    SUFFIX.limits.queue_blocks,
+                ),
                 region,
             )
         });

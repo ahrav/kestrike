@@ -365,15 +365,28 @@ pub const SUFFIX: SuffixBounds = SuffixBounds {
     margin: 32,
 };
 
-pub(crate) fn suffix_bounds(flush_ns: u64, uncertified: u64, region: u64) -> SuffixBounds {
+pub(crate) fn suffix_bounds(
+    flush_ns: u64,
+    (uncertified, queue): (u64, usize),
+    region: u64,
+) -> SuffixBounds {
     let (step, margin) = (uncertified, uncertified / 2);
     let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
-    let (uncertified, step, margin) = match held <= region {
-        true => (uncertified, step, margin),
-        false => (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin),
+    let (uncertified, queue_blocks, step, margin) = match held <= region {
+        true => (uncertified, queue, step, margin),
+        false => {
+            let limits = SUFFIX.limits;
+            (
+                limits.uncertified,
+                limits.queue_blocks,
+                SUFFIX.step,
+                SUFFIX.margin,
+            )
+        }
     };
     let limits = SuffixLimits {
         flush_ns,
+        queue_blocks,
         uncertified,
         ..SUFFIX.limits
     };
@@ -934,6 +947,7 @@ impl Plan {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let uncertified = AttachShape::suffix_uncertified(kind);
+        let queue = AttachShape::suffix_queue(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
@@ -974,7 +988,7 @@ impl Plan {
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
-        let suffix = suffix_bounds(flush_ns, uncertified, region);
+        let suffix = suffix_bounds(flush_ns, (uncertified, queue), region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so

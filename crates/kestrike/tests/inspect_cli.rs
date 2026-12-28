@@ -2785,8 +2785,8 @@ mod format_words {
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=GenerationWait reads=1-1 writes=1-1");
-        assert_eq!(lines[6], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=SuffixRun reads=1-1 writes=1-1");
+        assert_eq!(lines[7], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
         let _ = fs::remove_dir_all(&dir);
