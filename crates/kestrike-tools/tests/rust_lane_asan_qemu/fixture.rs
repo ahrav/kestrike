@@ -200,6 +200,9 @@ impl Fixture {
             ASKED_OVER,
         );
         executable(&lane.bin().join("pkg-config"), &stub);
+        // Every step but `qemu` asks over the lane's own `SPDK_PKG_CONFIG_PATH`, also a step that
+        // another fixture starts over this install.
+        asked_over(lane, &lane.path("pkgconfig"));
         // The lane takes an install as an ASan install by the words of the answer alone. This
         // `grep` fails the lookup of `-lasan` as a whole line, with status 2, and hands every
         // other search to the program behind its own directory, so a lane that asked a `grep`
