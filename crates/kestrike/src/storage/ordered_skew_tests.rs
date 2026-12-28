@@ -22,8 +22,8 @@
 //!   the rule adds no read. The units of the copy's incumbent come free ahead of the cursor, apart from the
 //!   run at it, which is why the rule needs the trigger on that run.
 //! - `AtFront { small, large }`: `Ordered`, and a victim that was read `small` times or more since its last
-//!   placement, or `large` times or more where it is of the largest class, is placed again at the cursor. On a
-//!   device its bytes come from a read of the units just ahead of the cursor, in address order.
+//!   placement, or `large` times or more where its record takes more than `SMALL` units, is placed again at the
+//!   cursor. On a device its bytes come from a read of the units just ahead of the cursor, in address order.
 //! - `MarkAtFront(n)`: `Ordered`, and ahead of an eviction the member the hand takes next is published again
 //!   at the cursor through `Completed::replace` where the storage's own read mark stands on it and it holds at
 //!   most `n` units. The replacement retires the incumbent, so its units come free where an eviction would
@@ -54,14 +54,17 @@ use super::second_miss::SecondMiss;
 use super::seeded::SplitMix64;
 use super::test_platform::TestPlatform;
 use super::word::VISITED;
-use super::{AllocationId, ExtentReservation, Registration};
+use super::{AllocationId, Decision, ExtentReservation, Registration};
 use crate::index::{IndexConfig, Key};
 
 /// Units the load keeps free ahead of each placement, the `FREE` of `ordered_volume_tests`.
 const FREE: u64 = 14 * 59;
 /// Body lengths whose records take 2, 3, 4 and 59 units.
 const BODIES: [usize; 4] = [6000, 10_000, 14_000, 239_000];
-const CLASS_UNITS: [u64; 4] = [2, 3, 4, 59];
+/// The units of the largest record.
+const LARGEST: u64 = 59;
+/// The most units of a record that `AtFront` judges by its `small` count.
+const SMALL: u64 = 4;
 const DEADLINE: u64 = u64::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,10 @@ struct Shape {
     turn: usize,
     /// The requests between two shifts of the law by one key; 0 keeps each key's rank.
     drift: u64,
+    /// Whether the bodies' lengths are spread between 1,000 and 239,000 bytes in place of the four of `BODIES`.
+    spread: bool,
+    /// The requests in 1,000 that name a key no other request names.
+    once_in_1000: u64,
 }
 
 fn storage(shape: &Shape, joined: bool) -> Storage<TestPlatform> {
@@ -102,8 +109,7 @@ fn storage(shape: &Shape, joined: bool) -> Storage<TestPlatform> {
         ..storage_config(shape.slots)
     };
     config.volume = crate::storage::test_volume(shape.units * IO_UNIT, shape.slots);
-    config.volume.alloc_search_words =
-        super::work_bound(shape.units as u64, shape.slots, CLASS_UNITS[3]);
+    config.volume.alloc_search_words = super::work_bound(shape.units as u64, shape.slots, LARGEST);
     if joined {
         config.volume.write_join = (64 * IO_UNIT) as u32;
     }
@@ -123,14 +129,27 @@ fn key(number: u32) -> Key {
     key
 }
 
-/// The size class of a key, fixed by its number and independent of its rank.
-fn class(shape: &Shape, number: u32) -> usize {
+/// The body length of a key, fixed by its number and independent of its rank. Under `spread` it lies between
+/// 1,000 and 239,000 bytes with its logarithm uniform. Otherwise it is one of `BODIES`: the largest for
+/// `large_in_16` keys in sixteen, and the three smaller ones in equal shares for the rest.
+fn body(shape: &Shape, number: u32) -> usize {
     let mut mix = SplitMix64::new(u64::from(number) ^ 0x0C1A_55E5);
     let draw = mix.next_u64();
-    if draw % 16 < shape.large_in_16 {
-        3
+    if shape.spread {
+        let part = (draw >> 11) as f64 / (1u64 << 53) as f64;
+        (1000.0 * 239.0_f64.powf(part)) as usize
+    } else if draw % 16 < shape.large_in_16 {
+        BODIES[3]
     } else {
-        ((draw >> 8) % 3) as usize
+        BODIES[((draw >> 8) % 3) as usize]
+    }
+}
+
+/// The units the record of a body of `body` bytes takes, by the storage's layout.
+fn units(storage: &Storage<TestPlatform>, body: usize) -> u64 {
+    match storage.decide_admission(Some(4), Some(body)) {
+        Decision::Admit(admitted) => admitted.units(),
+        other => panic!("premise: the body is admitted: {other:?}"),
     }
 }
 
@@ -272,7 +291,7 @@ impl<'s> Load<'s> {
         let number = self.numbers[victim.slot_index()];
         if let Rule::AtFront { small, large } = self.rule {
             let reads = self.read.remove(&number).unwrap_or(0);
-            let least = if class(&self.shape, number) == 3 {
+            let least = if units(self.storage, body(&self.shape, number)) > SMALL {
                 large
             } else {
                 small
@@ -310,8 +329,8 @@ impl<'s> Load<'s> {
     /// Publishes `number` again at the cursor with no eviction ahead of it, which retires its incumbent.
     /// Returns false with nothing placed where the reservation is refused.
     fn copy_forward(&mut self, number: u32) -> bool {
-        let class = class(&self.shape, number);
-        let reserved = (self.storage).reserve(Some(4), Some(BODIES[class]), &mut generous());
+        let body = body(&self.shape, number);
+        let reserved = (self.storage).reserve(Some(4), Some(body), &mut generous());
         let Ok(reservation) = reserved else {
             return false;
         };
@@ -375,12 +394,12 @@ impl<'s> Load<'s> {
     /// Places `number` where the allocator puts it and publishes it, in place of its incumbent where one
     /// stands, then places again each read victim the placement's evictions saved.
     fn place(&mut self, number: u32, copy: bool) {
-        let class = class(&self.shape, number);
+        let body = body(&self.shape, number);
         let reservation = loop {
             while self.short() {
                 self.evict();
             }
-            match (self.storage).reserve(Some(4), Some(BODIES[class]), &mut generous()) {
+            match (self.storage).reserve(Some(4), Some(body), &mut generous()) {
                 Ok(reservation) => break reservation,
                 Err(
                     ReserveError::PayloadFull
@@ -426,7 +445,7 @@ impl<'s> Load<'s> {
     }
 
     fn request(&mut self, number: u32) {
-        let units = CLASS_UNITS[class(&self.shape, number)];
+        let units = units(self.storage, body(&self.shape, number));
         self.totals.requests += 1;
         self.totals.request_units += units;
         match lookup(&mut self.reader, &key(number), RETRIES) {
@@ -473,7 +492,12 @@ fn run(shape: Shape, rule: Rule, seed: u64) -> String {
     let zipf = Zipf::new(shape.keys, shape.alpha);
     let mut rng = SplitMix64::new(seed);
     let mut load = Load::new(&storage, shape, rule);
+    let mut once = shape.keys;
     let mut number = |at: u64| {
+        if shape.once_in_1000 > 0 && rng.next_u64() % 1000 < shape.once_in_1000 {
+            once += 1;
+            return once;
+        }
         let shift = at.checked_div(shape.drift).unwrap_or(0);
         ((u64::from(zipf.draw(&mut rng)) - 1 + shift) % u64::from(shape.keys)) as u32 + 1
     };
@@ -494,6 +518,7 @@ fn run(shape: Shape, rule: Rule, seed: u64) -> String {
     let laps = written as f64 / shape.units as f64;
     format!(
         "rule={rule:?} seed={seed} alpha={} large_in_16={} units={} keys={} ghost={} turn={} drift={} \
+         spread={} once={} \
          warm_evictions={} \
          requests={} hit_ratio={:.4} unit_hit_ratio={:.4} written_units_per_1000={:.1} \
          copy_units_per_1000={:.1} fills_per_1000={:.2} copies_per_1000={:.2} \
@@ -507,6 +532,8 @@ fn run(shape: Shape, rule: Rule, seed: u64) -> String {
         shape.ghost,
         shape.turn,
         shape.drift,
+        shape.spread,
+        shape.once_in_1000,
         warm.evictions,
         totals.requests,
         totals.hits as f64 / totals.requests as f64,
@@ -563,6 +590,8 @@ fn a_skewed_load_over_a_full_volume_by_rule() {
         ghost: number("SKEW_GHOST", "0") as usize,
         turn: number("SKEW_TURN", "0") as usize,
         drift: number("SKEW_DRIFT", "0"),
+        spread: number("SKEW_SPREAD", "0") != 0,
+        once_in_1000: number("SKEW_ONCE", "0"),
     };
     let rules = var("SKEW_RULES", "sieve,ordered,front:1:1,hit:8192");
     let seeds = var("SKEW_SEEDS", "1");
