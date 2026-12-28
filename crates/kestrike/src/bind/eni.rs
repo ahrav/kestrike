@@ -227,19 +227,17 @@ pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
 /// device's IPv6 addresses
 /// come from the kernel's `if_inet6` table.
 const IP_SHOW6: [&str; 6] = ["-6", "-json", "-details", "-N", "-batch", "-"];
-/// The commands a capture feeds `ip IP_SHOW6`. The links stand first: the
+/// The commands a capture feeds `ip IP_SHOW6`, one on a line. The links
+/// stand first: the
 /// tool names a route's device by the name its process first read for the
 /// device's index, and the link listing ahead of the routes reads that
 /// name for each device that stands when it runs, so each route's `dev`
 /// is the `ifname` of its device in that listing. The complete listing is
 /// asked alone: whose route a route is rests on its `dev` and on each next
 /// hop's, and no listing by device is taken as the whole of a device's
-/// routes.
-const SHOWS6: [&[&str]; 3] = [
-    &["link", "show"],
-    &["route", "show", "table", "all"],
-    &["rule", "show"],
-];
+/// routes. The three hold no word of a host, so the input is this text
+/// as it stands.
+const SHOWS6: &str = "link show\nroute show table all\nrule show\n";
 /// The numbers `-N` prints for what the kernel's own IPv6 entries of a
 /// device hold: the route types unicast, local and multicast, the local
 /// table and the protocol of a route the kernel wrote.
@@ -1590,9 +1588,7 @@ impl Host {
         // A device name `batch` cannot pass refuses here, after the sysfs and
         // `if_inet6` refusals.
         let input = input.ok_or(EniError::Unverifiable("ip"))?;
-        let shows6 = batch(SHOWS6.map(|command| command.iter().copied()))
-            .ok_or(EniError::Unverifiable("ip"))?;
-        let input6 = if ipv6 { shows6.as_str() } else { "" };
+        let input6 = if ipv6 { SHOWS6 } else { "" };
         let input_device = input_device.ok_or(EniError::Unverifiable("ip"))?;
         // The three programs hold their commands from here, so each reads
         // the kernel while the others do. Each is finished here,
