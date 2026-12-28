@@ -137,7 +137,7 @@ use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark a
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
-use super::super::tables::{Folded, Lane, PoolAccess, Turn, lane_len};
+use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
@@ -2159,7 +2159,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             places.push((bound, taken.collect::<Vec<_>>()));
         }
         let installed: usize = folds.iter().map(|fold| fold.installed).sum();
-        let turn = spent.then_some(Turn {
+        let turn = spent.then_some(super::super::tables::Turn {
             writer,
             hand: warm.hand,
         });
