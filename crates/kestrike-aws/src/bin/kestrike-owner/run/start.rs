@@ -289,6 +289,7 @@ pub(crate) fn on(
             let controller = controller.map(|nvme| nvme.bdf);
             let seating = Seating {
                 permitted: &permitted,
+                standing,
                 controller: controller.as_deref(),
                 bind: &bound,
             };

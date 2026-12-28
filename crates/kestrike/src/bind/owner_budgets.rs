@@ -9,11 +9,14 @@
 //!   takes, so the sum counts the locked entries.
 //! - PROCESSOR-TAKEN: while it holds [`TABLE_LOCK`], [`OwnerBudgets::enter`] chooses the caller's processor, binds
 //!   the calling thread to it and writes it into the caller's entry. A free processor is a permitted processor
-//!   that no locked entry names. `enter` takes the highest free processor on the controller's node. It takes
-//!   the highest free processor of any node if the controller's node is unknown or holds no free processor.
+//!   that no locked entry names. The candidates are the free processors on the controller's node, or every free
+//!   processor if the controller's node is unknown or holds no free processor. `enter` takes
+//!   [`Seating::standing`] if it is a candidate, and the highest candidate otherwise.
 //!   A later call reads the locked entry and takes another processor.
 //! - RECOVERY-APART: a seat's recovery set contains the free processors remaining immediately after `enter`
-//!   selects the owner's processor. Processors in that recovery set remain available to later owners.
+//!   selects the owner's processor. Processors in that recovery set remain available to later owners. A start
+//!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
+//!   contains the caller's other permitted processors, each of which a locked entry names.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -56,6 +59,7 @@ pub struct OwnerBudgets {
 #[derive(Clone, Copy)]
 pub struct Seating<'a> {
     pub permitted: &'a [u32],
+    pub standing: u32,
     pub controller: Option<&'a str>,
     pub bind: &'a dyn Fn(u32) -> io::Result<()>,
 }
@@ -166,8 +170,9 @@ impl Display for BudgetsRefusal {
             } => {
                 write!(
                     f,
-                    "this start's permitted processors number {permitted}, and the host's running owners leave \
-                     {free} of them free, fewer than the 2 a start takes for its owner and its recovery:"
+                    "this start's permitted processors number {permitted} and the host's running owners leave \
+                     {free} of them free, where a start takes one free processor for its owner and a second \
+                     permitted one for its recovery:"
                 )?;
                 for (name, processor) in standing {
                     match processor {
@@ -202,7 +207,8 @@ impl OwnerBudgets {
     ///
     /// - [`BudgetsRefusal::Memory`] when the read of `MemTotal` fails, before any access to `locks`.
     /// - [`BudgetsRefusal::Over`] when `bytes` plus the standing byte counts exceeds `MemTotal`.
-    /// - [`BudgetsRefusal::Processors`] when fewer than two permitted processors are free.
+    /// - [`BudgetsRefusal::Processors`] when no permitted processor is free, or when `seating.permitted` holds
+    ///   fewer than two processors.
     /// - [`BudgetsRefusal::Bind`] when `seating.bind` fails. A successful bind is a prerequisite for writing
     ///   the entry.
     pub fn enter(
@@ -281,7 +287,7 @@ impl OwnerBudgets {
         let free: Vec<u32> = free
             .filter(|processor| !processors.contains(&Some(*processor)))
             .collect();
-        let Some(seat) = seat(host, seating.controller, &free, &standing, &processors) else {
+        let Some(seat) = seat(host, seating, &permitted, &free, &standing, &processors) else {
             let names = standing.into_iter().map(|(name, _)| name);
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
@@ -333,32 +339,57 @@ fn node_of(host: &Host, processor: u32) -> Option<u32> {
 
 fn seat(
     host: &Host,
-    controller: Option<&str>,
+    seating: &Seating<'_>,
+    permitted: &BTreeSet<u32>,
     free: &[u32],
     owners: &[(String, u64)],
     processors: &[Option<u32>],
 ) -> Option<Seat> {
-    let &[_, .., highest] = free else {
+    if free.is_empty() || permitted.len() < 2 {
         return None;
-    };
+    }
+    let controller = seating.controller;
     let wanted = controller.and_then(|address| Some((address, controller_node(host, address)?)));
-    let near = wanted.and_then(|(_, node)| {
-        let mut downward = free.iter().rev().copied();
-        downward.find(|processor| node_of(host, *processor) == Some(node))
+    let near = wanted.map(|(_, node)| {
+        let near = free.iter().copied();
+        near.filter(|processor| node_of(host, *processor) == Some(node))
+            .collect::<Vec<u32>>()
     });
-    let processor = near.unwrap_or(highest);
+    let near = near.filter(|near| !near.is_empty());
+    let candidates = near.as_deref().unwrap_or(free);
+    let processor = match candidates.contains(&seating.standing) {
+        true => seating.standing,
+        false => *candidates.last()?,
+    };
     let node = node_of(host, processor);
-    let recovery = free.iter().copied();
-    let recovery: Vec<u32> = recovery.filter(|other| *other != processor).collect();
+    let apart = |processors: &mut dyn Iterator<Item = u32>| -> Vec<u32> {
+        processors.filter(|other| *other != processor).collect()
+    };
     let place = match node {
         Some(node) => format!("processor {processor} of node {node}"),
         None => format!("processor {processor}, for which the host states no node"),
     };
-    let mut said = vec![format!(
-        "the owner takes {place}; its recovery runs on processors {recovery:?}, and an owner that starts \
-         later can take one of them"
-    )];
-    if let (Some((address, wanted)), None) = (wanted, near) {
+    let (recovery, taken) = match free {
+        [_] => {
+            let recovery = apart(&mut permitted.iter().copied());
+            let taken = format!(
+                "the owner takes {place}, the last free one of its {} permitted processors; its recovery \
+                 runs on processors {recovery:?}, which running owners hold",
+                permitted.len()
+            );
+            (recovery, taken)
+        }
+        _ => {
+            let recovery = apart(&mut free.iter().copied());
+            let taken = format!(
+                "the owner takes {place}; its recovery runs on processors {recovery:?}, and an owner that \
+                 starts later can take one of them"
+            );
+            (recovery, taken)
+        }
+    };
+    let mut said = vec![taken];
+    if let (Some((address, wanted)), None) = (wanted, &near) {
         said.push(format!(
             "no free processor stands on node {wanted}, the node of the controller {address}"
         ));

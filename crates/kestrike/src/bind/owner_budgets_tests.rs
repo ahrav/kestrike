@@ -17,6 +17,11 @@ const A: &str = "/etc/kestrike-owner/a.conf";
 const B: &str = "/etc/kestrike-owner/b.conf";
 const C: &str = "/etc/kestrike-owner/c.conf";
 const CONTROLLER: &str = "0000:00:1f.0";
+const D: &str = "/etc/kestrike-owner/d.conf";
+const E: &str = "/etc/kestrike-owner/e.conf";
+
+/// `AWAY` lies outside every test's `permitted` set.
+const AWAY: u32 = 64;
 
 fn host(meminfo: &str) -> (Fixture, PathBuf) {
     let fixture = Fixture::new(512);
@@ -38,6 +43,7 @@ fn seated(
 ) -> Result<OwnerBudgets, BudgetsRefusal> {
     let seating = Seating {
         permitted,
+        standing: AWAY,
         controller,
         bind: &unbound,
     };
@@ -52,6 +58,7 @@ fn enter(
 ) -> Result<OwnerBudgets, BudgetsRefusal> {
     let seating = Seating {
         permitted: &[0, 1, 2, 3],
+        standing: AWAY,
         controller: None,
         bind: &unbound,
     };
@@ -226,6 +233,7 @@ fn a_start_waits_for_the_table_s_lock_up_to_its_bound() {
     let bound = Duration::from_millis(50);
     let seating = Seating {
         permitted: &[0, 1],
+        standing: AWAY,
         controller: None,
         bind: &unbound,
     };
@@ -252,6 +260,7 @@ fn an_owner_s_name_is_escaped_into_one_line_and_an_empty_or_overlong_one_is_refu
     let owner = Path::new(OsStr::from_bytes(b"/etc/a\nb \xff.conf"));
     let seating = Seating {
         permitted: &[0, 1, 2, 3],
+        standing: AWAY,
         controller: None,
         bind: &unbound,
     };
@@ -359,7 +368,7 @@ fn a_start_takes_the_highest_free_processor_of_its_controller_s_node_and_says_wh
     let (_b, b) = taken(B);
     let (_c, c) = taken(C);
     assert_eq!((b.processor(), c.processor()), (1, 0));
-    let (_d, d) = taken("/etc/kestrike-owner/d.conf");
+    let (_d, d) = taken(D);
     assert_eq!(
         (d.processor(), d.node(), d.recovery()),
         (5, Some(1), &[3, 4][..])
@@ -415,38 +424,130 @@ fn a_controller_or_a_processor_with_no_single_stated_node_stands_on_no_node() {
 
 fn unseated(permitted: usize, free: usize, held: &str, owner: &str) -> String {
     format!(
-        "this start's permitted processors number {permitted}, and the host's running owners leave {free} of \
-         them free, fewer than the 2 a start takes for its owner and its recovery:{held} this start's {owner} \
-         holds none"
+        "this start's permitted processors number {permitted} and the host's running owners leave {free} of \
+         them free, where a start takes one free processor for its owner and a second permitted one for its \
+         recovery:{held} this start's {owner} holds none"
     )
 }
 
 #[test]
-fn a_start_that_fewer_than_two_free_processors_meet_is_refused_with_the_owners_names() {
+fn a_start_takes_the_processor_its_thread_stands_on_where_it_is_free_and_on_the_controller_s_node()
+{
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(host, &[(0, &[0, 1, 2]), (1, &[3, 4, 5])]);
+    controller(host, Some("1\n"));
+    let stood = |owner: &str, standing: u32, controller: Option<&str>| {
+        let seating = Seating {
+            permitted: &[0, 1, 2, 3, 4, 5],
+            standing,
+            controller,
+            bind: &unbound,
+        };
+        let entry = OwnerBudgets::enter(host, &locks, Path::new(owner), 1, &seating);
+        let entry = entry.expect("two free processors or more");
+        let seat = entry.seat().clone();
+        (entry, seat)
+    };
+    let (_a, a) = stood(A, 1, None);
+    assert_eq!(
+        (a.processor(), a.node(), a.recovery()),
+        (1, Some(0), &[0, 2, 3, 4, 5][..]),
+        "a start that takes the highest free processor whatever its thread stands on takes processor 5"
+    );
+    let (_b, b) = stood(B, 1, None);
+    assert_eq!(
+        (b.processor(), b.recovery()),
+        (5, &[0, 2, 3, 4][..]),
+        "a start that takes its thread's processor from a running owner shares processor 1"
+    );
+    let (_c, c) = stood(C, 3, Some(CONTROLLER));
+    assert_eq!((c.processor(), c.recovery()), (3, &[0, 2, 4][..]));
+    let (_d, d) = stood(D, 2, Some(CONTROLLER));
+    assert_eq!(
+        (d.processor(), d.node(), d.recovery()),
+        (4, Some(1), &[0, 2][..]),
+        "a start that keeps its thread's processor on another node than its controller's takes processor 2"
+    );
+    let (_e, e) = stood(E, 0, Some(CONTROLLER));
+    assert_eq!(e.processor(), 0);
+    assert_eq!(
+        e.said(),
+        [
+            seat_line("processor 0 of node 0", &[2]),
+            "no free processor stands on node 1, the node of the controller 0000:00:1f.0"
+                .to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn of_eight_starts_on_eight_processors_the_eighth_takes_the_last_free_one_and_recovers_on_its_siblings()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted = [0, 1, 2, 3, 4, 5, 6, 7];
+    topology(host, &[(0, &permitted)]);
+    let owner = |at: usize| format!("/etc/kestrike-owner/{at}.conf");
+    let mut entries = Vec::new();
+    for at in 0..7 {
+        let entry = seated(host, &locks, &owner(at), &permitted, None);
+        entries.push(entry.expect("two free processors or more"));
+    }
+    let seats = entries.iter().map(|entry| entry.seat());
+    let seats: Vec<(u32, &[u32])> = seats
+        .map(|seat| (seat.processor(), seat.recovery()))
+        .collect();
+    assert_eq!(seats[0], (7, &[0, 1, 2, 3, 4, 5, 6][..]));
+    assert_eq!(seats[6], (1, &[0][..]));
+    let eighth = seated(host, &locks, &owner(7), &permitted, None).expect(
+        "a start that asks for two free processors leaves the eighth owner's shard unserved",
+    );
+    assert_eq!(
+        (eighth.seat().processor(), eighth.seat().recovery()),
+        (0, &[1, 2, 3, 4, 5, 6, 7][..])
+    );
+    assert_eq!(
+        eighth.seat().said(),
+        [
+            "the owner takes processor 0 of node 0, the last free one of its 8 permitted processors; its \
+          recovery runs on processors [1, 2, 3, 4, 5, 6, 7], which running owners hold"
+        ]
+    );
+    let ninth = seated(host, &locks, &owner(8), &permitted, None).expect_err("no free processor");
+    let held: String = (0..8)
+        .map(|at| format!(" {} holds processor {},", owner(at), 7 - at))
+        .collect();
+    assert_eq!(ninth.to_string(), unseated(8, 0, &held, &owner(8)));
+    assert_eq!(names(&locks).len(), 9, "eight entries and the table's lock");
+}
+
+#[test]
+fn a_start_that_no_free_processor_meets_or_that_is_permitted_one_is_refused_with_the_owners_names()
+{
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let first = &fixture.host;
-    let _a = seated(first, &locks, A, &[0, 1, 2], None).expect("processor 2");
-    let _b =
-        seated(first, &locks, B, &[0, 1, 2], None).expect("processor 1, and 0 for its recovery");
+    let _a = seated(first, &locks, A, &[0, 1], None).expect("processor 1");
+    let _b = seated(first, &locks, B, &[0, 1], None).expect("processor 0, the last free one");
     let bound = RefCell::new(Vec::new());
     let bind = |processor: u32| {
         bound.borrow_mut().push(processor);
         Ok(())
     };
     let seating = Seating {
-        permitted: &[2, 1, 0, 1],
+        permitted: &[1, 0, 1],
+        standing: 1,
         controller: None,
         bind: &bind,
     };
     let refused = OwnerBudgets::enter(first, &locks, Path::new(C), 1, &seating);
-    let refused =
-        refused.expect_err("a start that takes the last free processor has no recovery processor");
+    let refused = refused.expect_err("a start that takes a running owner's processor");
     assert_eq!(
         refused.to_string(),
         unseated(
-            3,
-            1,
-            &format!(" {A} holds processor 2, {B} holds processor 1,"),
+            2,
+            0,
+            &format!(" {A} holds processor 1, {B} holds processor 0,"),
             C
         ),
     );
@@ -454,7 +555,8 @@ fn a_start_that_fewer_than_two_free_processors_meet_is_refused_with_the_owners_n
     assert!(bound.borrow().is_empty(), "a refused start binds no thread");
     assert_eq!(names(&locks), ["budgets.0", "budgets.1", TABLE_LOCK]);
     let (fixture, locks) = host("MemTotal: 8 kB\n");
-    let alone = seated(&fixture.host, &locks, A, &[7], None).expect_err("one processor");
+    let alone = seated(&fixture.host, &locks, A, &[7], None);
+    let alone = alone.expect_err("a start with no second processor for its recovery");
     assert_eq!(alone.to_string(), unseated(1, 1, "", A));
     let none = seated(&fixture.host, &locks, A, &[], None).expect_err("no processor");
     assert_eq!(none.to_string(), unseated(0, 0, "", A));
@@ -492,9 +594,9 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
         processor,
     };
     assert_eq!(running, [listed(A, 5_000, None), listed(B, 1, Some(2))]);
-    let refused = seated(host, &locks, C, &[2, 1], None).expect_err("one free processor");
+    let refused = seated(host, &locks, C, &[2], None).expect_err("no free processor");
     let held = format!(" {A} holds a processor its entry does not name, {B} holds processor 2,");
-    assert_eq!(refused.to_string(), unseated(2, 1, &held, C));
+    assert_eq!(refused.to_string(), unseated(1, 0, &held, C));
     drop(earlier);
     let absent = OwnerBudgets::running(&locks.join("absent")).expect("no directory");
     assert_eq!(absent, []);
@@ -515,6 +617,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
     };
     let seating = Seating {
         permitted: &[4, 9],
+        standing: AWAY,
         controller: None,
         bind: &bind,
     };
@@ -530,6 +633,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
     );
     let refusing = Seating {
         permitted: &[0, 1, 2],
+        standing: AWAY,
         controller: None,
         bind: &|_| Err(io::Error::from(ErrorKind::PermissionDenied)),
     };
