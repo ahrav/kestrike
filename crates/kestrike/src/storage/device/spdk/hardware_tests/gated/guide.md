@@ -1779,19 +1779,29 @@ commands a second. Each judge below takes the count from the rule under the cycl
 **The load.** The owner of the cycle's first tenure runs the load through its own wire, beside the one act of
 the channel. It begins on the turn that finds every act of the pattern acknowledged and none in flight, so
 `fill` first sends the pattern as it always does, one act at a time, and the ledger holds the pattern's rows in
-the pattern's order. From then on the wire keeps 128 reads and 32 refills open at once, and opens none
-while an act of the channel is in flight, so a command's act is never held off by the load. A read and a refill
-name a key whose last acknowledged act is a fill, at that fill's version, so a refill carries the bytes of a
-row the ledger already holds: the load opens no version the ledger lacks, writes no ledger row and counts among
-no act of the owner's record. One refill a key is open at a time, so the pattern must leave at least 32 keys
-whose last act is a fill, or `start` exits 2 with `KESTRIKE_CELL_KEYS` named; 64 keys do. A read of the load
-that completes with other bytes than its key's row holds ends the tenure as a fault of the operations. Each
-refill costs the tenure a delta block and a slot for a retired object until its end, so the count sizes the
-layout as a stream's rounds do. The slot pool holds the shape's keys (twice the key count), the 32 PUTs, the
-slots for retired objects, 120 under `verification/measurement/targets/workload-ebs.json`, one more for each
-refill, and one; it must stay at or under the capture's 4,096 slots, which leaves 3,815 refills at 64 keys. Once
-the refills are spent the reads go on and the writes end, and the table no longer reads full. A tenure that
-stands behind an earlier start of its cycle sizes for the load and runs none.
+the pattern's order. From then on the wire keeps 128 reads and 32 refills open at once, and opens none while an
+act of the channel is in flight, so a command's act is never held off by the load. A read and a refill name a
+key whose last acknowledged act is a fill, at that fill's version, so a refill carries the bytes of a row the
+ledger already holds: the load opens no version the ledger lacks, writes no ledger row and counts among no act
+of the owner's record. One refill a key is open at a time, so the pattern must leave at least 32 keys whose last
+act is a fill, or `start` exits 2 with `KESTRIKE_CELL_KEYS` named. A read of the load that completes with other
+bytes than its key's row holds ends the tenure as a fault of the operations. Each refill costs the tenure a
+delta block and a slot for a retired object until its end, so the count sizes the layout as a stream's rounds
+do. The slot pool holds the shape's keys (twice the key count), the 32 PUTs, the slots for retired objects, 120
+under `verification/measurement/targets/workload-ebs.json`, one more for each refill, and one; it must stay at
+or under the capture's 4,096 slots, which leaves 3,835 refills at 54 keys. Once the refills are spent the reads
+go on and the writes end, and the table no longer reads full. A tenure that stands behind an earlier start of
+its cycle sizes for the load and runs none.
+
+**The key count.** Two bounds meet at the key count. The pattern draws each key's fate from the seed: a third of
+the keys keep their one fill, a third are filled, invalidated and filled again, and a third end invalidated. So
+a pattern of K keys holds about 2K fills and invalidations and leaves about two thirds of K keys filled. The
+load needs 32 filled keys, and the slots for retired objects admit 120 fills and invalidations of the pattern
+under `verification/measurement/targets/workload-ebs.json`, whatever the refills. That leaves 48 to 60 keys, and
+a loaded cycle takes `KESTRIKE_CELL_KEYS=54`: about 108 acts and 36 filled keys. Where the cell's seed draws
+otherwise, `start` exits 2 ahead of its launch and names the bound: `KESTRIKE_CELL_KEYS` with the count of
+filled keys, where the keys are too few, and `the sizing: pattern:` with the fills and invalidations of the
+pattern and the load's refills together, against the slots for retired objects, where they are too many.
 
 The load re-sends acknowledged rows for two reasons. The owner's channel serves one act at a time, so no command
 can hold 160 acts open, and the takeover's check reads the ledger as the pattern's order with one cut act, so
@@ -1889,7 +1899,7 @@ refill at the detach left the old copy or the new one of the same key, version a
 excuse a miss.
 
 A takeover reads full only where the device leaves while the refills last. At a full table the payload writes
-complete at about a fifth of the volume's commands, so 3,815 refills last about 5 s on a volume of 4,000
+complete at about a fifth of the volume's commands, so 3,835 refills last about 5 s on a volume of 4,000
 commands a second and about 1.2 s at 16,000. A takeover's cycle therefore takes a volume of 4,000 operations and
 1,048,576,000 bytes a second, whose table is still 192 slots. A run whose device left behind the last refill is
 void and is run again. The `high` of a window is the peak of its turns: a closing window shows that the table
@@ -1897,13 +1907,13 @@ reached the count inside the 20,000 us ahead of the end, and `low` and `last` sh
 turns stood. An owner whose turns stand still behind a stalled volume closes its record late, past the age, and
 that cycle is void as well.
 
-**One run of each on `ebs`.** Both take `KESTRIKE_CELL_KEYS=64`, the two words of the rate as the volume was
+**One run of each on `ebs`.** Both take `KESTRIKE_CELL_KEYS=54`, the two words of the rate as the volume was
 created, and the cell's own words. For the kill: `KESTRIKE_CELL_POINT=segment-write
 KESTRIKE_CELL_LOAD_FILLS=512` on both starts and on `fill`; `fill` until its `INSTANT` line, then `kill`, the
 restart where the host has no IOMMU, `start`, and `start` again where the device refused it, `reuse`, `check`,
 `stop`. The run is one at a full table where `check` exits 0 and the `point.table` of its report states `reads`
 and `writes` that sum to the count. For the takeover, on a volume of 4,000 operations a second:
-`KESTRIKE_CELL_VOLUME_IOPS=4000 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC=1048576000 KESTRIKE_CELL_LOAD_FILLS=3815` on
+`KESTRIKE_CELL_VOLUME_IOPS=4000 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC=1048576000 KESTRIKE_CELL_LOAD_FILLS=3835` on
 the former's `start` and `fill`, on `mark` and on `successor_start`; the detach is asked at the `FULL` line of
 the former's `fill`; `mark` must print `TABLE`, and the first `check` on the successor's host must exit 0.
 

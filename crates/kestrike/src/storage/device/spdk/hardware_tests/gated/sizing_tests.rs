@@ -324,3 +324,57 @@ fn with_no_rate_stated_each_kind_s_tenure_keeps_its_words_its_shape_and_its_pool
     let why = sizing::ruled_as(serial, &rated(RATED)).unwrap_err();
     assert!(why.starts_with("KESTRIKE_CELL_VOLUME_IOPS: "), "{why}");
 }
+
+/// The loads of the guide's two device runs size. The workload is that of
+/// `verification/measurement/targets/workload-ebs.json`: four classes, the largest of 241,011 bytes beside 48
+/// of metadata, on a volume of 64 GiB. A cycle of 54 keys holds 108 keys of the shape and, at the mean of its
+/// pattern, 72 fills and 36 invalidations. The slots for retired objects are twice the 60 units of the largest
+/// class, 120, and one more for each refill, so the pool holds 108 + 32 + 120 + refills + 1 slots: 773 at the
+/// kill's 512 refills and 4,096, the capture's bound, at the takeover's 3,835. One refill more is refused by
+/// that bound.
+#[test]
+fn the_loads_of_the_guide_s_two_runs_size_over_the_ebs_workload_at_54_keys() {
+    use super::super::cell::ops::Class;
+    let class = |body: usize, metadata: usize| Class { metadata, body };
+    let ebs = Shape {
+        bytes: 64 << 30,
+        keys: 108,
+        classes: vec![
+            class(8192, 48),
+            class(15_743, 48),
+            class(241_011, 48),
+            class(8076, 0),
+        ],
+        concurrency: 1,
+        record: None,
+        cpus: None,
+    };
+    let rate = Rate {
+        operations: 4000,
+        bytes: 1_048_576_000,
+    };
+    let sized_at = |load: u64| {
+        let words = Given {
+            load,
+            ..rated(rate)
+        };
+        let (ruled_shape, ruled) = sizing::ruled_as(ebs.clone(), &words).unwrap();
+        let ruled = ruled.expect("a stated rate is ruled");
+        assert_eq!(ruled.full(), 160, "a volume of 4,000 commands a second");
+        let wide = Wide {
+            shape: &ruled_shape,
+            width: ruled.shaped.puts,
+            ruled: Some(ruled),
+        };
+        let pattern = Pattern {
+            fills: 72 + load,
+            invalidations: 36,
+        };
+        let sized = sizing::sized(&wide, pattern, &super::owner::BOUNDS)?;
+        sizing::storage(&wide, pattern, &sized.layout).map(|_| sized.layout.entries)
+    };
+    assert_eq!(sized_at(512), Ok(773));
+    assert_eq!(sized_at(3835), Ok(4096));
+    let past = sized_at(3836).unwrap_err();
+    assert!(past.contains("the capture's slot bound of 4096"), "{past}");
+}
