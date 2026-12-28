@@ -815,7 +815,7 @@ impl Reason {
         }
     }
 
-    /// A refusal the zone waits out in `Verifying`: a cap, the spacing, the canary or a host's unverified action.
+    /// When `waits()` returns `false`, the gate returns `State::Held` with the refusal reason.
     /// [`Gate::retry`] holds on a `Busy` for another unreleased action of the gate.
     fn waits(self) -> bool {
         matches!(
@@ -1569,9 +1569,8 @@ pub struct TickOutcome {
 
 /// The gate of one zone.
 ///
-/// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log and its standing moves.
-/// The module's CAPS, APART, NAMED, SUPERSEDED, BOUND, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold
-/// for it.
+/// A new gate requires a successful [`Gate::rebuild`] before admission. The rebuild uses the controller's action
+/// log, its standing moves, and a [`Handover`], which holds the replaced gate's record or is empty.
 #[derive(Debug, Clone)]
 pub struct Gate {
     bounds: Bounds,
@@ -4652,6 +4651,7 @@ impl Gate {
         }
     }
 
+    /// [`Gate::check_in_place`] returns [`Reason::Store`] as its last check when `unpaired` returns `true` (APART).
     fn unpaired(&self, observation: &Observation<'_>) -> bool {
         !self.moves.is_empty() && !observation.inputs.inventory
     }
