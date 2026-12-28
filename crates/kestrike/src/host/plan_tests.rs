@@ -653,6 +653,89 @@ fn the_plan_of_each_kind_holds_the_rule_s_result_under_the_kind_s_one_grant_memb
 }
 
 #[test]
+fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a_rate_is_refused_by_both_keys()
+ {
+    use crate::storage::Shaped;
+    let shape = AttachShape {
+        read_ops: 8,
+        read_commands: 8,
+        read_ahead: 0,
+        buffer_bytes: 262_144,
+        table_depth: 16,
+        metadata_commands: 1,
+        write_join: 0,
+    };
+    let today = Shaped {
+        shape,
+        write_commands: 5,
+        read_buffers: 64,
+        write_buffers: 8,
+        gets: 8,
+        puts: 4,
+        open_writes: 13,
+        maintain: 1,
+    };
+    let ebs = mapped(DeviceKind::Ebs);
+    for entry in [None, Some(&ebs)] {
+        let plan = Plan::starting(&configured(), cpus(), entry);
+        let plan = plan.unwrap_or_else(|refused| panic!("{entry:?}: {refused}"));
+        assert_eq!(
+            plan.shaped(),
+            today,
+            "{entry:?}: 16 - 8 reads - the metadata command - 2 reservation commands leave 5 writes, and the \
+             writes, the metadata slot and the 7 read slots ebs lends hold 13 writes open"
+        );
+        let tick = plan.tick();
+        assert_eq!(
+            (tick.submit_burst, tick.terminal_burst),
+            (8, 8),
+            "{entry:?}"
+        );
+    }
+    let words = "no owner starts from a stated rate of its volume: the table a rate derives waits for the stop \
+                 that ends an owner's open writes ahead of the disable, and for its runs on a device; take both \
+                 keys out of the configuration, and the owner starts with the shape of its kind";
+    let refusal = Refused {
+        keys: &["volume_iops", "volume_bytes_per_sec"],
+        refusal: words.to_owned(),
+    };
+    let entries = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(mapped);
+    for (operations, bytes) in [
+        (Some(16_000), Some(4_194_304_000)),
+        (Some(16_000), None),
+        (None, Some(4_194_304_000)),
+    ] {
+        let config = Config {
+            volume_iops: operations,
+            volume_bytes_per_sec: bytes,
+            ..configured()
+        };
+        let unmapped = Plan::starting(&config, cpus(), None).err();
+        assert_eq!(unmapped, Some(refusal.clone()), "{operations:?} {bytes:?}");
+        for entry in &entries {
+            let refused = Plan::starting(&config, cpus(), Some(entry)).err();
+            assert_eq!(
+                refused,
+                Some(refusal.clone()),
+                "{:?} {operations:?} {bytes:?}",
+                entry.kind
+            );
+        }
+    }
+    let rated = Config {
+        volume_iops: Some(16_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
+        ..configured()
+    };
+    let ruled = Plan::of(&rated, cpus(), None).map(|plan| plan.depth());
+    assert_eq!(
+        ruled,
+        Ok(192),
+        "the rule plans the rate that the start refuses"
+    );
+}
+
+#[test]
 fn the_serving_gate_lowers_an_nvme_plan_s_counts_to_a_driver_that_keeps_48_or_24_commands_and_refuses_one_of_23()
  {
     let nvme = Composed::of(DeviceKind::Nvme);

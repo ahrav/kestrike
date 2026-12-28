@@ -29,7 +29,7 @@ impl Sizing {
     pub fn of(volume_bytes: u64, keys_max: u64, object_bytes: u64) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let config = configured(volume_bytes, keys_max, object_bytes).map_err(unkeyed)?;
-        let plan = Plan::of(&config, CpuSet::empty(), None)?;
+        let plan = Plan::starting(&config, CpuSet::empty(), None)?;
         let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
         let engine_bytes = charges.ok().and_then(|charges| charges.total());
         let Some((engine_bytes, rest)) = engine_bytes.zip(rest(&plan.storage)) else {

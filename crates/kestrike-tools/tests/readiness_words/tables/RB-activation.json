@@ -439,7 +439,7 @@
   {"case": "a_committed_activation_holds_the_owners_heap_budgets_to_each_host_s_memory",
    "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/start.rs",
    "region": [{"after": "pub(crate) fn run(mut self, words: &[OsString]) -> u8 {"}],
-   "order": ["let plan = match Plan::of(&config, cpus.0, None) {",
+   "order": ["let plan = match Plan::starting(&config, cpus.0, None) {",
              "if let Err(unheld) = held((self.memory)()) {\n            return self.ended(End::Failed, unheld);\n        }",
              "let storage = match plan.storage(LinuxPlatform) {"]},
   {"case": "a_committed_activation_holds_the_owners_heap_budgets_to_each_host_s_memory",

@@ -5143,6 +5143,7 @@
             "host::plan::tests::an_owner_with_one_key_in_a_thousand_at_the_cap_keeps_a_run_from_each_load_and_refuses_its_largest_puts_at_most_once_a_tenure",
             "host::plan::tests::the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind",
             "host::plan::tests::the_plan_of_each_kind_holds_the_rule_s_result_under_the_kind_s_one_grant_member_for_member",
+            "host::plan::tests::a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a_rate_is_refused_by_both_keys",
             "host::plan::tests::outside_used_media::first_format_guard::a_fresh_acquisition_ends_at_its_look_with_the_check_its_image_states_and_at_a_read_that_fails",
             "host::plan::tests::outside_used_media::first_format_guard::a_fresh_start_ahead_of_a_cold_end_that_writes_nothing_ends_at_its_look_and_changes_no_byte",
             "host::plan::tests::outside_used_media::first_format_guard::a_fresh_start_over_a_volume_whose_first_format_the_guard_holds_back_changes_no_byte_of_it",
