@@ -2211,10 +2211,11 @@ fn appended(log: &mut SuffixLog, count: u64, record: impl Fn(u64) -> Record) -> 
     taken
 }
 
-/// The count rejects a log that measures to the capacity past its reserved end and one that counts a span for each
-/// record with no block held back: the log's own appends give the expected values.
+/// `widest_left()` counts widest records whose last block lies strictly below both the reserved end and the
+/// certified end plus `uncertified`.
 #[test]
-fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end() {
+fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end_and_its_uncertified_end()
+ {
     let limits = SuffixLimits {
         flush_ns: 1,
         queue_blocks: 8,
@@ -2246,6 +2247,28 @@ fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end() 
                 "a refused record leaves no counted one"
             );
         }
+    }
+    for (uncertified, counted) in [(6, 1), (16, 3)] {
+        let limits = SuffixLimits {
+            uncertified,
+            ..limits
+        };
+        let mut log = opened((limits, 1_027), (0, 64), 0);
+        assert_eq!(
+            log.widest_left(),
+            counted,
+            "64 blocks reserved and {uncertified} admitted past the certified end"
+        );
+        let taken = appended(&mut log, u64::MAX, |_| widest());
+        assert!(
+            taken >= counted,
+            "{counted} counted and {taken} taken under {uncertified} blocks past the certified end"
+        );
+        assert_eq!(
+            (log.append(1, &widest()), log.widest_left()),
+            (Err(SuffixRefusal::Uncertified), 0),
+            "{uncertified} blocks: a refused record leaves no counted one"
+        );
     }
     // The answer for PUTs is the count's for an open log: eleven blocks hold the records of two PUTs and not of
     // three. A log whose admission is closed gives no answer of its ends, and refuses at the record itself.

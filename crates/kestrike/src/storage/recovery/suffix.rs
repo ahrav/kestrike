@@ -507,13 +507,13 @@ impl SuffixLog {
         })
     }
 
-    /// The records of the widest body that [`record`](Self::record) admits from the head of an open log ahead of a
-    /// `Capacity` or a `Reserved` refusal. A record is admitted while its last block lies below the reserved end,
-    /// itself at most the capacity, and it moves the head by at most [`widest_span`] blocks, so `k` records fit
-    /// while `k` spans lie below the blocks left.
+    /// `widest_left()` counts widest records whose last block lies strictly below both the reserved end and the
+    /// certified end plus `uncertified`. A record moves the head by at most [`widest_span`] blocks, so `k` records
+    /// fit when `k * widest_span()` is strictly less than the distance from `head` to the smaller end.
     pub fn widest_left(&self) -> u64 {
-        let blocks = self.reserved.saturating_sub(self.head);
-        blocks.saturating_sub(1) / widest_span()
+        let uncertified = self.open.map_or(0, |(limits, _)| limits.uncertified);
+        let end = (self.reserved).min(self.certified.saturating_add(uncertified));
+        end.saturating_sub(self.head).saturating_sub(1) / widest_span()
     }
 
     /// Whether an open log has room, ahead of its capacity and its reserved end, for the records of `puts` PUTs that
