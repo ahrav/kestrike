@@ -1,0 +1,412 @@
+//! The owner returns `RequestPressure` before starting the device read of a GET whose wire-byte bound its shaped egress cannot send by the GET's deadline.
+//!
+//! One peer sends [`GETS`] GETs for the same [`OBJECT`]-byte extent, all with the same wait.
+//!
+//! The object uses 31 DATA frames (261,206 wire bytes). The owner budgets for [`RECORD`] bytes, including sector rounding: 32 frames (261,952 wire bytes). At [`Shaper::FLOOR`], 20 ms fits 38 GETs under either calculation; 100 ms fits all [`GETS`].
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::sim::round::{Act, Actor, round};
+use crate::storage::owner_fixture::{
+    Device, SimControl, SimDisk, TestPlatform, publish, storage_of_extents,
+};
+use crate::storage::volume_fixture::{attach_shaped, maintenance_len, pools_on};
+use crate::storage::{AttachShape, EngineBudget, PoolKind};
+
+use super::client::{Client, ClientConfig, ClientMemory, SessionState};
+use super::datagram::{FRAME_OVERHEAD, HEADER_LEN, PeerId};
+use super::fetch::{FetchConfig, Outcome, Releases};
+use super::frame::{Header, Kind, Status};
+use super::geometry::FRAGMENT_LEN;
+use super::link::{Faults, LinkEnd, Net, network};
+use super::owner::{Bundle, Keys, Owner, OwnerConfig};
+use super::owner_tests::{Mux, OWNER, PRINCIPALS, client_config, entries, key, payload};
+use super::pace::Shaper;
+use super::packet::PacketPool;
+use super::requests::{RequestId, RequestTable};
+use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig};
+use super::serve_tests::{CONFIG, Core, get, payload as serve_bytes, session};
+use super::served::Request;
+use super::session::{Admitted, Caps};
+use super::short_request_pass_tests::{Counted, Wire};
+
+const GETS: u32 = 128;
+const OBJECT: usize = 253_952;
+const RECORD: u64 = 254_464;
+const STEP_US: u64 = 10;
+const FRAME: u64 = (FRAME_OVERHEAD + HEADER_LEN) as u64;
+
+/// The wire bytes of the DATA frames that carry `payload` bytes.
+const fn wire(payload: u64) -> u64 {
+    payload + payload.div_ceil(FRAGMENT_LEN as u64) * FRAME
+}
+
+/// `fit` counts whole GETs at [`Shaper::FLOOR`] using the owner's record-size wire bound.
+const fn fit(wait_us: u64) -> u64 {
+    Shaper::FLOOR * wait_us / 1_000_000 / wire(RECORD)
+}
+
+const _: () = assert!(wire(OBJECT as u64) == 261_206 && wire(RECORD) == 261_952);
+const _: () = assert!(fit(20_000) == 38 && fit(100_000) >= GETS as u64);
+
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    /// The owner's egress rate in bytes per second when the GETs were sent.
+    rate: u64,
+    /// GETs whose client received every byte of the object.
+    complete: u32,
+    /// GETs whose client received an ERROR of `RequestPressure`.
+    pressure: u32,
+    other: u32,
+    /// `reads` counts GETs for which the volume began a read.
+    reads: u64,
+    /// The most GET records that were active at the end of a turn.
+    active: u32,
+}
+
+fn owner_config(maintain_work: usize) -> OwnerConfig {
+    OwnerConfig {
+        caps: Caps {
+            slots: GETS,
+            ..OWNER.caps
+        },
+        serve: ServeConfig {
+            slots: GETS,
+            replies: GETS,
+            ..OWNER.serve
+        },
+        request_slots: GETS + OWNER.put.puts,
+        peer_requests: GETS + OWNER.put.peer_puts,
+        maintain_work,
+        ..OWNER
+    }
+}
+
+type Served<'s, 'a, 'm> = Owner<'s, 'a, 'm, TestPlatform, SimDisk, Counted<'a>>;
+
+fn turn_at<'m>(
+    turn: u64,
+    client: &mut Client<'m, LinkEnd<'m>>,
+    owner: &mut Served<'_, '_, '_>,
+    control: &SimControl,
+    net: &RefCell<Net<'_>>,
+) {
+    let now = turn * STEP_US;
+    let mut advance = || net.borrow_mut().advance(turn);
+    let mut poll = || {
+        let _ = client.poll(now);
+    };
+    let mut tick = || {
+        control.advance_to(turn);
+        control.tick(4 * GETS);
+    };
+    let mut serve = || owner.poll(now);
+    round(&mut [
+        Act::new(Actor::Link(0), &mut advance),
+        Act::new(Actor::Client(0), &mut poll),
+        Act::new(Actor::Disk(0), &mut tick),
+        Act::new(Actor::Owner(0), &mut serve),
+    ]);
+}
+
+fn began(owner: &Served<'_, '_, '_>) -> u64 {
+    let volume = owner.volume_report();
+    volume.reads_submitted + volume.reads_waited
+}
+
+fn load(shaped: bool, wait_us: u64) -> Seen {
+    let shape = AttachShape {
+        read_ops: GETS,
+        read_commands: GETS,
+        ..AttachShape::EBS
+    };
+    let storage = storage_of_extents(shape);
+    let config = owner_config(storage.maintain_minimum());
+    let fills: usize = storage
+        .index_geometry()
+        .map_or(0, |index| index.fills().iter().sum());
+    let receive_buffers = (2 * storage.fill_capacity()).max(fills + 1).max(4) as u32;
+    let buffers = pools_on(
+        TestPlatform::heap(4096),
+        (2 * config.request_slots, shape.buffer_bytes),
+        (receive_buffers, shape.buffer_bytes),
+        maintenance_len(),
+    );
+    let (volume, control) =
+        attach_shaped(&storage, &buffers, 4 * GETS as u16, shape.buffer_bytes).unwrap();
+    let mut device = Device { volume, control };
+    publish(&storage, &mut device, &key(1), 0, &payload(OBJECT, 11));
+    let Device { volume, control } = device;
+
+    let client_config = ClientConfig {
+        caps: config.caps,
+        fetch: FetchConfig {
+            boxes: 4 * GETS,
+            ..client_config(0).fetch
+        },
+        ..client_config(0)
+    };
+    let packets = super::packet::test_arena(4 * GETS + 64, 16384);
+    let fragments = PacketPool::new(&packets, PoolKind::PacketReceive, 8).unwrap();
+    let releases = Releases::new(GETS, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(256, 8384, 40, [Faults::default(); 2]);
+    let memory = ClientMemory {
+        receive: &fragments,
+        releases: &releases,
+        requests: RequestTable::new(GETS, 1, GETS),
+        sources: Box::default(),
+        routes: super::client_tests::routes(),
+    };
+    let entries = entries();
+    let mut client = Client::initialize_with_nonce(
+        client_config,
+        memory,
+        client_end,
+        &entries[..1],
+        1,
+        &mut EngineBudget::new(1 << 24),
+        super::auth::os_entropy,
+    )
+    .unwrap();
+
+    let cache = storage.issue_cache().unwrap();
+    let registration = cache.register().unwrap();
+    let wire = Rc::new(Wire::default());
+    let transport = Counted {
+        mux: Mux::new(vec![owner_end]),
+        wire: Rc::clone(&wire),
+    };
+    let keys = Keys {
+        principals: &PRINCIPALS[..1],
+        entries: &entries[..1],
+        epoch: 1,
+        put: &[],
+    };
+    let bundle = Bundle {
+        cache,
+        registration,
+        volume,
+    };
+    let receive = super::owner_tests::pool();
+    let mut owner = Owner::start(
+        config,
+        bundle,
+        keys,
+        transport,
+        &receive,
+        &mut EngineBudget::new(1 << 28),
+    )
+    .map_err(|refused| refused.error)
+    .unwrap();
+
+    client.session(0);
+    let idle = 3 * Shaper::CONTROL_US / STEP_US;
+    for turn in 0..idle {
+        if shaped {
+            wire.exceeded
+                .set(match turn * STEP_US / (Shaper::CONTROL_US / 2) {
+                    0..=2 => Some(0),
+                    3 | 4 => Some(1),
+                    _ => None,
+                });
+        }
+        turn_at(turn, &mut client, &mut owner, &control, &net);
+    }
+    assert_eq!(client.state(), SessionState::Active);
+    wire.exceeded.set(None);
+
+    let mut seen = Seen {
+        rate: owner.serve_report().shaped_bytes_per_s,
+        complete: 0,
+        pressure: 0,
+        other: 0,
+        reads: began(&owner),
+        active: 0,
+    };
+    let now = idle * STEP_US;
+    let mut open: Vec<RequestId> = (0..GETS)
+        .map(|_| client.get(key(1), 0, 1 << 20, now, wait_us).unwrap())
+        .collect();
+    let turns = 2 * wait_us / STEP_US;
+    for turn in idle..idle + turns {
+        turn_at(turn, &mut client, &mut owner, &control, &net);
+        seen.active = seen.active.max(owner.census().active);
+        open.retain(|&id| {
+            while client.take(id).is_some() {}
+            match client.outcome(id) {
+                None => return true,
+                Some(Outcome::Complete) => seen.complete += 1,
+                Some(Outcome::Pressure(Status::RequestPressure)) => seen.pressure += 1,
+                Some(_) => seen.other += 1,
+            }
+            assert!(client.retire(id) || client.outcome(id).is_some());
+            false
+        });
+    }
+    seen.other += open.len() as u32;
+    seen.reads = began(&owner) - seen.reads;
+    seen
+}
+
+#[test]
+fn a_floor_shaped_owner_refuses_the_gets_whose_bytes_cannot_leave_in_twenty_milliseconds() {
+    let admitted = fit(20_000) as u32;
+    assert_eq!(
+        load(true, 20_000),
+        Seen {
+            rate: Shaper::FLOOR,
+            complete: admitted,
+            pressure: GETS - admitted,
+            other: 0,
+            reads: u64::from(admitted),
+            active: admitted,
+        }
+    );
+}
+
+#[test]
+fn a_floor_shaped_owner_serves_every_get_whose_bytes_leave_in_a_hundred_milliseconds() {
+    assert_eq!(
+        load(true, 100_000),
+        Seen {
+            rate: Shaper::FLOOR,
+            complete: GETS,
+            pressure: 0,
+            other: 0,
+            reads: u64::from(GETS),
+            active: GETS,
+        }
+    );
+}
+
+#[test]
+fn an_unshaped_owner_refuses_no_get_for_its_deadline() {
+    assert_eq!(
+        load(false, 20_000),
+        Seen {
+            rate: Shaper::UNSHAPED,
+            complete: GETS,
+            pressure: 0,
+            other: 0,
+            reads: u64::from(GETS),
+            active: GETS,
+        }
+    );
+}
+
+type Chunk = Box<[u8]>;
+
+const AT: u64 = Shaper::CONTROL_US;
+
+/// At [`Shaper::FLOOR`], the 2 ms wire budget is 1,000,000 bytes.
+fn floor_core() -> Core<Chunk> {
+    let table = RequestTable::<Request<Chunk>>::new(16, 2, 8);
+    let mut core = Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    core.control(0, Some(0));
+    core.control(AT, Some(1));
+    assert_eq!(core.report().shaped_bytes_per_s, Shaper::FLOOR);
+    core
+}
+
+/// A `false` result means the core accepted the GET but refused the read with `Status::RequestPressure`.
+fn asked(
+    core: &mut Core<Chunk>,
+    (peer, slot): (u16, u16),
+    (payload, wait_ms): (u64, u32),
+) -> (RequestId, Header, bool) {
+    let header = Header {
+        remaining_ms: wait_ms,
+        ..get(slot, 1, 4)
+    };
+    let admitted = Admitted {
+        peer: PeerId(peer),
+        ..session(4)
+    };
+    let GetOutcome::Read { id, .. } = core.get(admitted, &header, AT) else {
+        panic!("a fresh GET");
+    };
+    let fits = core.serve.admit_bytes(&mut core.requests, id, payload, AT);
+    if !fits {
+        core.read_refused(id, Status::RequestPressure, AT);
+    }
+    (id, header, fits)
+}
+
+/// Each 64-fragment read costs 539,264 wire bytes, so the 2 ms budget at `Shaper::FLOOR` holds exactly one.
+const HALF: u64 = 64 * FRAGMENT_LEN as u64;
+
+fn bound(core: &mut Core<Chunk>, id: RequestId) {
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: HALF as u32,
+    };
+    core.read_started(id);
+    let bytes = serve_bytes(HALF as usize).into();
+    assert!(core.chunk(id, manifest, 0..HALF, bytes, &[], AT));
+}
+
+#[test]
+fn a_get_that_ends_by_cancel_lost_session_or_device_error_leaves_room_for_the_next() {
+    let mut core = floor_core();
+    let (_, first, fits) = asked(&mut core, (0, 0), (HALF, 2));
+    assert!(fits, "one read fits");
+    assert!(!asked(&mut core, (0, 1), (HALF, 2)).2, "a second does not");
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..first
+    };
+    core.cancel(session(4), &cancel, AT);
+
+    let (second, _, fits) = asked(&mut core, (0, 2), (HALF, 2));
+    assert!(fits, "the cancelled read's bound left the sum");
+    bound(&mut core, second);
+    // 58 fragments are 488,708 wire bytes: 1,027,972 with the read's 64 and 994,268 with 60 of them.
+    let rest = 58 * u64::from(FRAGMENT_LEN);
+    assert!(!asked(&mut core, (0, 3), (rest, 2)).2, "64 fragments stay");
+    let mut fragments = 0;
+    core.poll(AT, 128, |frames| {
+        frames
+            .inspect(|out| fragments += u32::from(out.header.kind == Kind::Data))
+            .count()
+    });
+    assert_eq!(fragments, 4, "the grant's four of 64 fragments left");
+    assert!(
+        asked(&mut core, (0, 4), (rest, 2)).2,
+        "the four sent fragments left the sum"
+    );
+    core.retire_peer(PeerId(0), AT);
+
+    let (third, _, fits) = asked(&mut core, (1, 0), (HALF, 2));
+    assert!(fits, "the retired session's unsent fragments left the sum");
+    bound(&mut core, third);
+    assert!(!asked(&mut core, (1, 1), (HALF, 2)).2, "a bound read stays");
+    core.read_done(third, ReadEnd::Failed(Status::DeviceError), AT);
+
+    assert!(
+        asked(&mut core, (1, 2), (HALF, 2)).2,
+        "the failed read's fragments left the sum"
+    );
+    core.check_indexes();
+}
+
+#[test]
+fn a_small_get_with_a_long_deadline_is_admitted_behind_large_ones_that_fill_a_short_one() {
+    let mut core = floor_core();
+    // Two reads of 59 fragments are 994,268 wire bytes, which leaves 5,732 of the 1,000,000 that 2 ms carry.
+    let large = 59 * u64::from(FRAGMENT_LEN);
+    assert!(asked(&mut core, (0, 0), (large, 2)).2);
+    assert!(asked(&mut core, (0, 1), (large, 2)).2);
+    let small = u64::from(FRAGMENT_LEN);
+    assert!(
+        !asked(&mut core, (0, 2), (small, 2)).2,
+        "one fragment's 8,426 bytes do not fit 2 ms"
+    );
+    assert!(
+        asked(&mut core, (0, 3), (small, 100)).2,
+        "the same fragment fits 100 ms"
+    );
+    core.check_indexes();
+}

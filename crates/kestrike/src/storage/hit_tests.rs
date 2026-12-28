@@ -126,7 +126,7 @@ fn read_by<'s>(
                 "the route rides along"
             );
             dev.volume
-                .read_key_prepared(reader, &context, None, retries, budget, u64::MAX)
+                .read_key_prepared(reader, &context, None, retries, budget, u64::MAX, |_| true)
         }
     }
 }
@@ -511,7 +511,8 @@ fn every_refused_key_read_releases(entry: Entry) {
                     None,
                     RETRIES,
                     &mut untouched,
-                    u64::MAX
+                    u64::MAX,
+                    |_| true,
                 )
                 .err(),
             Some(KeyReadError::ForeignRegistration)
@@ -1875,6 +1876,7 @@ fn a_prepared_key_read_serves_only_its_own_key_and_validates_afresh() {
             RETRIES,
             &mut budget(),
             u64::MAX,
+            |_| true,
         )?;
         Ok(drive(&mut dev.volume, &dev.control, op))
     }
