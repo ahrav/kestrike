@@ -23,8 +23,7 @@ pub struct LoadLimits {
     /// Most entries a checkpoint may carry.
     pub n_max: usize,
     pub record_chunk_len: u32,
-    /// Suffix replay skips range-checked INSERTs with more than `extents` extents and counts them in
-    /// `SuffixReport::wide`.
+    /// The extent count above which suffix replay filters a range-checked INSERT from its live entries.
     pub extents: usize,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
