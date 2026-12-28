@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kestrike::native::DmaPolicy;
-use kestrike::native::hosted::{Config, Dataplane, PrincipalKey, Slot};
+use kestrike::native::hosted::{Config, Dataplane, KeyFunction, PrincipalKey, Slot};
 use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
 
@@ -225,6 +225,9 @@ impl Settings {
             key_epoch: lines.number("key_epoch")?,
             clients: vec![client],
             slots: vec![slot],
+            // The closed set of key functions has one member, and over the runtime's one slot
+            // every member places every key in that slot: the file states no setting for it.
+            key_function: KeyFunction::KeyNumber,
             entries: lines.number("entries")?,
             metadata_cap: lines.number("metadata_cap")?,
             body_cap: lines.number("body_cap")?,

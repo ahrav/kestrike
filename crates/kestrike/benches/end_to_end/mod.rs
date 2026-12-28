@@ -7,9 +7,9 @@
 //! Invariants owned by this module:
 //!
 //! - ABOVE THE HANDLE: the adapter reaches a cache through [`adapter::Hosted`] alone, the seam
-//!   whose every call of a cache is one call of the hosted client's public handle; beside those
-//!   the seam reads the host's wall clock, for the header. No file here names the
-//!   request driver, its transport or an engine's client.
+//!   whose every call of a cache is one call of the hosted client's public handle, and for the
+//!   peer rows two; beside those the seam reads the host's wall clock, for the header. No file
+//!   here names the request driver, its transport or an engine's client.
 //! - A CLIENT AND NO OWNER: the program starts one hosted client through the library's own
 //!   start, as a service does, and starts no owner and names no gate.
 //! - THE DRIVER'S FILES AS THEY STAND: the eight files are compiled from the tools crate's own

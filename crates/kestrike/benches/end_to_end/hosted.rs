@@ -1,19 +1,43 @@
 //! The handle's side of the adapter's seam: each call of the seam that reaches a cache is one
-//! call of the hosted client's handle, a snapshot is the handle's counters under their names
-//! with the port's six counts and the instant of their read, and the wall clock is the host's.
+//! call of the hosted client's handle, but for the peer rows, which take two; a snapshot is the
+//! handle's counters under their names with the port's six counts, the instant of their read
+//! and the count of the polling thread's turns; and the wall clock is the host's.
 //!
-//! The handle's snapshot holds no row for a peer and no count of its polling thread's turns.
-//! So this side answers no peer row and no count of turns, and each becomes one mapped member
-//! where the handle's snapshot gains it.
+//! The handle copies its peer rows into a slice the caller sizes and answers their count. So
+//! this side asks the count with a slice of no row, then the rows with a slice of that count,
+//! and [`shown`] reads from the rows whether one shows an active session.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kestrike::native::hosted::{Completion, Counters, Handle, Lent, Outcome, Refusal, Ticket};
-use kestrike::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
+use kestrike::native::hosted::{
+    Completion, Counters, Handle, Lent, Outcome, PeerRow, Refusal, Ticket,
+};
+use kestrike::net::{AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserved, SessionState};
 
 use super::adapter::{Done, Hosted, Loan, Snapshot, Taken};
 use super::client::Port;
+
+/// A row that shows nothing, which fills the slice ahead of the handle's copy: the handle
+/// writes every row it counts or none, so no answer reads this row.
+const BLANK: PeerRow = PeerRow {
+    slot: 0,
+    admitted: false,
+    fault: None,
+    session: SessionObserved {
+        state: SessionState::Idle,
+        activations: 0,
+        active: None,
+    },
+    other_version: None,
+};
+
+/// Whether a row of `rows` shows an active session, and `None` for no row: the seam's answer
+/// on the handle's peer rows.
+pub(crate) fn shown(rows: &[PeerRow]) -> Option<bool> {
+    let active = rows.iter().any(|row| row.session.active.is_some());
+    (!rows.is_empty()).then_some(active)
+}
 
 impl Hosted for Handle {
     type Loan = Lent;
@@ -54,7 +78,15 @@ impl Hosted for Handle {
     }
 
     fn active(&self) -> Option<bool> {
-        None
+        // The handle counts no row until a turn has finished and its configured endpoints
+        // from then on. A second count other than the first is of a first turn that finished
+        // between the two calls: the handle then copied no row, and this call answers none.
+        let count = Handle::peers(self, &mut []);
+        let mut rows = vec![BLANK; count];
+        if Handle::peers(self, &mut rows) != count {
+            return None;
+        }
+        shown(&rows)
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -122,9 +154,10 @@ impl Done for Completion {
 /// their read stand as the handle gives them, a count the port did not give absent. Every
 /// other count stands under its field path, with an array's places numbered from zero, and a
 /// member that is absent gives no name: a counter the handle does not have is never a zero.
-/// `last_failure` is an error number and no count, so it has no name. The handle counts no
-/// turn of its polling thread. Each pattern names every field of its type, so a member that
-/// the handle's snapshot gains is a member this function names.
+/// `last_failure` is an error number and `link` a state, and neither is a count, so neither has
+/// a name. The count of the polling thread's turns stands as the snapshot's turns, under no
+/// name. Each pattern names every field of its type, so a member that the handle's snapshot
+/// gains is a member this function names.
 pub(crate) fn mapped(counters: &Counters) -> Snapshot {
     let Counters {
         fetch,
@@ -132,6 +165,7 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         entries_in_use,
         busy,
         late_results,
+        strangers,
         bw_in_allowance_exceeded,
         bw_out_allowance_exceeded,
         pps_allowance_exceeded,
@@ -143,11 +177,14 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         last_failure: _,
         port_resets,
         port_recoveries,
+        link: _,
+        poll_turns,
     } = *counters;
     let mut names = BTreeMap::from([
         ("entries_in_use".to_owned(), entries_in_use),
         ("busy".to_owned(), busy),
         ("late_results".to_owned(), late_results),
+        ("strangers".to_owned(), strangers),
     ]);
     for (name, count) in [
         ("failed_polls", failed_polls),
@@ -240,6 +277,6 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
             rx_missed_frames: rx_missed,
         },
         port_read_us,
-        turns: None,
+        turns: Some(poll_turns),
     }
 }

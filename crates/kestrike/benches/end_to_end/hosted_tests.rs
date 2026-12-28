@@ -1,23 +1,29 @@
-//! The case of the handle's side of the seam that needs no runtime: the handle's counters as
-//! the seam's snapshot.
+//! The cases of the handle's side of the seam that need no runtime: the handle's counters as
+//! the seam's snapshot, and the reading of the handle's peer rows.
 
 use std::collections::BTreeMap;
 
-use kestrike::native::hosted::Counters;
-use kestrike::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
+use kestrike::failover::identity::Exhid;
+use kestrike::native::Link;
+use kestrike::native::hosted::{Counters, PeerRow};
+use kestrike::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
+use kestrike::net::{
+    ActiveSession, AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserved, SessionState,
+};
 
 use super::adapter::Snapshot;
 use super::client::Port;
-use super::hosted::mapped;
+use super::hosted::{mapped, shown};
 
 /// The handle's counters stand under their field paths, an array's places numbered from zero,
 /// and a member the handle holds as absent gives no name: before a turn has finished the
-/// snapshot names the table's three counts alone, and never a zero in an engine's count's
-/// place, and it holds no count of the port and no instant of a read. The port's six counts
-/// and the instant of their read stand as the handle gives them, a zero that a read gave
-/// among them, and under no name. The last failure's error number has no name, and no count
-/// of turns stands. Each count below is another number, so two members named in each other's
-/// place show.
+/// snapshot names the table's three counts and the driver's count of strangers alone, and
+/// never a zero in an engine's count's place, and it holds no count of the port and no instant
+/// of a read. The port's six counts and the instant of their read stand as the handle gives
+/// them, a zero that a read gave among them, and under no name. The last failure's error
+/// number and the link's state have no name, and the count of the polling thread's turns
+/// stands as the snapshot's turns and under no name. Each count below is another number, so
+/// two members named in each other's place show.
 #[test]
 fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_no_name() {
     let table = Counters {
@@ -26,6 +32,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         entries_in_use: 3,
         busy: 4,
         late_results: 5,
+        strangers: 6,
         bw_in_allowance_exceeded: None,
         bw_out_allowance_exceeded: None,
         pps_allowance_exceeded: None,
@@ -37,10 +44,18 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         last_failure: None,
         port_resets: None,
         port_recoveries: None,
+        link: Link::Up,
+        poll_turns: 7,
     };
-    let three = [("busy", 4), ("entries_in_use", 3), ("late_results", 5)];
+    let four = [
+        ("busy", 4),
+        ("entries_in_use", 3),
+        ("late_results", 5),
+        ("strangers", 6),
+    ];
     let absent = Snapshot {
-        counters: BTreeMap::from(three.map(|(name, count)| (name.to_owned(), count))),
+        counters: BTreeMap::from(four.map(|(name, count)| (name.to_owned(), count))),
+        turns: Some(7),
         ..Snapshot::default()
     };
     assert_eq!(mapped(&table), absent);
@@ -88,6 +103,8 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         last_failure: Some(Some(51)),
         port_resets: Some(52),
         port_recoveries: Some(53),
+        link: Link::Lost,
+        poll_turns: 54,
         ..table
     });
     let port = Port {
@@ -100,13 +117,13 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
     };
     assert_eq!(
         (read.port, read.port_read_us, read.turns),
-        (port, Some(45), None)
+        (port, Some(45), Some(54))
     );
-    // Three counts of the table, seven and one of the fetch report with its eight outcomes,
-    // eight places of one array and 24 of the other, four refusals, and the three further
-    // counts of the runtime's life.
+    // Three counts of the table and the count of strangers, seven and one of the fetch report
+    // with its eight outcomes, eight places of one array and 24 of the other, four refusals,
+    // and the three further counts of the runtime's life.
     let names = read.counters;
-    assert_eq!(names.len(), 3 + 7 + 1 + 8 + 8 + 24 + 4 + 3);
+    assert_eq!(names.len(), 3 + 1 + 7 + 1 + 8 + 8 + 24 + 4 + 3);
     for (name, count) in [
         ("fetch.get_retries", 10),
         ("fetch.ack_retries", 11),
@@ -133,10 +150,69 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         ("refusals.request_pressure", 32),
         ("refusals.unrouted", 33),
         ("entries_in_use", 3),
+        ("strangers", 6),
         ("failed_polls", 50),
         ("port_resets", 52),
         ("port_recoveries", 53),
     ] {
         assert_eq!(names.get(name), Some(&count), "{name}");
+    }
+}
+
+/// The peer rows show an active session where any row holds one, in whatever place it stands,
+/// and show none where no row does; no row is no answer and never a session that is not
+/// active. A reader of the first row alone answers the rows whose session stands behind the
+/// first otherwise, and a reader of the last row alone the rows whose session stands ahead of
+/// the last.
+#[test]
+fn a_session_that_any_peer_row_holds_shows_as_active_and_no_row_shows_nothing() {
+    let idle = PeerRow {
+        slot: 0,
+        admitted: false,
+        fault: None,
+        session: SessionObserved {
+            state: SessionState::Opening,
+            activations: 0,
+            active: None,
+        },
+        other_version: None,
+    };
+    let declared = (
+        Shard::new(1),
+        ShardGeneration::new(2),
+        ActivatedEpoch::new(4),
+    );
+    let (Some(shard), Some(generation), Some(epoch)) = declared else {
+        panic!("a shard and a generation above zero and an even epoch are each one its type takes")
+    };
+    let host = Exhid::new([6; 16]).expect("an identity of sixteen bytes that are not all zero");
+    let tenure = Tenure {
+        generation,
+        epoch,
+        host,
+    };
+    let session = SessionObserved {
+        state: SessionState::Active,
+        activations: 1,
+        active: Some(ActiveSession {
+            owner_nonce: [5; 16],
+            shard,
+            tenure,
+        }),
+    };
+    let active = PeerRow {
+        admitted: true,
+        session,
+        ..idle
+    };
+    for (rows, answer) in [
+        (&[][..], None),
+        (&[idle][..], Some(false)),
+        (&[idle, idle][..], Some(false)),
+        (&[idle, active][..], Some(true)),
+        (&[active, idle][..], Some(true)),
+        (&[idle, idle, active][..], Some(true)),
+    ] {
+        assert_eq!(shown(rows), answer, "{} rows", rows.len());
     }
 }
