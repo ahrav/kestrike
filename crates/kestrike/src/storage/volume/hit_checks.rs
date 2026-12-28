@@ -25,6 +25,40 @@ pub(super) const HAND_LEAST: usize = 4096;
 
 const DONE_BITS: u32 = 16;
 
+pub const NOTE_WORDS: usize = 6;
+pub const RESULT_WORDS: usize = 82;
+pub type HitNote = [u64; NOTE_WORDS];
+pub type HitResult = [u64; RESULT_WORDS];
+
+#[derive(Debug, Clone, Copy)]
+pub struct HitChunk<'b> {
+    pub note: Option<&'b HitNote>,
+    pub at: u64,
+    pub total: u64,
+    pub part: u32,
+    pub parts: u32,
+    pub bytes: &'b [u8],
+}
+
+pub trait HitFold {
+    fn fold(&mut self, chunk: HitChunk<'_>, result: &mut HitResult) -> u32;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Noted {
+    pub(super) note: HitNote,
+    pub(super) at: u64,
+    pub(super) total: u64,
+}
+
+pub(super) struct RawChunk {
+    pub(super) base: *const u8,
+    pub(super) len: usize,
+    pub(super) noted: Option<Noted>,
+    pub(super) part: u32,
+    pub(super) parts: u32,
+}
+
 pub(super) fn hands(range: &Range<usize>) -> bool {
     let unit = UNIT_BYTES as usize;
     range.len() >= HAND_LEAST && range.start / unit != (range.end - 1) / unit
@@ -50,7 +84,11 @@ struct Job {
     total: AtomicU32,
     first: AtomicU32,
     chunk: AtomicU32,
+    noted: AtomicU32,
     done: AtomicU64,
+    at: AtomicU64,
+    whole: AtomicU64,
+    note: [AtomicU64; NOTE_WORDS],
 }
 
 #[repr(align(128))]
@@ -62,6 +100,7 @@ struct Ring {
     order: Box<[AtomicU32]>,
     jobs: Box<[Job]>,
     sums: Box<[AtomicU32]>,
+    results: Box<[AtomicU64]>,
     parts: usize,
 }
 
@@ -88,7 +127,11 @@ impl Ring {
             total: AtomicU32::new(0),
             first: AtomicU32::new(0),
             chunk: AtomicU32::new(0),
+            noted: AtomicU32::new(0),
             done: AtomicU64::new(0),
+            at: AtomicU64::new(0),
+            whole: AtomicU64::new(0),
+            note: std::array::from_fn(|_| AtomicU64::new(0)),
         };
         let order = (reads as usize).next_power_of_two();
         Self {
@@ -98,6 +141,9 @@ impl Ring {
             jobs: (0..reads).map(|_| job()).collect(),
             sums: (0..reads as usize * parts as usize)
                 .map(|_| AtomicU32::new(0))
+                .collect(),
+            results: (0..reads as usize * RESULT_WORDS)
+                .map(|_| AtomicU64::new(0))
                 .collect(),
             parts: parts as usize,
         }
@@ -110,10 +156,22 @@ pub(super) struct Ticket {
     seq: u64,
 }
 
+pub(super) struct Back<'h> {
+    pub(super) sums: &'h [AtomicU32],
+    pub(super) note: Option<&'h HitNote>,
+    result: &'h [AtomicU64],
+}
+
+impl Back<'_> {
+    pub(super) fn result(&self) -> HitResult {
+        std::array::from_fn(|at| self.result[at].load(Ordering::Relaxed))
+    }
+}
+
 pub(super) enum Settled<'h> {
     Free,
     Out,
-    Back(&'h [AtomicU32]),
+    Back(Back<'h>),
     Ended,
 }
 
@@ -122,37 +180,51 @@ pub(super) struct HitChecks {
     told: u64,
     out: u32,
     free: Vec<u32>,
+    notes: Box<[Option<HitNote>]>,
+    kept: Box<[(u64, Option<HitNote>)]>,
 }
 
 impl HitChecks {
-    pub(super) fn charge(reads: u32, parts: u32) -> Option<usize> {
-        if reads == 0 || parts == 0 || u64::from(parts) >> DONE_BITS != 0 {
+    pub(super) fn charge(places: u32, reads: u32, parts: u32) -> Option<usize> {
+        if places == 0 || parts == 0 || u64::from(parts) >> DONE_BITS != 0 {
             return None;
         }
-        let reads = reads as usize;
-        let order = reads.checked_next_power_of_two()?;
-        let sums = reads.checked_mul(parts as usize)?;
+        let (places, reads) = (places as usize, reads as usize);
+        let order = places.checked_next_power_of_two()?;
+        let sums = places.checked_mul(parts as usize)?;
+        let place = size_of::<Job>()
+            + size_of::<u32>()
+            + size_of::<Option<HitNote>>()
+            + RESULT_WORDS * size_of::<AtomicU64>();
         size_of::<Ring>()
             .checked_add(order.checked_mul(size_of::<AtomicU32>())?)?
-            .checked_add(reads.checked_mul(size_of::<Job>())?)?
+            .checked_add(places.checked_mul(place)?)?
             .checked_add(sums.checked_mul(size_of::<AtomicU32>())?)?
-            .checked_add(reads.checked_mul(size_of::<u32>())?)
+            .checked_add(reads.checked_mul(size_of::<(u64, Option<HitNote>)>())?)
     }
 
-    pub(super) fn start(reads: u32, parts: u32, crc: Crc32c) -> Option<(Self, HitTaker)> {
-        Self::charge(reads, parts)?;
-        let ring = Arc::new(Ring::new(reads, parts));
+    pub(super) fn start(
+        places: u32,
+        reads: u32,
+        parts: u32,
+        crc: Crc32c,
+    ) -> Option<(Self, HitTaker)> {
+        Self::charge(places, reads, parts)?;
+        let ring = Arc::new(Ring::new(places, parts));
         let taker = HitTaker {
             ring: Arc::clone(&ring),
             crc,
             next: 0,
             part: 0,
+            result: Box::new([0; RESULT_WORDS]),
         };
         let checks = Self {
             ring,
             told: 0,
             out: 0,
-            free: (0..reads).rev().collect(),
+            free: (0..places).rev().collect(),
+            notes: vec![None; places as usize].into_boxed_slice(),
+            kept: vec![(0, None); reads as usize].into_boxed_slice(),
         };
         Some((checks, taker))
     }
@@ -160,10 +232,27 @@ impl HitChecks {
     pub(super) fn out(&self) -> u32 {
         self.out
     }
+
+    pub(super) fn keep(&mut self, slot: u32, generation: u64, note: Option<HitNote>) {
+        if let Some(kept) = self.kept.get_mut(slot as usize) {
+            *kept = (generation, note);
+        }
+    }
+
+    pub(super) fn kept(&self, slot: u32, generation: u64) -> Option<HitNote> {
+        let (of, note) = self.kept.get(slot as usize)?;
+        note.filter(|_| *of == generation)
+    }
 }
 
 impl HitChecks {
-    fn hand<R: Rules>(&mut self, bytes: &[u8], first: u32, chunk: u32) -> Option<Ticket> {
+    fn hand<R: Rules>(
+        &mut self,
+        bytes: &[u8],
+        first: u32,
+        chunk: u32,
+        noted: Option<Noted>,
+    ) -> Option<Ticket> {
         let ring = &*self.ring;
         let total = u32::try_from(bytes.len()).ok().filter(|&total| total > 0)?;
         let parts = parts_of(total, first, chunk.max(1));
@@ -179,6 +268,16 @@ impl HitChecks {
         job.total.store(total, Ordering::Relaxed);
         job.first.store(first, Ordering::Relaxed);
         job.chunk.store(chunk, Ordering::Relaxed);
+        job.noted
+            .store(u32::from(noted.is_some()), Ordering::Relaxed);
+        if let Some(noted) = noted {
+            job.at.store(noted.at, Ordering::Relaxed);
+            job.whole.store(noted.total, Ordering::Relaxed);
+            for (word, value) in job.note.iter().zip(noted.note) {
+                word.store(value, Ordering::Relaxed);
+            }
+        }
+        self.notes[slot as usize] = noted.map(|noted| noted.note);
         ring.order[self.told as usize & (ring.order.len() - 1)].store(slot, Ordering::Relaxed);
         self.told += 1;
         ring.told.0.store(self.told, Ordering::Release);
@@ -216,10 +315,14 @@ pub struct HitTaker {
     crc: Crc32c,
     next: u64,
     part: u32,
+    result: Box<HitResult>,
 }
 
 impl HitTaker {
-    pub(super) fn step<R: Rules>(&mut self, fold: impl FnOnce(*const u8, usize) -> u32) -> bool {
+    pub(super) fn step<R: Rules>(
+        &mut self,
+        fold: impl FnOnce(RawChunk, &mut HitResult) -> u32,
+    ) -> bool {
         let ring = &*self.ring;
         let told = ring.told.0.load(Ordering::Acquire);
         if self.next == told {
@@ -254,16 +357,40 @@ impl HitTaker {
             }
         }
         let (start, len) = span_of(self.part, total, first, chunk);
-        let sum = fold(base.wrapping_add(start), len);
+        let noted = (job.noted.load(Ordering::Relaxed) != 0).then(|| Noted {
+            note: std::array::from_fn(|at| job.note[at].load(Ordering::Relaxed)),
+            at: job.at.load(Ordering::Relaxed) + start as u64,
+            total: job.whole.load(Ordering::Relaxed),
+        });
+        if noted.is_some() && self.part == 0 {
+            self.result.fill(0);
+        }
+        let raw = RawChunk {
+            base: base.wrapping_add(start),
+            len,
+            noted,
+            part: self.part,
+            parts,
+        };
+        let sum = fold(raw, &mut self.result);
         self.part += 1;
         let done = (self.next + 1) << DONE_BITS | u64::from(self.part);
         let slot_sum = &ring.sums[slot * ring.parts + self.part as usize - 1];
-        if R::SUM_FIRST {
+        let publish = || {
             slot_sum.store(sum, Ordering::Relaxed);
+            if noted.is_some() && self.part == parts {
+                let row = &ring.results[slot * RESULT_WORDS..][..RESULT_WORDS];
+                for (word, value) in row.iter().zip(self.result.iter()) {
+                    word.store(*value, Ordering::Relaxed);
+                }
+            }
+        };
+        if R::SUM_FIRST {
+            publish();
             job.done.store(done, Ordering::Release);
         } else {
             job.done.store(done, Ordering::Release);
-            slot_sum.store(sum, Ordering::Relaxed);
+            publish();
         }
         if self.part == parts {
             self.part = 0;
@@ -311,12 +438,13 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         range: Range<usize>,
         first: u32,
         chunk: u32,
+        noted: Option<Noted>,
     ) -> bool {
         if self.is_out() {
             return false;
         }
-        let ticket =
-            (self.held.arrived().get(range)).and_then(|bytes| hits.hand::<R>(bytes, first, chunk));
+        let ticket = (self.held.arrived().get(range))
+            .and_then(|bytes| hits.hand::<R>(bytes, first, chunk, noted));
         let handed = ticket.is_some();
         self.ticket.set(ticket);
         handed
@@ -333,7 +461,11 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         let (slot, parts) = (ticket.slot as usize, ticket.parts as usize);
         hits.give_back::<R>(ticket);
         if back {
-            Settled::Back(&hits.ring.sums[slot * hits.ring.parts..][..parts])
+            Settled::Back(Back {
+                sums: &hits.ring.sums[slot * hits.ring.parts..][..parts],
+                note: hits.notes[slot].as_ref(),
+                result: &hits.ring.results[slot * RESULT_WORDS..][..RESULT_WORDS],
+            })
         } else {
             Settled::Ended
         }
@@ -373,12 +505,32 @@ unsafe impl Arrived for super::super::device::ReadDone<'_> {
     }
 }
 
+struct Sum(Crc32c);
+
+impl HitFold for Sum {
+    fn fold(&mut self, chunk: HitChunk<'_>, _: &mut HitResult) -> u32 {
+        self.0.checksum(chunk.bytes)
+    }
+}
+
 impl HitTaker {
     pub fn take_one(&mut self) -> bool {
-        let crc = self.crc;
-        self.step::<Kept>(|base, len| {
+        self.take_one_with(&mut Sum(self.crc))
+    }
+
+    pub fn take_one_with(&mut self, fold: &mut impl HitFold) -> bool {
+        self.step::<Kept>(|raw, result| {
             // SAFETY: the owner took `base..base + len` from the arrived bytes of a `Lent`, which keeps them in place and unchanged until it sees this job's last count or this taker's drop.
-            crc.checksum(unsafe { std::slice::from_raw_parts(base, len) })
+            let bytes = unsafe { std::slice::from_raw_parts(raw.base, raw.len) };
+            let chunk = HitChunk {
+                note: raw.noted.as_ref().map(|noted| &noted.note),
+                at: raw.noted.map_or(0, |noted| noted.at),
+                total: raw.noted.map_or(0, |noted| noted.total),
+                part: raw.part,
+                parts: raw.parts,
+                bytes,
+            };
+            fold.fold(chunk, result)
         })
     }
 }
@@ -402,11 +554,11 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
             .arena
             .report(super::super::device::PoolKind::ReadResponse)
             .count;
-        let parts = self.read_windows;
-        let bytes = HitChecks::charge(buffers, parts).ok_or(ChecksApartRefusal::Shape)?;
+        let (reads, parts) = (self.reads.len(), self.read_windows);
+        let bytes = HitChecks::charge(buffers, reads, parts).ok_or(ChecksApartRefusal::Shape)?;
         budget.charge(bytes).map_err(ChecksApartRefusal::Budget)?;
         let (checks, taker) =
-            HitChecks::start(buffers, parts, self.crc).ok_or(ChecksApartRefusal::Shape)?;
+            HitChecks::start(buffers, reads, parts, self.crc).ok_or(ChecksApartRefusal::Shape)?;
         self.hits = Some(checks);
         Ok(taker)
     }
