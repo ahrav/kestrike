@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2076,9 +2076,9 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   escalate to `{escalation_provider}`, and in every other case to `{escalation_owner}`, each with the lines
   and the CLI listing's time, as step 2's item on `failed at Exchange` goes. `<i>` holds the report
   reads too, in series: one for each host of the zone that `{directory_file}` lists short of `retired`, one
-  for each retired host whose instance the last complete listing shows in a state other than terminated, a
-  stopped one among them, and at most 16 a tick for the other retired hosts, which a run reads until one
-  read answers behind the instance's end
+  for each retired host whose instance a complete listing of the run showed in a state other than
+  terminated, a stopped one among them, and at most 16 a tick for the other retired hosts; a retired host's
+  reads end with one that answers behind its instance's end
   ([the reconciler guide](../../agents/reconciler.md#the-reports-a-tick-reads)). Where the CLI listing is
   fast and `<i>` stays the greatest, count the hosts of the first two kinds and send the count to
   `{escalation_owner}` with the lines.

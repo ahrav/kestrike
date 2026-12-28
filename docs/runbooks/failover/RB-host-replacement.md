@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 85 |
+| Revision | 86 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -205,8 +205,8 @@
   and replaces each once in 30 days: 4,096 less three times 512. A fleet that adds more host numbers in 30 days
   opens the escalation from the bound less three times that number. No program takes a retired host out of
   the directory, so the zone's or the fleet's new directory is planned in the quarter in which the count
-  passes the mark: a new run of the loop admits, with no comparison, any file that passes the directory
-  file's checks as its first, and `check` and `install` refuse a candidate that leaves out a host of the
+  passes the mark: a new run of the loop compares its first file with none and admits any file of its
+  zone that passes the directory file's checks, and `check` and `install` refuse a candidate that leaves out a host of the
   file they compare it with (`Departed`). Second, hand
   the host directory of that published version, which lists the new host with its heartbeat key and its probe key,
   to every running host agent of the zone and to the new host's agent: `TBD - BLOCKS EXECUTION` (the composition
@@ -370,7 +370,7 @@
   such volume record a live attach with no ended entry and no mark, set the old host `retired` as
   [editing the directory file](README.md#editing-the-directory-file) states. `install` keeps a copy of the
   former file at each edit and removes none: behind the edit, remove the kept copies of `{directory_file}`
-  that are older than a quarter, but for each one whose digest a repair may still name, the copy of the
+  that are older than a quarter, a span this runbook assumes, but for each one whose digest a repair may still name, the copy of the
   content that the running loop last admitted among them.
 - **Expected invariant:** the old host reads `Lost`; no shard is left without an owner, and no later read of a shard
   record names the old host owner. Its processes stay stopped: started again while a shard record still names the
@@ -414,9 +414,10 @@
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
   the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
   for as long as the instance stands; do not retire the host. Where the edit was made over such a record all
-  the same, no document shows it: under the loop's warm-up hold the shard's row reads `Protected` with no
-  blocker, outside it the row reads `LossUnconfirmed`, as it read before the edit on a service that reads no
-  host report, no need counts the shard, and no row of the alarm catalog fires for it. The record reads of
+  the same, no document shows it. On a shard that the tick read whole, with no receipt open and no volume
+  lost, the row reads `Protected` with no blocker under the loop's warm-up hold and `LossUnconfirmed` outside
+  it, as it read before the edit on a service that reads no host report, and no row of the alarm catalog
+  fires for it. The record reads of
   this step are the one proof. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
