@@ -58,7 +58,8 @@
 //!
 //! The proxy listing of a bind's neighbor read is one JSON array on one
 //! line, and the kernel flags no listing of proxy entries either. The
-//! case of that listing puts it through a [`SWAPPED`] stand-in, which
+//! case of that listing puts it through a [`TORN`] stand-in with a fourth
+//! argument, which
 //! prints another array in that line's place on its first run.
 
 use std::cell::{Cell, RefCell};
@@ -116,33 +117,28 @@ const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
 /// `ticking-first` the first run. For `linkdown` the first run alone
 /// prints the word `linkdown` behind each route of metric 1003, as `ip`
 /// prints a route whose device has no carrier.
-const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
-     moved() { case \"$1:$runs\" in \
-     ticking*) sed \"s/expires 3000sec/expires $((3000 - runs))sec/g\" ;; \
-     linkdown:0) sed 's/ metric 1003 $/ metric 1003 linkdown /' ;; \
-     *) cat ;; esac; }; \
-     case \"$3:$((runs % 2)):$runs\" in \
-     first:0:0 | odd:0:* | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* \
-     | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]* | twice:?:[01] | every:*) \
-     grep -v -F -- \"$2\" ;; \
-     *) cat ;; esac | moved \"$3\"";
-
-/// The stand-in for an `ip` whose listing of one line the kernel answered
-/// in several replies while the table changed, as `sh` runs it. It notes
-/// its run as [`TORN`] does and prints its input on its standard output,
-/// whole or, on its first run where its third argument is `first`, with
-/// its fourth argument in the place of each line that holds its second. A
-/// proxy listing is one JSON array on one line. The kernel resumes that
+///
+/// With a fourth argument a torn run prints that text in the place of
+/// each line that holds the second argument. A proxy listing is one JSON
+/// array on one line. The kernel resumes that
 /// listing within a bucket by a count of the entries it has passed, so an
 /// entry that leaves the bucket between two replies makes it pass over a
 /// later entry, which stood throughout: `ip` then prints an array that
 /// holds the entry that left and lacks the later one, and nothing on its
 /// standard error.
-const SWAPPED: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
-     case \"$3:$runs\" in \
-     first:0) while IFS= read -r line; do case \"$line\" in \
-     *\"$2\"*) printf '%s\\n' \"$4\" ;; *) printf '%s\\n' \"$line\" ;; esac; done ;; \
-     *) cat ;; esac";
+const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
+     moved() { case \"$1:$runs\" in \
+     ticking*) sed \"s/expires 3000sec/expires $((3000 - runs))sec/g\" ;; \
+     linkdown:0) sed 's/ metric 1003 $/ metric 1003 linkdown /' ;; \
+     *) cat ;; esac; }; \
+     torn() { [ \"$#\" = 1 ] && { grep -v -F -- \"$1\"; return; }; \
+     while IFS= read -r line; do case \"$line\" in \
+     *\"$1\"*) printf '%s\\n' \"$2\" ;; *) printf '%s\\n' \"$line\" ;; esac; done; }; \
+     case \"$3:$((runs % 2)):$runs\" in \
+     first:0:0 | odd:0:* | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* \
+     | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]* | twice:?:[01] | every:*) \
+     torn \"$2\" ${4+\"$4\"} ;; \
+     *) cat ;; esac | moved \"$3\"";
 
 /// A main-table route of another device whose preferred source is the
 /// fixture ENI's address, as the complete listing prints it: the kernel
@@ -286,8 +282,7 @@ struct StoodIn {
     ended: RefCell<Vec<(Read, Ended)>>,
 }
 
-/// A listing run of the binder that goes through a [`TORN`] or a
-/// [`SWAPPED`] stand-in which
+/// A listing run of the binder that goes through a [`TORN`] stand-in which
 /// the tool runner starts itself: once for a plain listing run, and once
 /// for each run of a settled one.
 struct Torn {
@@ -296,8 +291,8 @@ struct Torn {
     /// The line a torn run leaves out.
     line: &'static str,
     /// The text a torn run prints in the place of each line it leaves
-    /// out, through the [`SWAPPED`] stand-in; none for the [`TORN`]
-    /// stand-in, whose torn runs print nothing in that place.
+    /// out, the stand-in's fourth argument; none for a stand-in
+    /// whose torn runs print nothing in that place.
     other: Option<&'static str>,
     /// The torn runs of one start, as the stand-in names them.
     runs: &'static str,
@@ -355,10 +350,8 @@ impl Torn {
         let noted = noted
             .to_str()
             .expect("premise: the fixture's path is UTF-8");
-        let args = match self.other {
-            None => vec!["-c", TORN, "ip", noted, self.line, self.runs],
-            Some(other) => vec!["-c", SWAPPED, "ip", noted, self.line, self.runs, other],
-        };
+        let mut args = vec!["-c", TORN, "ip", noted, self.line, self.runs];
+        args.extend(self.other);
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, census),
             false => RUNNER.start_listing("sh", &args, None),
