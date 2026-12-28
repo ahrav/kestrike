@@ -3490,7 +3490,7 @@
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"row": "Revision"}],
-   "equals": "64"},
+   "equals": "65"},
   {"case": "the_committed_standby_capacity_guide_keeps_the_run_of_a_lost_owner_beside_a_live_standby_and_starts_it_anew_once",
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"cells": "standby-silent", "cell": 2}],
@@ -4547,7 +4547,7 @@
   {"case": "the_committed_ownership_guide_names_a_lost_owner_at_an_unfenced_generation_and_ends_in_an_escalation",
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"row": "Revision"}],
-   "equals": "64"},
+   "equals": "65"},
   {"case": "the_committed_ownership_guide_names_a_lost_owner_at_an_unfenced_generation_and_ends_in_an_escalation",
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"cells": "need-fresh", "cell": 4}],
@@ -4873,5 +4873,9 @@
   {"case": "the_committed_guides_say_what_speaks_for_a_second_shard_under_a_standing_count_and_for_a_listing_that_fails_by_turns", "document": "crates/kestrike/src/failover/report/alarm_tests/mod.rs", "region": [], "in": ["match state.clear >= self.again {", "let starts = met && !state.fired;", ".as_u64().unwrap_or(1),"]},
   {"case": "the_committed_guides_say_what_speaks_for_a_second_shard_under_a_standing_count_and_for_a_listing_that_fails_by_turns", "document": "crates/kestrike/src/failover/zone_loop/unserved.rs", "region": [{"written": true}], "in": ["A survey reads a shard where it reads the shard's record and the report of the record's owner.", "leaves the shard's clock as it stood."]},
   {"case": "the_committed_guides_say_what_speaks_for_a_second_shard_under_a_standing_count_and_for_a_listing_that_fails_by_turns", "document": "crates/kestrike/src/failover/zone_loop/unserved.rs", "region": [], "in": ["let Ok(Some(records)) = &held.records else {"]},
-  {"case": "the_committed_guides_say_what_speaks_for_a_second_shard_under_a_standing_count_and_for_a_listing_that_fails_by_turns", "document": "crates/kestrike/src/failover/report/status/build.rs", "region": [], "in": ["let stood = standing.get(&shard).filter(|stood| stood.stands(tick));", "self.events.began(reason);"]}
+  {"case": "the_committed_guides_say_what_speaks_for_a_second_shard_under_a_standing_count_and_for_a_listing_that_fails_by_turns", "document": "crates/kestrike/src/failover/report/status/build.rs", "region": [], "in": ["let stood = standing.get(&shard).filter(|stood| stood.stands(tick));", "self.events.began(reason);"]},
+  {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "docs/runbooks/failover/RB-route-standby-capacity.md", "region": [{"cells": "enrolling-past-stuck-bound", "cell": 4}], "order": ["(`ZoneLoop::slots` in `failover/zone_loop/slot.rs`);", "where `gate.unreleased` of the row's document reads above zero, read that count ahead of the report: the deploy phase can hold the designation of a row in phase `Enrolled`, since it drops that step on each tick on which the owner's host is in flight for the gate, as a host is while it holds an unreleased action, the row's `host` is in flight too or is the target of another owner's unreleased transfer, and the owner does not read lost (`withhold` of the loop's deploy phase), and the row keeps its phase with no blocker while that holds: record the count with the row and its owner's host and refer the zone to the controller's owner ([RB-wave](RB-wave.md#step-3-watch-the-wave));", "A row that stays in phase `Reserved`"]},
+  {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "crates/kestrike/src/failover/zone_loop/deploy.rs", "region": [{"after": "pub(super) fn withhold("}, {"before": "\n}\n"}], "count": {"let standing = || deploy.gate.unreleased().chain(deploy.gate.abandoned());": 1, "(flying.contains(&host) || taking(host, owner))": 1, "&& flying.contains(&owner)": 1, "&& !lost(owner)": 1, "plan.steps.retain(|step| !paired(step));": 1}},
+  {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "crates/kestrike/src/failover/zone_loop/plan.rs", "region": [{"after": "fn enroll("}, {"before": "\n    }\n"}], "count": {"(EnrollPhase::Enrolled, None, Some(step))": 1}},
+  {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "crates/kestrike/src/failover/zone_loop/plan.rs", "region": [{"after": "pub fn survey("}, {"before": "\n    }\n"}], "order": ["let mut plan = plan(&observation, &context);", "super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);"]}
 ]}
