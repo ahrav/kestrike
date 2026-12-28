@@ -1320,9 +1320,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(written)
     }
 
-    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in one
-    /// [`Store::write_all`] call and judges the outcomes in order. One log write after the call makes every mark
-    /// the acknowledged writes raised durable; the results return after that write completes.
+    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in groups
+    /// of at most [`AT_ONCE`] distinct keys, one [`Store::write_all`] call each, and judges the outcomes in order. One
+    /// log write after the last call makes every mark the acknowledged writes raised durable; the results return
+    /// after that write completes.
     /// A pair checked after a withdrawal returns [`StoreError::Withdrawn`] at the client. Once a result withdraws
     /// the client, the client reports [`StoreError::Unknown`] for each later commit or unknown outcome.
     /// A step that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the
@@ -1415,7 +1416,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
     /// `next`'s namespace and of `read`'s store instance (NAMESPACE) and [`Tracked::lend`], and leaves raised marks
-    /// in memory for the settle step to persist. Every exact-version write goes through it, so no writer conditions
+    /// in memory for the settle step to persist. Every exact-version write goes through it or through
+    /// [`Client::exact_all`], which makes the same checks, so no writer conditions
     /// a write to this client's store on a read of another store instance. The read's check refuses what the
     /// value's check passes: a value that names no namespace, and one of a store whose namespace is one value for
     /// many instances.
