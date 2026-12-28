@@ -3,7 +3,8 @@
 //! [`judged`] is the one rule: it fails a tree for each tracked path whose name ends in one of
 //! [`ENDINGS`], for each regular file whose first line names a Python interpreter, for each
 //! line of a Rust source that [`launches`] takes, and for each
-//! line that starts one in a file [`scanned`] takes, outside the rows of the port list the tree
+//! line that starts one in a file [`scanned`] takes or that [`invokes`] takes in a Rust source,
+//! outside the rows of the port list the tree
 //! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
 //! `--pushed` on the tip of each ref line of standard input, which the pre-push hook starts,
@@ -31,16 +32,17 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 pub use left::LEFT;
-pub use range::{chain, gained, ranged};
+pub use range::{beyond, chain, gained, ranged};
 pub use rule::{
-    ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, matched,
-    quoted, scanned, source, spread, starts, valued,
+    ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, invokes, launches, listed,
+    matched, quoted, scanned, source, spread, starts, valued,
 };
 use rule::{LISTED, SCRATCH, taken};
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, LISTING, SETS, STORED, Start, Tree, WHOLE, entered, entered_of,
     is_object_id, judged, output, output_of, output_within, read, read_within, rows, verdict,
 };
+pub use tree::{PARENT_LISTING, started_of};
 use tree::{STALL, full};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
@@ -95,7 +97,13 @@ fn help() -> String {
          word and holds the letters python in any case, and for each line that starts a Python\n\
          interpreter in a file whose name ends in .sh, a file whose first line opens with #! and\n\
          a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
-         than a .json or .jsonl file. Such a line is no comment line and holds python as a\n\
+         than a .json or .jsonl file, where the file's name does not end in .rs. A file whose\n\
+         name ends in .rs and whose first line is a shell's, as a shell file's below, is a\n\
+         shell text: it is read line by line as well, and then as every file whose name ends\n\
+         in .rs is read, by the two paragraphs below, where a line that the reading by lines\n\
+         took counts once and a comment line of the shell that holds a form of theirs is a\n\
+         line of theirs. A line that starts a Python interpreter in the reading by lines is\n\
+         no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
          digit. The port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
@@ -110,17 +118,40 @@ fn help() -> String {
          absolute path to such a name; and a literal that spells a script's text, opening with\n\
          #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
          passes, and so does a start the file spells in no such form.\n\n\
+         A line of a file whose name ends in .rs, outside the rule's own directories\n\
+         crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
+         starts a Python interpreter as well, and passes on a row of the port list as every\n\
+         starting line does, where it holds one of two forms in a string literal's text and\n\
+         names no interpreter as a program to start: the opening of a literal whose first line\n\
+         opens with #! and a word and holds the letters python in any case; or exec or env,\n\
+         spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
+         word, by itself or as the last part of a path. The text is read one line at a time,\n\
+         with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
+         second form stands on the line of the file that holds it. A line of the text ends at\n\
+         the escape \\n as at a line feed: of \"#!/bin/sh\\n\\, exec python3 \\\"$@\\\"\\n\\ and\n\
+         echo done\\n\" on three lines of a file the second alone holds the form. A line of\n\
+         the text that a backslash at a line's end carries on is one line of the text, and\n\
+         its form stands on each line of the file that holds a byte of that line which the\n\
+         literal spells, so each such line needs its own row of the port list. The second\n\
+         form is read in the file's code as well, outside its comments: a word that ends in\n\
+         exec or env, spaces or tabs behind it, and the executable's word. A line that holds\n\
+         a quote mark followed by # can wait in no row of the port list, and its cure is its\n\
+         removal.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree alone, compared with no parent, where\n\
-         BASE reaches it. A commit of the range also fails for each row of its port list that\n\
-         the list of its first parent lacks, where that parent holds a list, and for each shell\n\
-         file it adds against its first parent: a path that ends in .sh, or a file whose first\n\
-         line opens with #! and a word and holds a piece that ends in sh, cut at white space, /,\n\
-         = and quote marks. A commit whose stored header names no parent is read by its tree\n\
-         alone. A range that a shallow history cuts has no verdict: where the repository leaves\n\
-         out a parent of a commit of the range, and where it cuts BASE's history at a commit\n\
-         from which the range's oldest commit does not descend. Fetch the history below the\n\
-         commit or below BASE and run again.\n\n\
+         BASE reaches it. A commit of the range also fails for each row of its port list beyond\n\
+         those its first parent allows, where that parent holds a list: of one path and line the\n\
+         commit's list may hold as many rows as the parent's list holds, or as many as the\n\
+         parent's tree holds lines that start a Python interpreter where that is more, so a row\n\
+         enters only for a line the parent's tree already holds. To tell, the tool reads the\n\
+         parent's file at the path of each row that the parent's list lacks. Such a commit fails\n\
+         as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
+         or a file whose first line opens with #! and a word and holds a piece that ends in sh,\n\
+         cut at white space, /, = and quote marks. A commit whose stored header names no parent\n\
+         is read by its tree alone. A range that a shallow history cuts has no verdict: where the\n\
+         repository leaves out a parent of a commit of the range, and where it cuts BASE's\n\
+         history at a commit from which the range's oldest commit does not descend. Fetch the\n\
+         history below the commit or below BASE and run again.\n\n\
          The tool reads the repository Git finds from the working directory. From a working\n\
          directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
          exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\

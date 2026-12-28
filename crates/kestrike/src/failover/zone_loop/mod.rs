@@ -26,7 +26,9 @@ use std::collections::BTreeMap;
 
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::Host;
-use crate::failover::report::status::{Builder, Class, Clock, Memory as StatusMemory, ZonePart};
+use crate::failover::report::status::{
+    Builder, Class, Clock, Memory as StatusMemory, PageReads, ZonePart,
+};
 use crate::failover::report::{Reader, TAG_LEN};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -98,6 +100,8 @@ pub struct ZoneLoop<S, L> {
     ticks: u64,
     counted_us: Option<u64>,
     resends: u32,
+    resent_us: u64,
+    marked: Option<(u64, u32)>,
     observed_us: Option<u64>,
     /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
     /// call. The next `observe` call consumes the timestamp.
@@ -151,7 +155,7 @@ pub struct ZoneLoop<S, L> {
     deposing: reclaim::Deposing,
     nominated: reclaim::Nominated,
     tried: actuate::Tried,
-    page_zero: actuate::PageZero,
+    page_zero: PageReads,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
@@ -194,6 +198,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ticks: 0,
             counted_us: None,
             resends: observe::RESENDS_A_TICK,
+            resent_us: 0,
+            marked: None,
             observed_us: None,
             ended_us: None,
             latest: None,
@@ -233,7 +239,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             deposing: reclaim::Deposing::new(),
             nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),
-            page_zero: actuate::PageZero::new(),
+            page_zero: PageReads::default(),
             telemetry: StatusMemory::default(),
             opened,
             deploy: None,

@@ -122,7 +122,7 @@ use std::ops::Range;
 
 use super::*;
 use crate::failover::records::Layout;
-use crate::oracle::{OpId, Violation};
+use crate::oracle::{OpId, RuleText, Violation};
 use crate::storage::checkpoint::Plant;
 use crate::storage::device::sim::{Attempt, Captured};
 use crate::storage::warm_sim::{block_unit, region};
@@ -621,7 +621,7 @@ fn captured_on(events: &[Event], (n, label, cut): (u8, Label, CutId), unit: u32)
 
 /// A `Restart` violation of `rule` whose op is `at`, the index of a load's `Activate` row in the world's events.
 /// The rule catalog of `net::world_tests::narrate::rules` holds each text a call passes.
-fn violation(at: usize, rule: &'static str) -> Verdict {
+fn violation(at: usize, rule: RuleText) -> Verdict {
     Verdict::Violation(Violation {
         obligation: Obligation::Restart,
         op: OpId(at as u32),
@@ -656,11 +656,11 @@ pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
     let judged = loads.iter().filter_map(|load| load.broken(events));
     let judged: Vec<_> = judged.collect();
     if let Some((at, ..)) = judged.iter().find(|(_, installed, _)| *installed) {
-        return Err(violation(*at, INSTALLED));
+        return Err(violation(*at, rule!(INSTALLED)));
     }
     for (at, _, failed_units) in judged {
         match failed_units {
-            Ok(true) => return Err(violation(at, FAILED_UNITS)),
+            Ok(true) => return Err(violation(at, rule!(FAILED_UNITS))),
             Ok(false) => {}
             Err(lack) => panic!("{lack}"),
         }
@@ -1201,7 +1201,7 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
         Err(Verdict::Violation(Violation {
             obligation: Obligation::Restart,
             op: OpId(at as u32),
-            rule: INSTALLED,
+            rule: rule!(INSTALLED),
         }))
     };
     assert_eq!(judge(&world.events, &world.loads), first_leg(activation));
@@ -1311,10 +1311,14 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
         }))
     };
     assert_eq!(judged([1, 1]), Ok(()), "one restore for each install");
-    assert_eq!(judged([1, 2]), failed(3, INSTALLED), "the second load");
+    assert_eq!(
+        judged([1, 2]),
+        failed(3, rule!(INSTALLED)),
+        "the second load"
+    );
     assert_eq!(
         judged([2, 2]),
-        failed(1, INSTALLED),
+        failed(1, rule!(INSTALLED)),
         "the first of two failing loads"
     );
     let mut loads = [note(earlier, 1), note(later, 3)];
@@ -1323,13 +1327,13 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     loads[1].report.warm.installed = 2;
     assert_eq!(
         judge(&events, &loads),
-        failed(3, INSTALLED),
+        failed(3, rule!(INSTALLED)),
         "the second load's installs ahead of the first load's failed units"
     );
     loads[1].report.warm.installed = 1;
     assert_eq!(
         judge(&events, &loads),
-        failed(1, FAILED_UNITS),
+        failed(1, rule!(FAILED_UNITS)),
         "the first load's failed units behind the installs of both"
     );
     (
@@ -1338,7 +1342,7 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     ) = (0, 1);
     assert_eq!(
         judge(&events, &loads),
-        failed(3, FAILED_UNITS),
+        failed(3, rule!(FAILED_UNITS)),
         "the second load's failed units alone"
     );
     // The later note alone lacks its one `Activate` row, and the earlier load counts one install too many.
@@ -1362,7 +1366,7 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     loads[1].report.warm.installed = 1;
     assert_eq!(
         judge(&events, &loads),
-        failed(1, INSTALLED),
+        failed(1, rule!(INSTALLED)),
         "one restore against no install and every slot retired"
     );
     let events = [Event::Cut { cut: CUT }, activate(earlier)];
@@ -1373,7 +1377,7 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     };
     assert_eq!(
         judge(&events, &off(0)),
-        failed(1, INSTALLED),
+        failed(1, rule!(INSTALLED)),
         "a row off the noted index is judged where it stands"
     );
     let events = [
@@ -1455,7 +1459,7 @@ fn the_installed_leg_of_every_load_is_judged_ahead_of_a_stop_of_the_failed_units
             let raised = Verdict::Violation(Violation {
                 obligation: Obligation::Restart,
                 op: OpId(first_row as u32 + 2),
-                rule: INSTALLED,
+                rule: rule!(INSTALLED),
             });
             let name = format!("{name}, decided {staged}");
             assert_eq!(judge(events, &loads), Err(raised), "{name}");
@@ -1537,7 +1541,7 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
     let legs = Verdict::Violation(Violation {
         obligation: Obligation::Restart,
         op: OpId(at as u32),
-        rule: INSTALLED,
+        rule: rule!(INSTALLED),
     });
     assert_eq!(judge(&world.events, &world.loads), Err(legs), "C's load");
     let fence =
@@ -2349,7 +2353,7 @@ fn a_capture_past_its_bound_is_no_evidence_of_an_unread_unit() {
         assert!(stop.starts_with(&named), "{failed_units} failed: {stop}");
     }
     world.loads[0].report.warm.installed += 1;
-    let raised = Err(violation(world.loads[0].at, INSTALLED));
+    let raised = Err(violation(world.loads[0].at, rule!(INSTALLED)));
     let ahead = "the installed leg ahead of the stop";
     assert_eq!(judge(&world.events, &world.loads), raised, "{ahead}");
 
@@ -2476,7 +2480,7 @@ fn a_lied_unit_of_a_live_load_fails_a_report_that_counts_none() {
     let leg = Verdict::Violation(Violation {
         obligation: Obligation::Restart,
         op: OpId(at as u32),
-        rule: FAILED_UNITS,
+        rule: rule!(FAILED_UNITS),
     });
     assert_eq!(world.judged().expect_err("no failed unit counted"), leg);
     let other = CutId(CUT.0 + 1);
@@ -2484,7 +2488,7 @@ fn a_lied_unit_of_a_live_load_fails_a_report_that_counts_none() {
     let moved = Verdict::Violation(Violation {
         obligation: Obligation::Restart,
         op: OpId(at as u32 + 1),
-        rule: FAILED_UNITS,
+        rule: rule!(FAILED_UNITS),
     });
     let lie_behind = judge(&world.events, &world.loads);
     assert_eq!(lie_behind, Err(moved), "the lie row behind a moved row");
@@ -2494,7 +2498,7 @@ fn a_lied_unit_of_a_live_load_fails_a_report_that_counts_none() {
     let leg = Verdict::Violation(Violation {
         obligation: Obligation::Restart,
         op: OpId(at as u32),
-        rule: FAILED_UNITS,
+        rule: rule!(FAILED_UNITS),
     });
     assert_eq!(
         passed_over,
@@ -2551,7 +2555,7 @@ fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
     let leg = Verdict::Violation(Violation {
         obligation: Obligation::Restart,
         op: OpId(at as u32),
-        rule: INSTALLED,
+        rule: rule!(INSTALLED),
     });
     assert_eq!(world.loads[1].cut, cut, "D's load names the cut");
     assert_eq!(world.judged().expect_err("D's raised report"), leg);
@@ -2645,7 +2649,7 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
     undecided.report.warm.installed = 1;
     let raised = judge(&rows(10), std::slice::from_ref(&undecided));
     let ahead = "the installed leg ahead of the stop";
-    assert_eq!(raised, Err(violation(3, INSTALLED)), "{ahead}");
+    assert_eq!(raised, Err(violation(3, rule!(INSTALLED))), "{ahead}");
     undecided.report.warm.installed = 0;
     let stop = refusal(|| {
         let _ = judge(&rows(10), std::slice::from_ref(&undecided));

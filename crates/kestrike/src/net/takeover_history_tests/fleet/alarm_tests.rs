@@ -846,7 +846,7 @@ fn the_no_recovery_plant_counts_only_a_run_whose_sealed_held_entry_it_changed() 
         heal: None,
     });
     let plant = Config::host_loss(1).hostile(Plant::HeldNoRecovery, 3);
-    let kept = super::host_tests::scripted_with(&plant, script, false);
+    let kept = super::host_tests::scripted(&plant, script);
     let blockers = &kept.shards[3].blockers;
     assert!(
         blockers.iter().any(|check| check.starts_with("Held")),
@@ -2292,7 +2292,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 58] = [
+const UNJUDGED: [&str; 60] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -2301,6 +2301,7 @@ const UNJUDGED: [&str; 58] = [
     "load-refused-clock",
     "retention-damage",
     "read-defect",
+    "owner-report-stale",
     "chain-at-cap",
     "handoff-due",
     "exit-restarting",
@@ -2313,6 +2314,7 @@ const UNJUDGED: [&str; 58] = [
     "store-refused-rate",
     "mutation-backlog-full",
     "suffix-backlog-full",
+    "suffix-flush-lag",
     "publication-stuck",
     "checkpoint-stale",
     "capture-side-list",

@@ -2,9 +2,6 @@
 //!
 //! - PROVED-LOSS: [`drive`] returns `Runs(receipt.phase)` for a matching, unheld receipt after checking for exhaustion
 //!   and a newly latched hold.
-//! - WRITE-ORDER: a replacement tick that writes uses one of these call sequences: `Reconciler::claim`,
-//!   `create_attempt`, `record_attach_bound`, `supersede` followed by `retire`, or `retire_created` followed by
-//!   `abandon`.
 //! - ATTEMPTS-BY-LIST: `abandon` retires the attempt's disk, so the directory's disk list bounds the attempts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -106,10 +103,9 @@ impl Crossing {
 }
 
 pub(super) fn destined(view: &ZoneView, records: &ShardRecords) -> Option<Host> {
-    let Drive::Runs(phase) = drive(view, records)? else {
-        return None;
-    };
-    let (record, layout) = (&records.record, pending(records)?.layout);
+    let record = &records.record;
+    let receipt = pending(records).filter(|receipt| marks(receipt, record).is_ok())?;
+    let (phase, layout) = (receipt.phase, receipt.layout);
     let left = |disk: &DiskEntry| match view.disks.get(&disk.volume) {
         Some(Ok(Some(held))) => left_by_create(held, record.shard, layout),
         _ => false,
@@ -266,12 +262,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let earlier = |(&volume, &since): (&VolumeId, &u64)| (since < self.ticks).then_some(volume);
         view.dropped = self.omitted.iter().filter_map(earlier).collect();
-        let picks = |records| {
-            let phase = match drive(view, records) {
-                Some(Drive::Runs(phase)) => Some(phase),
-                _ => None,
+        let picks = |records: &ShardRecords| {
+            let issued = |receipt: &&Receipt| {
+                receipt.phase == Phase::Issued && marks(receipt, &records.record).is_ok()
             };
-            matches!(phase, Some(Phase::Open | Phase::Issued))
+            pending(records).filter(issued).is_some()
+                || drive(view, records) == Some(Drive::Runs(Phase::Open))
         };
         let read = || view.shards.iter().filter_map(read_of);
         let actives: BTreeMap<Shard, VolumeId> = (read().filter(single))
@@ -327,10 +323,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let record = &records.record;
         let (verdict, decision) = match self.reconciler.claim(gate, record.shard, evidence) {
-            Ok(Some(read)) => match (read.value().held, read.value().request) {
-                (true, made) => (Verdict::Wait(Reason::Held), Decision::Hold(Some(made))),
-                (false, made) => (Verdict::Advance, Decision::Provision(made)),
-            },
+            Ok(Some(read)) => {
+                let held = read.value();
+                if held.held && matches!(held.phase, Phase::Created(_)) {
+                    let kept = (held.request, held.attempt);
+                    self.hold_barred.insert(record.shard, kept);
+                }
+                match (held.held, held.request) {
+                    (true, made) => (Verdict::Wait(Reason::Held), Decision::Hold(Some(made))),
+                    (false, made) => (Verdict::Advance, Decision::Provision(made)),
+                }
+            }
             Ok(None) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
         };

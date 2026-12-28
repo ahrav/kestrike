@@ -25,9 +25,9 @@ libc = "0.2.189"
 # third-party trees; sha2 and serde_json take the versions the workspace
 # declares. `wire` relies on ureq 3.5.2 for its `Connect`
 # classification, one request per send, and request-reply matching on a kept
-# connection (ureq pools a connection only after consuming all input), so a ureq
-# version change re-reads them. The library builds on 64-bit Linux only,
-# where `kestrike::bind` exists.
+# connection (ureq asks `is_open` of the transports of `dial` before it pools or
+# reuses a connection), so a ureq version change re-reads them. The library
+# builds on 64-bit Linux only, where `kestrike::bind` exists.
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 hmac = "=0.13.0"
