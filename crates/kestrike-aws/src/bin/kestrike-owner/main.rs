@@ -47,7 +47,7 @@
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a
-//! backoff, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
+//! backoff or, behind a planned end of a run of 50 s or longer, with no wait, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
 //! device. `status` reads the supervisor's record, prints its newest start with that start's latest phase,
 //! its newest end and the lines that start's child left in it, and opens no device.
 

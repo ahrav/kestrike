@@ -222,7 +222,7 @@
    "count": {"if let Err(verdict) = self.unmoved(shard, observed) {": 1,
              "let owed = (self.owed.get(&shard)).filter(|owing| owing.fits(observed));": 1,
              "None => match self.retire_lost((shard, target), (observed, volume), finishes, budget) {": 1,
-             "match (self.reconciler).abandon(gate, shard, observed, &retired, others) {": 1,
+             "match (self.reconciler).abandon(gate, shard, observed, &retired, others, lost) {": 1,
              "self.owed.insert(shard, owing);": 1}},
   {"case": "a_committed_cleanup_reads_a_retired_volume_under_a_created_receipt_as_a_rejection_or_an_abandon_its_loop_owes",
    "document": "crates/kestrike/src/failover/zone_loop/replace.rs",

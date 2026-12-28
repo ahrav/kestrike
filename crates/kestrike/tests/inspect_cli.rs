@@ -3260,10 +3260,9 @@ mod plan_word {
         );
         let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
-        let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
-            1088 object slots and 4503599627366275 payload units passes its limit of 67108864 bytes";
-        let refusal = widest.lines().nth(1).expect("the refusal's line");
-        assert!(refusal.starts_with(guard), "{refusal}");
+        let placed = "the values of volume_bytes, keys_max, object_bytes are refused: storage config: \
+            VolumeTooLarge { units: 4503599627370495 }";
+        assert_eq!(widest.lines().nth(1), Some(placed));
     }
 
     /// On a 2 GiB volume with 1,024-byte objects, 1,835,008 keys exceed the default 256 MiB engine budget but fit

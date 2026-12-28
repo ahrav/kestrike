@@ -15,6 +15,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
+| write the contract of a deploy controller, or build one | [docs/agents/deploy-controller.md](docs/agents/deploy-controller.md), which states what a controller has to show and the rules that the rollout runbooks hold for it |
 | say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
 
 The comment at the head of each program's source file states what the program

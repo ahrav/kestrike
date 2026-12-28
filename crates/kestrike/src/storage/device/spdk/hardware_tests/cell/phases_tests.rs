@@ -141,6 +141,8 @@ struct Watched<'a, 'c, const POLLS: usize = AMPLE> {
     unformatted: bool,
     warmed: bool,
     fallback: bool,
+    /// The stop reason of the first look that returned one, which `read_failure` then states.
+    ended: Option<String>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -175,6 +177,7 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
             unformatted: false,
             warmed: false,
             fallback: false,
+            ended: None,
         }
     }
 
@@ -240,10 +243,13 @@ impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
             control.set_halted(true);
             control.set_quiesce(QuiesceMode::Unproven);
         }
+        if self.ended.is_none() {
+            self.ended = super::binding::window_ended(volume).map(str::to_owned);
+        }
     }
 
     fn read_failure(&self) -> Option<String> {
-        self.sim.read_failure()
+        self.ended.clone().or_else(|| self.sim.read_failure())
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
@@ -1744,6 +1750,51 @@ fn a_failed_clock_or_refused_store_between_phases_cuts_with_every_begun_phase_cl
 
 fn names(phases: &[Phase]) -> Vec<&str> {
     phases.iter().map(|phase| phase.name.as_str()).collect()
+}
+
+super::binding::head_form! {
+    /// Five phases over authorities of the fixture's pair whose Report window is `[0, closes_us)` on the run's clock.
+    fn closing(closes_us: u64) -> Ran {
+        use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+        let (plan, scratch) = (plan(), Scratch::new());
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let (now, serving) = (Cell::new(FIRST_US), Rc::new(Cell::new(FIRST_US)));
+        let mut rig = Watched::new(&arena, &plan.shape, &now);
+        let bounds = bounds_with(limits(), closes_us, 0);
+        let authority = |attempts| {
+            let session = super::binding::session_at(3, attempts);
+            let (offset_us, error_us) = (0, 0);
+            let strategy = Strategy::Honest { offset_us, error_us };
+            let now = Rc::clone(&serving);
+            let clock = Box::new(OwnerClock { strategy, now });
+            let machine = crate::failover::serving::Machine::issued(bounds, &session, own());
+            Ok(ServingAuthority::new(bounds, machine, clock, session))
+        };
+        rig.sim.drawn = Some((2..12).map(authority).collect());
+        five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            now.set(now.get() + STEP_US);
+            serving.set(now.get());
+            Some(now.get())
+        })
+    }
+
+    /// Each of the five phases polls the volume through the rig's step, whose look reads the serving window. A window that ends at the middle of a phase cuts the run in that phase with `window-closed`.
+    #[test]
+    fn a_serving_window_that_ends_inside_any_of_the_five_phases_cuts_the_run_in_that_phase() {
+        let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+        let (_, _, spans) = form(whole.ran.samples.text());
+        assert_eq!(names(&spans), PHASES);
+        for span in &spans {
+            let end_us = span.end_us.expect("a phase that closed");
+            let ran = closing(span.begin_us.midpoint(end_us));
+            let cut = cut_of(&ran).unwrap_or_default();
+            assert!(cut.contains("window-closed"), "{}: {cut}", span.name);
+            let (_, _, phases) = form(ran.samples.text());
+            let last = names(&phases).last().copied();
+            assert_eq!(last, Some(span.name.as_str()), "{cut}");
+        }
+    }
 }
 
 #[test]
@@ -5099,9 +5150,17 @@ fn run_taking(plan: &Plan, pool: Option<&Pool>, end: End, step_us: u64) -> Ran {
         now.set(now.get() + step_us);
         Some(now.get())
     };
-    let taken = (pool, end);
+    let taken = (pool, end, None);
     let ran = gated_pooled(&mut rig, scratch.path(), plan, &tape, clock, None, taken);
     assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+    if ran.cut.is_none() {
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        let (kept, short) = (owner.is_some(), end == End::Saturation);
+        assert_eq!(
+            kept, short,
+            "a short run keeps its clean stop's owner file and a full run's second zeroing removes it"
+        );
+    }
     ran
 }
 
@@ -5146,6 +5205,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
         .samples
         .compare_ns()
         .expect("each reading of the saturation");
+    assert!(compare_ns > 0, "the saturation's loop timed its compares");
     let span_us = pooled.end_us - pooled.begin_us;
     let pattern_us = (u128::from(compare_ns) * 67_108_864)
         .div_ceil(u128::from(read))
@@ -5182,6 +5242,19 @@ fn the_generator_of_the_edges_compare_states_the_time_of_67108864_bytes_at_the_c
         samples
     };
     let timed = |bytes: u64, ns: Option<u64>| generator_timed(&spanned(Compared { bytes, ns }));
+    let mut steady = Samples::bounded(FILE_LIMIT);
+    steady.header(&header, "r").unwrap();
+    steady.begin("steady", 1_000, None).unwrap();
+    let counted = Compared {
+        bytes: 1,
+        ns: Some(1),
+    };
+    let outside = steady.end_counted(2_000, counted).unwrap_err();
+    assert_eq!(
+        outside.what,
+        "samples: a counted close outside the saturation"
+    );
+    assert_eq!(steady.compare_ns(), None);
     let figures = timed(1 << 20, Some(500_000));
     let stated = serde_json::json!({
         "pattern_bytes": 67_108_864,
@@ -5253,7 +5326,7 @@ fn a_gated_run_that_ends_behind_its_saturation_asks_three_words_and_ends_its_gat
     let (ends, mut step) = gate();
     let (ran, heard) = std::thread::scope(|scope| {
         let heard = scope.spawn(|| starter(ends, (&steps, &readings), |_| Release::Now));
-        let taken = (None, End::Saturation);
+        let taken = (None, End::Saturation, None);
         let (dir, clock) = (scratch.path(), walled(&now));
         let ran = gated_pooled(&mut rig, dir, &plan, &tape, clock, Some(&mut step), taken);
         drop(step);
