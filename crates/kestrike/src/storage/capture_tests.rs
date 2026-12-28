@@ -683,12 +683,12 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
 }
 
 /// A tenure's suffix holds the payload of 1,027 blocks, 1,027 × 3,980 = 4,087,460 bytes of record bodies and
-/// part headers, and the log refuses a record that would pass it as it refuses one past the tenure's bound. The
+/// part headers, and the log refuses a record that would pass it as it refuses one at its capacity. The
 /// reservation's question reads that payload. A REPLACE of one extent, the widest record of a one-extent FILL,
 /// takes 137 body bytes and one part header of 16, 153 bytes. With each record sealed into a block of its own,
 /// 26,714 of them take 4,087,242 bytes and leave 218, one such record's room and no more: the log answers the
 /// question `Ok` and the storage answers `Ok`. The log takes that record, which leaves 65 bytes: the log answers
-/// `Exhausted`, the storage `HistoryFull`, and the log's own append of a further record is refused `Exhausted`.
+/// `Capacity`, the storage `HistoryFull`, and the log's own append of a further record is refused `Capacity`.
 /// The region, the reserved end and the uncertified allowance lie far past these blocks, so the payload alone
 /// refuses.
 #[test]
