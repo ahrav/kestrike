@@ -194,7 +194,7 @@ fn a_host_whose_memtotal_does_not_read_is_refused_ahead_of_the_directory() {
 #[test]
 fn a_locked_entry_of_another_text_than_one_line_refuses_the_start() {
     let long = format!("1 {}\n", "a".repeat(4_096));
-    let rows: [(&str, &[u8]); 17] = [
+    let rows: [(&str, &[u8]); 20] = [
         ("an empty entry, which a reader of zero bytes admits", b""),
         ("no line feed", b"1 /a"),
         ("a leading zero", b"01 /a\n"),
@@ -215,6 +215,12 @@ fn a_locked_entry_of_another_text_than_one_line_refuses_the_start() {
         ("no space behind the processor", b"1 \"1\"/a\n"),
         ("a processor above u32", b"1 \"4294967296\" /a\n"),
         ("no name behind the processor", b"1 \"1\" \n"),
+        ("a third line", b"1 /a\n/h\n/i\n"),
+        ("a held directory with no line feed", b"1 /a\n/h"),
+        (
+            "a held directory spelled otherwise than its escape",
+            b"1 /a\n/h\\x41\n",
+        ),
     ];
     for (row, text) in rows {
         let (fixture, locks) = host("MemTotal: 8 kB\n");
@@ -924,4 +930,83 @@ fn a_refusal_of_the_table_names_the_lock_directory_and_the_entry_that_failed() {
         unnamed.to_string(),
         format!("{table}: the owner's name is empty or its line exceeds 4096 bytes")
     );
+}
+
+#[test]
+fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_processor() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-held");
+    let a = enter(&fixture.host, &locks, A, 1_000).expect("the first owner");
+    assert_eq!(a.seat().processor(), 3);
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = start.directory().unwrap();
+    let owner = dir.path().parent().unwrap().display().to_string();
+    let entry = || fs::read_to_string(locks.join("budgets.0")).unwrap();
+    assert_eq!(entry(), format!("1000 \"3\" {A}\n{owner}\n"));
+    let again = scratch.lock.held_start(scratch.pool()).unwrap();
+    again.directory().unwrap();
+    assert_eq!(
+        entry(),
+        format!("1000 \"3\" {A}\n{owner}\n"),
+        "one directory an entry"
+    );
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    // The table is full of processors but for the first owner's.
+    let others: Vec<OwnerBudgets> = [B, C, D]
+        .iter()
+        .map(|other| enter(&fixture.host, &locks, other, 1).expect("a processor each"))
+        .collect();
+    let held: Vec<u32> = others
+        .iter()
+        .map(|other| other.seat().processor())
+        .collect();
+    assert_eq!(held, [2, 1, 0]);
+
+    drop(a);
+    let over = enter(&fixture.host, &locks, E, 7_190).expect_err("the ended owner's bytes count");
+    let said = over.to_string();
+    let counted = format!("{A} (ended, its files stand under {owner}) 1000 bytes");
+    assert!(
+        matches!(over, BudgetsRefusal::Over { .. }) && said.contains(&counted),
+        "{said}"
+    );
+    let running = OwnerBudgets::running(&locks).unwrap();
+    let listed: Vec<&str> = running
+        .iter()
+        .map(|running| running.name.as_str())
+        .collect();
+    assert_eq!(listed, [B, C, D], "an ended owner is no running one");
+
+    let restart = Seating {
+        permitted: &[0, 1, 2, 3],
+        standing: 3,
+        controller: None,
+        arena: ARENA,
+        bind: &unbound,
+    };
+    let restarted = OwnerBudgets::enter(&fixture.host, &locks, Path::new(A), 1_000, &restart)
+        .expect("the ended owner's processor reads free, so its restart takes its standing one");
+    assert_eq!(restarted.seat().processor(), 3);
+    drop((restarted, others));
+
+    dir.clear_released().unwrap();
+    let _b = enter(&fixture.host, &locks, B, 8_192)
+        .expect("no file stands, so the entry counts nothing");
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+}
+
+#[test]
+fn an_ended_owner_s_entry_whose_directory_does_not_read_counts() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let a = enter(&fixture.host, &locks, A, 5_000).expect("the first owner");
+    drop(a);
+    let unread = locks.join("unread");
+    fs::write(&unread, b"").unwrap();
+    let entry = |dir: &Path| format!("5000 \"3\" {A}\n{}\n", dir.display());
+    fs::write(locks.join("budgets.0"), entry(&unread)).unwrap();
+    let refused = enter(&fixture.host, &locks, B, 5_000).expect_err("an unread directory counts");
+    assert!(matches!(refused, BudgetsRefusal::Over { .. }), "{refused}");
+    fs::write(locks.join("budgets.0"), entry(&locks.join("gone"))).unwrap();
+    let _b =
+        enter(&fixture.host, &locks, B, 5_000).expect("a directory that is gone holds nothing");
 }
