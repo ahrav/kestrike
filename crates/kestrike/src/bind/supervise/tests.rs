@@ -3146,8 +3146,11 @@ const PAST_THE_BACKOFF: Duration = Duration::from_micros(2 * BACKOFF_US);
 struct Handed {
     /// The final status's entry, as a report carries it.
     entry: VolumeEntry,
-    /// The sequence of the last seal the script saw ahead of the first child's end.
+    /// The sequence of the report that stood at the first child's end, read in the exit table on the
+    /// shell's thread, behind the turn that reaped the child and ahead of the table's sleep.
     seen: u64,
+    /// The wall clock when the shell asked for the successor's words, read beside `at_start`.
+    at_us: u64,
     /// Whether the cell held no status when the shell asked for the successor's words, behind the start's
     /// turn and ahead of the launch.
     drained: bool,
@@ -3163,7 +3166,8 @@ struct Handed {
 /// The history of a hand-over ahead of a start: the first child writes its `Starting` status and, as its
 /// final one, the park of a setup fault's final status, while the case holds the cell, so the cell refuses
 /// both and the keeper hands the final status over behind the child's end. The child ends right behind a
-/// seal the case saw, and the exit table sleeps for `slept` on the shell's thread, past the backoff: the
+/// seal the case saw, and the exit table reads the report that stands at the end and then sleeps for `slept`
+/// on the shell's thread, past the backoff: the
 /// tick at the hand-over's close is due, the start comes back from the loop's rest with no `poll`, and the
 /// turn in the start is the one take between the hand-over and the successor, whose first act is its
 /// `Starting` status.
@@ -3178,17 +3182,21 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
             ("final", parked(incarnation)),
         ]
     };
+    let at_end = Cell::new(None);
     let table = |code: i32, carried: Option<Ended>| {
         if code == 6 {
+            at_end.set(sealed(&stage).map(|report| report.sequence));
             std::thread::sleep(slept);
         }
         exited(code, carried)
     };
     let at_start = Cell::new(None);
+    let at_us = Cell::new(0);
     let drained = Cell::new(false);
     let ahead = |starts: usize| {
         if starts == 1 {
             at_start.set(sealed(&stage));
+            at_us.set(wall_us());
             drained.set(cell.hold().is_none());
         }
     };
@@ -3201,7 +3209,6 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
         said: &|_| (),
     };
     let behind = OnceLock::new();
-    let last = OnceLock::new();
     let acts = ["w=hold,f=starting,f=final,b,w=go,x=6", "t,f=starting,b,i"];
     let (ended, said) = ran(&stage, &acts, &staging, |stage| {
         let other_side = cell.hold();
@@ -3211,8 +3218,7 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
         drop(other_side);
         let seen = until("a seal", || sealed(stage)).sequence;
         let next = |report: &HostReport| report.sequence > seen;
-        let seen = until("the next seal", || sealed(stage).filter(next)).sequence;
-        last.set(seen).unwrap();
+        until("the next seal", || sealed(stage).filter(next));
         stage.make("go");
         let second = until("the second start", || stage.starts().get(1).cloned());
         let own = format!(
@@ -3233,7 +3239,8 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
     let first = run_of(&stage.starts()[0]);
     Handed {
         entry: carried(&parked(first)),
-        seen: last.into_inner().expect("the seal the script saw"),
+        seen: at_end.take().expect("a report at the first child's end"),
+        at_us: at_us.get(),
         drained: drained.get(),
         at_start: at_start.take(),
         behind: behind.into_inner().expect("the report the script read"),
@@ -3262,21 +3269,25 @@ fn taken_ahead_of_the_successor(handed: &Handed) -> Result<(), String> {
 }
 
 /// The history of a hand-over with no seal due at the successor's start ([`handed_over`] under
-/// [`PAST_THE_BACKOFF`]), which holds only where less than a report period passed between the last seal the
-/// script saw and that start: the report at the start is then that seal. Where the report there is a later
-/// one, a seal fell due in between, on a host that stalled for most of a period, and the history is run
-/// again, three times at the most.
+/// [`PAST_THE_BACKOFF`]), which holds only where less than a report period passed between the last seal
+/// ahead of the first child's end and that start. The premise is read by the time and not by the file alone,
+/// since a shell that takes nothing ahead of a start installs no seal there, whatever fell due: the report
+/// at the start is the one that stood at the end, and the wall clock at the start reads less than a report
+/// period past that report's stamp. Where either fails, a seal fell due in between, on a host that stalled
+/// for most of a period, and the history is run again, three times at the most.
 fn handed_over_early(tag: &str) -> Handed {
     for history in 1..=3 {
         let handed = handed_over(&format!("{tag}-{history}"), PAST_THE_BACKOFF);
-        let at_start = handed.at_start.as_ref().map(|report| report.sequence);
-        if at_start == Some(handed.seen) {
+        let early = handed.at_start.as_ref().is_some_and(|report| {
+            report.sequence == handed.seen && handed.at_us < report.sealed_at_us + STATUS_US
+        });
+        if early {
             return handed;
         }
     }
     panic!(
-        "a seal fell due between the last seal the script saw and the successor's start in each of \
-         three histories: the early side's premise was never met"
+        "a seal fell due between the first child's end and the successor's start in each of three \
+         histories: the early side's premise was never met"
     );
 }
 
@@ -3284,7 +3295,7 @@ fn handed_over_early(tag: &str) -> Handed {
 /// deadline: on both the cell holds no status when the shell asks for the successor's words. Where a seal is
 /// due when the start is carried out, the report that stands in the file ahead of
 /// the successor's launch carries the final status's entry. Where none is due, the report that stands there
-/// is the last seal the script saw ahead of the first child's end and
+/// is the one that stood at the first child's end and
 /// carries no entry, since the agent took the status and sealed nothing for its sake. On both sides, once
 /// the shell has recorded the successor's first status and two seals have followed, the report carries no
 /// entry: the successor's status replaced the final one in the agent's one row of the volume, so no later
