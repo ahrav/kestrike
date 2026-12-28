@@ -3656,6 +3656,180 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_leaves_the_records_around_i
     assert_eq!(all.report.wide, 0);
 }
 
+/// With a two-extent limit, replay applies a three-extent INSERT's key, slot, and unit conflicts before filtering
+/// the INSERT from live entries.
+#[test]
+fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_unit_and_is_no_live_entry()
+ {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let written = |levels: &[Vec<Record>]| {
+        let mut medium = Medium::default();
+        let mut ancestry = Vec::new();
+        for (lsn, records) in (0..).zip(levels) {
+            medium.write(lsn, packed(lsn, records));
+            ancestry.push(suffix(lsn, lsn + 1, lsn + 1));
+        }
+        (medium, ancestry)
+    };
+    let reader = (Crc32c::detect(), shard(), SESSION);
+    let replayed = |base: &[CaptureEntry], levels: &[Vec<Record>], limits: &LoadLimits| {
+        let (medium, ancestry) = written(levels);
+        replay(
+            reader,
+            (&layout, limits),
+            base.to_vec(),
+            0,
+            &ancestry,
+            |lsn, unit| {
+                *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+                true
+            },
+        )
+        .unwrap()
+    };
+    let patched = |levels: &[Vec<Record>]| {
+        let (medium, ancestry) = written(levels);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+            true
+        };
+        let limits = (&layout, &narrow);
+        let write = crate::storage::device::BlockWrite::Atomic;
+        patch((write, 1), reader, limits, 0, &ancestry, read).unwrap()
+    };
+    let insert = |entry: &CaptureEntry| Record::Insert(entry.clone());
+    type Row = (
+        &'static str,
+        Vec<CaptureEntry>,
+        Vec<Vec<Record>>,
+        CaptureEntry,
+        Vec<CaptureEntry>,
+        Vec<CaptureEntry>,
+    );
+    let rows: Vec<Row> = {
+        let on_unit = (wide(0, 0, 1), wide(1, 0, 3));
+        let of_key = wide(2, 4096, 1);
+        let rekeyed = CaptureEntry {
+            key: of_key.key,
+            ..wide(3, 8192, 3)
+        };
+        let in_slot = wide(4, 64, 1);
+        let reslotted = CaptureEntry {
+            allocation: in_slot.allocation + 1,
+            ..wide(5, 128, 3)
+        };
+        let (beside, removed) = (wide(6, 257, 1), wide(7, 256, 3));
+        let again = CaptureEntry {
+            allocation: removed.allocation + 1,
+            ..wide(7, 256, 1)
+        };
+        let (under, taken, taker) = (wide(8, 514, 1), wide(9, 512, 3), wide(10, 513, 1));
+        vec![
+            (
+                "a checkpoint entry on a unit of the INSERT, under another key and slot",
+                vec![on_unit.0.clone()],
+                vec![vec![insert(&on_unit.1)]],
+                on_unit.1,
+                vec![],
+                vec![on_unit.0],
+            ),
+            (
+                "a checkpoint entry of the INSERT's key, in another slot and on other units",
+                vec![of_key.clone()],
+                vec![vec![insert(&rekeyed)]],
+                rekeyed,
+                vec![],
+                vec![of_key],
+            ),
+            (
+                "a checkpoint entry in the INSERT's slot, under another key and on other units",
+                vec![in_slot.clone()],
+                vec![vec![insert(&reslotted)]],
+                reslotted,
+                vec![],
+                vec![in_slot],
+            ),
+            (
+                "the INSERT removed behind it, and its key, slot and first unit taken again in its suffix",
+                vec![beside.clone()],
+                vec![vec![
+                    insert(&removed),
+                    remove(&removed, Cause::Evict),
+                    insert(&again),
+                ]],
+                removed,
+                vec![beside, again],
+                vec![],
+            ),
+            (
+                "the INSERT superseded by a later suffix's entry on one of its units",
+                vec![under.clone()],
+                vec![vec![insert(&taken)], vec![insert(&taker)]],
+                taken.clone(),
+                vec![taker],
+                vec![under, taken],
+            ),
+        ]
+    };
+    for (name, base, levels, skipped, live, superseded) in rows {
+        let load = replayed(&base, &levels, &narrow);
+        assert_eq!(load.entries, live, "{name}");
+        assert_eq!(load.report.superseded, ids(&superseded), "{name}");
+        assert_eq!(load.report.wide, 1, "{name}");
+        assert!(load.report.withheld.is_empty(), "{name}: {:?}", load.report);
+        assert!(load.installable(), "{name}: {:?}", load.report);
+        let holes = (&load.report.damage, &load.report.tails);
+        assert!(
+            holes.0.is_empty() && holes.1.is_empty(),
+            "{name}: {holes:?}"
+        );
+        let all = replayed(&base, &levels, &limits());
+        let kept: Vec<CaptureEntry> = (all.entries.iter())
+            .filter(|entry| **entry != skipped)
+            .cloned()
+            .collect();
+        assert_eq!(
+            load.entries, kept,
+            "{name}: the entries under a limit that holds the INSERT, without it"
+        );
+        let counted = SuffixReport {
+            wide: 1,
+            ..all.report
+        };
+        assert_eq!(
+            load.report, counted,
+            "{name}: the report under a limit that holds the INSERT"
+        );
+        let (suffix_live, _, patch, _) = patched(&levels);
+        for entry in &base {
+            let fate = match superseded.contains(entry) {
+                true => Fate::Superseded,
+                false => Fate::Kept,
+            };
+            assert_eq!(
+                patch.fate_of(entry),
+                fate,
+                "{name}: the checkpoint entry under the patch"
+            );
+        }
+        let kept = live.iter().filter(|entry| !base.contains(entry));
+        assert_eq!(
+            suffix_live.iter().collect::<Vec<_>>(),
+            kept.collect::<Vec<_>>(),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_block_of_the_turn_before_on_its_unit_is_a_hole_under_a_suffix_that_starts_at_its_cut() {
     const J: u64 = 4;
