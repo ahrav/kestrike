@@ -144,6 +144,7 @@
           "Each `family=Receipt` line reads `reads=1-3`, or a higher end.",
           "A receipt that cannot be read fails; a whole scan that lists none passes.",
           "has a volume record whose `state:` line reads `retired`.",
+          "A mappings record left on a host for such a retired volume fails the premise once the volume's row is gone, and that record is the cause.",
           "owes none, since no pick takes it; a free one with none kept fails.",
           "A rollout that changes either one ends the old loop first"],
    "order": ["1. No build of the zone, running or kept for a rollback, is older than the commit `b30788b80f`, from the zone's first shard record of such a reach for as long as one stands.",

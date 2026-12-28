@@ -174,7 +174,7 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32))> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32, u64))> {
         let names = self.steps().contains(&Step::Names);
         names.then(|| {
             let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
