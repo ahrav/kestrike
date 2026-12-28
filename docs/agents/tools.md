@@ -4864,6 +4864,10 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   are its queues times its depth times its request size over every drive. With `--allow-no-iommu` it
   holds no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
   ahead of the bind and again behind it.
+- A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
+  memory of its own for each request in flight. fio then ends with an error: the drives are released,
+  and the record holds no figure.
+- fio is started by its path at each rung. Do not replace or update that program while a sweep runs.
 - A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
   them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
 - Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds

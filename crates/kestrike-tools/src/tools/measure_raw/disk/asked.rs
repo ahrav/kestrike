@@ -368,7 +368,8 @@ A drive bound to a user-space driver has no path and is refused as absent.
   --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits
                  and its runs of fio. The write of the record stands outside them
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to the program itself and to no
-                 script. The command asks it for its release ahead of the first write
+                 script. The command asks it for its release ahead of the first write and starts
+                 it by its path for each run: do not replace or update it while the command runs
   --record FILE  a new file, made ahead of the first write and written whole at the end
 Conditions, made by the command:
   fresh           a discard of the whole drive, then one sequential write of the span. A drive
