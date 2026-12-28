@@ -724,13 +724,16 @@ impl Outstanding {
 }
 
 /// The journal's words at the record's turn. `persisted` is the LSN below which every block's write reached its
-/// written terminal; it is not the certified end.
+/// written terminal; it is not the certified end. `head` is the open block's LSN, and `end` the LSN behind the last
+/// record: one above the head where the open block holds a record. A record from before the member `end` states none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     pub(crate) certified: u64,
     pub(crate) persisted: u64,
     pub(crate) head: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) end: Option<u64>,
 }
 
 /// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
@@ -1325,12 +1328,14 @@ pub(super) fn sampled(
     acked: u64,
 ) -> Option<(Journal, bool)> {
     let read = storage.with_suffix(|log| {
+        let end = end(log);
         let words = Journal {
             certified: log.recorded().certified,
             persisted: log.durable(),
             head: log.head(),
+            end: Some(end),
         };
-        (words, log.pending(), end(log))
+        (words, log.pending(), end)
     });
     let (words, pending, end) = read.ok()?;
     late(ends, acked, end);

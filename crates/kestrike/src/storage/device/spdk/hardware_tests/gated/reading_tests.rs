@@ -7488,7 +7488,8 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 /// writes. For each of the nine, standing alone, those of the gated owner as an empty entry: a start and an
 /// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
-/// is the same history with the entry away, which is admitted, replays and passes the check.
+/// is the same history with the entry away, which is admitted and replays: every fact of the reading passes, and the
+/// check then fails on the held unit alone, since these records state no hold ([`WHOLE`]).
 #[test]
 fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     use super::super::cell::commands::{refusal as refused_open, took_record};
@@ -7517,7 +7518,10 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         let (result, _) = checked(dir, None, &passing_cell());
         (result["ok"].clone(), result["reason_code"].clone())
     };
-    let (passed, unread) = ((json!(false), json!(UNHELD)), (json!(false), json!(UNREAD)));
+    let (whole, unread) = (
+        (json!(WHOLE.0), json!(WHOLE.1)),
+        (json!(false), json!(UNREAD)),
+    );
     let first = Armed::First(HELD);
     for at in 0..9 {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
@@ -7574,7 +7578,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             (Some(2), 9),
             "{kind}"
         );
-        assert_eq!(check(dir), passed, "{kind}: with the entry away");
+        assert_eq!(check(dir), whole, "{kind}: with the entry away");
         // The start 1 entered its tenure and left the writes record; the start 2 left one record of its
         // owner's and no tenure record; the start 3 reads.
         let scratch = Scratch::new();
@@ -7599,7 +7603,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             (Some(1), 9),
             "{kind}"
         );
-        assert_eq!(check(dir), passed, "{kind}: with the entry away");
+        assert_eq!(check(dir), whole, "{kind}: with the entry away");
     }
 }
 
@@ -7993,7 +7997,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         let held = &cell[cell.find("\npub(crate) fn owner_held<").expect("the hold")..];
         let held = &held[..held.find("\n}\n").unwrap()];
         assert!(
-            held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
+            held.contains("\n    let exit = owned(base, ordinal, step, tenure);\n"),
             "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();

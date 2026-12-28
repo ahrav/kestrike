@@ -528,6 +528,9 @@ pub(super) fn settled(
 }
 
 pub(crate) fn fill_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let caller = (0, (own_euid(), &Host::system()));
     let read = stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?)));
     match read {
@@ -1166,6 +1169,9 @@ fn tried(
 }
 
 pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
         Ok(exercise) => reusing(&exercise, 0, commands::remote, &mut clock_us),
@@ -3075,16 +3081,19 @@ fn voided(exercise: &Exercise, start: u64, handed: &Handed, why: &str) -> Result
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
+    let taking = match Form::read(var) {
+        Ok(taking) => taking,
+        Err(why) => return usage(&why),
+    };
     let host = Host::system();
     let stated = stated_as(var, (0, (own_euid(), &host))).and_then(|exercise| {
-        let taking = Form::read(var)?;
         if exercise.arm == Arm::Event {
             takeover::own(taking)?;
         }
-        Ok((exercise, taking))
+        Ok(exercise)
     });
     match stated {
-        Ok((exercise, taking)) => {
+        Ok(exercise) => {
             let seen = Seen {
                 boot: host.instance_and_boot().map(|(_, boot)| boot),
                 host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
@@ -3204,7 +3213,7 @@ pub(crate) fn checking<C: Call>(
         Ok(start) => start,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
-    if let Err(why) = takeover::matched(&exercise.base, taking) {
+    if let Err(why) = takeover::matched(&exercise.base, start, taking) {
         return usage(&why);
     }
     let launch = super::reading::launched(&exercise.base.state, start);
@@ -3445,6 +3454,9 @@ impl<S: Signals> Units for Killing<'_, S> {
 /// where the device was not released, beside the directory that the settlement's step admitted under the owner
 /// lock, as [`commands::released_by`] returns it.
 pub(crate) fn kill_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let host = Host::system();
     let caller = (own_euid(), &host);
     let stop =

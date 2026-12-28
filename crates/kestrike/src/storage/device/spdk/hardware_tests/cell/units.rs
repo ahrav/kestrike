@@ -1126,12 +1126,14 @@ pub(crate) fn stop_exit_with(
         }
     }
     let mut opened = false;
-    for ordinal in ordinals(dir, "ready").map_err(unread)? {
-        if opening(dir, ordinal, base)?.is_none() {
-            let name = ready_name(ordinal);
-            return Err(format!("{name} stands with no open record of its start"));
+    for kind in ["ready", "pending", "fence", "overwrite", "readback"] {
+        for ordinal in ordinals(dir, kind).map_err(unread)? {
+            if opening(dir, ordinal, base)?.is_none() {
+                let name = record_name(kind, ordinal);
+                return Err(format!("{name} stands with no open record of its start"));
+            }
+            opened = true;
         }
-        opened = true;
     }
     if last > 0 {
         started(dir, last, base)?;

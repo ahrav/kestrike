@@ -23,8 +23,7 @@ use super::block::{Block, Tag};
 use super::commands::{overwrite, pending, readback, waited};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, own, passed, picked,
-    roomy, unit,
+    FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, own, passed, picked, roomy, unit,
 };
 use super::form::Form;
 use super::form::{EXTENTS, UNIT};
@@ -112,7 +111,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     // Extent 0 loses its last byte, extent 1's write fails, extent 2's read fails and extent 3 stands whole.
     inner.0.borrow_mut().medium.get_mut(&starts[0]).unwrap()[UNIT - 1] ^= 1;
     let written = begun + EXTENTS;
-    inner.ends(tokens[1], CONFLICT);
+    inner.ends(tokens[1], DeviceStatus::Nvme(0x280 << 1));
     for at in [0, 2, 3] {
         inner.ends(tokens[at], DeviceStatus::Kernel(4096));
     }
@@ -149,7 +148,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
         ),
         row(
             1,
-            (&json!({"nvme": 0x83 << 1}), Value::Null),
+            (&json!({"nvme": 0x280 << 1}), Value::Null),
             false,
             Value::Null
         ),
@@ -219,7 +218,15 @@ fn overwrite_and_readback_print_the_records_of_a_tenure_that_ended_its_own_strea
     let exercise = &cycle.exercise;
     let commands = |_: &AtomicBool| {
         assert_eq!(fill(exercise, &OWN), (0, String::new()));
-        let streamed = ran(|timing, out| pending(exercise, (own_euid(), Form::Own), timing, out));
+        let streamed = ran(|timing, out| {
+            pending(
+                exercise,
+                (own_euid(), Form::Own),
+                shape().bytes,
+                timing,
+                out,
+            )
+        });
         [streamed, overwrote(exercise), read_back(exercise, 50_000)]
     };
     let rigs = (&mut rig, &mut doubled);
@@ -278,7 +285,16 @@ fn a_former_s_held_write_that_lands_behind_the_overwrite_fails_the_readback_and_
         });
         let commands = |_: &AtomicBool| {
             assert_eq!(fill(exercise, &OWN), (0, String::new()));
-            ran(|timing, out| pending(exercise, (own_euid(), Form::Own), timing, out)).0
+            ran(|timing, out| {
+                pending(
+                    exercise,
+                    (own_euid(), Form::Own),
+                    shape().bytes,
+                    timing,
+                    out,
+                )
+            })
+            .0
         };
         let rigs = (&mut rig, &mut doubled);
         let (former, streamed, _) = tenure_over(&cycle, rigs, (1, &OWN), holding, commands);

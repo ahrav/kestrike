@@ -312,7 +312,15 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let commands = |kill: &AtomicBool| {
         assert_eq!(fill(exercise, &OWN), (0, String::new()));
         let unmade = succeeded(exercise);
-        let streamed = ran(|timing, out| pending(exercise, (own_euid(), Form::Own), timing, out));
+        let streamed = ran(|timing, out| {
+            pending(
+                exercise,
+                (own_euid(), Form::Own),
+                shape().bytes,
+                timing,
+                out,
+            )
+        });
         kill.store(true, Ordering::Release);
         (unmade, streamed.0)
     };
@@ -482,7 +490,7 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() 
         let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
         let commands = |_: &AtomicBool| {
             assert_eq!(fill(exercise, &given), (0, String::new()));
-            let streamed = ran(|timing, out| pending(exercise, by, timing, out));
+            let streamed = ran(|timing, out| pending(exercise, by, shape().bytes, timing, out));
             let written = ran(|timing, out| overwrite(exercise, by, timing, out));
             let control = checked(exercise, Arm::Control, Some(form), 1);
             let event = checked(exercise, Arm::Event, Some(form), 1);
