@@ -60,7 +60,11 @@ charge beside its budget, and its line `layout` the `units`, `slots`,
 blocks. For a sizing that the plan refuses it prints the plan's refusal and
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
-alone. With `--engine-bytes <n>` the command plans under that engine budget
+alone. Its plan is of a volume of kind `ebs`, with no mapped device. An
+owner's start plans on the kind that its host's mappings file records
+(`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
+queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` the
+command prints the figures of `ebs`. With `--engine-bytes <n>` the command plans under that engine budget
 in place of 268,435,456, and prints the value on its first line. Its line
 `budgets` gives the start's allowance, the capture's headroom and their sum
 with the engine budget.
@@ -68,12 +72,7 @@ with the engine budget.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on the device kinds `ebs` and `nvme`, which holds 4
-puts in all. An owner on `hdd` holds 32 puts in all and evicts while fewer
-than 6,050 units are free, where an owner of 4 puts evicts under 758, so up
-to 84 fewer objects of 253,888 bytes rest on its volume. The smallest volume
-that plans on `hdd` at 1,024 keys and an `object_bytes` of 253,888 is 41 MiB,
-where a volume of 20 MiB plans on `ebs`.
+are those of an owner on the device kind `ebs`, which holds 4 puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -85,7 +84,7 @@ filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
-PUT was refused a run for, and makes it by evicting the residents of one
+PUT found no run for, and makes it by evicting the residents of one
 window around its longest free run. On a simulated device, on a volume whose
 units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
@@ -108,15 +107,31 @@ percent of the units or more at every publication behind the fill.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
-- **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
-  holds one bit for each object slot and each unit of 4 KiB, and the plan
-  holds it to 67,108,864 bytes. At 1,024 keys a volume of
-  2,199,036,084,224 bytes plans, and one of 4,096 bytes more is refused.
+- **A volume as large as a drive plans.** The warm load's guard holds one
+  bit for each object slot and each unit of 4 KiB, and the start's
+  allowance counts it in the recovery's input bytes and in the slot's
+  decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
+  plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
+  charge of 196,402,464 bytes. Under the absent `engine_bytes` a volume of
+  7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  is refused at the engine budget. On that drive the absent key admits
+  458,688 keys of 1,024 bytes, and the start's allowance there passes
+  1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
   larger `object_bytes`, and its refusal names the limit. The command prints
   the size the storage places as `placed_bytes`.
+- **A volume is full by its slots as well as by its bytes.** Each object
+  that rests takes one object slot and the units of its bytes, and the owner
+  evicts down to the lesser of the two. Size a volume by both: `keys_max` for the
+  count of its objects and `volume_bytes` for their bytes. A volume sized by
+  its bytes alone runs out of slots where its objects are smaller than that
+  sizing took them to be, and the units past the last slot stay empty. A
+  restart reads by the slots as well, in both of its parts: the checkpoint
+  grows with the objects that rest and the delta blocks with `keys_max`, up
+  to 16,387 blocks, whatever the volume's bytes
+  ([How a tenure ends](#how-a-tenure-ends)).
 
 A workload of more objects than one owner rests under that budget takes a
 larger `engine_bytes` or more owners, whatever the volume size. Neither
@@ -133,6 +148,8 @@ from the layout's entries, `keys_max` and 64 more:
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
   policy's side list, the arena's backing, and a thirty-second of that sum.
+  The recovery's input bytes hold the warm load's guard, so this budget
+  follows the volume's units as well.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
@@ -140,9 +157,9 @@ from the layout's entries, `keys_max` and 64 more:
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is 7,697,591,193 bytes, the capture's headroom 3,880,034,268 bytes
-and the sum 15,872,592,757 bytes.
+3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+allowance is about 7,697 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 15,872 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -186,8 +203,9 @@ each takes:
   `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum. A larger owner's three budgets are larger
-  ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
+  stand beside that sum. A larger owner's three budgets are larger, and so
+  is the start budget of a volume whose guard lifts a warm start's charges
+  past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
@@ -195,12 +213,6 @@ each takes:
 The 21 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
-An owner on `hdd` asks an arena of 117,440,512 bytes, 56 pages of 2 MiB: 256
-read buffers and 96 write buffers of 262,144 bytes, 16 maintenance buffers
-and 1,112 receive buffers. Inside its start's allowance that owner charges
-132,808,804 bytes for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where an owner on `ebs` charges
-58,749,764.
 
 No program runs a standby's wait today. A lab build of `kestrike-owner`
 whose records name its host standby, or name it in no role, ends with exit
@@ -253,9 +265,7 @@ them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places. The
-caps are those of an owner on `ebs` and on `nvme`. An owner on `hdd` holds
-32 puts in all and 16 for a client on a table of 40 request slots, and its
-index holds 32 fill records. On a device of the kind `hdd`,
+On a device of the kind `hdd`,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
@@ -274,6 +284,11 @@ The plan's index holds 4 fill records, one for each put of the widest cap,
 and a BEGIN that found none free would end `Failed` with status 9: in the
 plan's cases two clients that keep 4 fills in flight meet none.
 
+A put whose object finds no free run of units waits for one, at most 60 ms,
+and keeps its place through the wait. The plan gives each put a waiting
+place, 4 on `ebs`, so no put ends for the count of the puts that
+wait.
+
 A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
 session and for a put, where both ends advertise it: a session takes the
 lesser of its two ends' windows, so a client that advertises 4 keeps 4
@@ -290,8 +305,18 @@ polling CPU of its own, and no more than 2 hosts read a whole zone that way.
 
 ## Under a stated rate
 
-An owner's configuration may state the two rates its volume is provisioned
-for, `volume_iops` and `volume_bytes_per_sec`, both or neither. With both,
+An owner's file may hold the two rates its volume is provisioned for,
+`volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
+reads them. An owner that starts from a file with either key is refused at
+its start, by both keys, on every kind of device, and `kestrike-inspect plan`
+plans through the same function (`Plan::starting`). The table a rate derives
+waits for the stop that ends an owner's open writes ahead of the disable, and
+for its runs on a device, so an owner's file states neither key today. On
+`hdd` the two keys move no count of the plan, and on a local `nvme` drive,
+which sends no reservation Report, they move none either. The rest of this
+section states what the plan's rule (`Plan::of`) derives from the two rates.
+
+With both,
 the plan takes its command table, its request slots and its buffers from one
 rule: from the commands its driver keeps accepted at once, from the buffers
 the plan grants and from those rates. State the provisioned figures and none
@@ -330,12 +355,67 @@ commands, 8 gets and 4 puts. A volume's layout is the same under every rate
 and every queue, so a volume laid out before a rate was stated opens under
 one, and the other way.
 
+## On a local NVMe device
+
+On a device of the kind `nvme` the plan takes the same rule with neither
+rate key: a local drive sends no reservation Report, so the commands its
+driver keeps are the one bound on its table. The plan asks the driver for 2
+queue pairs and a table of 96 commands: 72 for reads, 23 for writes and 1 for
+the metadata command. It holds 72 gets and 23 puts, 95 request slots, and
+gives each of two clients a share of 47 and a session 47 slots, 11 of them
+for a client's puts. At most 24 writes stand open at the device at once: the
+23 write slots and the metadata slot. Its arena holds 256 read buffers and 64
+write buffers of 131,072 bytes, 16 maintenance buffers and 1,112 receive
+buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
+datagrams in a poll and sends as many.
+
+Each of the 23 puts has a waiting place for a free run of units, as each of
+the 4 puts has on `ebs`.
+
+Its low-unit mark is 4,349 units where the mark of an owner of 4 puts is 758,
+so fewer objects rest on its volume than the table above gives, and a volume
+that places fewer units than the mark is refused at the plan.
+
+Where the driver keeps 48 commands, the same owner attaches once and serves
+over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
+11 puts. Where it keeps 24, the table is 24: 16 reads and 7 writes, 16 gets
+and 7 puts. A driver that keeps fewer is refused at the serving gate.
+
 A client that uses a session's slots asks for them and holds the receive
 buffers they take
 ([the receive buffers of a session's gets](client-host.md#hugepages)). An
 earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
+
+## On a device of the kind hdd
+
+On a device of the kind `hdd` that sends no reservation Report the plan
+takes the same rule with neither rate key, under the kind's row: at most 8
+read commands at the device. The plan asks the driver for a table of 48
+commands: 8 for reads, 39 for writes and 1 for the metadata command. Its
+writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
+40 request slots, and gives each of two clients a share of 20 and a session
+20 slots, 16 of them for a client's puts. At most 32 writes stand open at the
+device at once, one for each put, under the 39 write slots and the metadata
+slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
+16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
+of 2 MiB. Inside its start's allowance an owner of one client on `hdd`
+charges 82,463,148 bytes for the arena, a cold attach, the endpoint, the
+native stages and the capture's side list, where one on `ebs` charges
+58,759,796.
+
+Each of the 32 puts on `hdd` has a waiting place for a free run of units and
+a fill record.
+
+On `hdd` the low-unit mark is 6,050 units, so up to 84 fewer objects of
+253,888 bytes rest on its volume than the table above gives, and the
+smallest volume that plans at 1,024 keys and that `object_bytes` is 41 MiB,
+where 20 MiB plan on `ebs`.
+
+Where the driver of an `hdd` device keeps 24 commands, the owner serves over
+the same arena with a table of 24: 8 reads and 15 writes, 8 gets and 15 puts.
+Where it keeps 16, the table is 16: 8 reads and 7 writes, 8 gets and 7 puts.
 
 ## How a tenure ends
 
@@ -406,6 +486,18 @@ or sooner.
 No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
+
+Behind a planned end of an incarnation that ran 50 seconds or longer the
+supervisor starts the next one with no wait. Behind a planned end of a shorter
+run it waits 1 second, and behind every other end 1 second that doubles to 8
+over ends in a row
+(BACKOFF-FIRST in `crates/kestrike/src/host/supervise.rs`). So the
+supervisor's backoff is no part of that time for a roll that comes 50 seconds
+or more behind its incarnation's start. The 50 seconds are
+the least time a roll over a record that names no standby stands behind its
+tenure's open, so a planned end that comes sooner is held as one that can repeat at
+once: a roll that a shard with a standby starts inside 50 seconds, a
+requested restart and a transfer that soon wait the second.
 
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
@@ -525,6 +617,47 @@ and three quarters of the largest room, 2,752,510 entries, are used in
 about 8.6 hours; at one delete in a hundred of the same changes they are
 used in about 18 days. No document names the rate at which a service
 invalidates distinct keys: whoever creates a shard needs that figure first.
+
+**What the entries cost at each start.** An entry is paid for when its
+invalidation commits, and again at every start for the shard's whole life.
+A start reads and then writes each of the `B` pages whole, whatever the
+tenure before it changed (`Fencing::fenced` in
+`crates/kestrike/src/storage/cache/coverage.rs`), so its price follows the
+pages' size and not the changes. Under the production class a page write
+costs one write unit for each started 1,024 bytes of its item, and a page
+read one read unit for each started 4,096. An owner that ends its tenures
+by its slots starts about every 5 minutes on any shard whose objects change
+([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
+a minute on. The two rules multiply: `B` page writes of
+the pages' size about every 5 minutes.
+
+Runs of five tenures in a row on a simulated store and device, of an owner
+with the plan's 4 slots and one change of a cached key a second, ended each
+tenure 302.99 s behind its open, and each start wrote every page. At that
+pace, 303 s, a day holds 285 starts. By the two unit rules, on pages of
+equal counts:
+
+- 430 pages of 233 entries, 100,190 entries: 4.8 MB and 4,730 write units
+  a start, 1.37 GB and 1.35 million write units a day.
+- 430 pages of 2,326 entries, 1,000,180 entries: 48.0 MB and 47,300 write
+  units a start, 13.7 GB and 13.5 million write units a day.
+- 430 pages of 6,401 entries, 2,752,430 entries: 132.1 MB, 129,430 write
+  units and 32,680 read units a start, 37.7 GB and 36.9 million write units
+  a day.
+- 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
+  write units a start, 37.7 GB and 37.1 million write units a day.
+
+An owner that spends its delta blocks first starts more often, above 54
+blocks a second at 4,096 keys or more: up to 1,728 times a day on single
+reach, six times these figures.
+
+An entry of the third row costs 13.4 write units for each day it stands.
+Its commit, alone in a page write, costs the 301 units of its page once, so
+the starts pass the commit's price after 22 days. The starts write more
+page bytes than the changes of their tenures wherever fewer than `B / 303`
+changes a second each take a page write: 1.4 a second on 430 pages and 3.4
+on 1,024. No store of a provider was called for these figures, and a
+start's store calls took no time in the runs.
 
 A warm start charges its budget nothing for the coverage: it reads the
 table through its fencing's own pointer (`WarmSource::new` in

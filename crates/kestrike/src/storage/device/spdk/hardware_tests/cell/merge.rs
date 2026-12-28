@@ -79,10 +79,13 @@ merge's twenty keys, in at most 1048576 bytes, of the merge's form, whose compar
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
 noise, characterization or candidate, a seed under 16777216, a commit of 40 lowercase hexadecimal digits, a
-workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, a compare of whole or
-edges, a journal of closed or open, and a shape that is null where unit 1's
+workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
+segment-untrusted, a compare of whole or
+edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
+above 0 beside edges, a concurrency above 0, a journal of closed or open, and a shape that is
+null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
-units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
+units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
@@ -155,10 +158,14 @@ phases in order, or holds a line above 4096 bytes, a get under load or refill, a
 acknowledged, a load with no fill or a row of more than 536870912 bytes, the object limit; a generator of null,
 one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
-the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
-or above 0 beside compared_bytes of 0, one whose compared_bytes stand below its hit_bytes under the whole
-compare, or a share_ppm at or above the bound; a clock other than scripted, a compare other than whole or
-edges, a journal other than closed or open, phases other than the five in order, which a unit that ended
+the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is above 0 beside compared_bytes of
+0, or is 0 beside compared_bytes above 0 under the whole compare, one whose compared_bytes stand below its
+hit_bytes under the whole compare, or a share_ppm at or above the bound; a clock other than scripted, segment or
+segment-untrusted, a compare other than whole or
+edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
+pool_bytes beside the whole compare or none beside edges, a concurrency of 0, a
+clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
+phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
 gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
 lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
@@ -176,7 +183,7 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare or journal,
+in clock, compare, pool_bytes, concurrency or journal,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -190,7 +197,9 @@ one unit begins a phase before another unit ended the phase ahead of it; and a m
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
 The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
-cpus, samples_sha256, shape_sha256, generator and hugepages; for each phase and unit begin_us, end_us, rows,
+cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
+shape_product; for each phase and
+unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
 The merge reads no boot and no device: the operator hands it the directories of one run and keeps them stable
@@ -231,7 +240,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 14] = [
+pub(crate) const COMPARED: [&str; 16] = [
     "form",
     "run",
     "cycle",
@@ -245,6 +254,8 @@ pub(crate) const COMPARED: [&str; 14] = [
     "shape",
     "clock",
     "compare",
+    "pool_bytes",
+    "concurrency",
     "journal",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
@@ -499,6 +510,22 @@ fn written(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
     }
 }
 
+fn unitless(mut record: Value) -> Value {
+    let added = ["clock", "compare", "journal"];
+    let empty = record["units"].as_array().is_some_and(Vec::is_empty);
+    let Some(fields) = record.as_object_mut().filter(|_| empty) else {
+        return record;
+    };
+    if added.iter().all(|key| !fields.contains_key(*key)) {
+        for key in added {
+            fields.insert(key.to_owned(), Value::Null);
+        }
+    }
+    fields.entry("pool_bytes").or_insert(Value::Null);
+    fields.entry("concurrency").or_insert(Value::Null);
+    record
+}
+
 fn of_form(value: Value, name: &str) -> Result<Value, String> {
     match value["form"].as_u64() {
         Some(FORM) => Ok(value),
@@ -661,11 +688,30 @@ pub(crate) struct Shaped {
 }
 
 fn clocked(clock: &str) -> bool {
-    clock == "scripted"
+    ["scripted", "segment", "segment-untrusted"].contains(&clock)
 }
 
 fn compared(word: &str) -> bool {
     ["whole", "edges"].contains(&word)
+}
+
+fn caused(untrusted: bool, cause: Option<&str>) -> bool {
+    match cause {
+        Some(cause) => untrusted && !cause.is_empty(),
+        None => !untrusted,
+    }
+}
+
+fn paired(class: &str, compare: &str) -> bool {
+    compare != "edges" || class == "characterization"
+}
+
+fn drawn(compare: &str, pool_bytes: Option<u64>) -> bool {
+    pool_bytes.is_some_and(|bytes| bytes > 0) == (compare == "edges")
+}
+
+fn trusted(class: &str, clock: &str) -> bool {
+    clock != "segment-untrusted" || class == "characterization"
 }
 
 fn journaled(word: &str) -> bool {
@@ -695,7 +741,7 @@ struct Warmed {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Generated {
+pub(crate) struct Generated {
     pattern_bytes: u64,
     pattern_us: u64,
     hit_bytes: u64,
@@ -757,7 +803,19 @@ struct Record {
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
     clock: String,
+    #[serde(deserialize_with = "stated")]
+    clock_cause: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    shape_selected: Option<bool>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
     compare: String,
+    #[serde(deserialize_with = "stated")]
+    pool_bytes: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
     phases: Vec<String>,
     journal: String,
     cpus: Keyed<Owned>,
@@ -823,6 +881,14 @@ struct MergedUnit {
     generator: Keyed<Generated>,
     #[serde(deserialize_with = "stated")]
     hugepages: Option<Keyed<Pages>>,
+    #[serde(deserialize_with = "stated")]
+    clock_cause: Option<String>,
+    #[serde(rename = "shape_selected", deserialize_with = "stated")]
+    _shape_selected: Option<bool>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -882,6 +948,10 @@ struct Merged {
     #[serde(deserialize_with = "stated")]
     compare: Option<String>,
     #[serde(deserialize_with = "stated")]
+    pool_bytes: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
+    #[serde(deserialize_with = "stated")]
     journal: Option<String>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
@@ -906,7 +976,12 @@ impl Merged {
             .as_deref()
             .is_none_or(|refusal| self.caused(refusal));
         let whole = self.refusal.is_none() && self.compare.as_deref() != Some("edges");
-        let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm, whole);
+        let untrusted = self.clock.as_deref() == Some("segment-untrusted");
+        let refused = self.refusal.is_some();
+        let copied = |Keyed(unit): &Keyed<MergedUnit>| {
+            let cause = unit.clock_cause.as_deref();
+            unit.copied(self.bound_ppm, whole) && (refused || caused(untrusted, cause))
+        };
         let mut paths = HashSet::new();
         let units = self.units.len() <= UNITS_MAX
             && self.units.iter().all(copied)
@@ -935,12 +1010,20 @@ impl Merged {
                 self.shape.is_none(),
                 self.clock.is_none(),
                 self.compare.is_none(),
+                self.pool_bytes.is_none(),
+                self.concurrency.is_none(),
                 self.journal.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
+        let classed = (self.class.as_deref()).zip(self.compare.as_deref());
+        let sealed = (self.class.as_deref()).zip(self.clock.as_deref());
         let owned = self.clock.as_deref().is_some_and(clocked)
             && self.compare.as_deref().is_some_and(compared)
+            && classed.is_some_and(|(class, compare)| paired(class, compare))
+            && sealed.is_some_and(|(class, clock)| trusted(class, clock))
+            && (self.compare.as_deref()).is_some_and(|compare| drawn(compare, self.pool_bytes))
+            && self.concurrency.is_some_and(|slots| slots > 0)
             && self.journal.as_deref().is_some_and(journaled);
         if !owned {
             return false;
@@ -1118,9 +1201,13 @@ fn device_named(serial: &str, namespace: &str) -> bool {
 }
 
 impl Generated {
-    fn admitted(&self, bound_ppm: u64, whole: bool) -> Result<(), String> {
+    pub(crate) fn admitted(&self, bound_ppm: u64, whole: bool) -> Result<(), String> {
         let (hit_bytes, compared_bytes) = (self.hit_bytes, self.compared_bytes);
-        if hit_bytes == u64::MAX || (hit_bytes == 0) != (compared_bytes == 0) {
+        let paired = match whole {
+            true => (hit_bytes == 0) == (compared_bytes == 0),
+            false => hit_bytes == 0 || compared_bytes != 0,
+        };
+        if hit_bytes == u64::MAX || !paired {
             return Err(format!(
                 "{RECORD} holds a generator of hit_bytes or compared_bytes the measure command never states"
             ));
@@ -1217,6 +1304,8 @@ impl Shaped {
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join.unwrap_or(0),
+            read_buffers: None,
+            write_buffers: None,
         }
     }
 
@@ -1327,6 +1416,14 @@ impl Record {
             && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated(Arena::of(&self.kind)))
             && clocked(&self.clock)
             && compared(&self.compare)
+            && paired(&self.class, &self.compare)
+            && trusted(&self.class, &self.clock)
+            && drawn(&self.compare, self.pool_bytes)
+            && self.concurrency.is_some_and(|slots| slots > 0)
+            && caused(
+                self.clock == "segment-untrusted",
+                self.clock_cause.as_deref(),
+            )
             && journaled(&self.journal);
         held.then(|| header_line(&header, &self.run))
     }
@@ -1819,6 +1916,10 @@ pub(crate) fn record(
             "shape_sha256": unit.record["shape"]["sha256"],
             "generator": unit.record["generator"],
             "hugepages": unit.record["hugepages"],
+            "clock_cause": unit.record["clock_cause"],
+            "shape_selected": unit.record["shape_selected"],
+            "shape_run": unit.record["shape_run"],
+            "shape_product": unit.record["shape_product"],
         })
     });
     record.insert("units".to_owned(), Value::Array(each.collect()));
@@ -1890,7 +1991,7 @@ pub(crate) fn unmarked(
             }
         }
     }
-    let merged = of_form(record, RECORD).ok();
+    let merged = of_form(record, RECORD).ok().map(unitless);
     let merged = merged.and_then(|record| Merged::deserialize(&record).ok());
     let Some(merged) = merged.filter(Merged::written) else {
         return Err(foreign());

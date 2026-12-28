@@ -54,7 +54,7 @@ pub(crate) use authority::lapse_plant;
 pub(crate) use authority::reclaim_plant;
 pub use authority::{
     AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
-    RegistrantJudgment, ServingAuthority, ServingClock,
+    RegistrantJudgment, ReportCounts, ServingAuthority, ServingClock,
 };
 #[cfg(test)]
 mod bootstrap_deadline_tests;
@@ -109,6 +109,8 @@ pub(crate) use fence::gated;
 pub(crate) use label_tests::place_lower_root;
 #[cfg(test)]
 mod fenced_invalidation_tests;
+#[cfg(test)]
+mod fold_tests;
 mod following;
 #[cfg(test)]
 mod following_tests;
@@ -139,6 +141,8 @@ mod helpers_model;
 mod helpers_tests;
 #[cfg(test)]
 mod journal_tests;
+#[cfg(test)]
+mod late_report_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 mod loaded_ends;
@@ -327,11 +331,11 @@ pub(crate) use helpers_tests::{Bomb, Dropped};
 #[cfg(test)]
 pub(crate) use read::RawRead;
 pub(crate) use read::ReadSpan;
+pub(crate) use read::{ChunkFold, Holder, JoinedRefusal, KeyRead};
 pub use read::{
     ControlRefusal, Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
     ReadRefused, ReadStatus, ValidatedChunk, VerifiedReadInfo,
 };
-pub(crate) use read::{Holder, JoinedRefusal, KeyRead};
 pub use report::{
     PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase, RecoveryReport, Transition,
 };

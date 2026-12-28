@@ -2172,6 +2172,80 @@ pub(crate) fn attach_budget(_kind: &str) -> usize {
     super::owner::ENGINE_BUDGET
 }
 
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_WORDS: &str = "scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment(
+    _stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    Err("the start form opens no shipped clock provider".to_owned())
+}
+
+pub(crate) fn clock_said(_report: &crate::storage::ClockReport) -> Result<(), String> {
+    Err("unread".to_owned())
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    None
+}
+
+pub(crate) fn label(_records: Option<&Records>) -> &'static str {
+    "shared"
+}
+
+pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
+    None
+}
+
+pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {
+    super::super::TICK
+}
+
+pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {
+    None
+}
+
+pub(crate) fn events<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> usize {
+    16
+}
+
+pub(crate) fn bounded<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) {
+}
+
+pub(crate) fn compared<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    None
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    _storage: &Storage<TestPlatform>,
+    _arena: &crate::storage::BufferArena<TestPlatform>,
+    _disk: &D,
+    _depth: u16,
+) -> Option<bool> {
+    None
+}
+
 pub(crate) fn gated_returned(_code: &str) -> bool {
     false
 }

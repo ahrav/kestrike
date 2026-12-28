@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::clocked::Note;
 use super::inputs::{Base, Inputs};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
@@ -124,9 +125,15 @@ pub(crate) type Released = Result<String, String>;
 pub(crate) struct Attached {
     pub(crate) compare: &'static str,
     pub(crate) end: End,
+    pub(crate) clock: &'static str,
+    pub(crate) clock_cause: Option<String>,
+    pub(crate) shape_selected: Option<bool>,
+    pub(crate) compared: Option<(Value, Value)>,
+    pub(crate) notes: Vec<Note>,
+    pub(crate) pool_bytes: Option<u64>,
+    pub(crate) concurrency: Option<u32>,
 }
 
-pub(crate) const CLOCK: &str = "scripted";
 pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
@@ -135,6 +142,13 @@ impl Attached {
         Self {
             compare: super::ops::Compare::Whole.word(),
             end: End::Refill,
+            clock: "scripted",
+            clock_cause: None,
+            shape_selected: None,
+            compared: None,
+            notes: Vec::new(),
+            pool_bytes: None,
+            concurrency: None,
         }
     }
 
@@ -223,6 +237,27 @@ pub(crate) fn ended_on(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn ended_attached(
+    sets: (Option<&str>, &str),
+    (inputs, kind): (&Inputs, &str),
+    ran: &Ran,
+    released: Released,
+    (provenance, attached): (Provenance, Attached),
+) -> Ended {
+    let unjudged = || Ok::<_, Unjudged>(Vec::new());
+    let run = (inputs, kind);
+    ended_with(
+        run,
+        Ok(ran),
+        released,
+        unjudged,
+        (provenance, attached),
+        Ran::rows,
+        sets,
+    )
+}
+
 pub(crate) fn cell_ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
@@ -279,7 +314,11 @@ fn ended_with(
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
-    let opens: Vec<Value> = ran.map_or(Vec::new(), rows);
+    let mut opens: Vec<Value> = ran.map_or(Vec::new(), rows);
+    for (open, note) in opens.iter_mut().zip(&attached.notes) {
+        open["clock_wait_us"] = json!(note.wait_us);
+        open["label"] = json!(note.label);
+    }
     let drained: serde_json::Map<String, Value> = (attached.listed().iter())
         .map(|&phase| {
             let counts = ran.map_or(Drained::default(), |ran| ran.drained_in(phase));
@@ -343,8 +382,16 @@ fn ended_with(
         "exit": exit,
     });
     let mut record = record;
-    record["clock"] = json!(CLOCK);
+    record["clock"] = json!(attached.clock);
+    record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
+    record["shape_selected"] = json!(attached.shape_selected);
+    let (shape_run, shape_product) = attached.compared.clone().unzip();
+    record["shape_run"] = json!(shape_run);
+    record["shape_product"] = json!(shape_product);
     record["compare"] = json!(attached.compare);
+    record["pool_bytes"] = json!(attached.pool_bytes);
+    let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
+    record["concurrency"] = json!(slots);
     record["journal"] = json!(JOURNAL);
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()

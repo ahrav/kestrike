@@ -2069,6 +2069,294 @@ pub(crate) fn attach_budget(kind: &str) -> usize {
     }
 }
 
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub(crate) const CLOCK_WORDS: &str = "segment or scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("segment") => Some(true),
+        Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment_at(
+    segment: &Path,
+    marker: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<crate::storage::SegmentV2, String> {
+    let opened = crate::storage::SegmentV2::open_waiting(
+        segment,
+        marker,
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+        crate::storage::portable::START_WAIT,
+        stopped,
+        CLOCK.max_uncertainty_ns,
+    );
+    opened.map_err(|error| format!("the shipped clock provider: {error:?}"))
+}
+
+pub(crate) fn segment(
+    stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+    Ok(Box::new(segment_at(segment, marker, stopped)?))
+}
+
+pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {
+    use crate::storage::portable::Absent;
+    let absent = [
+        Absent::Untrusted,
+        Absent::WidthExceeded,
+        Absent::EarliestZero,
+        Absent::MonotonicUnavailable,
+        Absent::LiveDeadlinePassed,
+        Absent::Overflow,
+    ];
+    let counted = absent
+        .into_iter()
+        .find(|&cause| report.absent.of(cause) != 0);
+    match (report.trust, counted) {
+        (None, _) => Err("unread".to_owned()),
+        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!("{cause:?}")),
+        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!("absent {cause:?}")),
+        (Some(crate::storage::Trust::Trusted), None) => Ok(()),
+    }
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
+        return Some(format!("{cause:?}"));
+    }
+    let reason = volume.recovery_report().warm.reason;
+    reason.map(|reason| format!("warm load {reason:?}"))
+}
+
+pub(crate) fn label(records: Option<&Records>) -> &'static str {
+    use crate::failover::records::LabelState;
+    let Some(records) = records else {
+        return "shared";
+    };
+    match records.enrolled().and_then(|read| read.value().label) {
+        None => "unlabeled",
+        Some(label) if label.state == LabelState::Committed => "committed",
+        Some(_) => "pending",
+    }
+}
+
+pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Value {
+    serde_json::json!({
+        "read_ops": shape.read_ops,
+        "read_commands": shape.read_commands,
+        "read_ahead": shape.read_ahead,
+        "buffer_bytes": shape.buffer_bytes,
+        "table_depth": shape.table_depth,
+        "metadata_commands": shape.metadata_commands,
+        "write_join": shape.write_join,
+    })
+}
+
+/// The host's plan of a start over a device of `kind`.
+fn plan_of(kind: DeviceKind) -> crate::host::plan::Plan {
+    let row = bind::identities().find(|&(listed, _, _)| listed == kind);
+    let mapped = NvmeBinding {
+        volume: String::new(),
+        bdf: String::new(),
+        nsid: 1,
+        sector_size: 512,
+        capacity: 0,
+        original_driver: String::new(),
+        original_override: None,
+        kind,
+        serial: String::new(),
+        pci: row.map_or((0, 0), |(_, _, pci)| pci),
+    };
+    crate::host::plan::sizing::unrated(&mapped).expect("each kind plans with no rate stated")
+}
+
+pub(crate) fn shape_of(kind: DeviceKind) -> crate::storage::AttachShape {
+    plan_of(kind).shaped().shape
+}
+
+/// The storage poll of the host's plan for a volume of `kind`.
+pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
+    let plan = |kind| plan_of(kind).tick();
+    DeviceKind::parse(kind).map_or(super::super::TICK, plan)
+}
+
+/// The read and write buffers of the host's plan for a volume of `kind`.
+pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
+    let shaped = DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped());
+    shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
+}
+
+pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
+    DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
+}
+
+/// The events one poll of the owner over `volume` may push.
+pub(crate) fn events<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> usize {
+    crate::net::tick_events(&volume.read_shape())
+}
+
+/// What an owner runs a volume under. [`ran`] reads it from the attached volume and [`product`] from the host's
+/// plan for the attached device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Bounds {
+    pub(crate) queue_pairs: u32,
+    pub(crate) table_depth: u32,
+    pub(crate) read_ops: u32,
+    pub(crate) read_commands: u32,
+    pub(crate) read_ahead: u8,
+    pub(crate) metadata_commands: u32,
+    pub(crate) write_commands: u32,
+    pub(crate) open_writes: u32,
+    pub(crate) write_join: u32,
+    pub(crate) buffer_bytes: u32,
+    pub(crate) read_buffers: u32,
+    pub(crate) write_buffers: u32,
+    pub(crate) maintenance_buffers: u32,
+    pub(crate) submit_burst: u32,
+    pub(crate) terminal_burst: u32,
+    pub(crate) validate_bytes: usize,
+    pub(crate) events: usize,
+}
+
+pub(crate) fn ran<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Bounds {
+    use crate::storage::PoolKind;
+    let (tick, table_depth, write_commands, open_writes) = volume.run_bounds();
+    let (events, reads, storage) = (events(volume), volume.read_shape(), volume.storage());
+    let pool = |kind| arena.config().pool(kind);
+    let table = volume.table_mut();
+    Bounds {
+        queue_pairs: super::device::granted(table.attach_facts())
+            .map_or(1, |(_, queue)| queue.pairs),
+        table_depth,
+        read_ops: reads.read_ops,
+        read_commands: storage.read_commands,
+        read_ahead: reads.read_ahead,
+        metadata_commands: storage.metadata_commands,
+        write_commands,
+        open_writes,
+        write_join: storage.write_join,
+        buffer_bytes: pool(PoolKind::ReceiveWrite).buffer_len,
+        read_buffers: pool(PoolKind::ReadResponse).count,
+        write_buffers: pool(PoolKind::ReceiveWrite).count,
+        maintenance_buffers: pool(PoolKind::Maintenance).count,
+        submit_burst: tick.submit_burst,
+        terminal_burst: tick.terminal_burst,
+        validate_bytes: tick.validate_bytes,
+        events,
+    }
+}
+
+/// `None` for a driver that states no kind and for one the plan's shape cannot lower to.
+pub(crate) fn product<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<Bounds> {
+    use crate::storage::{AttachShape, DriverGrant, ReadShape};
+    let reads = volume.read_shape();
+    let table = volume.table_mut();
+    let kind = table.attach_facts()?.kind;
+    let limits = table.reservation_limits();
+    let plan = plan_of(kind);
+    let driver = DriverGrant::of(table.geometry(), limits);
+    let asked = DriverGrant {
+        queue: DriverGrant::expected(kind, None).queue,
+        ..driver
+    };
+    let derived = |driver| {
+        AttachShape::derive(Some(kind), driver, super::owner::CHUNK_LEN, &plan.grant()).ok()
+    };
+    let asked = derived(&asked)?;
+    let shaped = match driver.queue < u32::from(asked.shape.table_depth) {
+        true => derived(&driver)?,
+        false => asked,
+    };
+    let (shape, tick) = (
+        shaped.shape,
+        crate::host::plan::lowered_tick(plan.tick(), &shaped),
+    );
+    Some(Bounds {
+        queue_pairs: plan.spdk().queue_pairs,
+        table_depth: u32::from(shape.table_depth),
+        read_ops: shape.read_ops,
+        read_commands: shape.read_commands,
+        read_ahead: shape.read_ahead,
+        metadata_commands: shape.metadata_commands,
+        write_commands: shaped.write_commands,
+        open_writes: shaped.open_writes,
+        write_join: shape.write_join,
+        buffer_bytes: shape.buffer_bytes,
+        read_buffers: shaped.read_buffers,
+        write_buffers: shaped.write_buffers,
+        maintenance_buffers: shaped.maintenance_buffers(),
+        submit_burst: tick.submit_burst,
+        terminal_burst: tick.terminal_burst,
+        validate_bytes: tick.validate_bytes,
+        events: crate::net::tick_events(&ReadShape {
+            read_ops: shape.read_ops,
+            ..reads
+        }),
+    })
+}
+
+/// Holds `volume` to the open writes of the host's plan, as the serving start does behind its attach.
+pub(crate) fn bounded<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) {
+    if let Some(product) = product(volume) {
+        volume.bound_open_writes(product.open_writes);
+    }
+}
+
+/// The two objects a run's record states: the bounds the owner over `volume` ran under and the product's own.
+pub(crate) fn compared<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    let (ran, product) = (ran(volume, arena), product(volume)?);
+    Some((serde_json::json!(ran), serde_json::json!(product)))
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    storage: &Storage<TestPlatform>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    disk: &D,
+    depth: u16,
+) -> Option<bool> {
+    use crate::storage::device::ShapeHeld;
+    use crate::storage::{AttachShape, HostGrant};
+    let facts = disk.attach_facts();
+    let kind = facts.map(|facts| facts.kind);
+    let host = kind.map_or(HostGrant::UNSTATED, HostGrant::planned);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    let held = ShapeHeld::of(storage, arena);
+    let shaped = AttachShape::admit_derived(&held, driver, kind, depth, &host);
+    let paired = match super::device::granted(facts) {
+        Some((requested, queue)) => queue.pairs >= requested,
+        None => kind.is_none_or(|kind| AttachShape::queue_pairs(kind) == 1),
+    };
+    Some(paired && shaped.is_ok_and(|shaped| shaped.shape.table_depth == depth))
+}
+
 pub(crate) const WAITS: &str = "Recovery::Waits";
 
 pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {

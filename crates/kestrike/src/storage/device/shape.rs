@@ -22,12 +22,6 @@
 //! write share, the buffer counts, the GETs and the PUTs that go with it. The kinds enter it as rows of data
 //! ([`KindFacts`]), and its body names no kind.
 //!
-//! TODAY-IS-THE-FLOOR: `derive` returns the kind's shape of [`AttachShape::granted`] and the counts beside it,
-//! member for member, for a kind whose row does not follow its grants and for a volume of which no rate is
-//! stated. Every other result holds each member at or above that shape's, and a grant that
-//! would lower one is refused by name with both numbers ([`ShapeRefusal::ReportBound`],
-//! [`ShapeRefusal::BelowToday`]): the rule rounds no bound up.
-//!
 //! SHARES-FIT: in every result the read, metadata, reservation and write shares sum to the table's depth, the
 //! depth is at most the driver's queue, the read buffers hold [`BUFFERS_PER_READ`] and one for each command read
 //! ahead for every GET, each PUT has a write command and a write buffer beside the commands' own, and the PUTs
@@ -162,8 +156,6 @@ pub(crate) struct KindFacts {
 /// Where a kind's shape follows its grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Follows {
-    /// At no grant: the kind keeps the shape of [`AttachShape::granted`].
-    Never,
     /// Where a rate is stated of the volume.
     Stated,
     /// Where a rate is stated of the volume, and at every grant of a device with no Reports.
@@ -257,6 +249,15 @@ impl HostGrant {
         extents: 1,
         open_writes: None,
     };
+
+    pub(crate) const fn planned(kind: DeviceKind) -> Self {
+        let (read_bytes, write_bytes) = AttachShape::grant_bytes(kind);
+        Self {
+            read_bytes,
+            write_bytes,
+            ..Self::UNSTATED
+        }
+    }
 
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
     /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
@@ -536,8 +537,8 @@ impl AttachShape {
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
-                queue: 192,
-                follows: Follows::Never,
+                queue: 96,
+                follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 1,
                 reads: None,
@@ -571,6 +572,21 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme => Some(1024),
             DeviceKind::Ebs | DeviceKind::Hdd => None,
+        }
+    }
+
+    pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
+        match kind {
+            DeviceKind::Nvme => (32 << 20, 8 << 20),
+            DeviceKind::Ebs => (64 << 20, 24 << 20),
+            DeviceKind::Hdd => (16 << 20, 24 << 20),
+        }
+    }
+
+    pub(crate) const fn batch(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 32,
+            DeviceKind::Ebs | DeviceKind::Hdd => 16,
         }
     }
 
@@ -680,10 +696,10 @@ impl AttachShape {
     ) -> Result<Shaped, ShapeRefusal> {
         let shape = today.shape;
         let rate = host.commands_a_second(shape.buffer_bytes);
+        let granted = host.read_bytes != 0 || host.write_bytes != 0;
         let follows = match facts.follows {
-            Follows::Never => false,
             Follows::Stated => rate.is_some(),
-            Follows::Always => rate.is_some() || driver.report.is_none(),
+            Follows::Always => rate.is_some() || (granted && driver.report.is_none()),
         };
         if !follows || shape.write_join != facts.write_join {
             return Ok(today);

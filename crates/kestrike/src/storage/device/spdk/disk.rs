@@ -1821,15 +1821,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // A submit writes its queue entry; the next completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
-        super::connect::admit_within(
-            deadline,
-            "the attach outlived its deadline ahead of its queue pair",
-        );
-        // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
-        let allocate = || NonNull::new(unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) });
         let mut pairs = Vec::new();
         while (pairs.len() as u64) < u64::from(config.queue_pairs) {
-            let Some(pair) = allocate() else { break };
+            super::connect::admit_within(
+                deadline,
+                "the attach outlived its deadline ahead of its queue pair",
+            );
+            // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
+            let pair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
+            let Some(pair) = NonNull::new(pair) else {
+                break;
+            };
             pairs.push(pair);
         }
         if pairs.is_empty() {
@@ -2817,6 +2819,10 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     fn submit_held(&mut self) {
         while let Some(read) = self.held.pop() {
+            if self.state == State::Running && !self.ready.get() {
+                self.state = State::Gone(Some(libc::ESTALE));
+                self.loss.latch();
+            }
             if self.state != State::Running {
                 self.held.clear();
                 return;

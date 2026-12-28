@@ -762,6 +762,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -770,6 +775,7 @@
     "metadata-unsupported",
     "owner-ended-fault",
     "owner-stalled",
+    "record-uncompletable",
     "recovery-stuck",
     "shard-blocked",
     "shard-recovering"
@@ -1554,6 +1560,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1775,6 +1786,11 @@
     {
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
      "sha256": null
     }
    ],
@@ -2138,6 +2154,11 @@
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn within_limit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/config.rs",
+     "symbol": "pub enum ConfigError",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2316,7 +2337,7 @@
     },
     {
      "path": "crates/kestrike/src/host/plan.rs",
-     "symbol": "const ROLL_LEAST_US",
+     "symbol": "pub(super) const ROLL_LEAST_US",
      "sha256": null
     },
     {
@@ -3329,6 +3350,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3551,6 +3577,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3772,6 +3803,11 @@
     {
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
      "sha256": null
     }
    ],

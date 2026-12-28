@@ -1169,7 +1169,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 lease: Some(lease),
             })
         };
-        if let Err(refusal) = self.admission() {
+        if let Err(refusal) = self.admission_at_sample() {
             return refuse(refusal, lease);
         }
         if !std::ptr::eq(lease.storage(), self.storage) {
@@ -1339,7 +1339,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         holder: Option<Holder>,
         deadline: u64,
     ) -> Result<ReadOp, ReadRefusal> {
-        self.admission()?;
+        self.admission_at_sample()?;
         let Some(pool) = self.storage.live_pool() else {
             return Err(ReadRefusal::Closed);
         };
@@ -1392,7 +1392,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         request: &RawRead,
         deadline: u64,
     ) -> Result<ReadOp, ReadRefusal> {
-        self.admission()?;
+        self.admission_at_sample()?;
         let buffer = self.admit(request)?;
         self.begin(request, buffer, deadline, None, None)
     }
@@ -1431,6 +1431,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn admission(&self) -> Result<(), ReadRefusal> {
         self.past_gate()?;
         self.admit_authority(
+            crate::failover::serving::Operation::Read,
+            self.serving_token(),
+        )
+        .map(|_| ())
+        .map_err(|_| ReadRefusal::Closed)
+    }
+
+    /// Read admission uses a sampled time for the authority check.
+    pub(super) fn admission_at_sample(&self) -> Result<(), ReadRefusal> {
+        self.past_gate()?;
+        self.admit_authority_at_sample(
             crate::failover::serving::Operation::Read,
             self.serving_token(),
         )
@@ -2081,6 +2092,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[cfg(test)]
     pub(crate) fn table_tokens(&self) -> Vec<(super::super::device::CommandToken, bool)> {
         self.table.tokens()
+    }
+
+    /// The work of one poll, the table depth, the write share and the bound on open writes this volume runs under.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn run_bounds(&self) -> (TickConfig, u32, u32, u32) {
+        let depth = self.tokens.len() as u32;
+        (self.tick, depth, self.write_commands, self.open_writes)
     }
 
     #[cfg(any(test, feature = "measure"))]

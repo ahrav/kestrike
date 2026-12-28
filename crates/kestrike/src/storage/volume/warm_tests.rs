@@ -5857,6 +5857,22 @@ fn shown(refusal: LoadRefusal, cause: Option<LoadCause>, clocked: Option<ClockRe
     }
 }
 
+fn other_encoding_beside_a_withheld_slot_entry(load: &mut SlotLoad) {
+    load.suffix.other = vec![5];
+    load.slot_withheld = 1;
+}
+
+fn other_encoding_beside_a_withheld_suffix_entry(load: &mut SlotLoad) {
+    let withheld = super::super::super::recovery::delta::Identity {
+        key: [0; 32],
+        allocation: 0,
+        session: 0,
+        version: 0,
+    };
+    load.suffix.other = vec![5];
+    load.suffix.withheld.push(withheld);
+}
+
 #[test]
 fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
     use super::super::super::record::HeaderMismatch;
@@ -5877,7 +5893,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 20] = [
+    let cases: [Case; 22] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -6061,6 +6077,22 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (1, 1, 0),
         ),
         (
+            "a block of the other encoding beside a withheld slot entry",
+            other_encoding_beside_a_withheld_slot_entry,
+            false,
+            LoadRefusal::OtherEncoding,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "a block of the other encoding beside a withheld suffix entry",
+            other_encoding_beside_a_withheld_suffix_entry,
+            false,
+            LoadRefusal::OtherEncoding,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
             "the clock's verdict",
             |_| {},
             true,
@@ -6121,6 +6153,55 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                 );
                 assert_eq!(counted, counts, "{name}: unread, missed and overlong");
             }
+        }
+    }
+}
+
+#[test]
+fn control_a_stage_that_reads_a_withheld_entry_ahead_of_the_other_encoding_fails_both_rows() {
+    use super::super::super::recovery::LoadCause::{Limit, Saved};
+    type Edit = fn(&mut SlotLoad);
+    let ended = |edit: Edit, plant: bool| {
+        super::WITHHELD_AHEAD_OF_ENCODING.with(|armed| armed.set(plant));
+        let (outcome, (cause, _), ..) = caused_by(edit, (false, false));
+        super::WITHHELD_AHEAD_OF_ENCODING.with(|armed| armed.set(false));
+        (outcome, cause)
+    };
+    let other = || {
+        let refusal = LoadRefusal::OtherEncoding;
+        (MetadataOutcome::Unloadable(refusal), Some(Limit))
+    };
+    let withheld = || {
+        let refusal = LoadRefusal::Unrestorable;
+        (MetadataOutcome::Unloadable(refusal), Some(Saved))
+    };
+    let both: [Edit; 2] = [
+        other_encoding_beside_a_withheld_slot_entry,
+        other_encoding_beside_a_withheld_suffix_entry,
+    ];
+    for (row, edit) in both.into_iter().enumerate() {
+        assert_eq!(ended(edit, false), other(), "row {row}");
+        assert_eq!(
+            ended(edit, true),
+            withheld(),
+            "row {row}: a withheld entry was read ahead of a block of the other encoding"
+        );
+    }
+    let alone: [(Edit, bool); 3] = [
+        (|load| load.suffix.other = vec![5], false),
+        (|load| load.slot_withheld = 1, true),
+        (
+            |load| {
+                other_encoding_beside_a_withheld_suffix_entry(load);
+                load.suffix.other.clear();
+            },
+            true,
+        ),
+    ];
+    for (row, (edit, holds)) in alone.into_iter().enumerate() {
+        let expected = if holds { withheld() } else { other() };
+        for plant in [false, true] {
+            assert_eq!(ended(edit, plant), expected, "row {row}, plant {plant}");
         }
     }
 }

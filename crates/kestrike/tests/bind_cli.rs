@@ -22,6 +22,9 @@ mod bus_fault;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
+#[path = "../src/storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"]
+mod child_writer;
+
 use file_size_limit::capped;
 
 #[path = "support/version.rs"]
@@ -139,7 +142,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "To bind such an ENI, the owner of its addresses takes off the interface the address whose `brd`, or whose prefix's last address, is the other address, and assigns it again with the `brd` and the prefix length it is meant to have; under RB-bind-volume the line goes to step 3's item on `Eni(Unverifiable(\"<what>\"))` with any other word, which sets no address and escalates.",
         "The removal of an address can remove the other addresses of its prefix and the routes through it, and an address that stood under a broadcast entry has no route of its prefix, so the owner compares the interface's addresses and routes with those it is meant to have ahead of the bind.",
         "A bind refuses an ENI that is a port of a bond, bridge or VRF with `master`, and one that another device is stacked on with `upper`.",
-        "An IPv4 address of the ENI refuses the bind with `label` under a label other than the ENI's name, as `ens6:1` is, with `scope` at a scope other than `global` or inside 127.0.0.0/8, with `peer` where it names a peer, and with `deprecated` where it is deprecated; an IPv6 address of the ENI other than one link-local address refuses it with `ipv6`.",
+        "A read of routes or of rules is made as several runs of `ip`: each of the two programs of a bind's capture that list routes and rules and a release's route read runs `ip` again on the same commands",
+        "An IPv4 address of the ENI refuses the bind with `label` under a label other than the ENI's name, as `ens6:1` is, with `scope` at a scope other than `global` or inside 127.0.0.0/8, with `peer` where it names a peer, with `deprecated` where it is deprecated, and with `addresses` where its object in the address listing holds a member outside those named above, as `tentative` or `protocol`, or one of them in another type or range, as a prefix length above 32; an IPv6 address of the ENI other than one link-local address refuses it with `ipv6`.",
         "the release holds the device at that index to the recorded MAC",
         "or the device's `link_type` and `address` are not `ether` and the recorded MAC",
         "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
@@ -338,7 +342,6 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
 
 #[test]
 fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_repository_alone() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("build-command");
     let help = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -355,13 +358,8 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
     );
     let (bin, given) = (dir.join("bin"), dir.join("given"));
     fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    fs::write(
-        &cargo,
-        "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let stand_in = "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n";
+    child_writer::written_by_a_child(&bin.join("cargo"), stand_in, Command::output);
     let inherited = std::env::var_os("PATH").unwrap();
     let path =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)))

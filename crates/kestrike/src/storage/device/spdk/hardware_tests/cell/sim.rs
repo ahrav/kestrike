@@ -7,15 +7,17 @@ use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::{Planner, TABLE_DEPTH};
+use crate::sim::round::{Act, Actor, round};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
 use crate::storage::recovery::session_at;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{TICK, config_for, facts_for, step};
+use crate::storage::volume_fixture::{TICK, config_for, facts_for};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, TickConfig,
+    Volume,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
@@ -33,6 +35,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) bytes: u64,
     /// The command table's depth at each attach.
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     /// The queue depth each driver grants where set; else the larger of the fixture's and `depth`.
     pub(crate) grant: Option<u32>,
     pub(crate) cap: Option<u64>,
@@ -56,6 +60,7 @@ pub(crate) struct Sim<'a> {
     /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
     pub(crate) stop_refuses: bool,
     pub(crate) stop_refused_at: Option<u32>,
+    pub(crate) polls: Option<Vec<(u64, Option<u64>)>>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
     _devices: super::owner_tests::Scratch,
@@ -88,6 +93,8 @@ impl<'a> Sim<'a> {
             control: None,
             bytes,
             depth: TABLE_DEPTH,
+            tick: TICK,
+            bounded: false,
             grant: None,
             cap: None,
             attempts: 1,
@@ -107,6 +114,7 @@ impl<'a> Sim<'a> {
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
+            polls: None,
             watch: None,
             device_path: devices.path().join("device"),
             admission: None,
@@ -118,6 +126,8 @@ impl<'a> Sim<'a> {
     pub(crate) fn shaped(arena: &'a BufferArena<TestPlatform>, shape: &Shape) -> Self {
         Self {
             depth: shape.values().table_depth,
+            tick: shape.tick(),
+            bounded: shape.bounded(),
             ..Self::new(arena, shape.bytes)
         }
     }
@@ -185,24 +195,7 @@ impl<'a> Rig<'a> for Sim<'a> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        if let Some(reach) = &mut self.reach
-            && reach.failed.is_none()
-            && let Some(records) = &mut reach.records
-            && let Err(failure) = super::binding::read_step(volume, records, &mut reach.closed)
-        {
-            reach.failed = Some(format!("{failure:?}"));
-            let _ = volume.close();
-        }
-        step(
-            volume,
-            self.control.as_ref().expect("an attached disk"),
-            out,
-        );
-        if let Some(reach) = &mut self.reach
-            && let (Some(turn), Some(records)) = (&mut reach.turn, &mut reach.records)
-        {
-            turn(volume, records);
-        }
+        self.step_at(volume, out, 0);
     }
 
     fn read_failure(&self) -> Option<String> {
@@ -241,7 +234,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
     fn planner(&self) -> Planner {
         Planner {
             table_depth: self.depth,
-            tick: TICK,
+            tick: self.tick,
             budget: self.budget,
         }
     }
@@ -276,6 +269,16 @@ impl<'a> CellRig<'a> for Sim<'a> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        self.try_attach_under(storage, authority, clock)
+    }
+
+    fn try_attach_under<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+        clock: Box<dyn crate::storage::PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
         super::binding::head_form! {
             if let (Some(reach), Some(control)) = (&self.reach, &self.control) {
@@ -291,16 +294,24 @@ impl<'a> CellRig<'a> for Sim<'a> {
             storage,
             self.arena,
             disk,
-            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            clock,
             authority,
             table_depth,
             tick,
             &mut EngineBudget::new(budget),
         );
-        attached.map_err(|(error, disk)| {
-            let stopped = self.stop_driver(disk);
-            Refused::new(variant(&error)).behind(stopped)
-        })
+        let bounded = self.bounded;
+        attached
+            .map_err(|(error, disk)| {
+                let stopped = self.stop_driver(disk);
+                Refused::new(variant(&error)).behind(stopped)
+            })
+            .map(|mut volume| {
+                if bounded {
+                    super::binding::bounded(&mut volume);
+                }
+                volume
+            })
     }
 
     fn device_dir(&self) -> Result<&std::path::Path, Refused> {
@@ -343,6 +354,40 @@ impl<'a> CellRig<'a> for Sim<'a> {
             return Err(Cut::new("stop-driver"));
         }
         Ok(())
+    }
+
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        now_us: u64,
+    ) {
+        if let Some(reach) = &mut self.reach
+            && reach.failed.is_none()
+            && let Some(records) = &mut reach.records
+            && let Err(failure) = super::binding::read_step(volume, records, &mut reach.closed)
+        {
+            reach.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
+        }
+        let control = self.control.as_ref().expect("an attached disk");
+        let mut tick = || control.tick(64);
+        let mut poll = || {
+            let _ = volume.poll_storage(now_us, out);
+        };
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut tick),
+            Act::new(Actor::Volume(0), &mut poll),
+        ]);
+        if let Some(polls) = &mut self.polls {
+            let tick = crate::storage::Platform::now_ticks(&volume.storage().platform);
+            polls.push((now_us, tick));
+        }
+        if let Some(reach) = &mut self.reach
+            && let (Some(turn), Some(records)) = (&mut reach.turn, &mut reach.records)
+        {
+            turn(volume, records);
+        }
     }
 }
 

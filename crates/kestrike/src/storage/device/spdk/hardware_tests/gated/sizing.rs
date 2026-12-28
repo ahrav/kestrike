@@ -14,7 +14,7 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{
-    AttachShape, EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    EXTENT_PAYLOAD, HostGrant, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
     VolumeWatermarks,
 };
 
@@ -71,25 +71,16 @@ pub(crate) fn selected() -> Option<DeviceKind> {
     rows.find(single).map(|(kind, _)| kind)
 }
 
+pub(crate) fn grant() -> HostGrant {
+    selected().map_or(HostGrant::UNSTATED, HostGrant::planned)
+}
+
 pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let granted = AttachShape::expected(kind, CHUNK_LEN);
-    let members = serde_json::json!({
-        "read_ops": granted.read_ops,
-        "read_commands": granted.read_commands,
-        "read_ahead": granted.read_ahead,
-        "buffer_bytes": granted.buffer_bytes,
-        "table_depth": granted.table_depth,
-        "metadata_commands": granted.metadata_commands,
-        "write_join": granted.write_join,
-    });
-    let record = Record::parse(members.to_string().as_bytes())?;
-    Ok(Shape {
-        record: Some(record),
-        ..shape
-    })
+    let record = Record::selected(&kind.to_string())?;
+    Ok(Shape { record, ..shape })
 }
 
 /// # Errors
@@ -239,6 +230,7 @@ pub(crate) fn storage(
     volume.read_commands = values.read_commands;
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
+    super::super::cell::binding::joined(&mut volume, values.write_join)?;
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);

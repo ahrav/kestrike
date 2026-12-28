@@ -367,6 +367,7 @@ const FIELDS: [&str; 23] = [
 
 /// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
 const DEFAULTED: [&str; 1] = ["engine_bytes"];
+
 /// The keys a file may leave out, in the order [`Config::parse`] reads them: the two rates stated of the volume.
 /// A file holds both or neither. One that holds neither plans the owner as one of this format planned it
 /// before the keys stood.
@@ -484,6 +485,7 @@ type Lines<'t> = (
     BTreeMap<u32, &'t str>,
 );
 
+/// Where a key's value is kept: the place of a field in [`FIELDS`] or in [`OPTIONAL`], or a client's number.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
@@ -499,10 +501,13 @@ fn slot(key: &[u8]) -> Option<Slot> {
     let key = std::str::from_utf8(key).ok()?;
     match key.strip_prefix("client.") {
         Some(peer) => peer.parse().ok().map(Slot::Client),
-        None => (FIELDS.iter().position(|field| *field == key))
-            .map(Slot::Field)
-            .or_else(|| (DEFAULTED.iter().position(|field| *field == key)).map(Slot::Defaulted))
-            .or_else(|| (OPTIONAL.iter().position(|field| *field == key)).map(Slot::Optional)),
+        None => {
+            let field = (FIELDS.iter().position(|field| *field == key)).map(Slot::Field);
+            let field = field.or_else(|| {
+                (DEFAULTED.iter().position(|field| *field == key)).map(Slot::Defaulted)
+            });
+            field.or_else(|| (OPTIONAL.iter().position(|field| *field == key)).map(Slot::Optional))
+        }
     }
 }
 

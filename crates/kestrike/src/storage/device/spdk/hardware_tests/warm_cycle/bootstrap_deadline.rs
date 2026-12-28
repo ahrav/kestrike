@@ -1209,6 +1209,8 @@ fn cell<'a, 'l>(
         cycle: 1,
         bytes: BYTES,
         depth: QUEUE,
+        tick: super::super::TICK,
+        bounded: false,
         budget: owner::ENGINE_BUDGET,
         unstopped: false,
         io: None,
