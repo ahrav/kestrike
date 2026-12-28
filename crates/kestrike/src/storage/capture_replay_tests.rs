@@ -765,7 +765,7 @@ pub(super) fn int(value: i64) -> Value {
     serde_json::json!({ "#bigint": value.to_string() })
 }
 
-fn empty() -> Value {
+pub(super) fn empty() -> Value {
     serde_json::json!({ "#set": [] })
 }
 

@@ -1638,7 +1638,7 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
     let one = |version: u32| (version, version);
-    let expected: [(Family, (u32, u32)); Family::COUNT - 3] = [
+    let expected: [(Family, (u32, u32)); Family::COUNT - 4] = [
         (
             Family::ShardRecord,
             (
@@ -1930,7 +1930,7 @@ fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declare
 fn a_target_whose_attachment_era_floor_lies_above_a_present_build_s_era_is_incompatible() {
     use crate::failover::records::{ERA, MIN_ERA};
     let current = FormatSet::current();
-    assert_eq!(Family::ALL[Family::COUNT - 3], Family::AttachmentEra);
+    assert_eq!(Family::ALL[Family::COUNT - 4], Family::AttachmentEra);
     let era = current.versions(Family::AttachmentEra);
     assert_eq!((era.reads, era.writes), ((MIN_ERA, u32::MAX), (ERA, ERA)));
     let with_era = |floor: u32, era: u32| {
@@ -4228,6 +4228,17 @@ fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt
         writes: (1, 1),
     };
     assert_eq!(current.versions(Family::Receipt), own);
+    use crate::failover::loss::write_max;
+    let highest = [
+        ([1, 1, 1], 1),
+        ([2, 1, 1], 2),
+        ([1, 3, 1], 3),
+        ([1, 1, 4], 4),
+        ([2, 3, 4], 4),
+    ];
+    for (ceilings, written) in highest {
+        assert_eq!(write_max(ceilings), written, "{ceilings:?}");
+    }
 }
 
 #[test]

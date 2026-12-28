@@ -767,10 +767,16 @@ fn saturated(fence: u64) -> CoveragePage {
 /// first group holding an [`EMPTY`] byte; an entry lies in a group of its key's probe sequence at or before that
 /// group. A group's byte becomes [`EMPTY`] again only while the group holds another [`EMPTY`] byte, so later
 /// probes continue past every group that an insertion found full. Full and deleted slots occupy at most seven
-/// eighths of the table, so every probe reaches a group with an [`EMPTY`] byte. A saturation removes its page's
-/// entries in place and rebuilds the table at its capacity once the removals since the last rebuild exceed one slot
-/// in [`REMOVAL_SHARE`], so the other pages' entries are rehashed at most once per batch of removals exceeding
-/// `1 / REMOVAL_SHARE` of the table's capacity.
+/// eighths of the table, plus one slot per [`MOVE_SHARE`] groups of the draining table during a move, so every
+/// probe reaches a group with an [`EMPTY`] byte. A saturation leaves its page's entries in their slots and counts
+/// them as deleted slots.
+///
+/// When a nonempty coverage replaces its table, the old table becomes the draining table. Each entry lies in
+/// exactly one table: a lookup probes the new table, then the draining one; an insertion fills the new table; a
+/// removal clears the slot that holds the entry. [`Coverage::reserve`] moves at most [`MOVE_SHARE`] groups per
+/// reserved entry, so adding one entry moves at most `8 * MOVE_SHARE` entries. The new table has at least as many
+/// groups as the old. A reservation the new table cannot hold and [`Coverage::reserve_for`] finish the move in
+/// one call.
 ///
 /// The hash is NH over the key's eight 32-bit words (Black et al., *UMAC: Fast and Secure Message Authentication*,
 /// CRYPTO 1999), whose sums of two distinct keys agree with probability at most `2^-32`, multiplied by an odd
@@ -784,19 +790,66 @@ pub struct Coverage {
     limits: Limits,
     seeds: [u64; 5],
     control: Vec<u64>,
-    slots: Vec<Entry>,
+    slots: Vec<Slot>,
+    /// `old` is the draining table, empty outside a move.
+    old: Draining,
+    /// `full` counts held entries across the new and draining tables.
     full: usize,
     deleted: usize,
-    removed: usize,
     /// The number of intervals the table holds for each page's keys.
     on_page: Vec<usize>,
     saturated: Vec<bool>,
     saturated_pages: usize,
 }
 
+type Slot = [u64; 6];
+
+fn key_words(key: &[u8; 32]) -> [u64; 4] {
+    let (words, _) = key.as_chunks::<8>();
+    [0, 1, 2, 3].map(|at| u64::from_ne_bytes(words[at]))
+}
+
+fn slot_of((key, interval): Entry) -> Slot {
+    let [a, b, c, d] = key_words(&key);
+    [a, b, c, d, interval.low.0, interval.high.0]
+}
+
+fn entry_in(slot: &Slot) -> Entry {
+    let mut key = [0; 32];
+    for (bytes, word) in key.as_chunks_mut::<8>().0.iter_mut().zip(slot) {
+        *bytes = word.to_ne_bytes();
+    }
+    let interval = Interval {
+        low: CacheVersion(slot[4]),
+        high: CacheVersion(slot[5]),
+    };
+    (key, interval)
+}
+
+/// The table a move drains. The move takes groups from the last down and truncates `slots` behind each, so
+/// `slots.len() / 8` groups remain to drain. `control` keeps a moved entry's byte, so each probe ends where it
+/// did before the move; a probe skips a match whose slot is truncated, since that entry lies in the new table.
+#[derive(Clone, Default)]
+struct Draining {
+    control: Vec<u64>,
+    slots: Vec<Slot>,
+}
+
+impl Draining {
+    fn full_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        full_in(&self.control).take_while(|&at| at < self.slots.len())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Found {
+    Table(usize),
+    Draining(usize),
+}
+
 /// A slot's control byte from the table's build until an insertion fills the slot, and after a removal from a group
 /// that holds another [`EMPTY`] byte.
-const EMPTY: u8 = 0xFF;
+const EMPTY: u8 = 0x00;
 
 /// `on_page` counts the page's intervals after the predicted change and before [`Coverage::add_on`] checks the
 /// page byte limit.
@@ -813,12 +866,18 @@ enum Adding {
     },
 }
 /// A slot's control byte after its entry was removed from a group that held no [`EMPTY`] byte.
-const DELETED: u8 = 0x80;
+const DELETED: u8 = 0x7F;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
-const REMOVAL_SHARE: usize = 16;
+/// [`Coverage::reserve`] moves at most `MOVE_SHARE` groups per reserved entry. During a move the table holds one
+/// entry past seven eighths of its slots per `MOVE_SHARE` groups of the draining table.
+const MOVE_SHARE: usize = 8;
+/// [`Coverage::advance`] requests a shrink when the draining table has at least `RELEASE` groups of spare
+/// capacity.
+const RELEASE: usize = 512;
 /// The heap bytes of one table group: one control word and eight slots.
-const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Entry>();
+const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Slot>();
+const _: () = assert!(size_of::<Slot>() == size_of::<Entry>());
 
 /// `groups_for` returns the group count, a power of two of at least 2, whose slots hold `entries` entries within
 /// seven eighths.
@@ -827,8 +886,8 @@ const fn groups_for(entries: usize) -> usize {
     if groups < 2 { 2 } else { groups }
 }
 
-/// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group and bits 24 to 30 are its control
-/// byte.
+/// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group. The control byte has bit 7 set
+/// and uses hash bits 24 through 30 as its low seven bits.
 #[derive(Clone, Copy)]
 struct KeyHash(u64);
 
@@ -852,7 +911,7 @@ impl KeyHash {
     }
 
     fn byte(self) -> u8 {
-        ((self.0 >> 24) & 0x7F) as u8
+        0x80 | ((self.0 >> 24) & 0x7F) as u8
     }
 
     fn group(self, groups: usize) -> usize {
@@ -1160,12 +1219,68 @@ fn matching(control: u64, byte: u8) -> u64 {
 
 /// The slots of `control` that are [`EMPTY`].
 fn empty(control: u64) -> u64 {
-    control & (control << 1) & HIGH
+    !control & (!control << 1) & HIGH
 }
 
 /// The slots of `control` that are [`EMPTY`] or [`DELETED`].
 fn free(control: u64) -> u64 {
-    control & HIGH
+    !control & HIGH
+}
+
+fn mark(control: &mut [u64], at: usize, byte: u8) {
+    let shift = (at % 8) * 8;
+    let word = &mut control[at / 8];
+    *word = (*word & !(0xFF << shift)) | (u64::from(byte) << shift);
+}
+
+/// The full slots of `control`, in ascending order.
+fn full_in(control: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    (0..).zip(control).flat_map(|(group, &word)| {
+        let mut full = word & HIGH;
+        std::iter::from_fn(move || {
+            let at = group * 8 + (full.trailing_zeros() / 8) as usize;
+            (full != 0).then(|| {
+                full &= full - 1;
+                at
+            })
+        })
+    })
+}
+
+/// `probe` requires `hash` to be the hash of `key`. It returns the first index in probe order whose slot contains
+/// `key` and whose interval satisfies `matches`, and skips an index at or past `slots.len()`.
+fn probe(
+    control: &[u64],
+    slots: &[Slot],
+    key: &[u64; 4],
+    hash: KeyHash,
+    matches: &mut impl FnMut(Interval) -> bool,
+) -> Option<usize> {
+    let groups = control.len();
+    if groups == 0 {
+        return None;
+    }
+    let mut group = hash.group(groups);
+    let mut step = 0;
+    loop {
+        let word = control[group];
+        let mut candidates = matching(word, hash.byte());
+        while candidates != 0 {
+            let at = group * 8 + (candidates.trailing_zeros() / 8) as usize;
+            candidates &= candidates - 1;
+            if let Some(slot) = slots.get(at)
+                && slot[..4] == key[..]
+                && matches(entry_in(slot).1)
+            {
+                return Some(at);
+            }
+        }
+        if empty(word) != 0 {
+            return None;
+        }
+        step += 1;
+        group = (group + step) & (groups - 1);
+    }
 }
 
 /// Passes `word` to `black_box`, whose best-effort hint keeps the caller's load of `word` in the compiled code.
@@ -1220,9 +1335,9 @@ impl Coverage {
             seeds,
             control: Vec::new(),
             slots: Vec::new(),
+            old: Draining::default(),
             full: 0,
             deleted: 0,
-            removed: 0,
             on_page: vec![0; usize::from(pages.get())],
             saturated: vec![false; usize::from(pages.get())],
             saturated_pages: 0,
@@ -1264,18 +1379,18 @@ impl Coverage {
 
     /// The held entries, in order.
     fn entries(&self) -> Vec<Entry> {
-        let mut entries: Vec<Entry> = self.full_slots().map(|at| self.slots[at]).collect();
+        let mut entries: Vec<Entry> = (self.full_slots().map(|at| &self.slots[at]))
+            .chain(self.old.full_slots().map(|at| &self.old.slots[at]))
+            .map(entry_in)
+            .filter(|(key, _)| !self.page_saturated(key))
+            .collect();
         entries.sort_unstable();
         entries
     }
 
-    /// The indices of the full slots.
+    /// `full_slots` yields indices into `self.slots`; `entries` scans `self.old.slots` separately.
     fn full_slots(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..).zip(&self.control).flat_map(|(group, &control)| {
-            (0..8)
-                .filter(move |byte| (control >> (byte * 8)) & 0x80 == 0)
-                .map(move |byte| group * 8 + byte)
-        })
+        full_in(&self.control)
     }
 
     /// The key's hash: NH over its 32-bit words under `seeds[..4]`, then the product with the odd `seeds[4]`.
@@ -1286,9 +1401,10 @@ impl Coverage {
     /// Whether `(key, version)` is covered: the membership test that FILL admission and residency query.
     #[inline]
     pub fn covers(&self, key: &[u8; 32], version: CacheVersion) -> bool {
-        self.find(key, self.hash(key), |interval| interval.contains(version))
-            .is_some()
-            || self.page_saturated(key)
+        self.page_saturated(key)
+            || self
+                .find(key, self.hash(key), |interval| interval.contains(version))
+                .is_some()
     }
 
     /// Whether the coverage excludes `version` of `key` from FILL admission and from warm recovery, the one rule both
@@ -1296,7 +1412,7 @@ impl Coverage {
     /// interval of `key` is held. A saturated page of `key` excludes every version.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         if version == CacheVersion(0) {
-            self.find(key, self.hash(key), |_| true).is_some() || self.page_saturated(key)
+            self.page_saturated(key) || self.find(key, self.hash(key), |_| true).is_some()
         } else {
             self.covers(key, version)
         }
@@ -1308,8 +1424,8 @@ impl Coverage {
 
     #[cfg(test)]
     pub(crate) fn heap_bytes(&self) -> usize {
-        size_of::<u64>() * self.control.capacity()
-            + size_of::<Entry>() * self.slots.capacity()
+        size_of::<u64>() * (self.control.capacity() + self.old.control.capacity())
+            + size_of::<Slot>() * (self.slots.capacity() + self.old.slots.capacity())
             + size_of::<usize>() * self.on_page.capacity()
             + size_of::<bool>() * self.saturated.capacity()
     }
@@ -1331,41 +1447,22 @@ impl Coverage {
         key: &[u8; 32],
         hash: KeyHash,
         mut matches: impl FnMut(Interval) -> bool,
-    ) -> Option<usize> {
-        let groups = self.control.len();
-        if groups == 0 {
-            return None;
+    ) -> Option<Found> {
+        let key = key_words(key);
+        if let Some(at) = probe(&self.control, &self.slots, &key, hash, &mut matches) {
+            return Some(Found::Table(at));
         }
-        let mut group = hash.group(groups);
-        let mut step = 0;
-        loop {
-            let control = self.control[group];
-            let mut candidates = matching(control, hash.byte());
-            while candidates != 0 {
-                let at = group * 8 + (candidates.trailing_zeros() / 8) as usize;
-                candidates &= candidates - 1;
-                let (held, interval) = &self.slots[at];
-                if held == key && matches(*interval) {
-                    return Some(at);
-                }
-            }
-            if empty(control) != 0 {
-                return None;
-            }
-            step += 1;
-            group = (group + step) & (groups - 1);
-        }
-    }
-
-    /// Sets slot `at`'s control byte to `byte`.
-    fn mark(&mut self, at: usize, byte: u8) {
-        let shift = (at % 8) * 8;
-        let control = &mut self.control[at / 8];
-        *control = (*control & !(0xFF << shift)) | (u64::from(byte) << shift);
+        probe(&self.old.control, &self.old.slots, &key, hash, &mut matches).map(Found::Draining)
     }
 
     /// Places `entry`, whose hash is `hash`, in the first free slot of its probe sequence; the table has one.
     fn place(&mut self, entry: Entry, hash: KeyHash) {
+        self.put(slot_of(entry), hash);
+        self.full += 1;
+    }
+
+    /// `put` requires a free slot on `hash`'s probe sequence and leaves `full` unchanged.
+    fn put(&mut self, slot: Slot, hash: KeyHash) {
         let groups = self.control.len();
         let mut group = hash.group(groups);
         let mut step = 0;
@@ -1378,54 +1475,79 @@ impl Coverage {
         if (self.control[group] >> (byte * 8)) as u8 == DELETED {
             self.deleted -= 1;
         }
-        self.mark(at, hash.byte());
-        self.slots[at] = entry;
-        self.full += 1;
+        mark(&mut self.control, at, hash.byte());
+        self.slots[at] = slot;
     }
 
-    /// Rebuilds the table with `groups` groups, a power of two, holding every full slot's entry.
-    fn rebuild(&mut self, groups: usize) {
-        let filler = (
-            [0; 32],
-            Interval {
-                low: CacheVersion(0),
-                high: CacheVersion(0),
-            },
-        );
-        let slots = std::mem::replace(&mut self.slots, vec![filler; groups * 8]);
-        let control = std::mem::replace(&mut self.control, vec![u64::MAX; groups]);
-        self.full = 0;
+    fn begin(&mut self, groups: usize) {
+        let control = std::mem::replace(&mut self.control, vec![0; groups]);
+        let slots = std::mem::replace(&mut self.slots, vec![[0; 6]; groups * 8]);
         self.deleted = 0;
-        self.removed = 0;
-        for (group, control) in control.into_iter().enumerate() {
-            for byte in 0..8 {
-                if (control >> (byte * 8)) & 0x80 == 0 {
-                    let entry = slots[group * 8 + byte];
-                    self.place(entry, self.hash(&entry.0));
+        if self.full != 0 {
+            self.old = Draining { control, slots };
+        }
+    }
+
+    /// `advance` moves entries from up to `groups` undrained groups, starting at the end of the draining table,
+    /// and releases their slot storage.
+    fn advance(&mut self, groups: usize) {
+        let left = self.old.slots.len() / 8;
+        let rest = left.saturating_sub(groups);
+        for group in (rest..left).rev() {
+            let mut full = self.old.control[group] & HIGH;
+            while full != 0 {
+                let slot = self.old.slots[group * 8 + (full.trailing_zeros() / 8) as usize];
+                full &= full - 1;
+                let key = entry_in(&slot).0;
+                if !self.page_saturated(&key) {
+                    self.put(slot, self.hash(&key));
                 }
+            }
+        }
+        if rest == 0 {
+            self.old = Draining::default();
+        } else {
+            self.old.slots.truncate(rest * 8);
+            if self.old.slots.capacity() - self.old.slots.len() >= 8 * RELEASE {
+                self.old.slots.shrink_to_fit();
             }
         }
     }
 
-    /// Grows or rebuilds the table so that `more` further entries fit within seven eighths of its slots.
+    /// `limit` admits full and deleted slots totaling seven eighths of the table's capacity plus
+    /// `ceil(self.old.control.len() / MOVE_SHARE)`.
+    fn limit(&self) -> usize {
+        self.control.len() * 7 + self.old.control.len().div_ceil(MOVE_SHARE)
+    }
+
     fn reserve(&mut self, more: usize) {
-        let slots = self.control.len() * 8;
-        if (self.full + self.deleted + more) * 8 > slots * 7 {
-            self.rebuild(groups_for(self.full + more));
+        if self.full + self.deleted + more > self.limit() {
+            self.advance(usize::MAX);
+            if self.full + self.deleted + more > self.limit() {
+                self.begin(self.control.len().max(groups_for(self.full + more)));
+            }
+        }
+        let left = self.old.slots.len() / 8;
+        if left != 0 {
+            let spare = self.limit() + 1 - (self.full + self.deleted + more);
+            self.advance(left.div_ceil(spare));
         }
     }
 
-    /// Removes the entry at slot `at`.
-    fn remove(&mut self, at: usize) {
-        let byte = if empty(self.control[at / 8]) != 0 {
-            EMPTY
-        } else {
-            self.deleted += 1;
-            DELETED
-        };
-        self.mark(at, byte);
+    fn remove(&mut self, found: Found) {
+        match found {
+            Found::Table(at) => {
+                let byte = if empty(self.control[at / 8]) != 0 {
+                    EMPTY
+                } else {
+                    self.deleted += 1;
+                    DELETED
+                };
+                mark(&mut self.control, at, byte);
+            }
+            Found::Draining(at) => mark(&mut self.old.control, at, DELETED),
+        }
         self.full -= 1;
-        self.removed += 1;
     }
 
     /// Covers every version of `key` in `interval`.
@@ -1527,27 +1649,9 @@ impl Coverage {
         }
         self.saturated[at] = true;
         self.saturated_pages += 1;
-        let mut left = std::mem::take(&mut self.on_page[at]);
-        let pages = self.pages;
-        for group in 0..self.control.len() {
-            if left == 0 {
-                break;
-            }
-            let mut full = !self.control[group] & HIGH;
-            while full != 0 {
-                let slot = group * 8 + (full.trailing_zeros() / 8) as usize;
-                full &= full - 1;
-                if page_of(&self.slots[slot].0, pages) == page {
-                    self.remove(slot);
-                    left -= 1;
-                }
-            }
-        }
-        debug_assert_eq!(left, 0, "on_page counts the page's full slots");
-        let slots = self.control.len() * 8;
-        if self.removed * REMOVAL_SHARE > slots {
-            self.rebuild(self.control.len());
-        }
+        let dead = std::mem::take(&mut self.on_page[at]);
+        self.full -= dead;
+        self.deleted += dead;
     }
 
     /// Covers the blocked set of `value`, the value of page `page`. Returns `false` and covers nothing when `page` is
@@ -1572,6 +1676,7 @@ impl Coverage {
             .map(|value| value.entries.len() / ENTRY_LEN)
             .sum();
         self.reserve(entries);
+        self.advance(usize::MAX);
     }
 
     /// `absorb_valid` requires a `value` whose entries [`entries_on`] accepts for page `page`, below `B`.
@@ -1581,7 +1686,19 @@ impl Coverage {
             return;
         }
         let (chunks, _) = value.entries.as_chunks::<ENTRY_LEN>();
-        self.reserve(chunks.len());
+        let mut more = chunks.len();
+        if self.full + self.deleted + more > self.limit() {
+            more = chunks
+                .iter()
+                .filter(|chunk| {
+                    let (key, interval) =
+                        entry_of(chunk).expect("entries_on checked every interval");
+                    let held = |other| interval.within(other);
+                    self.find(&key, self.hash(&key), held).is_none()
+                })
+                .count();
+        }
+        self.reserve(more);
         let mut hashes = [KeyHash(0); 32];
         for batch in chunks.chunks(hashes.len()) {
             for (hash, chunk) in hashes.iter_mut().zip(batch) {
@@ -1682,6 +1799,8 @@ struct Passed {
     throttled: usize,
     /// The writes that committed or failed their condition.
     answered: usize,
+    /// `unread` counts reads that returned `StoreError::Unavailable`.
+    unread: usize,
     unfenced: usize,
 }
 
@@ -2074,14 +2193,18 @@ impl Fencing {
             if fencing.complete() {
                 return Ok(fencing);
             }
-            if passed.unfenced > passed.throttled {
+            let held = match started {
+                Some(_) => passed.throttled + passed.unread,
+                None => passed.throttled,
+            };
+            if passed.unfenced > held {
                 calls -= pass;
             }
-            if passed.throttled == 0 {
+            if held == 0 {
                 most = most.saturating_mul(2);
                 continue;
             }
-            if passed.throttled * 2 >= passed.written {
+            if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
             let within = match (started, client.pause(FENCE_WAIT_US)) {
@@ -2384,8 +2507,9 @@ impl Fencing {
             .map(|&page| Key::Page(self.shard, page))
             .collect();
         let mut refusal = None;
+        let bytes = self.coverage.limits.page_bytes;
         let mut shown = unfenced.iter();
-        let reads = client.read_until(&keys, |read| {
+        let reads = client.read_until(&keys, bytes, |read| {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
@@ -2405,10 +2529,11 @@ impl Fencing {
         // any store error does. The refused read, where there is one, is the last, and its withdrawal returns below,
         // ahead of any write.
         let mut basis = Vec::with_capacity(reads.len());
+        let mut unread = 0;
         for (page, read) in unfenced.into_iter().zip(reads) {
             match read {
                 Ok(read) => basis.push((page, read)),
-                Err(StoreError::Unavailable) => {}
+                Err(StoreError::Unavailable) => unread += 1,
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }
         }
@@ -2416,16 +2541,20 @@ impl Fencing {
             return self.latched(Err(withdraw));
         }
         let own = self.own;
-        let written = client.replace_all(basis.iter().map(|(_, read)| {
-            let next = CoveragePage {
-                fence: own,
-                ..read.value().clone()
-            };
-            (read, next)
-        }));
+        let written = client.replace_within(
+            bytes,
+            basis.iter().map(|(_, read)| {
+                let next = CoveragePage {
+                    fence: own,
+                    ..read.value().clone()
+                };
+                (read, next)
+            }),
+        );
         Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
         let mut passed = Passed {
             written: basis.len(),
+            unread,
             ..Passed::default()
         };
         for ((page, _), written) in basis.iter().zip(written) {

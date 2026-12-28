@@ -168,11 +168,18 @@ pub struct DeviceState {
 /// `release` returns neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
-    /// Each recorded device present on the host has its recorded driver
-    /// and override, and the ENI holds its recorded network state. The
-    /// restore skips a recorded controller whose PCI function has left the
-    /// host.
+    /// A device passed the release's check at each recorded address, and
+    /// each such device has its recorded driver and override. If the record
+    /// names an ENI, that ENI has its recorded network state.
     Restored,
+    /// The restore skipped the recorded controller at `bdf` because
+    /// [`Host::function_left`] returned `true` for that address. The restore
+    /// skipped all driver-file writes at `bdf`. If the record names an ENI,
+    /// that ENI has its recorded driver, override and network state.
+    Skipped {
+        /// The recorded controller's PCI address.
+        bdf: String,
+    },
     Cleared {
         /// The boot ID the record held.
         boot: String,
@@ -363,7 +370,7 @@ impl fmt::Display for BindError {
                  partitions that the check's readings did not show"
             ),
             Self::Identity(error) => write!(f, "identity: {error}"),
-            Self::Lock(error) => write!(f, "Lock({error:?})"),
+            Self::Lock(error) => write!(f, "Lock({error:?}): {error}"),
             Self::OtherOwner { bdf, state_dir } => {
                 let state_dir = escaped_path(state_dir);
                 write!(
@@ -396,6 +403,9 @@ impl fmt::Display for BindError {
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),
             Self::Host => f.write_str("Host"),
+            Self::Mappings(MappingsError::Io(error)) => {
+                write!(f, "Mappings(Io({error:?})): {error}")
+            }
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::EarlierBoot(_) => f.write_str("Mappings(Boot)"),
@@ -993,7 +1003,7 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
-/// `owner` can reach or write it: the nearest existing ancestor passes
+/// `owner` can write `state_dir` or any of its ancestors: the nearest existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, each missing
 /// directory is created with mode `0o700`, top level first, only after the
 /// path above it passes [`private_state_dir`], and the whole path passes
@@ -2204,8 +2214,7 @@ impl<K: Kernel> Binder<K> {
                     .ok()?
                     .into_iter()
                     .filter(|netdev| {
-                        self.host.netdev_function(netdev).as_deref()
-                            == Some(binding.eni.bdf.as_str())
+                        (self.host).netdev_carries_on(netdev, binding.eni.mac, &binding.eni.bdf)
                     })
                     .collect();
                 <[String; 1]>::try_from(found).ok().map(|[one]| one)
@@ -2588,6 +2597,9 @@ impl<K: Kernel> Binder<K> {
     /// from another instance, and for one of `others` that is not
     /// a readable directory or holds an unreadable, malformed or
     /// other-version file;
+    /// `EarlierBoot` for a record of an earlier boot of this instance,
+    /// where the recorded boot ID or the host's boot ID is not in the
+    /// kernel's form or a recorded device fails the clear's device rule;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
@@ -2602,7 +2614,7 @@ impl<K: Kernel> Binder<K> {
     /// `vfio-pci` without a guard or any third driver, which then writes
     /// nothing for it; `Network` when the ENI's device does not
     /// return; or the failed step with the device's actual state. The
-    /// unlink runs only once every recorded device is restored. Every
+    /// unlink runs only after the restore or the clear returns `Ok`. Every
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
@@ -2705,6 +2717,9 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
+        if OwnerLock::vacant(&self.state_dir) {
+            return (Ok(None), Vec::new());
+        }
         let (ended, kept) = self.release_read(others, None, None);
         let found = ended.map(|found| found.ok().map(|(released, _)| released));
         (found, kept)
@@ -2828,10 +2843,12 @@ impl<K: Kernel> Binder<K> {
                 let boot = mappings.boot.clone();
                 Released::Cleared { boot }
             }
-            false => {
-                self.restore_checked(&mappings, &devices)?;
-                Released::Restored
-            }
+            false => match (self.restore_checked(&mappings, &devices)?, &mappings.nvme) {
+                (true, Some(nvme)) => Released::Skipped {
+                    bdf: nvme.bdf.clone(),
+                },
+                _ => Released::Restored,
+            },
         };
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
@@ -2869,9 +2886,14 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks. If the recorded controller fails the device check
-    /// and [`Host::function_left`] returns `true` for its address, the
-    /// restore skips that address. For a record that holds an ENI it reads
+    /// the device locks. If the recorded controller fails the device check,
+    /// its `ids` contain at least one PCI pair, and [`Host::function_left`]
+    /// returns `true` for its address, the restore skips that address. The
+    /// return value indicates whether the restore skipped an address. A
+    /// recorded ENI bound to its recorded driver must show a network device
+    /// with the recorded MAC ([`Self::returned_netdev`]); otherwise the
+    /// restore returns `Network` before it opens a guard or writes a driver
+    /// file. For a record that holds an ENI it reads
     /// the version of the host's `ip` ([`Self::admit_ip`]) behind its checks
     /// of the recorded devices and its guards and ahead of the first
     /// restore: a host below the closed form's floor fails the `network`
@@ -2880,15 +2902,17 @@ impl<K: Kernel> Binder<K> {
         &self,
         mappings: &Mappings,
         devices: &[Recorded<'_>],
-    ) -> Result<(), BindError> {
+    ) -> Result<bool, BindError> {
         if mappings.eni.is_some() {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
         }
         let mut on_vfio = Vec::new();
         let mut left = false;
         for &(bdf, original, _, ids) in devices {
-            let state = self.state(bdf);
-            let driver_ok = self.host.driver_link(bdf).is_some_and(|driver| {
+            // Reusing `link` keeps `driver_ok`, `on_vfio`, and the ENI MAC check consistent if the driver
+            // changes during release.
+            let link = self.host.driver_link(bdf);
+            let driver_ok = link.as_ref().is_some_and(|driver| {
                 matches!(driver.as_deref(), None | Some(VFIO)) || driver.as_ref() == Some(original)
             });
             if !self.host.pci_id(bdf).is_some_and(|id| ids.contains(&id)) || !driver_ok {
@@ -2897,10 +2921,17 @@ impl<K: Kernel> Binder<K> {
                     left = true;
                     continue;
                 }
-                return Err(BindError::NotRecorded(state));
+                return Err(BindError::NotRecorded(self.state(bdf)));
             }
-            if state.driver.as_deref() == Some(VFIO) {
+            let driver = link.flatten();
+            if driver.as_deref() == Some(VFIO) {
                 on_vfio.push(bdf);
+            }
+            let eni = (mappings.eni.as_ref()).filter(|binding| &binding.eni.bdf == bdf);
+            if let Some(binding) = eni
+                && driver.as_ref() == Some(original)
+            {
+                self.returned_netdev(binding)?;
             }
         }
         let guards = on_vfio
@@ -2913,7 +2944,7 @@ impl<K: Kernel> Binder<K> {
         }
         self.restore_recorded(mappings, &on_vfio, left)?;
         drop(guards);
-        Ok(())
+        Ok(left)
     }
 }
 

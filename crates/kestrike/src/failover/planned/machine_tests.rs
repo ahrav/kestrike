@@ -18,8 +18,6 @@ pub(crate) enum Plant {
     /// The confirm of an unopened tenure requires a suffix of the own session in the record where its rule requires
     /// none.
     OwnSuffixRequired,
-    /// A restart or roll proceeds over a record that names no standby, and the roll's start skips its standby check.
-    StandbyIgnored,
 }
 
 thread_local! {
@@ -327,12 +325,12 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
         (
             "capturing a restart",
             at(ExitKind::Restart, &inputs(&[RECORD, TICK])),
-            "wSOmmCOCwwwwwwwwwwwwDww",
+            "wwOmmCOCwwwwwwwwwwwwDww",
         ),
         (
             "roll without a slot",
             at(roll, &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwmDwm",
+            "wwOwwwwwwwwwwwwwwwwmDwm",
         ),
         (
             "sealed",
@@ -352,7 +350,7 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
         (
             "certifying a restart",
             at(ExitKind::Restart, &certifying),
-            "wSOwwwwwRCOwwwwwwwwwDww",
+            "wwOwwwwwRCOwwwwwwwwwDww",
         ),
         (
             "withdrawn",
@@ -576,10 +574,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
     let admits = |record: &ShardRecord| {
         let (bumps, standby) = match kind {
             ExitKind::Transfer { target } => (2, record.standby == Some(target)),
-            ExitKind::Restart | ExitKind::Roll { .. } => {
-                let alone = matches!(record.reach, Reach::Instance | Reach::Attached);
-                (1, record.standby.is_some() || alone)
-            }
+            ExitKind::Restart | ExitKind::Roll { .. } => (1, true),
         };
         record.shard == tenure.shard()
             && Target::of(record) == tenure.target()
@@ -996,13 +991,6 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
             ),
         ),
         (
-            "W5 no standby",
-            with(ShardRecord {
-                standby: None,
-                ..record
-            }),
-        ),
-        (
             "W6 a passed deadline",
             at(&[wait(Input::Clock(DEADLINE))], ack),
         ),
@@ -1197,6 +1185,13 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
         ]);
     }
     if matches!(kind, ExitKind::Transfer { .. }) {
+        cases.push((
+            "W5 no standby",
+            with(ShardRecord {
+                standby: None,
+                ..record
+            }),
+        ));
         cases.push((
             "W5 a standby other than the target",
             with(ShardRecord {
@@ -2183,13 +2178,12 @@ fn a_roll_or_restart_runs_its_steps_in_order_and_restarts_once() {
         let steps = run(&mut planned, &[&script[..], &[lost]].concat());
         assert_eq!(
             steps.last(),
-            Some(&Step::Resume(Resume::Standby)),
-            "{kind:?}"
+            Some(&Step::Withdraw(Then::Restart)),
+            "{kind:?}: a certify acknowledged over a record that lost its standby"
         );
-        assert!(!steps.iter().any(|step| matches!(step, Step::Withdraw(_))));
     }
     let mut unnamed = machine(ExitKind::Roll { publish: true });
-    assert_eq!(unnamed.step(c[UNNAMED]), Step::Resume(Resume::Standby));
+    assert_eq!(unnamed.step(c[UNNAMED]), Step::StopFills);
     let mut transfer = machine(transfer());
     let _ = run(&mut transfer, &inputs(&[RECORD, TICK]));
     assert_eq!(
@@ -2374,16 +2368,11 @@ fn each_check_false_alone_resumes_an_unopened_tenure() {
         ..good
     });
     let other_cut = acknowledged(ShardRecord { cut: 1, ..good });
-    let unnamed = acknowledged(ShardRecord {
-        standby: None,
-        ..good
-    });
     let cases = [
         ("W1 floor", floorless, Resume::Cut),
         ("W2 checkpoint", other_checkpoint, Resume::Cut),
         ("W2 cut", other_cut, Resume::Cut),
         ("an own suffix", acknowledged(opened()), Resume::Cut),
-        ("W5 standby", unnamed, Resume::Standby),
         ("refused", Input::Certified(Certified::Refused), Resume::Cut),
         ("store", Input::Certified(Certified::Store), Resume::Store),
     ];
@@ -2645,6 +2634,7 @@ fn over(reach: Reach, inputs: &[Input]) -> Vec<Input> {
     inputs.iter().map(over).collect()
 }
 
+/// Returns each failed W5 check for each reach, over records whose `standby` and `spare` are `None`.
 fn w5_by_reach() -> Vec<String> {
     let restarts = [
         ExitKind::Restart,
@@ -2652,7 +2642,7 @@ fn w5_by_reach() -> Vec<String> {
         ExitKind::Roll { publish: false },
     ];
     let mut failures = Vec::new();
-    for reach in [Reach::Instance, Reach::Attached] {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         for kind in restarts {
             let mut planned = machine(kind);
             let script = over(reach, &progress(kind));
@@ -2680,28 +2670,12 @@ fn w5_by_reach() -> Vec<String> {
             ));
         }
     }
-    for kind in restarts {
-        let mut planned = machine(kind);
-        if planned.step(columns()[UNNAMED]) != Step::Resume(Resume::Standby) {
-            failures.push(format!("Shared {kind:?}: the drain starts"));
-        }
-        let mut closed = unopened(kind);
-        let _ = run(&mut closed, &to_unopened(kind));
-        let _ = closed.step(Input::Clock(20));
-        let unnamed = ShardRecord {
-            standby: None,
-            ..predecessor_only()
-        };
-        if closed.step(acknowledged(unnamed)) != Step::Resume(Resume::Standby) {
-            failures.push(format!("Shared {kind:?}: the closed log withdraws"));
-        }
-    }
     failures
 }
 
 #[test]
-fn a_restart_or_roll_over_a_single_reach_record_needs_no_standby_and_every_other_exit_keeps_w5() {
-    for reach in [Reach::Instance, Reach::Attached] {
+fn a_restart_or_roll_needs_no_standby_on_any_reach_and_a_transfer_keeps_w5() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         for fixture in [receipt(0), committed(END), predecessor_only()] {
             let record = single(reach, fixture);
             assert_eq!(ShardRecord::decode(&record.encode()), Ok(record));
@@ -2715,12 +2689,4 @@ fn a_restart_or_roll_over_a_single_reach_record_needs_no_standby_and_every_other
     assert_eq!(decoded, Ok(Reach::Shared), "a format with no reach byte");
     let failures = w5_by_reach();
     assert!(failures.is_empty(), "{failures:#?}");
-}
-
-#[test]
-fn control_w5_dropped_for_every_reach_fails_the_shared_rows_alone() {
-    let failures = with_plant(Plant::StandbyIgnored, w5_by_reach);
-    assert_eq!(failures.len(), 6, "FP-HAND-09: {failures:#?}");
-    let shared = failures.iter().all(|failure| failure.starts_with("Shared"));
-    assert!(shared, "{failures:#?}");
 }

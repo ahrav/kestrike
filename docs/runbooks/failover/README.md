@@ -360,6 +360,17 @@ names the member at fault as a path from the index's top.
   step 1 in the same change; the case
   `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
   `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
+- A step of RB-wave, RB-rollback or RB-emergency-stop holds what a person reads, waits for, decides, records,
+  sends and escalates, with the condition of each act. A rule for the deploy controller's own record, reads,
+  waits and sends stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
+  step's name, and a sentence that states what the code does and gives nobody an act stands in the runbook's
+  section "What the code does" under the heading "The code at step" with the step's number. The step links
+  both. A sentence moves between the three places word for word, with the rows of the word tables that hold
+  it. A change to a step's part of that document revises the runbook in the same change and raises its
+  revision, as a change to the step does: the document stands outside the digest that a rehearsal records.
+  The case `a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words` of the same command holds
+  the words of each runbook's steps to the number in its hand row of
+  `crates/kestrike-tools/tests/readiness_words/tables/RB-wave.json`.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
@@ -1119,7 +1130,7 @@ what the one sample showed and pass nothing; with an input that did not open it
 prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
 prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose record
 names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
-probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
+probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. On an x86-64 host whose segment's file stands on another file system than a tmpfs, a wait ends at the first reading whose cause is `UnorderedWriter`, and a run with no bound whose reading has that cause prints read 3 as failed with it. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe

@@ -1682,7 +1682,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let mut script = super::successive::script(Cell::Returning);
     script[1].heal = Some(super::degraded::FAULT_ROUNDS);
     let config = Config::successive(1, Cell::Returning);
-    let stopped = super::host_tests::scripted_with(&config, script, false);
+    let stopped = super::host_tests::scripted(&config, script);
     assert_eq!(oracles::successive_verdict(&stopped), None);
     assert_eq!(judged(&stopped), Some(oracles::UNSCRIPTED));
     let all = of_shard(&stopped);

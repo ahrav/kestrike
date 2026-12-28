@@ -2870,10 +2870,11 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     let gate = StandbyGate::qualified();
     let active = record().active;
     let generation = record().generation.get();
-    for low in [2, 1, 0xFFFF_FFFE] {
+    for low in [2, 4, 1, 0xFFFF_FFFE] {
         let store = activated();
         plant_fence(&store, (generation << 32) | low);
         bump(&store);
+        assert_eq!(stored(&store).1.attempts, 1);
         let before = commits(&store, Key::Volume(active));
         let recorded = reconciler(&store).record_standby(
             &gate,
@@ -3097,6 +3098,11 @@ fn standby_ready_reads_page_0_only_behind_admitting_records_and_names_the_target
     );
 }
 
+fn page_fence(store: &Shared) -> u64 {
+    let page = client(store).read::<CoveragePage>(Key::Page(sid(), 0));
+    page.unwrap().value().fence
+}
+
 fn plant_fence(store: &Shared, fence: u64) {
     use crate::storage::store::{Store, Tracked, Write};
     let key = Key::Page(sid(), 0);
@@ -3197,7 +3203,19 @@ fn a_flip_that_did_not_commit_admits_no_standby_before_the_owners_fence() {
     refuses(&store, "no page fenced");
     fence_page(&store, 0, (2 << 32) | 2);
     refuses(&store, "page 0 fenced in an earlier generation");
-    fence_page(&store, 0, (3 << 32) | 2);
+    assert_eq!(stored(&store).1.attempts, 1);
+    plant_fence(&store, (3 << 32) | 4);
+    refuses(&store, "page 0 fenced at an attempt above the record's");
+    plant_fence(&store, (3 << 32) | 2);
+    assert_eq!(
+        enroll_standby(&gate, sid(), &standby, &wide(), &mut client(&store), |_| {
+            panic!("the standby holds no attach")
+        }),
+        Err(StandbyRefusal::Enrollment(
+            crate::failover::records::Enrollment::Unattached
+        )),
+        "the fence of the record's attempt passes the standby on to its attach"
+    );
     let before = commits(&store, Key::Volume(active));
     reconciler(&store)
         .record_standby(
@@ -6269,6 +6287,20 @@ fn a_designation_replay_refuses_a_volume_that_no_longer_serves() {
     let active = record().active;
     let store = standby_world(&[SPARE + 1], &[SPARE + 1]);
     let slot = slot_for(&store, SPARE + 1);
+    let generation = record().generation.get();
+    let (created, fenced) = (commits(&store, Key::Shard(sid())), page_fence(&store));
+    assert_eq!(
+        (stored(&store).1.attempts, fenced),
+        (1, (generation << 32) | 2)
+    );
+    plant_fence(&store, (generation << 32) | 4);
+    assert_eq!(
+        reconciler(&store).designate(&gate, &slot, active).map(drop),
+        Err(ReconcileError::Conflict),
+        "a fence of the generation at an attempt above the record's"
+    );
+    assert_eq!(commits(&store, Key::Shard(sid())), created);
+    plant_fence(&store, fenced);
     reconciler(&store).designate(&gate, &slot, active).unwrap();
     let designated = commits(&store, Key::Shard(sid()));
     reconciler(&store).designate(&gate, &slot, active).unwrap();
@@ -12995,6 +13027,7 @@ fn detach_and_release(store: &Shared, h: u64) {
         .release_attach(
             &gate,
             &shard_held(store),
+            shard_held(store).standby,
             &witness,
             &listings,
             SETTLE,
@@ -14290,6 +14323,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
     let released = reconciler(&store).release_attach(
         &gate,
         &shard_held(&store),
+        shard_held(&store).standby,
         &forged,
         &two,
         timing,
@@ -14841,6 +14875,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         reconciler(&store).release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &early,
             &settled,
             SETTLE,
@@ -14873,6 +14908,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         reconciler(&store).release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &early,
             &settled,
             SETTLE,
@@ -14978,6 +15014,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             reconciler(&store).release_attach(
                 &gate,
                 &shard_held(&store),
+                shard_held(&store).standby,
                 &witness,
                 &listings,
                 settle,
@@ -14995,6 +15032,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         .release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &witness,
             &listings,
             SETTLE,
@@ -15008,6 +15046,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         .release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &witness,
             &listings,
             SETTLE,
@@ -15028,6 +15067,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         reconciler(&store).release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &other,
             &listings,
             SETTLE,
@@ -15099,6 +15139,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         reconciler(&store).release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &witness,
             &listings,
             SETTLE,
@@ -15132,6 +15173,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         reconciler(&store).release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &mismatched,
             &listings,
             SETTLE,
@@ -15151,6 +15193,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         .release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &fresh,
             &late,
             after,
@@ -15164,6 +15207,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         reconciler(&store).release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &witness,
             &late,
             after,
@@ -15216,6 +15260,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
             reconciler(&store).release_attach(
                 &gate,
                 &shard_held(&store),
+                shard_held(&store).standby,
                 &witness,
                 &listings,
                 SETTLE,
@@ -15240,6 +15285,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
             .release_attach(
                 &gate,
                 &shard_held(&store),
+                shard_held(&store).standby,
                 &witness,
                 &listings,
                 SETTLE,
@@ -15333,6 +15379,7 @@ fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
         reconciler(&store).release_attach(
             &gate,
             &record,
+            record.standby,
             &witness,
             &listings,
             SETTLE,
@@ -15691,6 +15738,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
         reconciler(&store).release_attach(
             &gate,
             &shard_held(&store),
+            shard_held(&store).standby,
             &witness,
             &[
                 Listing {
@@ -16038,6 +16086,7 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
             reconciler(&store).release_attach(
                 &gate,
                 &shard_held(&store),
+                shard_held(&store).standby,
                 &witness,
                 &listings,
                 SETTLE,
@@ -16474,6 +16523,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
         let released = reconciler(&ended).release_attach(
             gate,
             &shard_held(&ended),
+            shard_held(&ended).standby,
             &witness,
             &settled,
             SETTLE,
@@ -16514,6 +16564,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             .release_attach(
                 gate,
                 &shard_held(&gone),
+                shard_held(&gone).standby,
                 &witness,
                 &settled,
                 SETTLE,
@@ -16920,8 +16971,17 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         let release = |store: &Shared| {
             let (mut step, sent) = recorded(store, row);
             let held = shard_held(store);
-            let released =
-                step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], &[], last);
+            let released = step.release_attach(
+                gate,
+                &held,
+                held.standby,
+                &witness,
+                &settled,
+                SETTLE,
+                &[],
+                &[],
+                last,
+            );
             (released, writes(&sent))
         };
         let released = release(&ended);
@@ -16959,7 +17019,17 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
         let (mut step, sent) = recorded(&gone, row);
         let held = shard_held(&gone);
-        let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], &[], last);
+        let retried = step.release_attach(
+            gate,
+            &held,
+            held.standby,
+            &witness,
+            &settled,
+            SETTLE,
+            &[],
+            &[],
+            last,
+        );
         let retried = (retried, writes(&sent));
         let expected = match exits {
             true => (Ok(()), vec![]),
@@ -17045,6 +17115,7 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
     let released = racing(&ended, rewrite).release_attach(
         gate,
         &shard_held(&ended),
+        shard_held(&ended).standby,
         &witness,
         &settled,
         SETTLE,
@@ -17109,6 +17180,7 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
         let released = reconciler(store).release_attach(
             gate,
             &held,
+            held.standby,
             &witness,
             &timed,
             SETTLE,
