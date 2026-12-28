@@ -60,6 +60,7 @@ pub(crate) struct Ran {
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
     pub(crate) busy: Vec<(&'static str, Busy)>,
+    pub(crate) concurrency: u32,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -1130,6 +1131,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
+            concurrency: plan.shape.concurrency,
             cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
@@ -1167,6 +1169,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         written: runner.written,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
+        concurrency: plan.shape.concurrency,
         cut,
     }
 }
