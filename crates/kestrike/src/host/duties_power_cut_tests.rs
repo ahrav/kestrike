@@ -139,11 +139,11 @@ fn planted<R>(planted: Planted, body: impl FnOnce() -> R) -> R {
     body()
 }
 
-fn damage(left: &Left) {
-    let mut media = left.media.borrow_mut();
+fn harm_media(media: &Media, own: Option<(u64, u64)>) {
+    let mut media = media.borrow_mut();
     match PLANTED.get() {
         Some(Planted::DurableBlock) => {
-            if let Some((start, durable)) = left.own
+            if let Some((start, durable)) = own
                 && durable > start
             {
                 let unit = crate::storage::warm_sim::block_unit(durable - 1) as usize;
@@ -158,6 +158,13 @@ fn damage(left: &Left) {
                 }
             }
         }
+        _ => {}
+    }
+}
+
+fn damage(left: &Left) {
+    match PLANTED.get() {
+        Some(Planted::DurableBlock | Planted::Payload) => harm_media(&left.media, left.own),
         Some(plant @ (Planted::Delayed | Planted::Prompt)) => {
             use crate::failover::records::Record;
             use crate::storage::store::{Store, Write};
@@ -4914,4 +4921,130 @@ fn unit_0_of_an_earlier_publication_planted_in_the_named_slot_changes_nothing_th
             );
         });
     }
+}
+
+/// Judges a start behind a cut restart by the ledger of the tenure `left`, and returns the prefix it serves with
+/// its marks.
+fn judge_third(left: &Left, held: &Held, again: Reopened) -> (Option<usize>, Vec<String>) {
+    let mut marks = again.marks;
+    let (warm, named, served) = match again.opened {
+        Opened::Live {
+            warm,
+            named,
+            served,
+            ..
+        } => (warm, named, served),
+        Opened::Short { exit, outcome } => {
+            marks.push(format!("OPENS: the third start ended {exit} {outcome}"));
+            return (None, marks);
+        }
+        Opened::Panicked(panic) => {
+            marks.push(format!("PANIC: the third start panicked at {panic}"));
+            return (None, marks);
+        }
+    };
+    let (prefix, judged) = prefix_and_marks(&left.ledger(), held, &served);
+    marks.extend(judged);
+    if let Some(prefix) = prefix.filter(|prefix| *prefix < left.certified) {
+        marks.push(format!(
+            "STALE: the third start serves prefix {prefix} below the certified prefix {}",
+            left.certified
+        ));
+    }
+    if !again.dropped {
+        marks.extend(path_mark(warm, named));
+    }
+    (prefix, marks)
+}
+
+/// Cuts one warm tenure at each round of its window, cuts the restart behind each of those cuts at each of its
+/// own rounds, and starts once more over what the second cut left, for at most `pairs` pairs.
+fn sweep_pairs(pairs: usize) -> Result<Swept, String> {
+    let (base, held, choices) = (warm_volume_certified(0), warm_objects(), Choices::of(1));
+    let run = |cut| {
+        tenure(
+            (copied_store(&base.0), copied_media(&base.1)),
+            &held,
+            &mut Choices(choices.0),
+            &mut 0,
+            PLAIN,
+            &Start::Owner,
+            cut,
+        )
+    };
+    let whole = run(None)?;
+    let (mut lines, mut rows) = (Vec::new(), Vec::new());
+    for round in whole.window..=whole.rounds {
+        let left = run(Some((round - whole.first, 0)))
+            .map_err(|failure| format!("round {round}: {failure}"))?;
+        if !left.cut {
+            return Err(format!(
+                "round {round}: the tenure ended {:?} ahead of its cut",
+                left.ended
+            ));
+        }
+        let image = (copied_store(&left.store), copied_media(&left.media));
+        for restart in 0.. {
+            if rows.len() == pairs {
+                let cuts = rows.len();
+                return Ok(Swept { lines, rows, cuts });
+            }
+            let cut = match restart_cut(&image, restart, 0) {
+                OpenCut::Cut(cut) => cut,
+                OpenCut::Live => break,
+                OpenCut::Failed(failure) => {
+                    return Err(format!("round {round} restart {restart}: {failure}"));
+                }
+            };
+            harm_media(&cut.media, None);
+            let again = reopened(&cut.store, &cut.media, (false, &Start::Owner));
+            let (prefix, marks) = judge_third(&left, &held, again);
+            let row = Row {
+                round,
+                draw: restart,
+                ledger: left.acked.len(),
+                prefix,
+                certified: left.certified,
+                cut: true,
+                marks,
+                ..Row::default()
+            };
+            if !row.marks.is_empty() {
+                lines.push(format!("restart {restart}: MARKS {row:?}"));
+            }
+            rows.push(row);
+        }
+    }
+    let cuts = rows.len();
+    Ok(Swept { lines, rows, cuts })
+}
+
+fn cut_pairs(pairs: usize) -> Swept {
+    crate::host::serve::tests::inline(|| sweep_pairs(pairs))
+        .unwrap_or_else(|failure| panic!("{failure}"))
+}
+
+#[test]
+fn a_restart_cut_at_every_round_behind_a_cut_tenure_leaves_a_volume_that_serves_a_certified_prefix()
+{
+    let swept = cut_pairs(usize::MAX);
+    unmarked("third start", &swept);
+    let rounds: std::collections::BTreeSet<u64> = swept.rows.iter().map(|row| row.round).collect();
+    assert!(
+        swept.cuts > 8 * rounds.len(),
+        "{} pairs over {} cuts of the tenure",
+        swept.cuts,
+        rounds.len()
+    );
+}
+
+#[test]
+fn control_flipped_payload_bytes_fail_the_third_start_behind_a_cut_restart() {
+    let swept = planted(Planted::Payload, || cut_pairs(1));
+    let failure = failure_of("third start", &swept);
+    assert!(
+        failure.contains("GET: object 1 ended Failed(IntegrityError)"),
+        "{failure}"
+    );
+    assert!(failure.contains("PREFIX:"), "{failure}");
 }

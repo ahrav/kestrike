@@ -3288,8 +3288,8 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
     assert_eq!(crate::instrument::allocations(), before);
     assert_eq!(
         removed,
-        [(1, 0), (0, 2)],
-        "three units short of low_units = 4, the expired member in the first call and two victims in the second cover the shortfall"
+        [(1, 2), (0, 0)],
+        "three units short of low_units = 4, under half of the mark, the expired member and two victims cover the shortfall in the first call"
     );
     assert_eq!(
         seen,
@@ -3796,9 +3796,9 @@ fn a_volume_two_units_short_loses_its_two_expired_residents_and_no_living_one() 
     );
     storage.platform.ticks(&[Some(10 * SECOND)]);
     let first = maintain(&storage);
-    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
+    assert_eq!((first.expired, first.evicted), (2, 0), "{first:?}");
     assert!(first.more_work, "{first:?}");
-    assert_eq!(settle(&storage), (1, 0));
+    assert_eq!(settle(&storage), (0, 0));
     assert_eq!(storage.expired_in_place(), Some(0));
     let mut reader = storage.register().unwrap();
     for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
@@ -3827,8 +3827,8 @@ fn a_two_unit_publication_beside_one_unit_expired_residents_evicts_no_living_one
     assert_eq!(free(), RESERVE);
     storage.platform.ticks(&[Some(10 * SECOND)]);
     let first = maintain(&storage);
-    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
-    assert_eq!(settle(&storage), (3, 0));
+    assert_eq!((first.expired, first.evicted), (4, 0), "{first:?}");
+    assert_eq!(settle(&storage), (0, 0));
     assert!(!storage.domain_report().unwrap().short());
     let mut reader = storage.register().unwrap();
     for n in living {
@@ -3880,12 +3880,12 @@ fn an_index_ask_ends_at_its_first_removal_and_the_next_refusal_asks_again() {
 fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
     const SECOND: u64 = 1_000_000_000;
     let short_by_two = || {
-        let storage = ready(3);
+        let storage = ready(4);
         publish_big(&storage, 1);
         for n in [2, 3] {
             super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
         }
-        for n in 4..=15 {
+        for n in 4..=14 {
             publish_big(&storage, n);
         }
         storage.platform.ticks(&[Some(10 * SECOND)]);
@@ -3909,10 +3909,18 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
         left < headroom,
         "{left} steps left of {headroom}: {first:?}"
     );
+    let domain = first
+        .domain
+        .unwrap_or_else(|| storage.domain_report().unwrap());
+    assert_eq!(
+        (domain.low_units, 2 * domain.free_units >= domain.low_units),
+        (4, true),
+        "premise: half of the mark stands free: {domain:?}"
+    );
     assert_eq!(first.evicted, 0, "{first:?}");
     assert_eq!(settle(&storage), (1, 0));
     let mut reader = storage.register().unwrap();
-    for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
+    for n in (1..=14).filter(|n| ![2, 3].contains(n)) {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
 }
@@ -4086,9 +4094,11 @@ fn stands(storage: &Storage<TestPlatform>, id: super::allocation::AllocationId) 
 }
 
 fn met_reading(storage: &Storage<TestPlatform>) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    let clock = storage.live_pool().unwrap().insert_step.load(Relaxed);
-    storage.maintain.met_step.load(Relaxed) == clock
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let met = access.tables().domain.bound_since == 0;
+    access.release();
+    met
 }
 
 fn read_keys(storage: &Storage<TestPlatform>, keys: impl IntoIterator<Item = u8>) {
@@ -4144,12 +4154,8 @@ fn tables_short_at_their_first_reading_evict_from_the_tail_and_keep_the_next_pub
     let storage = storage_with(Some(watermarks(4, 2)));
     let keys = fill_big(&storage);
     assert_eq!(keys.len(), 15);
-    assert_eq!(
-        storage
-            .maintain
-            .met_step
-            .load(std::sync::atomic::Ordering::Relaxed),
-        u64::MAX,
+    assert!(
+        !met_reading(&storage),
         "premise: no reading stands, as behind a start that served no client"
     );
     let first = maintain(&storage);

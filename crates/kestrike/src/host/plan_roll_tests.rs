@@ -118,6 +118,7 @@ fn stream_over(
         margin_only: by_margin,
         pass_run: offer.pass_run,
         view_us: offer.view_us,
+        close: true,
         ..LAB
     };
     let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
@@ -1396,8 +1397,8 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
             left.refused_ahead_of_the_exit, 0,
             "{view_us}: PUTs refused ahead of the roll: 100 PUTs a second bring the head to {UNDER} blocks \
              under the bound, the stream rests three view periods and returns at a block a millisecond; the \
-             running sample divides its blocks by the time since the turn before the first of them, and by \
-             a quarter view period at the least"
+             running sample divides its blocks by the time since the turn before the first of them, once \
+             that time is a quarter view period"
         );
     }
 }
@@ -1764,4 +1765,61 @@ fn a_restart_asked_with_more_than_its_deadline_of_a_pass_left_resumes_with_fills
         "the start behind the kill serves each resident and the fill from that checkpoint and the journals: \
          {left:?}"
     );
+}
+
+fn served_behind(
+    plan: &Plan,
+    bytes: u64,
+    volume: &Volume,
+    wanted: &BTreeMap<u64, u64>,
+) -> (Exit, u64, Vec<(Fetched, Vec<u8>)>) {
+    let keys: Vec<u64> = wanted.keys().copied().collect();
+    let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        let Some(&n) = keys.get(read.len()) else {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        let client = &mut round.clients[0];
+        if client.state() == SessionState::Active {
+            read.extend(get(client, &mut fetch, key(n), round.now));
+        }
+    };
+    let at = (Role::Restart, volume);
+    let exit = tenure_under(plan, bytes, at, (1, Some(LAB)), script).0;
+    (exit, installed, read)
+}
+
+#[test]
+fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_next_start() {
+    for (name, (plan, bytes, volume)) in [
+        ("no standby named", no_standby_named()),
+        ("a standby named", standby_named()),
+    ] {
+        let held = (Cut::Never, false);
+        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), held);
+        assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{name}");
+        let wanted = &first.last_published_version;
+        assert!(
+            wanted.len() > 100 && first.refused > 0,
+            "premise: {name}: the stream offered PUTs until the exit refused one: {} keys, {} refused",
+            wanted.len(),
+            first.refused
+        );
+        let (exit, installed, read) = served_behind(&plan, bytes, &volume, wanted);
+        assert_eq!(exit, Exit::Stopped, "{name}");
+        assert_eq!(
+            installed,
+            wanted.len() as u64,
+            "{name}: the restart loads warm"
+        );
+        let expected: Vec<(Fetched, Vec<u8>)> = (wanted.iter())
+            .map(|(&n, &version)| (Fetched::Complete, object(n, version)))
+            .collect();
+        assert!(
+            read == expected,
+            "{name}: a published version is not served"
+        );
+    }
 }
