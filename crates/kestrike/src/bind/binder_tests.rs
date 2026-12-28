@@ -8725,7 +8725,8 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
             ENI_BDF.to_owned(),
             peer.state_dir.clone(),
             OtherRecord::Named {
-                boot: BOOT.to_owned()
+                boot: BOOT.to_owned(),
+                at: ENI_BDF.to_owned()
             }
         ),
         "the peer's record of the earlier boot names the ENI's ID"
