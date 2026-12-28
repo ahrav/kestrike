@@ -558,15 +558,16 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
         status == 2 && lines.starts_with(refused),
         "{status}: {lines}"
     );
-    // A volume of 100 operations a second ends 5 commands in half the Report deadline of 100 ms.
+    // A volume of 100 operations a second ends 4 commands in the 45 ms that half the Report deadline of 100 ms
+    // leaves beside a Report's own 5 ms.
     let rates = "port=4000\nvolume_iops=100\nvolume_bytes_per_sec=4194304000\n";
     let slow = changed(&config, "slow.conf", "port=4000\n", rates);
     let stated = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the \
                   values of volume_iops, volume_bytes_per_sec, report_deadline_us are refused: the rate stated of \
-                  the volume ends 5 commands in half the Report deadline of 100000 microseconds, under the 16 \
-                  commands of the kind's table: a Report behind a full table would pass its deadline, so the \
-                  plan raises the table to no such rate; state the rate the volume is provisioned for, or state \
-                  none and plan the kind's table\n";
+                  the volume ends 4 commands in half the Report deadline of 100000 microseconds less the 5000 of a \
+                  Report's own service, under the 16 commands of the kind's table: a Report behind a full table \
+                  would pass its deadline, so the plan raises the table to no such rate; state the rate the \
+                  volume is provisioned for, or state none and plan the kind's table\n";
     let refused = kept(dirs, &line(&slow, "1", "none"));
     assert_eq!(refused, (2, stated.to_owned()));
     let rates = "port=4000\nvolume_iops=16000\nvolume_bytes_per_sec=4194304000\n";

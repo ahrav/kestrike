@@ -184,13 +184,15 @@ fn ebs(queue: u32, host: &HostGrant) -> Result<Shaped, ShapeRefusal> {
     AttachShape::derive(Some(DeviceKind::Ebs), &driver, CHUNK, host)
 }
 
-/// Each row is worked by hand from the rule's text. An io2 volume of 16,000 operations a second ends 800 commands
-/// in half of 100 ms and one of 256,000 ends 12,800, so the queue of 192 binds both: 189 slots beside the
+/// Each row is worked by hand from the rule's text. Half of 100 ms less the 5 ms of a Report's own service is
+/// 45 ms. An io2 volume of 16,000 operations a second ends 720 commands in it and one of 256,000 ends 11,520,
+/// so the queue of 192 binds both: 189 slots beside the
 /// metadata command and the two reservation commands, of which the writes keep 189 / 4 = 47; the 256 read buffers
 /// back 128 GETs of one command each, under the 142 the writes leave; 61 slots are left, 32 PUTs take 32 of the
 /// 96 write buffers and the writes all 61. A gp3 volume of 3,000 operations and 125 MiB a second ends
-/// 131,072,000 / 262,144 = 500 commands a second, 25 in half the deadline: 22 slots, 5 for the writes, 17 for
-/// the reads, 5 PUTs. By its operations alone the same volume would hold 150.
+/// 131,072,000 / 262,144 = 500 commands a second, 22 in the 45 ms: 19 slots, 5 for the writes, 14 for
+/// the reads, 5 PUTs. By its operations alone the same volume would hold 135: 132 slots, 33 for the writes and
+/// 99 for the reads.
 #[test]
 fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() {
     for operations in [16_000, 256_000] {
@@ -204,9 +206,9 @@ fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() 
         );
     }
     let gp3 = ebs(192, &host(Some(3_000), Some(125 * MIB))).expect("a gp3 volume");
-    assert_eq!(row(&gp3), [25, 17, 5, 0, 17, 5]);
+    assert_eq!(row(&gp3), [22, 14, 5, 0, 14, 5]);
     let by_operations = ebs(192, &host(Some(3_000), None)).expect("its operations alone");
-    assert_eq!(row(&by_operations), [150, 111, 36, 0, 111, 32]);
+    assert_eq!(row(&by_operations), [135, 99, 33, 0, 99, 32]);
     let by_bytes = ebs(192, &host(None, Some(125 * MIB))).expect("its bytes alone");
     assert_eq!(by_bytes, gp3);
 }
@@ -290,20 +292,114 @@ fn driver_queues_of_64_192_and_896_commands_give_three_tables() {
     );
 }
 
-/// A volume of 100 operations a second ends 5 commands in half of 100 ms, under the 16 of the `ebs` shape: the
-/// rule refuses with both numbers and raises nothing to 16. The other grants are refused by the first member
-/// they hold under that shape's.
+/// REPORT-SERVICE: the bound leaves a Report 5 ms of half its deadline, so the table holds the commands the
+/// volume ends in the rest, each figure worked by hand under a deadline of 100 ms. A volume of 1,000
+/// operations a second ends 45 commands in 45 ms: 42 slots beside the metadata command and the two reservation
+/// commands, 10 for the writes and 32 for the reads, a GET and a PUT for each. Volumes of 16,000 and of 256,000
+/// operations end 720 and 11,520, above the queue of 192, and keep their result member for member. The least
+/// rate that holds the 16 commands of the `ebs` shape is 356 operations a second, which end 16.02 commands in
+/// the 45 ms; 355 end 15.975 and are refused with both numbers. The bound stands beside the driver's queue of
+/// 192 at 4,267 operations a second, which end 192.015 commands, and under it at 4,266, which end 191.97: of
+/// 191 commands 188 stand beside the three, the writes keep 47, the 128 GETs take 128 and the writes the 60
+/// left. The bytes bind a gp3 volume: 131,072,000 bytes a second are 500 commands, 22 in the 45 ms, under the
+/// 135 of its 3,000 operations. A deadline of 10 ms or less leaves the table no time, so the bound is 0 at
+/// every rate and the rule refuses by `ReportBound`; under 10,002 microseconds the table has 1, in which
+/// 16,000,000 operations a second end 16 commands.
+///
+/// A bound with the constant left out gives 1,000 operations 50 commands and admits 355 with 17.
+#[test]
+fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_operations_a_second_hold_45_commands() {
+    let slow = ebs(192, &host(Some(1_000), None)).expect("1,000 operations a second");
+    assert_eq!(row(&slow), [45, 32, 10, 0, 32, 10]);
+    assert_eq!(slow.open_writes, 10);
+    let io2 = Shaped {
+        shape: AttachShape {
+            read_ops: 128,
+            read_commands: 128,
+            read_ahead: 0,
+            buffer_bytes: 262_144,
+            table_depth: 192,
+            metadata_commands: 1,
+            write_join: 0,
+        },
+        write_commands: 61,
+        read_buffers: 256,
+        write_buffers: 96,
+        gets: 128,
+        puts: 32,
+        open_writes: 32,
+        maintain: 1,
+    };
+    for operations in [16_000, 256_000] {
+        assert_eq!(
+            ebs(192, &host(Some(operations), None)),
+            Ok(io2),
+            "{operations}"
+        );
+    }
+    let edge = ebs(192, &host(Some(356), None)).expect("the least rate");
+    assert_eq!(row(&edge), [16, 8, 5, 0, 8, 5]);
+    assert_eq!(
+        ebs(192, &host(Some(355), None)),
+        Err(ShapeRefusal::ReportBound {
+            bound: 15,
+            today: 16
+        })
+    );
+    // The bytes bind the same way: 356 commands of 262,144 bytes a second are 93,323,264 bytes.
+    let by_bytes = |bytes| ebs(192, &host(None, Some(bytes))).map(|shaped| row(&shaped));
+    assert_eq!(by_bytes(356 * 262_144), Ok([16, 8, 5, 0, 8, 5]));
+    assert_eq!(
+        by_bytes(356 * 262_144 - 1),
+        Err(ShapeRefusal::ReportBound {
+            bound: 15,
+            today: 16
+        })
+    );
+    let by_operations =
+        |operations| ebs(192, &host(Some(operations), None)).map(|shaped| row(&shaped));
+    assert_eq!(by_operations(4_267), Ok([192, 128, 61, 0, 128, 32]));
+    assert_eq!(by_operations(4_266), Ok([191, 128, 60, 0, 128, 32]));
+    let gp3 = ebs(192, &host(Some(3_000), Some(125 << 20))).expect("a gp3 volume");
+    assert_eq!(row(&gp3), [22, 14, 5, 0, 14, 5]);
+    let under = |deadline_us, operations| {
+        let report = ReportShare {
+            commands: 2,
+            deadline_us,
+        };
+        let driver = driver(192, 262_144, Some(report));
+        let host = host(Some(operations), None);
+        AttachShape::derive(Some(DeviceKind::Ebs), &driver, CHUNK, &host).map(|shaped| row(&shaped))
+    };
+    for deadline_us in [10_000, 9_999, 100, 0] {
+        for operations in [16_000, u64::MAX] {
+            assert_eq!(
+                under(deadline_us, operations),
+                Err(ShapeRefusal::ReportBound {
+                    bound: 0,
+                    today: 16
+                }),
+                "{operations} operations a second under {deadline_us} microseconds"
+            );
+        }
+    }
+    assert_eq!(under(10_002, 16_000_000), Ok([16, 8, 5, 0, 8, 5]));
+}
+
+/// A volume of 100 operations a second ends 4 commands in the 45 ms that half of 100 ms leaves beside a
+/// Report's own 5 ms, under the 16 of the `ebs` shape: the rule refuses with both numbers and raises nothing
+/// to 16. The other grants are refused by the first member they hold under that shape's.
 #[test]
 fn a_bound_and_a_grant_under_the_ebs_shape_are_each_refused_by_name_with_both_numbers() {
     assert_eq!(
         ebs(192, &host(Some(100), None)),
         Err(ShapeRefusal::ReportBound {
-            bound: 5,
+            bound: 4,
             today: 16
         })
     );
     assert_eq!(
-        row(&ebs(192, &host(Some(320), None)).expect("16 commands")),
+        row(&ebs(192, &host(Some(356), None)).expect("16 commands")),
         [16, 8, 5, 0, 8, 5]
     );
     let io2 = host(Some(16_000), None);
@@ -634,14 +730,16 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             "{context}"
         );
         assert!(table <= driver.queue, "{context}");
+        // The table's commands end in half the deadline less the 5,000 microseconds of a Report's own service.
+        let ending = |report: ReportShare| u128::from(report.deadline_us.saturating_sub(10_000));
         if let (Some(report), Some(operations)) = (report, host.operations) {
             assert!(
-                u64::from(table) * 2_000_000 <= report.deadline_us * operations,
+                u128::from(table) * 2_000_000 <= ending(report) * u128::from(operations),
                 "{context}"
             );
         }
         if let (Some(report), Some(bytes)) = (report, host.bytes) {
-            let ended = u128::from(report.deadline_us) * u128::from(bytes);
+            let ended = ending(report) * u128::from(bytes);
             assert!(
                 u128::from(table) * u128::from(shape.buffer_bytes) * 2_000_000 <= ended,
                 "{context}"
