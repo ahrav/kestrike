@@ -2510,6 +2510,10 @@ x86-64, so they show the inputs and are no run of the lane.
    at the envelope, so take the record's seconds and memory from runs of the lane's
    `guest-binder` command over that initrd, under the runner's quota of four CPUs
    and 12 GiB, and land the record ahead of the run that is to be credited.
+   The verb `credit` credits a CI run of this lane alone: it refuses, as
+   `unqualified`, a receipt with no `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`
+   (`crates/kestrike-tools/src/verify_receipts/envelope.rs`), so a run by hand
+   shows that the lane passes and leaves its three records uncredited.
 
 ### The Kani subject list
 
@@ -8383,6 +8387,9 @@ r8gb.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step's cold build peaked
 at 11.5 GB of cgroup memory, page cache included, at four Cargo jobs; that
 figure is an observation, and the activation measurement checks the runner's
 own peak against its limit.
+Where the workspace and ASan lanes run, provisioning installs the locale
+`en_US.iso88591`, which `locale -a` then lists: the case of `spdk-sys` on its
+row `locale-latin-1` fails on a host that lacks it.
 The `crates/campaign-supervisor` store tests create state directories under
 the Cargo target directory, so provisioning places each runner's target
 directory on a read-write xfs mount, or a read-write ext4 mount with a journal

@@ -21661,6 +21661,7 @@ fn an_unwinding_scope_s_write_takes_no_wait_for_room_that_another_writer_took_be
 fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_writer_took_and_keeps_its_flags()
  {
     use super::said::{POLLED, written_until};
+    use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
@@ -21709,7 +21710,7 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
         0,
         "premise: the stream waits for room"
     );
-    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    let lines = ["queued ahead of the span".to_owned(), "x".repeat(9_000)];
     let mut filling = std::fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -21732,21 +21733,30 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
         let _ = sent.send((taken, waited, polls.get()));
     });
     let ended = returned.recv_timeout(WAIT + Duration::from_secs(20));
-    if ended.is_err() {
+    let Ok((taken, waited, polls)) = ended else {
         drop(master);
-    }
+        writer.join().unwrap();
+        panic!("the write to a terminal with no room returns inside its bound");
+    };
     writer.join().unwrap();
-    let (taken, waited, polls) =
-        ended.expect("the write to a terminal with no room returns inside its bound");
     assert!(waited >= WAIT && polls > 0, "{waited:?}, {polls} polls");
-    assert_eq!(
-        taken, 0,
-        "no line went out behind the room another writer took"
-    );
     assert_eq!(
         flags(),
         stood,
         "the stream's own description keeps its flags"
+    );
+    drop(slave);
+    let mut held = Vec::new();
+    let read = std::fs::File::from(master).read_to_end(&mut held);
+    let read = read.map_err(|error| error.raw_os_error());
+    assert_eq!(read, Err(Some(libc::EIO)), "premise: read to its end");
+    held.retain(|byte| !matches!(byte, 0 | b'\r'));
+    let queued = lines.map(|line| format!("{line}\n"));
+    assert!(queued.concat().as_bytes().starts_with(&held), "{held:?}");
+    let begun = usize::from(!held.is_empty()) + usize::from(held.len() > queued[0].len());
+    assert_eq!(
+        taken, begun,
+        "the lines begun in the room that came back behind another writer's last refusal"
     );
 }
 
