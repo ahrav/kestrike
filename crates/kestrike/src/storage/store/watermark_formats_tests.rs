@@ -1964,6 +1964,10 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// The sweep of a log's open leaves the log's displaced name alone. Behind [`FileLog::swept`] the file there
+/// holds its bytes, and the name links the file laid there, by a descriptor of it that the case holds across
+/// the sweep, with its one name. A watch on that file, read ahead of the case's own read of it, shows that
+/// the sweep opens it for no data: a sweep that read the entry and dropped its bytes would leave it standing.
 #[test]
 fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and_reports_nothing() {
     use std::os::fd::AsFd;
@@ -1998,21 +2002,40 @@ fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and
             put(&staged, bytes);
         }
         put(&displaced, bytes);
-        let stood = inode(&displaced);
+        let laid = std::fs::File::open(&displaced).unwrap();
         let held = std::fs::File::open(&directory).unwrap();
         let log = FileLog::new(path.clone()).unwrap();
-        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()).1);
+        let mut swept = None;
+        let opened = crate::bind::fixture::data_opened(&displaced, || {
+            swept = Some(scripted_run(&[], |_| (), || log.swept(held.as_fd()).1));
+        });
+        let (kept, reached) = swept.expect("the sweep ran");
         let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
         let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
         assert_eq!(kept, Vec::<String>::new(), "{what}: the sweep's report");
         assert_eq!(reached, steps, "{what}: the steps the sweep reached");
         assert!(!staged.exists(), "{what}: the staging name links nothing");
         let left = (
-            std::fs::read(&displaced).unwrap() == bytes,
-            inode(&displaced) == stood,
+            std::fs::read(&displaced).ok().map(|read| read == bytes),
+            crate::bind::fixture::laid(&displaced, &laid),
         );
-        assert_eq!(left, (true, true), "{what}: the displaced name's file");
-        assert!(std::fs::read(&path).unwrap() == V3, "{what}: the log");
+        assert_eq!(
+            left,
+            (Some(true), Some((true, 1))),
+            "{what}: the displaced name's file: its bytes, and whether the name links the file laid there \
+             with its one name"
+        );
+        let control = crate::bind::fixture::data_opened(&displaced, || {
+            drop(std::fs::read(&displaced));
+        });
+        assert_eq!(
+            (opened, control),
+            (false, true),
+            "{what}: (whether the sweep opened the displaced name's file for data, control: whether the \
+             watch reports a read of the file)"
+        );
+        let log_left = std::fs::read(&path).ok().map(|read| read == V3);
+        assert_eq!(log_left, Some(true), "{what}: the log");
         for name in [&path, &displaced] {
             std::fs::remove_file(name).unwrap();
         }
