@@ -2361,6 +2361,7 @@ fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_
                 .filter(|host| ![owner, standby].contains(host))
                 .collect();
             for &other in &others {
+                cell.drain(other);
                 cell.lose(other.get());
             }
             let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
@@ -2705,6 +2706,35 @@ fn a_record_with_no_room_for_the_fence_s_marks_keeps_attach_closed_past_the_boun
         assert_eq!(state_of(survey.plan(), 1), capped, "tick {at}");
         assert_eq!((kinds(&survey), named), (vec![], Some(standby)), "{at}");
     }
+}
+
+#[test]
+fn a_designation_that_reads_the_owner_s_attach_ended_behind_its_survey_waits_and_names_nobody() {
+    use crate::failover::records::EventKind;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    let (mut cell, owner, first, successor) = succeeded();
+    let designates = |survey: &Survey| kinds(survey).contains(&("designate", successor));
+    let mut survey = cell.survey();
+    for _ in 0..8 {
+        if designates(&survey) {
+            break;
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+        survey = cell.survey();
+    }
+    assert!(designates(&survey), "{:?}", kinds(&survey));
+    super::actuate::plant_volume(&cell, 1, |held| {
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == owner);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    let outcomes = cell.actuate(&survey);
+    let verdicts: Vec<Verdict> = (outcomes.iter())
+        .filter(|of| matches!(of.step, Step::Designate { host, .. } if host == successor))
+        .map(|of| of.verdict)
+        .collect();
+    assert_eq!(verdicts, [Verdict::Wait(Reason::Moved)], "{outcomes:?}");
+    assert_eq!(cell.shard(1).standby, Some(first));
 }
 
 mod kept_attach;

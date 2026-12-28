@@ -2638,10 +2638,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if live.is_some_and(|seq| self.detach_reaches(tick, shard, entry.instance, Some(seq))) {
             return Verdict::Wait(Reason::Settling);
         }
-        // An observed end to the owner's attach gives the named standby priority over other hosts.
         let owner = records.record.owner;
         let named = records.record.standby.is_some_and(|named| named != host);
-        if named && lost(view, owner) && read.ended(owner) {
+        let succeeds = named && tick.silent.contains(&shard) && lost(view, owner);
+        if succeeds && read.ended(owner) {
             return Verdict::Wait(Reason::Moved);
         }
         *writes -= 1;

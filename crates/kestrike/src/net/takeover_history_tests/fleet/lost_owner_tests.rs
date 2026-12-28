@@ -140,6 +140,26 @@ fn a_successor_that_cannot_nominate_leaves_the_blocker_standing_and_no_host_is_n
 }
 
 #[test]
+fn a_standby_lost_inside_its_takeover_is_replaced_and_the_new_standby_takes_the_shard() {
+    const LOST: [u64; 2] = [1001, 1004];
+    for behind in [10, 60] {
+        let standby = at(31 + behind, 0, Action::Crash, None);
+        let report = played(vec![at(31, 3, Action::Crash, None), standby]);
+        let took: Vec<u64> = (taken(&report).iter())
+            .filter(|(of, _)| *of == 4)
+            .map(|&(_, host)| host)
+            .collect();
+        assert!(
+            matches!(took[..], [host] if !LOST.contains(&host)),
+            "{behind}: {took:?}: {}",
+            report.summary()
+        );
+        assert_eq!(succeeded(&report, 4), took, "{behind}");
+        assert!(sound(&report), "{behind}: {}", report.summary());
+    }
+}
+
+#[test]
 fn a_standby_that_is_heard_again_inside_the_bound_takes_its_shard_with_no_blocker() {
     let mute = at(31, 1, Action::Mute, Some(190));
     let report = played(vec![mute, at(CRASHED, 4, Action::Crash, None)]);
