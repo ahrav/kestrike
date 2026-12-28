@@ -77,3 +77,103 @@ pub(super) fn cases() -> Vec<Case> {
                     ..device("commit-after-one-root", &none, Some(&[])) });
     all
 }
+
+const LOSS_ACTIONS: &[&str] = &[
+    "Swap",
+    "StartOld",
+    "StopOld",
+    "PowerChange",
+    "SealReport",
+    "ListInstance",
+    "DiscardObservations",
+    "ClaimOpened",
+    "ClaimInstance",
+    "ReadSuccessor",
+    "CommitSuccessor",
+    "DropSuccessor",
+    "OldSend",
+    "OldName",
+    "OldOther",
+    "OldUnread",
+    "StartNew",
+    "CrossNew",
+    "NewSend",
+    "NewName",
+    "WritePending",
+    "CommitLabel",
+    "StopNew",
+    "AckNew",
+    "Tick",
+    "Rest",
+];
+
+fn device_loss(name: &str, coverage: &[&str]) -> Case {
+    Case {
+        settings: pairs(&[("LossMode", "TRUE")]),
+        ..Case::new(name, "Device.cfg", "Device", "Device.tla", coverage)
+    }
+}
+
+pub(super) fn loss_cases() -> Vec<Case> {
+    let mut all = vec![
+        device_loss("device-loss", LOSS_ACTIONS),
+        Case {
+            settings: pairs(&[("LossMode", "TRUE"), ("Reach", "\"instance\"")]),
+            ..device_loss("device-loss-instance", LOSS_ACTIONS)
+        },
+    ];
+    for (property, last) in [
+        ("NoOpenedCommit", "CommitSuccessor"),
+        ("NoInstanceCommit", "CommitSuccessor"),
+        ("NoOldWindowBehindCommit", "CommitSuccessor"),
+        ("NoOldReopen", "OldName"),
+        ("NoCompetingRead", "CommitSuccessor"),
+        ("NoAckAfterTwoStops", "AckNew"),
+    ] {
+        all.push(Case {
+            extra: format!("INVARIANT {property}\n"),
+            expected: violation(property),
+            ends: owned(&[last]),
+            ..device_loss(property, &[])
+        });
+    }
+    for (name, property, last, anchor, replacement) in [
+        (
+            "loss-uses-earlier-park",
+            "OpenedIsCurrent",
+            "CommitSuccessor",
+            "    /\\ report.parked.e = r.e\n",
+            "",
+        ),
+        (
+            "loss-takes-stopped-instance",
+            "InstanceIsTerminated",
+            "CommitSuccessor",
+            "    /\\ listing = \"terminated\"\n",
+            "    /\\ listing \\in {\"stopped\", \"terminated\"}\n",
+        ),
+        (
+            "loss-ignores-receipt-mark",
+            "SuccessorMatchesReceipt",
+            "CommitSuccessor",
+            "    /\\ proof.mark = MarkOf(r)\n",
+            "",
+        ),
+        (
+            "loss-writes-pending-before-wait",
+            "AckAfterOldWindows",
+            "AckNew",
+            "    /\\ n.phase = \"gate\" /\\ r.label = \"none\"\n    /\\ NewOpen\n",
+            "    /\\ n.phase = \"gate\" /\\ r.label = \"none\"\n",
+        ),
+    ] {
+        all.push(Case {
+            invariant: Some(property.to_owned()),
+            mutation: mutation(anchor, replacement),
+            expected: violation(property),
+            ends: owned(&[last]),
+            ..device_loss(name, &[])
+        });
+    }
+    all
+}

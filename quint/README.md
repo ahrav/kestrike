@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 47 families through the Rust runner. The `judge-quint`
+`quint` lane runs the registered families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -256,8 +256,8 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,059 cases from all 47
-families in declaration order, each with its input texts; `cases --fields`
+pinned Rust toolchain. `quint-check cases` lists each registered case in
+declaration order with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
 a case that the loss family's generator writes under its `rooted` wrapper, a
@@ -11993,6 +11993,63 @@ at the revision this section read, `9b0ef14ed2`, and for `W` at the change that
 added the wait; a passing lane says nothing
 of the code behind it; a maintainer reads the mapping again when a source this
 section names changes.
+
+## Same-controller restart custody
+
+[reopen.qnt](reopen.qnt) adds controller custody to the same-device root of
+[overlap.qnt](overlap.qnt). Two processes use one controller and keep the
+shard generation fixed. The former process starts with an open record window
+and the device lock. It can issue one command and send one naming read.
+
+- A clean stop closes the former window, proves the stop, then detaches and
+  releases the lock. `SpdkDisk::quiesce`, `stop_proof`, and `detach` supply
+  those steps. A crash releases the lock and ends the process's window. It
+  leaves an issued command pending. That command can still land while the
+  reopener holds the lock and before any certificate.
+- A reopener takes the free lock and connects with either the former
+  process's stop proof or a quiet-controller certificate obtained under the
+  lock. `quiet::admitted` supplies the certificate in the measurement cell's
+  marked-start route. The model treats a valid proof's exclusion of later
+  effects as a premise, and allows the proof to remain unavailable. A
+  successful device-lock acquisition alone establishes process custody.
+- The reopener gets an acknowledged exact-version bump before it crosses the
+  gate. `single_reach::Restart::run` connects, bumps and mints in that order;
+  `flip::bound` records the execution binding with the increment. The model
+  separates bump dispatch, store commit, and the acknowledgment the reopener
+  uses. It can instead observe an unknown outcome, whether the write commits
+  or remains uncommitted. That path obtains no authority. A commit itself
+  changes no window.
+- After crossing, a naming read opens the new window from its send sample,
+  following the record-basis rule in `serving.rs`. The model takes that read
+  and its answer in one step. A delayed reply to the former process can
+  arrive even after the bump and crossing; it moves nothing in the new
+  process. The reopener can submit a medium command while recovering with an
+  open window, and admit serving work while serving with an open window.
+  These steps summarize the checks in `storage/volume/fence.rs`,
+  `storage/volume/authority.rs` and `host/serve.rs`.
+
+`mediumAfterCustody` and `afterCustody` read whether the old command was
+still pending at submission and serving admission. `ownWindow` independently
+checks the bump acknowledgment, the naming reply, the current record and the
+deadline at each effect. The `reopen-mutant-lock-is-proof` control removes the
+proof guard from connect. It violates `afterCustody`: after a crash and lock
+acquisition, the reopener acknowledges its bump, opens its own window and
+admits while the old command can still land. The clean-stop and quiet-proof
+witnesses each submit and admit behind a certificate that ends a pending
+command. The other witnesses reach an old landing after lock acquisition,
+a delayed former reply delivered during recovery before the new read, and
+both outcomes of an unacknowledged bump.
+
+The search uses one pending old command, one crash, one delayed old reply and
+one unknown bump outcome, with a 30-step cap. The shared clock covers ticks
+0 through 4 and a three-tick half-open window. Kernel lock exclusion, valid
+certificates ending later controller effects, and linearizable store results
+are inputs. The model has no other shard writer, second controller, hardware
+validation or Rust trace replay. It establishes the order of the abstract
+restart and does not establish that a product path invokes the quiet proof.
+The obligation record `same-controller-restart-waits-for-custody-and-own-window`
+names the cases. The link registry enrolls TLA+ actions; the source pairings
+for this Quint model are the ones above.
 
 ## Single-reach tenure model
 

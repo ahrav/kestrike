@@ -38,6 +38,7 @@ pub const RUN_TABLE: &[&str] = &[
     "read",
     "reclaim",
     "register",
+    "reopen",
     "report",
     "route",
     "saturation",

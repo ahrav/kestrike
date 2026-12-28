@@ -10,7 +10,7 @@ use regex::Regex;
 
 use super::dispatch::{Family, Module, WitnessModel};
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::turned;
+use crate::fixtures::case::{grouped, turned};
 use crate::json::{Integer, Value};
 use crate::text::Text;
 use crate::{classes, python};
@@ -37,6 +37,52 @@ pub(super) const FAMILY: Family = Family {
     },
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, "overlap")
+    },
+    binds_traces: Traces::None,
+};
+
+const REOPEN_NAME: &str = "reopen";
+const REOPEN_BOUND: &str = "30";
+const REOPEN_WITNESSES: &[&str] = &[
+    "witnessClean",
+    "witnessQuiet",
+    "witnessOldLanding",
+    "witnessLateReply",
+    "witnessUnknownCommitted",
+    "witnessUnknownUncommitted",
+];
+
+fn reopen_cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut cases = forms::checked(REOPEN_NAME, REOPEN_WITNESSES.iter().copied(), &[])?;
+    for case in &mut cases {
+        let mut fields = case.fields().clone();
+        if fields.expected == Expected::Violation {
+            fields.after = Some(Integer::from(1u64));
+        } else if fields.invariant.as_deref() == Some("safety") {
+            fields.depth = Some(Depth::from(Integer::from(22u64)));
+        } else {
+            continue;
+        }
+        *case = Case::try_from(fields)?;
+    }
+    let mut fields = forms::declaration(REOPEN_NAME, "reopen-mutant-lock-is-proof".into());
+    fields.invariant = Some("afterCustody".into());
+    fields.expected = Expected::Violation;
+    fields.after = Some(Integer::from(1u64));
+    fields.mutations = vec![("    s.proof != \"none\",\n".into(), String::new())];
+    cases.push(Case::try_from(fields)?);
+    Ok(cases)
+}
+
+pub(super) const REOPEN: Family = Family {
+    constants: &[("BOUND", REOPEN_BOUND)],
+    module: &Module {
+        witness_model: None,
+        cases: reopen_cases,
+    },
+    inputs: |case, source| forms::instance(case, source, REOPEN_NAME, REOPEN_BOUND, grouped),
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, REOPEN_NAME)
     },
     binds_traces: Traces::None,
 };

@@ -8,6 +8,159 @@
   ],
   "rows": [
     {
+      "model": "tla/Device.tla", "kind": "action", "name": "Swap",
+      "abstraction": "The environment changes which of two devices the former owner's open resolves.",
+      "note": "The swap leaves the former process and its admission deadline alone."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "StartOld",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn bound("},
+        {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub(crate) fn refused("}
+      ],
+      "note": "The acknowledged bump supplies the attempt. A refusal on the other device stands for a parked Refused entry with OtherDevice or, under a committed label, BlankDevice; the model collapses the open and report publication."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "StopOld",
+      "abstraction": "The former process ends and its local window and outstanding read go with it.",
+      "note": "This is process exit; the model has no controller command custody."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "PowerChange",
+      "abstraction": "The provider changes the instance's life cycle. Termination is final; a stopped instance can restart.",
+      "note": "A stop or termination ends the old process. A later start after a stop requires a new bump."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "SealReport",
+      "abstraction": "One sealed observation retains a parked entry and the active volume's health class.",
+      "note": "The sample may survive an intervening bump. The model takes report authentication and the complete attached loss judgment as inputs."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "ListInstance",
+      "anchors": [{"path": "crates/kestrike/src/failover/zone_loop/evidence.rs", "quote": "pub(crate) fn terminated("}],
+      "note": "The sample of the named instance retains its raw status or an unread result. Only Terminated counts as ended."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "DiscardObservations",
+      "abstraction": "A survey drops its observations and leaves both slots available for a new survey.",
+      "note": "The drop changes neither the shard record nor a receipt a claim already produced."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "ClaimOpened",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub(crate) fn opened("},
+        {"path": "crates/kestrike/src/failover/zone_loop/plan.rs", "quote": "pub(super) fn judged("},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim("}
+      ],
+      "note": "The current owner's parked attempt, live listing, dwell and reach rule construct the mark. The claim checks the mark and retains it in the receipt; the model combines claim and creation behind that mark."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "ClaimInstance",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub(crate) fn instance("},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim("}
+      ],
+      "note": "The listing names the bound instance, or the first unique attachment at E = 0. Attached reach needs the complete loss judgment; Instance reach needs the named termination alone. The model fixes the instance identity and collapses claim and creation."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "ReadSuccessor",
+      "anchors": [{"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn marked(\n        &mut self,\n        shard: Shard,"}],
+      "note": "A decider retains the shard version and the created receipt. The model combines the reads and places the mark check at the version-guarded write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "CommitSuccessor",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn marks("},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "2ed959356eefdc36689ba41d0f3f8f1be95ca971c6ff9748adfb1a8bce294e5a"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "085b1813713b0f2658eda695b17bfa0eeb0c2d4bd95dee3e0ef51a33c44eb1e5"}
+      ],
+      "note": "The receipt must name this tenure and its successor generation. The shard CAS selects the next device and generation and clears the attempt and label. It leaves the former window untouched."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "DropSuccessor",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn marks("},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede("}
+      ],
+      "note": "A mismatched receipt mark or a failed shard version condition discards the decider's read."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldSend",
+      "anchors": [{"path": "crates/kestrike/src/host/duties.rs", "quote": "fn view<'a, D: Disk, T: Datagrams<'a>>("}],
+      "note": "The outstanding read retains its send sample and whether the store could still return the old tenure. The model omits the duties' send period."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldName",
+      "anchors": [{"path": "crates/kestrike/src/failover/serving.rs", "quote": "fn renew_after_close("}],
+      "note": "The deadline follows the naming read's send, including when a pre-commit read replies after the successor CAS."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldOther",
+      "anchors": [{"path": "crates/kestrike/src/failover/serving.rs", "quote": "fn withdraw("}],
+      "note": "A reply naming another tenure withdraws the old process and clears its window."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldUnread",
+      "anchors": [{"path": "crates/kestrike/src/failover/serving.rs", "quote": "fn read_failed("}],
+      "note": "An unread result closes the modeled window if its send follows the last naming send."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "StartNew",
+      "anchors": [{"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn bound("}],
+      "note": "The new process receives its own acknowledged bump and takes the label from that open."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "CrossNew",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/fence.rs", "quote": "pub(crate) fn generation_wait_us("},
+        {"path": "crates/kestrike/src/storage/volume/fence.rs", "quote": "fn pass_gate("}
+      ],
+      "note": "Crossing on an unlabeled generation above one records a future close. A pending or committed label skips the wait."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "NewSend",
+      "anchors": [{"path": "crates/kestrike/src/host/duties.rs", "quote": "fn view<'a, D: Disk, T: Datagrams<'a>>("}],
+      "note": "A read can be sent before the wait expires or at its close."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "NewName",
+      "anchors": [{"path": "crates/kestrike/src/failover/serving.rs", "quote": "fn renew_after_close("}],
+      "note": "Only a naming read sent strictly after the close opens a window. The model has no later successor of the new record."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "WritePending",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/authority.rs", "quote": "pub(crate) fn metadata_staging_admitted("},
+        {"path": "crates/kestrike/src/host/serve.rs", "quote": "fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>("}
+      ],
+      "note": "The new tenure must first get a window that admits the root probes. Their Unformatted outcome leads to the durable pending label."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "CommitLabel",
+      "anchors": [{"path": "crates/kestrike/src/host/serve.rs", "quote": "fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>("}],
+      "note": "The owner commits its label before Live. The model summarizes successful formatting or resumption and the format ID check."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "StopNew",
+      "abstraction": "The new process ends at any startup phase and loses its local wait and window.",
+      "note": "A durable label survives the stop; the next attempt reads it afresh."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "AckNew",
+      "anchors": [{"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_end("}],
+      "note": "An invalidation acknowledgment follows the new owner's guarded bring-up and label commit. Coverage page contents and earlier requests are outside this model."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Tick",
+      "abstraction": "True time advances by one tick, subject to the search horizon.",
+      "note": "The two bounds represent an upper bound on an old window and a lower bound on a new wait."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Rest",
+      "abstraction": "The environment can stop advancing time at the horizon.",
+      "note": "This stutter changes no record, custody or deadline."
+    },
+    {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "9033c77348efda675f28674c5e59a32c15aacc7670a0b0d508599a7ad0dd11ed"},

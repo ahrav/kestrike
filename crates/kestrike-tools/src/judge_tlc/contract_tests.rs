@@ -269,7 +269,7 @@ fn kill_names(cases: &[Case]) -> BTreeSet<String> {
 fn the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case() {
     let found = Planted::default().run().expect("the committed tree passes");
     let kills = kill_names(&tla_check::cases());
-    assert_eq!(kills.len(), 83);
+    assert_eq!(kills.len(), 87);
     assert_eq!(found.keys().cloned().collect::<BTreeSet<_>>(), kills);
     for (name, expected) in [
         ("provider-statement-false", basis("device", &["OldServe"])),
@@ -278,6 +278,22 @@ fn the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case() {
         ("attach-keeps-old-tenure", basis("device", &["Attach"])),
         ("exclude-keeps-binding", basis("recovery", &["Exclude"])),
         ("successor-keeps-label", basis("device", &["Succeed"])),
+        (
+            "loss-uses-earlier-park",
+            basis("device-loss", &["ClaimOpened"]),
+        ),
+        (
+            "loss-takes-stopped-instance",
+            basis("device-loss", &["ClaimInstance"]),
+        ),
+        (
+            "loss-ignores-receipt-mark",
+            basis("device-loss", &["CommitSuccessor"]),
+        ),
+        (
+            "loss-writes-pending-before-wait",
+            basis("device-loss", &["WritePending"]),
+        ),
         (
             "admit-over-share",
             basis("identity-share-of-one", &["Admit", "Refuse"]),
@@ -808,11 +824,13 @@ fn the_uncontrolled_lists_hold_each_models_unkilled_conjuncts() {
             changed(|declared| {
                 inner(declared, "uncontrolled").remove("Device.tla");
             }),
-            "the registry's uncontrolled list for Device.tla is None; no mutation case kills []",
+            "the registry's uncontrolled list for Device.tla is None; no mutation case kills \
+             ['OldWindowsUsePrecommitSends']",
         ),
         (
             changed(|declared| inner(declared, "uncontrolled").insert("Device.tla", text("x"))),
-            "the registry's uncontrolled list for Device.tla is x; no mutation case kills []",
+            "the registry's uncontrolled list for Device.tla is x; no mutation case kills \
+             ['OldWindowsUsePrecommitSends']",
         ),
         (
             changed(|declared| {
@@ -909,7 +927,7 @@ fn profile_cases_selects_the_cases_of_the_tiers_each_profile_runs() {
         });
         let (selected, basis) = found.expect("the split profiles pass");
         assert_eq!(names(&selected), expected);
-        assert_eq!(basis.len(), 83);
+        assert_eq!(basis.len(), 87);
     }
     let unsplit = Planted::cases(moved).call(|registry, cases, models, source| {
         profile_cases(registry, "pr", cases, models, source)

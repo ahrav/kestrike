@@ -7,7 +7,8 @@ owner's request namespace and the client's board.
 [Recovery.tla](Recovery.tla) models one key's records across a process death
 and its recovery. [Device.tla](Device.tla) models the identity of the device
 behind one single-reach shard across enrollments, substitutions and
-generation changes. [LossFence.tla](LossFence.tla) models the loss flip of
+generation changes. Its loss mode follows evidence and record windows around
+the generation change. [LossFence.tla](LossFence.tla) models the loss flip of
 one shard behind the loss fence of two zone reconcilers. Each model's
 section below states its invariants, bounds and cases.
 
@@ -793,8 +794,8 @@ the lane's allowance.
 
 ## Device identity and generations
 
-[Device.tla](Device.tla) models the device behind one single-reach shard,
-which one host reaches: the `nvme` and `hdd` kinds. On `ebs` the identity is
+The identity mode of [Device.tla](Device.tla) models the device behind one
+single-reach shard, which one host reaches: the `nvme` and `hdd` kinds. On `ebs` the identity is
 the volume id at bind and attach, outside the model. The shard record holds
 the generation, the label (none, pending or committed, with its format ID) and
 a version that every record write raises. Two devices can stand under the one
@@ -850,11 +851,9 @@ provider's statement behind a successor write, that the predecessor's
 processes have ended. The model reads it as a premise on serving, a constant
 that `Device.cfg` sets true: an old tenure serves nothing, which disables `OldServe`,
 an old tenure's serve of its device's saved state with the record at a later
-generation. The statement rests on the evidence of loss that permits the successor
-write; no check here shows that each form of that evidence ends the predecessor.
-The 20 s that a tenure of a new generation waits, where its record held no label
-at its open, is a precaution beside the evidence, and the model has no step for it. `Done` is
-the terminal stutter, an open held at the last generation; `Stop` and
+generation. The loss-evidence constructors, record reads and generation wait belong to
+[loss mode](#device-loss-evidence-and-the-generation-wait). `Done` is the
+terminal stutter, an open held at the last generation; `Stop` and
 `Attach` leave every state a successor, so deadlock checking passes with or
 without it.
 
@@ -875,8 +874,9 @@ the statement removed, the old tenure's first serve violates
 `ServedWhereWritten`. The case `device-old-serve` shows one thing: with the
 statement false, `OldServe` is reachable and `TypeOK` holds.
 
-`Device.cfg` checks `TypeOK` and then `Safety`, which conjoins the three, over
-two devices, generations 0 to 2, three format IDs and two deciders, with
+`Device.cfg` checks `TypeOK` and `Safety` in identity mode, where the three
+identity conjuncts apply. It uses two devices, generations 0 to 2, three
+format IDs and two deciders, with
 deadlock checking on and no constraint. `born` and `home` are ghost maps, the
 generation each ID was drawn in and the devices each generation enrolled; the
 length of `born` also numbers the next ID, and the invariants alone read its
@@ -1015,10 +1015,91 @@ under a root of the lower generation. Without the root that landed late in
 `OtherDevice` once a stopped enrollment's first root lands beside the
 label's root.
 
-The twenty-two cases run in the `pr` tier. With eight workers on a 32-vCPU
-aarch64 host `device` takes about 57 seconds and `device-old-serve` about
-71, over 6,742,292 and 10,275,956 distinct states, and each other case
-under 3 seconds.
+The twenty-two identity cases run in the `pr` tier. The registry pins
+6,742,292 distinct states for `device` and 10,275,956 for `device-old-serve`.
+
+## Device loss evidence and the generation wait
+
+`LossMode` in [Device.tla](Device.tla) checks the generation change at the
+receipt, record-window and restart boundaries. Its shard CAS installs a higher
+generation on a second device at the read version and clears the label.
+Identity mode takes `PredecessorEnded` as a premise about serving. Loss mode
+retains the old process and checks when it can hold a window. Each mode
+holds the other's variables fixed. The identity cases still check root slots
+and saved bytes, with their original bounds and link rows.
+
+`StartOld` abstracts an acknowledged bump and root open. The original device
+can serve. Opening the other device produces a parked refusal and can leave a
+former process on the original device alive. `SealReport` retains one parked
+entry and a health class. `ListInstance` independently retains one listing of
+the named instance. Either sample can outlive the observation it holds. A
+committed label needs one tick of park dwell. On Attached reach, an open
+refusal needs clear health or the complete failed judgment, and a termination
+needs the complete failed judgment. On Instance reach neither constructor
+needs volume health. An unread observation supplies neither positive fact.
+
+`ClaimOpened` checks the parked attempt against the current attempt. The model
+folds `OtherDevice` and the `BlankDevice` refusal under a committed label into
+one refused result, and fixes the other fields of the owner and the report to
+match. `ClaimInstance` accepts only a positive termination of the named
+instance. The model gives every attempt the same instance identity, including
+the unique attachment that names it before the first bump. Both claims produce
+a created receipt carrying the judged mark. Provisioning, correlation holds,
+and writes of the volume and receipt records are summarized by that step.
+Each decider holds a receipt and shard version independently. The mark check
+and CAS together exclude intervening shard writes. The model combines the
+reads for that check and omits version changes that leave the mark untouched.
+
+The CAS leaves a former process's window alone. Its outstanding read can
+return a matching snapshot from its send, a nonmatching record, or an unread
+result. An old naming reply can open a lapsed window, with a deadline measured
+from the send and never from delivery. The model omits the old read cadence
+and the last-close guard on a later renewal after an unread result. These
+omissions allow more old windows. The observed store value still has to name
+the old attempt, and an explicitly nonmatching reply withdraws it.
+
+The new process bumps and snapshots the label, then crosses the fence. With
+no label it records a close three ticks ahead and needs a naming read sent
+strictly after that close. The root probes need that open window. The model
+summarizes their `Unformatted` result as the precondition of `WritePending` and
+summarizes the completed format as the next label write. A stop discards the
+local close, window and outstanding read; the next start reads the durable
+label. A pending or committed label records that an earlier attempt completed the
+wait, so a restart with either label skips it. An invalidation acknowledgment
+requires an open new window and a committed label.
+
+| Safety invariant | Control that breaks it, or basis |
+|---|---|
+| `OpenedIsCurrent` | `loss-uses-earlier-park` uses a sealed park from an earlier attempt to claim and commit. |
+| `InstanceIsTerminated` | `loss-takes-stopped-instance` commits on a listing that says stopped. |
+| `SuccessorMatchesReceipt` | `loss-ignores-receipt-mark` keeps the shard version condition but commits with a receipt from another attempt. |
+| `OldWindowsUsePrecommitSends` | A read can name the old attempt only if its send preceded the generation write in event order. |
+| `AckAfterOldWindows` | `loss-writes-pending-before-wait` writes the pending label before a window opens. A restart skips the wait and acknowledges while the old window can still admit. |
+
+The reach cases commit on either evidence form, leave an old window open at
+commit, reopen one on a delayed pre-commit read, retain the second decider's
+read across the first commit, and acknowledge after two stops with a pending
+label at the last restart. They use the same transitions as the safety search.
+The action rows in [the link registry](../verification/models/links.json)
+map transitions to code or state their abstractions. The obligation record is
+`device-loss-evidence-and-generation-wait`.
+
+Both safety cases exhaust the bounded schedules: two devices, generations 1
+and 2, two deciders, attempts 0 to 3, one sealed report and one listing in
+flight, and one outstanding naming read per running process. The registry pins
+5,172,452 distinct states for Attached and 5,211,764 for Instance. The clock
+runs from tick 0 through 5, with a two-tick window and a three-tick wait. The
+new owner can stop twice across its attempts. The two initial roots are an
+unbumped record and a committed
+record with a live old window. The shared counter represents true time:
+the old window's longest duration must be less than the new wait's shortest
+duration, including clock-rate and pause effects. Store reads and CAS obey
+linearizability. The model assumes the report and listing describe their
+named subjects, termination is final, and the replacement volume is created
+and attached for the receipt. It checks admissions and acknowledgments in
+event order. The contents of acknowledgments, completion of earlier work,
+real clock behavior and correspondence to the Rust implementation stay
+outside the verdict.
 
 ## Loss flip and its fence
 

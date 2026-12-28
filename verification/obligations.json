@@ -9852,6 +9852,43 @@
       "reference": "SimControl::held, the simulated device's list of its pending commands and its posted, undelivered device completions with the host offset and length each names, read by custody_witness::check against Pools::obligations, the pool's own obligation set of each buffer; it is the device-boundary custody half of ordering-and-custody-evidence C3 (accepted device operations retain custody until a certified access end). Relation to observed-evidence-model-correspondence ef-04-observed-command-buffer-custody: this record adds the mechanism for the device-boundary half of that record and does not meet or close it; the actual-return observation and its open question O1, returns once, reconciliation by buffer incarnation, judgment over a whole recorded history, and the early bookkeeping-release control as a check in the tree stay with observed-evidence-model-correspondence. The check binds storage identity, the host offset, and reads neither the buffer's incarnation nor the table's record of the token, so a buffer that left custody and re-entered storage custody in another record, with no second held command naming it, reads as a pass. The false-stop control is a hostile device that reports a stop while its commands stay pending; the one-range control submits two application-owned commands at the device trait and shows the check judges rule D first; the no-start control passes the check a held list whose one entry is a table-held write moved to an offset one byte inside its storage-owned buffer, then to the first offset past the arena's backing, where no buffer starts"
     },
     {
+      "id": "device-loss-evidence-and-generation-wait",
+      "property": "device-loss-evidence-and-generation-wait",
+      "transition": "a single-reach successor generation follows either a parked open refusal or termination of its predecessor's named instance; former record reads, the successor write, the new record window and the new owner's restarts interleave",
+      "invariant": "At the modeled bounds, the successor write has evidence from the parked attempt it names or from the named termination and matches the receipt's tenure mark at its exact shard version; behind the write an old window can open or stand only from a read sent before the write, and the first new acknowledgment follows the end of all such windows across two new-owner stops.",
+      "job": "tlc",
+      "module": "pr",
+      "tests": [
+        "device-loss",
+        "device-loss-instance",
+        "NoOpenedCommit",
+        "NoInstanceCommit",
+        "NoOldWindowBehindCommit",
+        "NoOldReopen",
+        "NoCompetingRead",
+        "NoAckAfterTwoStops"
+      ],
+      "controls": [
+        {
+          "test": "loss-uses-earlier-park",
+          "violation": "OpenedIsCurrent"
+        },
+        {
+          "test": "loss-takes-stopped-instance",
+          "violation": "InstanceIsTerminated"
+        },
+        {
+          "test": "loss-ignores-receipt-mark",
+          "violation": "SuccessorMatchesReceipt"
+        },
+        {
+          "test": "loss-writes-pending-before-wait",
+          "violation": "AckAfterOldWindows"
+        }
+      ],
+      "reference": "LossMode of tla/Device.tla, configured from tla/Device.cfg; verification/models/links.json names the paired sites and abstractions. The searches assume linearizable store replies and CAS, authentic samples of the selected owner and instance, final termination, a created replacement behind the receipt, and an upper bound on the old window shorter than the lower bound on the new wait in true time. The bounded checks concern window admission and acknowledgment order, not completion of previously admitted work, provider behavior, persisted bytes or implementation correspondence."
+    },
+    {
       "id": "disk-contract-fails-through-its-text-for-each-broken-guarantee",
       "property": "P-DF-N9",
       "transition": "the shared Disk contract over the simulated device behind one wrapper that breaks one guarantee per case: a read accepted past the capacity, a read accepted at the queue depth, a token reported twice, a token never submitted reported while idle, a completion dropped at the pick into a sink with no room, a completion reported after the stop, a submit accepted after the stop, and a geometry that changes",
@@ -24528,6 +24565,30 @@
       ],
       "controls": [],
       "reference": "the builder's waiting flag, read beside the promise and physical censuses and the escrow"
+    },
+    {
+      "id": "same-controller-restart-waits-for-custody-and-own-window",
+      "property": "same-controller-restart-waits-for-custody-and-own-window",
+      "transition": "two incarnations on one controller interleave the former owner's stop or crash, an outstanding command and a delayed naming reply with the reopener's proof, bump and record window",
+      "invariant": "At the modeled bounds, each medium submission and serving admission of the reopener follows the end of the former controller work and rests on the reopener's acknowledged bump and its own matching open record window.",
+      "job": "quint",
+      "tests": [
+        "reopen-typecheck",
+        "reopen-safety",
+        "reopen-reach-witnessClean",
+        "reopen-reach-witnessQuiet",
+        "reopen-reach-witnessOldLanding",
+        "reopen-reach-witnessLateReply",
+        "reopen-reach-witnessUnknownCommitted",
+        "reopen-reach-witnessUnknownUncommitted"
+      ],
+      "controls": [
+        {
+          "test": "reopen-mutant-lock-is-proof",
+          "violation": "violation afterCustody"
+        }
+      ],
+      "reference": "quint/reopen.qnt at the bounds in quint/README.md; the control takes a released lock as sufficient to connect and admits with an old command still pending. A kernel lock release conveys process custody alone. A valid stop or quiet certificate ends all later controller effects. The lock semantics, the certificate's device guarantee and a linearizable shard store are premises. This check concerns the model's joined gate, not a device test, Rust correspondence or a product composition that runs the quiet check."
     },
     {
       "id": "same-generation-deposition-withdraws-without-retirement",
