@@ -5435,7 +5435,7 @@ impl<'c> Fleet<'c> {
                     self.resumed.push((member, self.round));
                     let cells = self.cells.iter_mut().filter(|cell| cell.holder == member);
                     for paused in cells.filter_map(|cell| cell.paused.as_mut()) {
-                        paused.resumed = Some(self.round);
+                        paused.resumed.get_or_insert(self.round);
                     }
                     self.close_losses(live, false);
                     self.read_records(member);
@@ -5624,7 +5624,7 @@ impl<'c> Fleet<'c> {
     /// `pause_watches` takes the GETs of `member`'s shards out of the open watches as the host pauses, and records
     /// each tenure that serves there. A crash in the same round then waits only for GETs that a running host can
     /// answer.
-    fn pause_watches(&mut self, live: &Live<'_>, member: usize) {
+    pub(super) fn pause_watches(&mut self, live: &Live<'_>, member: usize) {
         for at in 0..self.cells.len() {
             if self.cells[at].holder != member {
                 continue;
@@ -5640,10 +5640,13 @@ impl<'c> Fleet<'c> {
             let tenure = live[at].as_ref().map(|serving| serving.tenure);
             let earlier = self.cells[at].paused.filter(|of| Some(of.tenure) == tenure);
             let lapsed = earlier.is_some_and(|paused| paused.lapsed);
-            let served = earlier.is_some() || self.serves(live, at);
+            let resumed = earlier.filter(|_| lapsed).and_then(|paused| paused.resumed);
+            let spent = resumed.filter(|round| self.round - round > super::RENEW_ROUNDS);
+            let served = earlier.is_some() || self.renewed(live, at);
             let paused = tenure.filter(|_| served).map(|tenure| super::PausedTenure {
                 tenure,
-                resumed: None,
+                resumed: spent,
+                lapsed_before: lapsed,
                 lapsed,
             });
             self.cells[at].paused = paused;
@@ -5981,7 +5984,8 @@ impl<'c> Fleet<'c> {
             "a refused decision is pending at the host loop's end: {:?}",
             self.draw_refusal
         );
-        for flight in std::mem::take(&mut self.flights) {
+        for mut flight in std::mem::take(&mut self.flights) {
+            flight.taken &= !self.owed(live, &flight);
             self.interrupt(flight);
         }
         self.close_losses(live, true);

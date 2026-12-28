@@ -3906,6 +3906,7 @@ struct PausedTenure {
     tenure: Tenure,
     /// The round of the resume; `None` while the host is paused.
     resumed: Option<u64>,
+    lapsed_before: bool,
     /// `lapsed` records whether the host pause ended the tenure's Report window.
     lapsed: bool,
 }
@@ -5447,7 +5448,12 @@ impl<'c> Fleet<'c> {
         if whole {
             self.admit(at, get.tenure, oracles::Admitted::Hit, pages);
         }
-        if taken && self.cells[at].paused.is_some_and(|paused| paused.lapsed) {
+        let excused = |paused: PausedTenure| {
+            let first = paused.resumed.is_some_and(|round| round + 1 == self.round);
+            let sent_before = first && ended.decided_by == Decider::Owner && !paused.lapsed_before;
+            paused.lapsed && !sent_before
+        };
+        if taken && self.cells[at].paused.is_some_and(excused) {
             self.log.left_out.taken += 1;
             return;
         }
@@ -5570,7 +5576,8 @@ impl<'c> Fleet<'c> {
                     .into_iter()
                     .partition(|flight| flight.at == at);
                 self.flights = kept;
-                for flight in cut {
+                for mut flight in cut {
+                    flight.taken &= !self.owed(live, &flight);
                     self.interrupt(flight);
                 }
             }
@@ -5826,6 +5833,25 @@ impl<'c> Fleet<'c> {
             && !self.serves(live, at)
     }
 
+    fn owed(&self, live: &Live<'_>, flight: &Flight) -> bool {
+        let at = flight.at;
+        let lapsed = self.cells[at].paused.is_some_and(|paused| paused.lapsed);
+        let holds = live[at].as_ref().is_some_and(|serving| {
+            serving.tenure == flight.get.tenure
+                && serving.duty_exit != Some(crate::host::Exit::Deposed)
+        });
+        holds && self.stepping(at) && !lapsed && !self.attach_ended(at)
+    }
+
+    fn renewed(&self, live: &Live<'_>, at: usize) -> bool {
+        let on_time = |serving: &Serving<'_>| {
+            let authority = serving.owner.authority_report();
+            let age = authority.report_age_us.unwrap_or(0);
+            authority.refusal.is_none() && age <= RENEW_ROUNDS * ROUND_US
+        };
+        self.serves(live, at) && live[at].as_ref().is_some_and(on_time)
+    }
+
     fn note_lapses(&mut self, live: &Live<'_>) {
         for at in 0..self.cells.len() {
             let Some(mut paused) = self.cells[at].paused else {
@@ -5837,10 +5863,11 @@ impl<'c> Fleet<'c> {
                 continue;
             };
             let stopped = paused.resumed.is_none_or(|round| round == self.round);
-            paused.lapsed |= stopped && !in_window(serving);
+            let serves = serving.owner.authority_state() == State::Serving;
+            paused.lapsed |= stopped && serves && !in_window(serving);
             let mut held = self.flights.iter().filter(|flight| flight.taken);
             let held = held.any(|flight| flight.at == at);
-            let over = paused.resumed.is_some() && !held && self.serves(live, at);
+            let over = paused.resumed.is_some() && !held && self.renewed(live, at);
             self.cells[at].paused = (!over).then_some(paused);
         }
     }

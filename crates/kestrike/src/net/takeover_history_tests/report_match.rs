@@ -178,7 +178,7 @@ pub(super) struct Load {
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
-    failed: [Vec<u32>; 2],
+    failed: (Vec<u32>, Vec<u64>),
     /// The device units of the journal blocks that the load read below their suffix's certified end: each at or above
     /// the record's cut and within one region of the suffix's start, outside which no replay reads and an LSN shares
     /// its unit with one a region away, whose unit the tenure's device delivered in a read with success
@@ -363,10 +363,10 @@ impl Load {
             };
             suffix.start.max(*from)..end.min(suffix.start.saturating_add(region()))
         });
-        let failed = [
+        let failed = (
             slot.iter().cloned().flatten().filter(lost).collect(),
-            replayed.map(block_unit).filter(lost).collect(),
-        ];
+            replayed.filter(|&lsn| lost(&block_unit(lsn))).collect(),
+        );
         let staged = serving.owner.warm_layout().is_none() || serving.owner.warm_decided();
         Self {
             tenure: serving.tenure,
@@ -392,14 +392,14 @@ impl Load {
         let warm = &self.report.warm;
         let refused =
             outcome == MetadataOutcome::Unloadable(LoadRefusal::Unreadable) && warm.installed == 0;
-        let [slot, journal] = self.failed.each_ref().map(|units| units.len() as u64);
-        let counts = [
-            u64::from(warm.unread_units),
-            warm.suffix_missed,
-            warm.suffix_unread,
-        ];
-        let units = self.failed.concat();
-        let borne = counts == [slot, journal, journal] && !units.is_empty();
+        let (slot, journal) = &self.failed;
+        let missed = journal.len() as u64;
+        let counted = u64::from(warm.unread_units) == slot.len() as u64
+            && (warm.suffix_missed, warm.suffix_unread) == (missed, missed)
+            && warm.first_unread_lsn == journal.iter().min().copied();
+        let blocks = journal.iter().map(|&lsn| block_unit(lsn));
+        let units: Vec<u32> = slot.iter().copied().chain(blocks).collect();
+        let borne = counted && !units.is_empty();
         (refused && self.complete && borne).then_some(units)
     }
 
@@ -1184,7 +1184,13 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
             serving.step();
         };
         let noted = |_: &mut World, serving: &mut Serving<'_>, outcome| {
-            (Load::noted(serving, Some(CUT), (0, &[]), 0, true), outcome)
+            let note = |serving: &Serving<'_>| Load::noted(serving, Some(CUT), (0, &[]), 0, true);
+            let load = note(serving);
+            if block.is_some() {
+                serving.journal.0 = 2 * region();
+                assert_eq!(note(serving).unread_on(unreadable), None, "below the cut");
+            }
+            (load, outcome)
         };
         let taken = taken.expect("the takeover");
         let (load, outcome) = serve_rounds(&mut world, taken, Source::Named, round, noted);
@@ -1207,7 +1213,16 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
         assert_eq!(entered, Some(vec![victim]));
         assert_eq!(load.unread_on(unreadable), entered);
         type Edit = fn(&mut Load);
-        let edits: [(&str, Edit); 6] = [
+        let edits: [(&str, Edit); 8] = [
+            ("another first LSN", |load| {
+                load.report.warm.first_unread_lsn = Some(0);
+            }),
+            ("no failed read and no count", |load| {
+                let warm = &mut load.report.warm;
+                (warm.unread_units, warm.suffix_unread, warm.suffix_missed) = (0, 0, 0);
+                warm.first_unread_lsn = None;
+                load.failed = Default::default();
+            }),
             ("a unit more", |load| load.report.warm.unread_units += 1),
             ("an LSN more", |load| load.report.warm.suffix_unread += 1),
             ("a block more", |load| load.report.warm.suffix_missed += 1),

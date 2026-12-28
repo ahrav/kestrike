@@ -446,7 +446,7 @@ fn a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed()
     }
 
     let config = Config::host_loss(1);
-    let judged = |lapsed: bool| {
+    let judged = |lapsed: bool, behind: u64, decided_by: Decider| {
         let (fleet, draws) = hosted_unstarted(&config);
         let _guards = super::guards(&config);
         let mut judged = None;
@@ -456,11 +456,12 @@ fn a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed()
             flight.taken = true;
             fleet.cells[0].paused = Some(PausedTenure {
                 tenure: serving.tenure,
-                resumed: Some(fleet.round),
+                resumed: Some(fleet.round - behind),
+                lapsed_before: false,
                 lapsed,
             });
             let refused = Fetched::Failed(crate::net::frame::Status::OwnerUnavailable);
-            land_by_hand(fleet, flight, (refused, Decider::Owner));
+            land_by_hand(fleet, flight, (refused, decided_by));
             let unserved = fleet.judged_neighbours(&[]).len();
             judged = Some((unserved, fleet.log.left_out.taken));
             Ok(())
@@ -468,8 +469,65 @@ fn a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed()
         drop(ran);
         judged.expect("a GET landed")
     };
-    assert_eq!(judged(false), (1, 0));
-    assert_eq!(judged(true), (0, 1));
+    assert_eq!(judged(false, 2, Decider::Owner), (1, 0));
+    assert_eq!(judged(true, 2, Decider::Owner), (0, 1));
+    assert_eq!(
+        judged(true, 1, Decider::Owner),
+        (1, 0),
+        "sent before the pause"
+    );
+    assert_eq!(judged(true, 1, Decider::Wait), (0, 1));
+}
+
+#[test]
+fn a_pause_excuses_only_an_owner_that_renewed_on_time_and_only_for_the_renewal_window() {
+    let config = Config::host_loss(1);
+    let (fleet, draws) = hosted_unstarted(&config);
+    let _guards = super::guards(&config);
+    let mut read = false;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        let (member, round) = (fleet.cells[0].holder, fleet.round);
+        fleet.pause_watches(live, member);
+        let paused = fleet.cells[0]
+            .paused
+            .expect("an owner that renewed on time");
+        assert_eq!((paused.resumed, paused.lapsed), (None, false));
+        fleet.cells[0].paused = Some(PausedTenure {
+            resumed: Some(round - RENEW_ROUNDS - 1),
+            lapsed: true,
+            ..paused
+        });
+        fleet.pause_watches(live, member);
+        let again = fleet.cells[0]
+            .paused
+            .expect("the record of the first pause");
+        assert_eq!(again.resumed, Some(round - RENEW_ROUNDS - 1));
+
+        live[0].as_mut().expect("the boot tenure").duty_exit = Some(crate::host::Exit::Stopped);
+        for (lapsed, behind, excused) in [
+            (true, RENEW_ROUNDS, true),
+            (true, RENEW_ROUNDS + 1, false),
+            (false, RENEW_ROUNDS, false),
+        ] {
+            fleet.cells[0].paused = Some(PausedTenure {
+                resumed: Some(round - behind),
+                lapsed,
+                ..paused
+            });
+            assert_eq!(fleet.lapsed(live, 0), excused, "{lapsed} {behind}");
+        }
+        live[0].as_mut().expect("the boot tenure").duty_exit = None;
+
+        fleet.cells[0].paused = None;
+        live[0].as_mut().expect("the boot tenure").pause(5);
+        assert!(fleet.serves(live, 0), "a late owner inside its window");
+        fleet.pause_watches(live, member);
+        assert!(fleet.cells[0].paused.is_none(), "a late owner");
+        read = true;
+        Ok(())
+    });
+    drop(ran);
+    assert!(read, "the fleet ran");
 }
 
 #[test]
@@ -494,6 +552,7 @@ fn a_crash_in_the_round_of_a_pause_waits_for_no_get_of_the_paused_host() {
         script.push(hit(34, crashed, Action::Crash, None));
         let report = impaired(script, |_| {});
         assert_eq!(report.failures().next(), None, "{}", report.summary());
+        assert_eq!(report.hosts.host_losses, 3, "both crashes and the pause");
         assert!(
             report.hosts.left_out.taken > 0,
             "a GET in flight at the pause"
