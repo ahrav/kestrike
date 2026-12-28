@@ -2782,6 +2782,7 @@ mod format_words {
         assert_eq!(compared(&dir, &new, &old), said("TargetReads"));
         let both = (new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n"))
             .replace(&"ab".repeat(32), &"cd".repeat(32));
+        assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
         assert_eq!(lines[2], "family=GenerationWait reads=1-1 writes=1-1");
@@ -3006,6 +3007,12 @@ mod format_words {
             [Some(0), Some(1)],
             "premise: a plan and a refusal"
         );
+        let full = || fs::OpenOptions::new().write(true).open("/dev/full");
+        let read_only = || fs::File::open("/dev/null");
+        let streams: [(&dyn Fn() -> std::io::Result<fs::File>, &str); 2] = [
+            (&full, "No space left on device (os error 28)"),
+            (&read_only, "Bad file descriptor (os error 9)"),
+        ];
         for (word, args) in [
             ("format-set", &["format-set".as_ref()][..]),
             ("format-compare", &compare[..]),
@@ -3013,24 +3020,21 @@ mod format_words {
             ("plan", &planned[..]),
             ("plan", &unplanned[..]),
         ] {
-            let full = fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .expect("premise: /dev/full opens for writing");
-            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-                .env_clear()
-                .args(args)
-                .stdout(full)
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr),
-                format!(
-                    "kestrike-inspect: {word}: writing the answer: No space left on device (os error 28)\n"
-                ),
-                "{args:?}"
-            );
-            assert_eq!(status(&output), Some(2), "{args:?}");
+            for (stream, cause) in streams {
+                let out = stream().expect("premise: the stream opens");
+                let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                    .env_clear()
+                    .args(args)
+                    .stdout(out)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stderr),
+                    format!("kestrike-inspect: {word}: writing the answer: {cause}\n"),
+                    "{args:?}"
+                );
+                assert_eq!(status(&output), Some(2), "{args:?}: {cause}");
+            }
         }
         let _ = fs::remove_dir_all(&dir);
     }
