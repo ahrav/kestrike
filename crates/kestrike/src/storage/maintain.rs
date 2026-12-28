@@ -5,8 +5,12 @@
 //! Stages, in the persistent cycle Fills, Certify, Reclaim, Expiry,
 //! Headroom, one bounded unit each per call: fill service on a run of
 //! shards' tables from the shard cursor, at most one certification call, slot
-//! service on the volume (Reclaim), one expiry step on the volume, and one
-//! headroom decision in the volume's one domain. The Fills run covers every
+//! service on the volume (Reclaim), one expiry step on the volume, and
+//! headroom steps in the volume's one domain, a further one behind each
+//! recorded eviction while admission is open, the suffix queue admits it and
+//! the allowance funds the stage's minimum. The last three do nothing while
+//! an attach is unfinished, and no headroom step runs behind an expiry step
+//! of the same call that removed a resident. The Fills run covers every
 //! shard the allowance funds beyond the minima of the stages still to run
 //! in the call, at most once around the shards, so a call funded for the
 //! whole run covers every shard and a smaller allowance covers a prefix and
@@ -49,7 +53,10 @@
 //!
 //! Work. Every stage is CPU work, so a stage's minimum is CPU steps and its
 //! operation and byte minima are zero: reclaiming an extent returns it to
-//! the allocator and coalesces it. The report's `operations` and
+//! the allocator and coalesces it. A Headroom step that forms the kept run
+//! (KEPT-RUN) also scans up to 4,096 slot records and reads those of the
+//! window's holders, at most 128, again at each decision, and the CPU
+//! allowance is debited for none of these reads. The report's `operations` and
 //! `transfer_bytes` are what the call debited from the operation and byte
 //! allowances, zero for every stage, and `reclaimed_bytes` is the bytes of
 //! the full charged extents (header, payload and padding) Reclaim returned
@@ -69,7 +76,7 @@
 //! the block and the slot. Zero or less than the minimum refuses
 //! before the root gate with nothing debited and no cursor moved.
 //!
-//! Headroom, in units: evict one victim in the domain when the domain has a
+//! Headroom, in units: a step evicts at most one victim, when the domain has a
 //! member and `free_units.saturating_sub(escrow_units) + in_flight_units <
 //! low_units` (LOW-UNITS), `longest_run + in_flight_units < kept_run`
 //! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
@@ -225,6 +232,13 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    /// `kept_limit` holds `1` until the Headroom stage's first reading, then
+    /// stores each reading's `min_free_slots` capped at `u32::MAX`.
+    pub(super) kept_limit: std::sync::atomic::AtomicU32,
+    /// `met_step` holds `u64::MAX` until the Headroom stage's first reading, then
+    /// stores the pool's insertion clock at that reading and at each later
+    /// reading that is not short while the longest free run holds the kept run.
+    pub(super) met_step: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -244,6 +258,8 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            kept_limit: std::sync::atomic::AtomicU32::new(1),
+            met_step: AtomicU64::new(u64::MAX),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -1021,9 +1037,9 @@ impl<P: Platform> Storage<P> {
         }
     }
 
-    /// The stage repeats `evict_step` after a recorded eviction if
-    /// `budget.remaining() >= minimum`. `report.headroom.done` describes the
-    /// final step.
+    /// The stage repeats [`removal_step`](Self::removal_step) after a recorded
+    /// eviction while [`may_repeat`](Self::may_repeat) admits it.
+    /// `report.headroom.done` describes the final step.
     #[inline(never)]
     fn headroom_stage(
         &self,
@@ -1051,6 +1067,17 @@ impl<P: Platform> Storage<P> {
                     .expect("the stage minimum covered the predicate read");
                 let read = self.read_domain(tables, marks);
                 short = read.short();
+                let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
+                self.maintain.kept_limit.store(limit, Ordering::Relaxed);
+                let met = !short && read.longest_run >= read.kept_run;
+                if met {
+                    tables.domain.bound_since = 0;
+                }
+                let met_step = &self.maintain.met_step;
+                if met || met_step.load(Ordering::Relaxed) == u64::MAX {
+                    let clock = self.pool.insert_step.load(Ordering::Relaxed);
+                    met_step.store(clock, Ordering::Relaxed);
+                }
                 if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
                 }
@@ -1238,7 +1265,12 @@ impl<P: Platform> Storage<P> {
             Stepped::Named => evicted.commit != Some(Commit::Contended),
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
-        report.more_work |= matches!(stepped, Stepped::Passing | Stepped::Named);
+        let refused = evicted.commit == Some(Commit::History);
+        report.more_work |= match stepped {
+            Stepped::Passing => true,
+            Stepped::Named => !refused,
+            Stepped::Waiting | Stepped::Allowance | Stepped::Resting => false,
+        };
         report.beyond_allowance |= stepped == Stepped::Allowance;
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
     }

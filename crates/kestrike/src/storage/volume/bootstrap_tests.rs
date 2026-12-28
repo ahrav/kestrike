@@ -253,7 +253,11 @@ fn fresh_media_waits_unformatted_and_format_writes_the_tenure_session_to_a_then_
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     let reads = read_starts(&control);
-    assert_eq!(reads, [0, 4096], "slot A, then slot B");
+    assert_eq!(
+        reads,
+        [0, 4096, 0, 4096],
+        "slot A, then slot B, then each a second time"
+    );
     assert!(writes(&control).is_empty(), "the probe writes nothing");
     volume
         .format_from(fixture_format)
@@ -502,11 +506,11 @@ fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() 
     assert_eq!(outcome, MetadataOutcome::Unformatted);
     assert_eq!(
         clean,
-        [0, 4096],
-        "the clean probe reads slot A, then slot B"
+        [0, 4096, 0, 4096],
+        "the clean probe reads slot A, then slot B, then each a second time"
     );
     let mut refused = Vec::new();
-    for (n, slot) in (1..=clean.len()).zip([Slot::A, Slot::B]) {
+    for (n, slot) in (1..=clean.len()).zip([Slot::A, Slot::B, Slot::A, Slot::B]) {
         let (outcome, reads, fault) = probe(Some(n));
         assert_eq!(
             fault,
@@ -526,7 +530,7 @@ fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() 
     }
     assert_eq!(
         refused, clean,
-        "the refusals name the slot of each read of the clean probe once"
+        "the refusals name the slot of each read of the clean probe"
     );
 }
 
@@ -611,10 +615,13 @@ fn relaunched(store: &Media, attaches: usize) -> Result<Vec<u64>, &'static str> 
         let mut volume = attach(&storage, &arena, disk);
         open(&mut volume, &control);
         let reads = read_starts(&control);
+        let twice: &[u64] = match before {
+            None => &[0, 4096, 0, 4096],
+            Some(_) => &[0, 4096],
+        };
         assert_eq!(
-            reads,
-            [0, 4096],
-            "the bootstrap reads the two root slots and no other metadata block"
+            reads, twice,
+            "the bootstrap reads the two root slots, each a second time where it holds no root, and no other metadata block"
         );
         let generation = volume.session();
         if before.is_some_and(|before| generation <= before) {
@@ -660,7 +667,11 @@ fn a_cold_attach_resets_over_a_root_that_names_history_reading_only_the_root_slo
         let mut volume = attach(&storage, &arena, disk);
         assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
         let reads = read_starts(&control);
-        assert_eq!(reads, [0, 4096], "only the root slots are read: {old:?}");
+        assert_eq!(
+            reads,
+            [0, 4096, 4096],
+            "only the root slots are read, the invalid slot B twice: {old:?}"
+        );
         assert_eq!(
             writes(&control),
             [4096, 0],
@@ -1807,8 +1818,8 @@ fn a_reset_write_persisting_after_a_close_leaves_the_bootstrap_ended() {
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
     assert_eq!(
         volume.report().metadata_done,
-        4,
-        "two probes and two writes"
+        6,
+        "two probes, their second reads and two writes"
     );
     assert_eq!(volume.session(), 0);
 }

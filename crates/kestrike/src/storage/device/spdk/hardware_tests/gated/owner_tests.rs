@@ -615,6 +615,18 @@ impl ServingClock for Counted {
     }
 }
 
+struct Leapt(BootClock, Rc<Cell<u64>>);
+
+impl ServingClock for Leapt {
+    fn now_us(&self) -> Option<u64> {
+        self.0.now_us().map(|boot| boot + self.1.get())
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
 #[test]
 fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
     let setup = owner_setup();
@@ -641,13 +653,15 @@ fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
 
 /// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
 #[test]
-fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_clock_alone() {
+fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_window_and_errs_past_it()
+ {
     use super::super::cell::channel::Replied;
     use super::ops::{Link, Plant};
     use super::ops_tests::{fill, replied, served};
     let floor = super::owner::DEADLINE_FLOOR_US;
     let stall = Duration::from_micros(floor + floor / 2);
-    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>| {
+    let ahead = Rc::new(Cell::new(0_u64));
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>, leap_us: u64| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -655,9 +669,11 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
             limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
             ..Doubled::new()
         };
+        let leaping = Rc::clone(&ahead);
         let link: Link = Box::new(move |(request, ended), _| {
             if request.is_some() && ended.is_none() {
                 std::thread::sleep(stall);
+                leaping.set(leaping.get() + leap_us);
             }
         });
         let run = Run {
@@ -675,10 +691,14 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
         let seen = seen.borrow().clone();
         (replied(&replies), seen, tenured)
     };
-    let (paced, seen, tenured) = filled(&Paced::open);
+    let (paced, seen, tenured) = filled(&Paced::open, 0);
     assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
-    let (boot, seen, tenured) = filled(&boot_clock);
-    assert_eq!(boot, [Replied::Error], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock, 0);
+    assert_eq!(boot, [Replied::Acked], "{seen:?} {tenured:?}");
+    let leapt =
+        || -> Box<dyn ServingClock> { Box::new(Leapt(BootClock::default(), Rc::clone(&ahead))) };
+    let (past, seen, tenured) = filled(&leapt, super::owner::WINDOW_US + 1);
+    assert_eq!(past, [Replied::Error], "{seen:?} {tenured:?}");
 }
 
 #[test]
@@ -6753,8 +6773,9 @@ fn a_stored_page_past_its_cap_or_a_record_of_other_pages_is_refused_sizing_pages
         page_cap: past.try_into().unwrap(),
         ..*read.value()
     };
+    let key = Key::Shard(wide.shard);
     let bytes = crate::failover::records::Record::encode(&wide);
-    crate::soak::planted(&setup.lock, Key::Shard(wide.shard), read.version(), bytes);
+    crate::soak::planted(&setup.lock, key, read.version(), bytes);
     let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
     assert!(
         (tenured.reason.as_deref())

@@ -696,7 +696,7 @@ impl<P: Platform> Storage<P> {
     }
     /// Runs `submit` for pass `counter` while holding the `capture` mutex, so a membership change attempted during `submit` fails its nonblocking try and the unit's contents stay consistent with the pass.
     ///
-    /// The callback performs a bounded, nonblocking handoff of one prepared unit. Storage reentry observes the held capture mutex.
+    /// The callback performs a bounded, nonblocking handoff of one prepared run of units. Storage reentry observes the held capture mutex.
     ///
     /// # Errors
     ///

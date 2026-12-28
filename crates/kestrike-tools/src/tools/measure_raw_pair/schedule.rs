@@ -14,12 +14,23 @@
 //! in each of the two other sections. While it is built, the tape's text is held whole, since the digest is
 //! taken of all of it. A row of the load section takes at most 28 bytes of that text, one of the open section
 //! 34 and one of the saturation section 27, where a section holds at most `bounds::COUNT_MAX` rows: a key
-//! below twice that count has eight digits, an offset below 86,400 seconds eleven and a class two. So the
-//! text of the rows is under 3 GB, 33,554,432 times 89 bytes, in a buffer that grows by doubling. The
-//! text is read a line at a time and dropped as the schedule is returned.
+//! below twice that count has eight digits, an offset below 86,400 seconds eleven and a class two. The header's
+//! line and the three sections' opening lines take at most 280 bytes together, as [`LINES_BYTES`] derives it.
+//! The text's buffer takes that bound of the workload's own tape once and holds no byte beyond it: at the
+//! tool's caps 2,986,344,728 bytes, 33,554,432 times 89 and the 280. The text is read a line at a time and
+//! dropped as the schedule is returned.
+//!
+//! The buffer and the schedule's three lists take their room once, by reservations that can fail, ahead of the
+//! tape's printing. A reservation the allocator refuses ends [`Schedule::of`] with [`Unbuilt::Room`], and a
+//! tape that passes its bound with the writer's error, so the command refuses the run at exit status 1
+//! where an allocation that cannot fail would end the process. The stated limits: a host that overcommits
+//! its memory seldom refuses a reservation and ends the process by a kill, which no code catches, when the
+//! reserved pages are written; at its caps the tool holds the stated bytes of the tape's text; and of the two
+//! cases that write the files the tool reads, the raw volume's reads a launcher's file whole inside the bound
+//! it holds the file's length to, and the raw wire's reads a launcher's tape whole.
 
 use std::fmt;
-use std::io::Write;
+use std::io::{self, Write};
 
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::sha256;
@@ -63,6 +74,10 @@ pub enum Unbuilt {
     /// The tape is not printed. [`Schedule::of`] reports [`TapeError::Seed`] itself, ahead of the tape, for a
     /// seed that is none of the workload's; any other value is what `measure::tape::write` returned.
     Tape(TapeError),
+    /// What the first member names finds no memory for its bytes, the second member: the tape's text, or the
+    /// rows of a section of the schedule. The allocator refused the reservation, or its bytes pass
+    /// `isize::MAX`, for which no allocator is asked.
+    Room(&'static str, u128),
 }
 
 impl std::error::Error for Unbuilt {}
@@ -87,7 +102,89 @@ impl fmt::Display for Unbuilt {
             ),
             Unbuilt::Tape(TapeError::Seed) => write!(f, "the seed is none of the workload's seeds"),
             Unbuilt::Tape(TapeError::Write(error)) => write!(f, "the tape is not written: {error}"),
+            Unbuilt::Room(of, bytes) => write!(f, "{of} finds no memory for its {bytes} bytes"),
         }
+    }
+}
+
+/// The most bytes a row of the tape's load, open and saturation sections takes, in that order and each with
+/// its line feed, where a section holds at most `bounds::COUNT_MAX` rows.
+const ROW_BYTES: [u128; 3] = [28, 34, 27];
+
+/// The most bytes the header's line and the three sections' opening lines of a tape take together, each with
+/// its line feed: 154 for a header of a kind of 32 bytes and a seed below 2^24, of eight digits, and 35, 50
+/// and 41 for the openings of the load, the open and the saturation section, each with a count of eight
+/// digits and the open section's with a rate of seven.
+const LINES_BYTES: u128 = 280;
+
+/// The bytes the text of `workload`'s tape holds at the most: [`LINES_BYTES`] and each section's rows at
+/// [`ROW_BYTES`] a row, the load and the saturation sections a row for each object of the population and
+/// the open section `requests_per_second` rows for each second of the longer of `steady_s` and
+/// `restart_span_s`. The widths are those of a workload whose tape the tool builds, as [`open_rows`] holds it.
+fn text_bound(workload: &Workload) -> u128 {
+    let population = u128::from(workload.population_objects());
+    let span_s = workload.steady_s().max(workload.restart_span_s());
+    let open = u128::from(workload.requests_per_second()) * u128::from(span_s);
+    let [load, opened, saturation] = ROW_BYTES;
+    LINES_BYTES + population * (load + saturation) + open * opened
+}
+
+/// A list of no member with room for `members`, taken once by a reservation that can fail.
+///
+/// # Errors
+///
+/// [`Unbuilt::Room`] with `of` and the members' bytes, where the allocator refuses them or they pass
+/// `isize::MAX`, for which the allocator is asked nothing.
+fn room<T>(of: &'static str, members: u128) -> Result<Vec<T>, Unbuilt> {
+    let mut list = Vec::new();
+    let count = usize::try_from(members).ok();
+    let reserved = count.and_then(|count| list.try_reserve_exact(count).ok());
+    let bytes = members.saturating_mul(size_of::<T>() as u128);
+    reserved.map(|()| list).ok_or(Unbuilt::Room(of, bytes))
+}
+
+/// The three lists of a schedule: the rows of its open section, and the classes of its load and of its
+/// saturation section.
+type Lists = (Vec<Entry>, Vec<u8>, Vec<u8>);
+
+/// The three lists of a schedule, of no row each: room for `open` rows of the open section and for `load`
+/// and `saturation` rows of the two other sections, for which a schedule's workload names one count, its
+/// population. Each list takes its room once, through [`room`].
+///
+/// # Errors
+///
+/// [`Unbuilt::Room`] of the first of the three, in that order, that finds no memory.
+fn rooms(open: u128, load: u128, saturation: u128) -> Result<Lists, Unbuilt> {
+    Ok((
+        room("the schedule's open section", open)?,
+        room("the schedule's load section", load)?,
+        room("the schedule's saturation section", saturation)?,
+    ))
+}
+
+/// The tape's text while it is printed: `bytes` holds room for `bound` bytes, taken once, and takes none
+/// beyond them.
+struct Text {
+    bytes: Vec<u8>,
+    bound: u128,
+}
+
+impl Write for Text {
+    /// Takes `bytes` whole, or none of them where they would pass the bound: the text then holds what it
+    /// held, and its buffer asks for no further room.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if (self.bytes.len() + bytes.len()) as u128 > self.bound {
+            let bound = self.bound;
+            return Err(io::Error::other(format!(
+                "its text passes the {bound} bytes that bound the tape of its workload"
+            )));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -239,7 +336,8 @@ impl Schedule {
     /// [`Unbuilt::Tape`] with [`TapeError::Seed`] where `seed` is none of the workload's seeds, whatever the
     /// workload's count of rows, and what [`open_rows`] refuses: a workload whose open part holds more rows
     /// than a part may, or whose tape holds more rows in a section. All stand ahead of the tape: no line of it
-    /// is printed.
+    /// is printed. [`Unbuilt::Room`] where the text's buffer or a list of the schedule finds no memory, ahead
+    /// of the tape as well, and [`Unbuilt::Tape`] with the writer's error where the tape passes its bound.
     ///
     /// # Panics
     ///
@@ -306,11 +404,14 @@ impl Schedule {
     /// Builds the schedule of `workload` and `seed` from the tape `print` writes: its digest is taken of the
     /// whole text, and its lines are read one at a time. The tape's
     /// first line is its header, which names what `workload` and `seed` name, and is not read. The schedule's
-    /// rows take their room once, by the counts the workload names.
+    /// rows take their room once, by the counts the workload names, and the text's buffer its room once, by
+    /// [`text_bound`], each ahead of `print`.
     ///
     /// # Errors
     ///
-    /// What `print` returns.
+    /// [`Unbuilt::Room`] where a list or the text's buffer finds no memory, with `print` not called, and
+    /// what `print` returns: for a tape that passes the buffer's bound, the refusal of the write that
+    /// would pass it.
     ///
     /// # Panics
     ///
@@ -320,19 +421,25 @@ impl Schedule {
         seed: u64,
         print: impl FnOnce(&mut dyn Write) -> Result<(), TapeError>,
     ) -> Result<Schedule, Unbuilt> {
-        let mut bytes = Vec::new();
-        print(&mut bytes).map_err(Unbuilt::Tape)?;
         let steady_us = workload.steady_s() * 1_000_000;
         let population = workload.population_objects();
-        let room = |rows: u64| usize::try_from(rows).unwrap_or(0);
-        let steady = room(workload.requests_per_second() * workload.steady_s());
+        let steady = workload.requests_per_second() * workload.steady_s();
+        let rows = u128::from(population);
+        let (open, load, saturation) = rooms(u128::from(steady), rows, rows)?;
+        let bound = text_bound(workload);
+        let mut text = Text {
+            bytes: room("the tape's text", bound)?,
+            bound,
+        };
+        print(&mut text).map_err(Unbuilt::Tape)?;
+        let bytes = text.bytes;
         let mut schedule = Schedule {
             workload_sha256: workload.sha256().to_owned(),
             seed,
             tape_sha256: sha256::hex(&bytes),
-            open: Vec::with_capacity(steady),
-            load: Vec::with_capacity(room(population)),
-            saturation: Vec::with_capacity(room(population)),
+            open,
+            load,
+            saturation,
         };
         let mut within = None;
         let tape = std::str::from_utf8(&bytes).expect("a tape is UTF-8");
