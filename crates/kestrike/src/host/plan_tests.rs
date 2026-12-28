@@ -9264,7 +9264,8 @@ fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_bu
 }
 
 #[test]
-fn nine_in_ten_fills_of_five_units_taken_from_the_kept_run_are_found_behind_the_run_s_repair() {
+fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_found_behind_the_run_s_repair()
+ {
     let mut bodies = vec![LARGEST; 13];
     bodies.extend([16_384; 100]);
     let (pool, each, refusals, found) = fills_behind_the_pool(&bodies);
@@ -9276,11 +9277,12 @@ fn nine_in_ten_fills_of_five_units_taken_from_the_kept_run_are_found_behind_the_
     );
     let gone = found[13..].iter().filter(|found| !**found).count();
     assert!(
-        gone <= 10 && each[13..].iter().all(|taken| *taken <= LARGEST_UNITS),
-        "nine in ten of the fills of five units are found at the end, and a run costs at the most the residents of \
-         one kept run. The fills at the cap and the later half of the pool are new to the window, so a run is \
-         made in a span clear of them, or behind a round that found none the newest fill is given up: {gone} of \
-         100 gone, {:?}, {refusals} refusals",
+        gone <= 1 && each[13..].iter().all(|taken| *taken <= LARGEST_UNITS),
+        "99 of the 100 fills of five units are found at the end, one being gone in this scene, and a run costs \
+         at the most the residents of one kept run. The fills at the cap and the later half of the pool are new \
+         to the window, so a run is made in a span clear of them, and behind a round that found none the \
+         position whose youngest resident is the oldest goes, which holds no fresh fill while an older \
+         resident stands beside the run: {gone} of 100 gone, {:?}, {refusals} refusals",
         &each[13..]
     );
 }
