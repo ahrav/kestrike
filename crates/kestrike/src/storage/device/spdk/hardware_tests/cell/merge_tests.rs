@@ -7246,75 +7246,75 @@ fn a_closed_unit_s_record_holds_no_member_of_an_open_journal_and_an_open_one_hol
     );
 }
 
-super::binding::head_form! {
-    fn planted_run(unit: &Scratch, ran: &Ran, serial: &str, owner: u32) -> Value {
-        let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
-        let (header, text) = (tape.header(), ran.samples.text());
-        let mut inputs = inputs(unit.path());
-        inputs.seed = header.seed;
-        let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
-        state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
-        state::publish(&unit.anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
-        let cpus = CpuSet::from_cpus(&[owner as usize, owner as usize + 1]).unwrap();
-        let saturation = &parts(text, &header_line(header, &inputs.run)).unwrap()[2];
-        let spanned = (
-            saturation.hit_bytes,
-            saturation.end_us - saturation.begin_us,
-        );
-        let provenance = super::record::Provenance {
-            samples_sha256: Some(sha256_of(text.as_bytes())),
-            workload_sha256: header.workload_sha256.clone(),
-            cpus: cpus_of(Ok(cpus), Ok(owner)).unwrap(),
-            generator: share_of(spanned, 1000),
-            ..provenance()
-        };
-        let attached = super::record::Attached {
-            clock: "segment",
-            journal: super::journal::Word::Plan,
-            ..super::record::Attached::scripted()
-        };
-        let (sets, run) = (
-            super::binding::patch_sets(),
-            (&inputs, header.kind.as_str()),
-        );
-        let released = Ok("ok".to_owned());
-        let end = super::record::ended_attached(sets, run, ran, released, (provenance, attached));
-        assert_eq!(end.exit, 0, "{}", end.record);
-        inputs.state = unit.anchored();
-        sealed(&inputs, end, true).record
-    }
+fn planted_run(unit: &Scratch, ran: &Ran, serial: &str, owner: u32) -> Value {
+    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+    let (header, text) = (tape.header(), ran.samples.text());
+    let mut inputs = inputs(unit.path());
+    inputs.seed = header.seed;
+    let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
+    state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&unit.anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
+    let cpus = CpuSet::from_cpus(&[owner as usize, owner as usize + 1]).unwrap();
+    let saturation = &parts(text, &header_line(header, &inputs.run)).unwrap()[2];
+    let spanned = (
+        saturation.hit_bytes,
+        saturation.end_us - saturation.begin_us,
+    );
+    let provenance = super::record::Provenance {
+        samples_sha256: Some(sha256_of(text.as_bytes())),
+        workload_sha256: header.workload_sha256.clone(),
+        cpus: cpus_of(Ok(cpus), Ok(owner)).unwrap(),
+        generator: share_of(spanned, 1000),
+        ..provenance()
+    };
+    let attached = super::record::Attached {
+        clock: "segment",
+        journal: super::journal::Word::Plan,
+        ..super::record::Attached::scripted()
+    };
+    let (sets, run) = (
+        super::binding::patch_sets(),
+        (&inputs, header.kind.as_str()),
+    );
+    let released = Ok("ok".to_owned());
+    let end = super::record::ended_attached(sets, run, ran, released, (provenance, attached));
+    assert_eq!(end.exit, 0, "{}", end.record);
+    inputs.state = unit.anchored();
+    sealed(&inputs, end, true).record
+}
 
+fn open_pair(ran: &Ran) -> Pair {
+    let quiet = super::binding::spawn_quiet();
+    let units = [Scratch::new(), Scratch::new()];
+    let records = [
+        planted_run(&units[0], ran, "vol0a", 0),
+        planted_run(&units[1], ran, "vol0b", 2),
+    ];
+    Pair {
+        run: private_scratch(),
+        held: [units[0].anchored(), units[1].anchored()],
+        units,
+        records,
+        quiet: Some(quiet),
+    }
+}
+
+fn changed(ran: &Ran, change: &dyn Fn(&mut Value)) -> Pair {
+    let mut pair = open_pair(ran);
+    for at in 0..2 {
+        let (dir, record) = pair.unit(at);
+        change(record);
+        rewritten(dir, record);
+    }
+    pair
+}
+
+super::binding::head_form! {
     fn produced() -> Ran {
         let plan = super::journal_tests::journaled_plan();
         let (ran, _) = super::journal_tests::run_of(&plan, super::phases_tests::WARM_TAPE);
         assert_eq!(ran.cut, None);
         ran
-    }
-
-    fn open_pair(ran: &Ran) -> Pair {
-        let quiet = super::binding::spawn_quiet();
-        let units = [Scratch::new(), Scratch::new()];
-        let records = [
-            planted_run(&units[0], ran, "vol0a", 0),
-            planted_run(&units[1], ran, "vol0b", 2),
-        ];
-        Pair {
-            run: private_scratch(),
-            held: [units[0].anchored(), units[1].anchored()],
-            units,
-            records,
-            quiet: Some(quiet),
-        }
-    }
-
-    fn changed(ran: &Ran, change: &dyn Fn(&mut Value)) -> Pair {
-        let mut pair = open_pair(ran);
-        for at in 0..2 {
-            let (dir, record) = pair.unit(at);
-            change(record);
-            rewritten(dir, record);
-        }
-        pair
     }
 
     #[test]
