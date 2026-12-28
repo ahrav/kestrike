@@ -3012,7 +3012,7 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
     };
     let named = |under: &Path| {
         std::format!(
-            "x: bindings.h {0}/a.h \\\n {0}/sub/b.h /usr/include/stdint.h\n",
+            "x: native/bindings.h {0}/a.h \\\n {0}/sub/b.h /usr/include/stdint.h\n",
             under.display()
         )
     };
@@ -3036,12 +3036,12 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
     assert!(by_physical.status.success(), "{stderr}");
     assert_eq!(String::from_utf8(by_physical.stdout).unwrap(), stdout);
     let mixed = std::format!(
-        "x: bindings.h {}/sub/b.h {}/a.h\n",
+        "x: native/bindings.h {}/sub/b.h {}/a.h\n",
         include.display(),
         spelled.display()
     );
     assert_eq!(String::from_utf8(digest(&mixed).stdout).unwrap(), stdout);
-    let none = digest("x: bindings.h /usr/include/stdint.h\n");
+    let none = digest("x: native/bindings.h /usr/include/stdint.h\n");
     assert_eq!(none.status.code(), Some(1));
     assert!(
         none.stdout.is_empty(),
@@ -3057,8 +3057,10 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
 
 /// `reached` returns the headers under the include root `includedir` that the host's `cc` names
 /// for `source` of `native/` under the install's flags, each by its path below that root. The
-/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, and a
-/// header it names under the root's physical path counts as one under the root.
+/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, with
+/// `-Inative` and the build's copy of the output ahead of the install's flags, as the shim's
+/// compile searches, and a header it names under the root's physical path counts as one under
+/// the root.
 fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let generated = std::format!("-I{}", env!("SPDK_SYS_GENERATED"));
@@ -3068,8 +3070,9 @@ fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String
     let listed = Command::new("cc")
         .env_clear()
         .envs(kept)
+        .args(["-Inative", &generated])
         .args(cflags)
-        .args(["-Inative", &generated, "-M", "-MT", "x"])
+        .args(["-M", "-MT", "x"])
         .arg(Path::new("native").join(source))
         .current_dir(manifest)
         .output()
@@ -3266,7 +3269,7 @@ esac
         "cc",
         &std::format!(
             "{GCC}include=$(cd \"$(dirname \"$0\")/../include\" && pwd) || exit\necho \"x: \
-             bindings.h $include/rte_config.h $include/own.h\"\n"
+             native/bindings.h $include/rte_config.h $include/own.h\"\n"
         ),
     );
     executable(
@@ -8160,7 +8163,10 @@ fn the_header_digest_stops_where_its_sort_fails() {
     std::fs::write(include.join("a.h"), "int a;\n").unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
-    let named = std::format!("{GCC}echo 'x: bindings.h {}/a.h'\n", include.display());
+    let named = std::format!(
+        "{GCC}echo 'x: native/bindings.h {}/a.h'\n",
+        include.display()
+    );
     executable(&stub, "cc", &named);
     let path = std::env::join_paths(
         std::iter::once(stub.clone())
@@ -9430,8 +9436,12 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
-    let named =
-        |header: &str| std::format!("{GCC}echo 'x: bindings.h {}/{header}'\n", include.display());
+    let named = |header: &str| {
+        std::format!(
+            "{GCC}echo 'x: native/bindings.h {}/{header}'\n",
+            include.display()
+        )
+    };
     executable(&krate.join("native/bin"), "cc", &named("caller.h"));
     executable(&krate.join("bin"), "cc", &named("crate.h"));
     let inherited = std::env::var_os("PATH").unwrap();
@@ -10025,6 +10035,80 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
         String::from_utf8(searched.stdout).unwrap(),
         stream_digest(root, b"own.h\0int own;\n")
     );
+}
+
+/// Row L7: a listed name that is no absolute path is `native/bindings.h` or `native/shim.h`.
+/// The digest's compiler searches `native/` ahead of the install's flags, as the shim's does,
+/// and the regeneration's passes search it behind them. Under the host's `cc` and an include
+/// root that is no system directory, a `shared.h` under `native/` stands in for the install's
+/// header of that name: a script that kept the names under the include root alone printed the
+/// digest of the one header left, for bindings made from the install's `shared.h`. The script
+/// refuses the listing by the name and the row, and gives the digest of the install's two
+/// headers once the file under `native/` is gone. A stand-in GCC then lists, each beside one
+/// header under the include root: a header of the include root by a relative name, as a
+/// relative search directory gives it, and a name that a tab or a number sign leads, each
+/// refused by the row where it was left out of the digest; and `native/shim.h`, which gives the
+/// digest.
+#[test]
+fn the_header_digest_refuses_a_listed_file_of_the_crate_other_than_its_two_headers() {
+    let tree = Tree::new("header-digest-crate-file");
+    let root = &tree.0;
+    let (krate, stub, _) = listing_tree(root);
+    let include = krate.join("include");
+    std::fs::create_dir(&include).unwrap();
+    let bindings = "#include <shared.h>\n#include <own.h>\n";
+    std::fs::write(krate.join("native/bindings.h"), bindings).unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    std::fs::write(include.join("shared.h"), "int install;\n").unwrap();
+    std::fs::write(krate.join("native/shared.h"), "int crate;\n").unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let words = [include.as_os_str(), OsStr::new(&flag)];
+    let refusal = |name: &str| {
+        std::format!(
+            "header-digest.sh: cc lists {name}, which is no absolute path and neither \
+             native/bindings.h nor native/shim.h{}",
+            listing_row("L7")
+        )
+    };
+    let shadowed = listing_digest(&krate, &stub, &words);
+    assert_eq!(shadowed.status.code(), Some(1));
+    assert!(shadowed.stdout.is_empty(), "a header of native/: a digest");
+    assert_eq!(
+        String::from_utf8_lossy(&shadowed.stderr),
+        refusal("native/shared.h")
+    );
+    std::fs::remove_file(krate.join("native/shared.h")).unwrap();
+    let both = stream_digest(root, b"own.h\0int own;\nshared.h\0int install;\n");
+    let own = listing_digest(&krate, &stub, &words);
+    let stderr = String::from_utf8_lossy(&own.stderr);
+    assert!(own.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8(own.stdout).unwrap(), both);
+    executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
+    let at = include.display();
+    let digest = |deps: &str| {
+        std::fs::write(stub.join("deps"), deps).unwrap();
+        listing_digest(&krate, &stub, &words)
+    };
+    for name in [
+        "include/shared.h".to_string(),
+        std::format!("\t{at}/shared.h"),
+        std::format!("#{at}/shared.h"),
+    ] {
+        let refused = digest(&std::format!("x: native/bindings.h {at}/own.h {name}\n"));
+        assert_eq!(refused.status.code(), Some(1), "{name:?}");
+        assert!(refused.stdout.is_empty(), "{name:?}: a digest");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            refusal(&name),
+            "{name:?}"
+        );
+    }
+    let shim = digest(&std::format!(
+        "x: native/bindings.h native/shim.h {at}/own.h {at}/shared.h\n"
+    ));
+    let stderr = String::from_utf8_lossy(&shim.stderr);
+    assert!(shim.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8(shim.stdout).unwrap(), both);
 }
 
 /// The header digest is the SHA-256 of one stream, each header's name, a NUL byte and the

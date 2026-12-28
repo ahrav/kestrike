@@ -40,6 +40,7 @@
 # | L4 | Each line of the rule but its last ends in a space and a backslash, the continuation as GCC writes it, and the rule's last line is the listing's last. A line behind the rule's end is refused: a phony target of `-MP`, a second rule, a blank line, and the rest of a name that holds a line feed. |
 # | L5 | Ahead of its continuation a line holds names parted by spaces, and no backslash and no dollar sign: GCC writes a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. A name with such a byte, or with a backslash of its own, is refused by the name, since split at spaces it falls into parts, and a file at a part's name would be hashed in the header's place. A backslash that ends a line with no space ahead of it is the last byte of such a name and no continuation. A NUL byte, which the shell would drop from a text it keeps, is read as a dollar sign in the listing and in the driver's answer of row L1, so a name that holds one is refused by this row with a dollar sign in the byte's place. |
 # | L6 | Each file the flags force in with `-include`, as the word behind that flag or as the rest of a word that opens with it, is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a flag forced in: a name outside the include root that is a forced word, or ends in a slash and one, is refused as that include. A flag that forces a file in by another spelling is refused ahead of the compiler, since the script reads no file of it: `--include` and `--imacros`, each also with `=` and a name, `-imacros` with its name behind it or joined to it, a word that opens with `-Wp,`, the word `-Xpreprocessor`, and a response file, a word that opens with `@`. The row covers these spellings and no other way in which a driver takes a file. |
+# | L7 | A listed name that is no absolute path is one of the crate's own two headers, `native/bindings.h` and `native/shim.h`. Any other is a file that the compiler found from the crate directory, under `native/`, in the crate directory itself or through a relative search directory, where an install header is read: this listing and the shim's compile search `native/` ahead of the install's flags and `regenerate.sh` searches it behind them, so a header of one name in both places would be one file to the digest and another to the bindings. With the row no listed header is a file of the crate, and both orders name the same files. A name that a tab or a number sign leads, which GCC writes behind a backslash, is no absolute path either. |
 #
 # One pipe carries each header's name record and then the header's bytes to
 # sha256sum, so the script keeps no file between its compiler and its digest.
@@ -134,7 +135,7 @@ listing=${listing%.}
 # A compiler that failed said why on standard error, the subshell said it of a reader that failed, and the
 # listing of either is no rule to read.
 [ "$failed" -eq 0 ] || exit "$failed"
-# Rows L3 to L6. The program keeps the first refusal and prints it at its end, in the place of every name. Of a
+# Rows L3 to L7. The program keeps the first refusal and prints it at its end, in the place of every name. Of a
 # listing inside the form, the install's headers are the names that open with the include root as spelled, or
 # with its physical path, and a slash: cc names a header under the path it opened, and GCC shortens a system
 # header's path to its physical one. Each is kept by its path below the root. awk compares a name with either
@@ -159,6 +160,7 @@ relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FO
     count = split($0, names, /[ ]/)
     for (i = 1; i <= count; i++) {
       listed[names[i]] = 1
+      if (crate == "" && names[i] != "" && substr(names[i], 1, 1) != "/" && names[i] != "native/bindings.h" && names[i] != "native/shim.h") crate = names[i]
       if (index(names[i], ENVIRON["ROOT"]) == 1) print substr(names[i], length(ENVIRON["ROOT"]) + 1)
       else if (index(names[i], ENVIRON["PHYSICAL"]) == 1) print substr(names[i], length(ENVIRON["PHYSICAL"]) + 1)
     }
@@ -180,6 +182,10 @@ relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FO
         row = "L6"
         what = "cc lists the forced include " forced[i] " under neither " ENVIRON["ROOT"] " nor " ENVIRON["PHYSICAL"]
       }
+    }
+    if (row == "" && crate != "") {
+      row = "L7"
+      what = "cc lists " crate ", which is no absolute path and neither native/bindings.h nor native/shim.h"
     }
     if (row != "") {
       print "header-digest.sh: " what " (row " row " " ENVIRON["TABLE"] >"/dev/stderr"
