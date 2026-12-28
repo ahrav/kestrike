@@ -234,6 +234,24 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
+    /// `writev` calls `spdk_nvme_ns_cmd_writev` with I/O flags `0`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32;
+
     /// `spdk_nvme_qpair_process_completions`.
     ///
     /// # Safety
@@ -552,6 +570,25 @@ unsafe impl Native for Spdk {
     ) -> i32 {
         // SAFETY: the caller meets the SPDK function's requirements.
         unsafe { sys::spdk_nvme_ns_cmd_write(ns, qpair, payload, lba, count, callback, arg, 0) }
+    }
+
+    #[inline(always)]
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        (reset, next): (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32 {
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        unsafe {
+            sys::spdk_nvme_ns_cmd_writev(ns, qpair, lba, count, callback, arg, 0, reset, next)
+        }
     }
 
     #[inline(always)]

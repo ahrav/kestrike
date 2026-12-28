@@ -3120,6 +3120,74 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         unsafe { self.submit(true, token, device, memory, false) }
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        const PAGE: usize = super::super::config::IO_UNIT;
+        if self.state != State::Running {
+            return Err(self.gone_refusal());
+        }
+        if self.medium_withheld {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        }
+        let Some(registered) = self.registered.filter(|_| self.ready.get()) else {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        };
+        let limits = self.limits;
+        let last = pieces.len().wrapping_sub(1);
+        let listed = pieces.iter().enumerate().all(|(at, piece)| {
+            let start = piece.addr().as_ptr().addr();
+            let end = start + piece.byte_len() as usize;
+            let aligned = if at == 0 { 4 } else { PAGE };
+            within(registered, *piece)
+                && piece.byte_len() > 0
+                && start.is_multiple_of(aligned)
+                && (at == last || end.is_multiple_of(PAGE))
+        });
+        let total: u64 = pieces.iter().map(|piece| u64::from(piece.byte_len())).sum();
+        if pieces.is_empty()
+            || pieces.len() > staging::LIST_PIECES
+            || !listed
+            || total != u64::from(device.byte_len())
+            || device.byte_len() > limits.transfer
+            || device.end() > limits.capacity
+            || device.byte_len() & (limits.sector_size - 1) != 0
+        {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        }
+        let taken = self.staging().accept(token.raw());
+        let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let placed = self.staging().placed(index);
+        let listed = pieces
+            .iter()
+            .map(|piece| (piece.addr().as_ptr().cast::<c_void>(), piece.byte_len()));
+        self.staging().list(index, listed);
+        let (lba, count) = (
+            device.start() >> limits.sector_shift,
+            device.byte_len() >> limits.sector_shift,
+        );
+        let Some(slots) = &self.slots else {
+            unreachable!("slots live until the driver detaches")
+        };
+        let arg = slots.context(index);
+        let (ns, qpair) = (self.ns.as_ptr(), self.pairs[placed].as_ptr());
+        let list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ) = (Some(staging::reset_list), Some(staging::next_piece));
+        // SAFETY: The caller keeps each piece mapped and its bytes unchanged until terminal completion or a proven stop. Each piece lies within `registered`. The first start is 4-byte aligned; later starts and all nonfinal ends are `PAGE`-aligned. The callback context, staged list, and staging storage outlive the command.
+        let rc = self.outside_poll(|| unsafe {
+            N::writev(ns, qpair, lba, count, Some(staging::complete), arg, list)
+        });
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(self.refused_native(index, rc))
+    }
+
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         if sink.remaining() == 0 {

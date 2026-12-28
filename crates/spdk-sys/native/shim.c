@@ -68,6 +68,13 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(spdk_pci_device_is_remove
 					    bool(struct spdk_pci_device *)),
 	       "src/lib.rs declares spdk_pci_device_is_removed as bool(struct spdk_pci_device *)");
 
+_Static_assert(__builtin_types_compatible_p(
+		       __typeof__(spdk_nvme_ns_cmd_writev),
+		       int(struct spdk_nvme_ns *, struct spdk_nvme_qpair *, uint64_t, uint32_t,
+			   spdk_nvme_cmd_cb, void *, uint32_t, void (*)(void *, uint32_t),
+			   int (*)(void *, void **, uint32_t *))),
+	       "src/lib.rs declares spdk_nvme_ns_cmd_writev and its two list callbacks with these types");
+
 #include "layout.inc"
 
 const struct spdk_sys_layout *spdk_sys_layout_table(size_t *count)

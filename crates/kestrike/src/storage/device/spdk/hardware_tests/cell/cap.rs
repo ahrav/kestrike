@@ -84,6 +84,17 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         unsafe { self.disk.submit_write(token, device, memory) }
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.admit(device)?;
+        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        unsafe { self.disk.submit_write_list(token, device, pieces) }
+    }
+
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }

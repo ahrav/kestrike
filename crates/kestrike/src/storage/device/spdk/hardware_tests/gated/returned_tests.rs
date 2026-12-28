@@ -1147,12 +1147,22 @@ fn the_bar_refuses_and_counts_each_command_but_a_report_ahead_of_the_driver() {
     assert!(barred(
         table.submit_write(write, range).unwrap_err().refusal
     ));
+    let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let piece = packet.source(BLOCK as usize..2 * BLOCK as usize).unwrap();
+    let mut holds = vec![piece.hold().unwrap()];
+    let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let two = DeviceRange::new(0, 2 * BLOCK).unwrap();
+    let listed = table
+        .submit_write_list(lead, BLOCK, &mut holds, 0..0, two)
+        .unwrap_err();
+    assert!(barred(listed.refusal), "{:?}", listed.refusal);
+    assert_eq!(holds.len(), 1, "the caller keeps a barred list's reference");
     let report = ReservationCommand::Report { not_before: 0 };
     table
         .submit_reservation(report, 2)
         .expect("a Report passes the bar");
     let seen = seen.borrow();
-    assert_eq!((seen.reservation, seen.medium), (2, 2));
+    assert_eq!((seen.reservation, seen.medium), (2, 3));
     let asked: Vec<_> = seen.commands.iter().map(|asked| asked.command).collect();
     assert_eq!(asked, ["register", "acquire", "report"]);
     assert_eq!(seen.commands[0].ended, Outcome::Barred);
