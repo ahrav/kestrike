@@ -113,8 +113,9 @@
 //!   the canary's reason for a canary short of full evidence. A successor gate takes the wave and its members
 //!   with its predecessor's record (HANDED).
 //! - HANDED: A successor takes its predecessor's record at its first successful rebuild ([`Gate::succeed`]).
-//!   During that rebuild, each log row must repeat a row of the record. The gate returns
-//!   [`RebuildError::Conflict`] for the first log row that fails this check.
+//!   During that rebuild, each log row that passes the checks of [`RebuildError::Malformed`] must repeat a row of
+//!   the record. The gate returns [`RebuildError::Conflict`] for a row within the log's length bound that passes
+//!   them and repeats none, where every row ahead of it in the log passes them and repeats one.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
@@ -1477,7 +1478,8 @@ pub enum RebuildError {
     Malformed(ExitOperation),
     /// Two rows carry one identity and differ, or the rebuild adds the first retry of a verified or abandoned
     /// parent ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that
-    /// repeats no row of the record.
+    /// repeats no row of the record. The checks of [`RebuildError::Malformed`] read a logged row ahead of these
+    /// comparisons.
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     Release(u64),
