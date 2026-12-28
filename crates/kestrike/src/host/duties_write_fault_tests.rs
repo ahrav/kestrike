@@ -116,6 +116,8 @@ struct Plan {
     /// Each mutating turn attempts `removes` REMOVE appends before its own mutation.
     removes: u64,
     once: bool,
+    stop_at_rest: bool,
+    block: u8,
 }
 
 impl Plan {
@@ -138,6 +140,8 @@ impl Plan {
             covered: 0,
             removes: 0,
             once: false,
+            stop_at_rest: false,
+            block: 1,
         }
     }
 
@@ -156,6 +160,164 @@ impl Plan {
             ..self
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowFault {
+    Clean,
+    Stay,
+    Once,
+    LateNext,
+    LateEnd,
+    Partial,
+    Dropped,
+    Cut { round: u64, seed: u64 },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct WindowTrace {
+    pub rounds: u64,
+    pub journal: u64,
+    pub faulted: u64,
+    pub refused: u64,
+    pub held: u8,
+    pub cut: bool,
+    pub journals: [u8; 16],
+}
+
+thread_local! {
+    pub(super) static WINDOW_FAULT: Cell<Option<WindowFault>> = const { Cell::new(None) };
+    pub(super) static WINDOW_TRACE: RefCell<WindowTrace> = const { RefCell::new(WindowTrace {
+        rounds: 0,
+        journal: 0,
+        faulted: 0,
+        refused: 0,
+        held: 0,
+        cut: false,
+        journals: [0; 16],
+    }) };
+    pub(super) static WINDOW_EXIT: Cell<bool> = const { Cell::new(false) };
+    pub(super) static WINDOW_HOLD: Cell<bool> = const { Cell::new(false) };
+    pub(super) static WINDOW_SAW: Cell<bool> = const { Cell::new(false) };
+    pub(super) static WINDOW_RELEASE: Cell<bool> = const { Cell::new(false) };
+    pub(super) static WINDOW_ARM: Cell<Option<crate::storage::store::sim::Arm>> =
+        const { Cell::new(None) };
+}
+
+fn window_open(stop: &std::sync::atomic::AtomicBool) -> bool {
+    stop.load(Ordering::Relaxed) || WINDOW_EXIT.with(Cell::get)
+}
+
+fn hold_full(
+    rounds: &crate::host::serve::loop_tests::Rounds<'_>,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    if !WINDOW_HOLD.with(Cell::get) {
+        return;
+    }
+    let capture = rounds.control.capture();
+    let mut seen = false;
+    for event in &capture.events {
+        let Captured::Submitted {
+            operation: Operation::Write,
+            device,
+            ..
+        } = *event
+        else {
+            continue;
+        };
+        seen |= class_of(device.start()) == Class::Journal;
+    }
+    if seen {
+        WINDOW_SAW.with(|cell| cell.set(true));
+    }
+    if window_open(stop) && seen {
+        WINDOW_RELEASE.with(|cell| cell.set(true));
+        rounds.frozen.set(false);
+    } else if WINDOW_SAW.with(Cell::get) && !WINDOW_RELEASE.with(Cell::get) {
+        rounds.frozen.set(true);
+    }
+}
+
+fn stop_window(
+    rounds: &crate::host::serve::loop_tests::Rounds<'_>,
+    stop: &std::sync::atomic::AtomicBool,
+    store: &Shared,
+    cut_now: &Cell<bool>,
+) {
+    let Some(action) = WINDOW_FAULT.with(Cell::get) else {
+        return;
+    };
+    if !window_open(stop) {
+        return;
+    }
+    if let Some(arm) = WINDOW_ARM.with(Cell::take) {
+        store.schedule(arm);
+    }
+    let mut seen = 0_u8;
+    let capture = rounds.control.capture();
+    for event in &capture.events {
+        let Captured::Submitted {
+            token,
+            operation: Operation::Write,
+            device,
+            ..
+        } = *event
+        else {
+            continue;
+        };
+        if class_of(device.start()) != Class::Journal {
+            continue;
+        }
+        seen = seen.saturating_add(1);
+        let fault = match action {
+            WindowFault::Stay => Some(Fault::Status(DeviceStatus::Kernel(-5))),
+            WindowFault::Once => Some(Fault::Status(DeviceStatus::Kernel(-5))),
+            WindowFault::LateEnd => {
+                Some(Fault::Omit(crate::storage::device::sim::Omission::Hostile))
+            }
+            WindowFault::Partial => Some(Fault::TornWrite { sectors: 1 }),
+            WindowFault::Dropped => Some(Fault::DropCommand),
+            WindowFault::Clean | WindowFault::LateNext | WindowFault::Cut { .. } => None,
+        };
+        let first = WINDOW_TRACE.with(|cell| cell.borrow().faulted == 0);
+        let apply = match action {
+            WindowFault::Stay => true,
+            WindowFault::Once
+            | WindowFault::LateEnd
+            | WindowFault::Partial
+            | WindowFault::Dropped => first,
+            _ => false,
+        };
+        if apply && let Some(fault) = fault {
+            match rounds.control.try_fault(token, fault) {
+                Ok(()) => WINDOW_TRACE.with(|cell| cell.borrow_mut().faulted += 1),
+                Err(_) => WINDOW_TRACE.with(|cell| cell.borrow_mut().refused += 1),
+            }
+        }
+    }
+    WINDOW_TRACE.with(|cell| {
+        let mut trace = cell.borrow_mut();
+        trace.rounds += 1;
+        trace.journal += u64::from(seen);
+        let at = trace.rounds as usize - 1;
+        if at < trace.journals.len() {
+            trace.journals[at] = seen;
+        }
+        if action == WindowFault::LateNext && seen > 0 && trace.held == 0 {
+            rounds.frozen.set(true);
+            trace.held = 1;
+        } else if trace.held == 1 {
+            rounds.frozen.set(false);
+            trace.held = 2;
+        }
+        if let WindowFault::Cut { round, .. } = action
+            && trace.rounds == round
+        {
+            cut_now.set(true);
+            trace.cut = true;
+        }
+    });
 }
 
 struct Left {
@@ -502,6 +664,11 @@ fn tenure(
         let (mut turn, mut serial) = (0_u64, 0_u64);
         let (ending, _) = stage.serve_until(
             |rounds, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+                hold_full(rounds, stop);
+                stop_window(rounds, stop, &requests, &cut_now);
                 let capture = rounds.control.capture();
                 for event in &capture.events {
                     let Captured::Submitted {
@@ -669,6 +836,9 @@ fn tenure(
                     roll_due.get_or_insert(turn);
                 }
                 roll_active |= duties.roll_active();
+                if duties.roll_active() {
+                    WINDOW_EXIT.with(|cell| cell.set(true));
+                }
                 if let Ok(log) = log.as_ref() {
                     durable_now.set(log.2);
                 }
@@ -705,6 +875,23 @@ fn tenure(
                     let ledger = (&mut *held, &mut *choices);
                     mutations.step(owner, storage, ledger, (serial, probe_key.get()));
                     target_key.set(mutations.target.as_ref().map(|target| target.0));
+                    if plan.block == 2 {
+                        let full = storage
+                            .with_suffix(|log| {
+                                let (blocks, open) = log.queued();
+                                let sealed = blocks.saturating_sub(usize::from(open > 0));
+                                sealed >= 1 && open >= 3_000
+                            })
+                            .unwrap_or(false);
+                        if full {
+                            ended.set(true);
+                        }
+                    }
+                } else if plan.block == 2 {
+                    ended.set(turn > plan.mutating_turns + 200);
+                } else if plan.stop_at_rest {
+                    let idle = log.as_ref().map(|row| row.4).unwrap_or(true);
+                    ended.set(!idle || turn > plan.mutating_turns + 40);
                 } else {
                     let idle = log.map(|log| log.4).unwrap_or(false);
                     ended.set(idle || turn > plan.mutating_turns + 400);
@@ -1797,3 +1984,6 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
          {refused_removals} removals refused at the bound"
     );
 }
+
+#[path = "duties_stop_fault_tests.rs"]
+mod stop_fault;

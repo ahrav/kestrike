@@ -118,6 +118,7 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
     pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static PATIENCE_US: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
@@ -760,7 +761,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         media,
         registry,
         clock: script,
-        patience: u64::MAX,
+        patience: PATIENCE_US.with(Cell::get).unwrap_or(u64::MAX),
     }))
 }
 
