@@ -227,11 +227,13 @@ each takes:
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
   hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
-  `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
-  engine budget and the two budgets of that size
+  `registrant_max` of 8. Where the configuration omits `engine_bytes` and
+  the start budget stands at that size, the engine budget and the two
+  budgets
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. A larger owner's three budgets are larger, and so
-  is the start budget of a volume whose guard lifts a warm start's charges
+  is the start budget of an owner whose entries, beside a full delta region
+  and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
@@ -917,7 +919,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,358,453,800 bytes of memory
   and 190 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

@@ -1177,7 +1177,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {spared}.",
         hosts * max - roles
     ));
-    let role = (example.engine_budget + 2 * BUDGET) as u64;
+    let role = example.budgets;
     page.states(&format!(
         "A host of {max} roles takes {} network interfaces, {} CPUs, {max} volume attachments, {} bytes \
          of memory and {} hugepages of 2 MiB",
