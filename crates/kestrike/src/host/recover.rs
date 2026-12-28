@@ -1093,6 +1093,16 @@ where
             && volume.enrolled(holder.host).is_none()
             && records_admit_standby(shard, volume, holder.host)
     };
+    let stated = inputs.stated().map(|limits| StatedLimits {
+        admitted: true,
+        ..limits
+    });
+    let restates = |volume: &VolumeRecord, shard: &ShardRecord| {
+        stated.is_some()
+            && volume.enrolled(holder.host).is_some()
+            && volume.stated(holder.host) != stated
+            && records_admit_standby(shard, volume, holder.host)
+    };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
@@ -1138,6 +1148,10 @@ where
             .filter(|_| records_admit_standby(shard, volume, holder.host)),
             _ => None,
         };
+        let renews = match &read {
+            Ok((Role::Unnamed | Role::Standby { .. }, volume, shard)) => restates(volume, shard),
+            _ => false,
+        };
         let mut stood = None;
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
             let read_us = now();
@@ -1171,14 +1185,8 @@ where
                 }
                 // When `inputs.stated()` supplies limits, `enroll_standby` records them with `admitted: true` in the
                 // pair it adds.
-                let enrolling = match inputs.stated() {
-                    Some(limits) => {
-                        let admitted = StatedLimits {
-                            admitted: true,
-                            ..limits
-                        };
-                        Enrolling::from((&holder, admitted))
-                    }
+                let enrolling = match stated {
+                    Some(admitted) => Enrolling::from((&holder, admitted)),
                     None => Enrolling::from(&holder),
                 };
                 let enrolled = enroll_standby(
@@ -1305,6 +1313,21 @@ where
                 ended
             }
         })();
+        if let (None, true, Some(admitted)) = (&ended, renews, stated) {
+            let enrolling = Enrolling::from((&holder, admitted));
+            let bounds = inputs.bounds();
+            let renewed = enroll_standby(
+                standby,
+                inputs.shard(),
+                enrolling,
+                &bounds,
+                client,
+                &mut persist,
+            );
+            if let Ok(pair) = renewed {
+                recovery.settle(pair, Barrier::Settled);
+            }
+        }
         // Takeover takes precedence over shard write-back in each view period.
         if let (None, Some(pair)) = (&ended, owed) {
             let stage = recovery.barrier(pair);
