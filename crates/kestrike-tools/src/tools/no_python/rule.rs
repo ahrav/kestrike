@@ -2518,7 +2518,11 @@ mod tests {
     /// shell text of the first three of those lines gives the third alone, the line of the
     /// line scan: a reading that asks the forms there gives the second as well. The fourth
     /// line behind a first line that is no shell's stands in a Rust source, and is the one
-    /// line of the reading there.
+    /// line of the reading there. In the last text one line stands twice with the same bytes,
+    /// in a block comment and in the code, and opens with `#`, so the second alone is a line of
+    /// the reading of the forms. The line that `forms` returns opens at the second's place, by
+    /// which `bounded` knows it as a line of the class. A reading that matches a line by its
+    /// bytes gives the first.
     #[test]
     fn the_reading_of_a_first_parent_s_source_gives_the_lines_of_a_shell_text_once_each() {
         let classed: &[u8] =
@@ -2534,6 +2538,11 @@ mod tests {
         let held = |first: &[u8]| [first, b"\n", line, b"\n"].concat();
         assert_eq!(forms(path, &held(b"#!/bin/sh")), Some(vec![line]));
         assert_eq!(forms(path, &held(b"#!/usr/bin/env run")), Some(vec![line]));
+        let both = br##"#[cfg(unix)] fn run() { Command::new("python3").arg("exec python3"); }"##;
+        let text = [&b"#!/bin/sh\n/*"[..], both, b"*/", both].join(&b"\n"[..]);
+        let second = text[text.len() - both.len()..].as_ptr();
+        let opens = |lines: Vec<&[u8]>| lines.iter().map(|line| line.as_ptr()).collect();
+        assert_eq!(forms(path, &text).map(opens), Some(vec![second]));
     }
 
     /// The place of an entry's shell finding among its findings, and the copy of the path of a
