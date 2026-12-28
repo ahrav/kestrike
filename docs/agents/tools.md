@@ -4814,8 +4814,9 @@ the same fio on SPDK's NVMe driver, the one that the cache uses, and `sweep --ro
 and names the better road of each load and size. The kernel's road adds its own time to a p99, so
 read a ceiling from `--road both` where the drive can be bound.
 
-The repository's installed SPDK is configured without fio and stays as it is. Build the engine in a directory of its own, from the top of this checkout. Install libaio's
-development package first: fio's `configure` passes without it and leaves the kernel's engine out.
+The repository's installed SPDK is configured without fio and stays as it is. Build the engine in a
+directory of its own, from the top of this checkout. Install libaio's development package first:
+fio's `configure` passes without it and leaves the kernel's engine out.
 
 ```sh
 work=$(mktemp -d) &&
