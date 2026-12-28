@@ -1307,7 +1307,7 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_and_st1_re
 }
 
 #[test]
-fn the_soak_s_attach_connects_each_nvme_row_that_attach_refuses_and_refuses_each_hdd_row_ahead_of_the_device_lock()
+fn the_soak_s_attach_connects_each_nvme_and_st1_row_that_attach_refuses_and_refuses_each_direct_hdd_row_ahead_of_the_device_lock()
  {
     use crate::failover::admission::AdmissionError;
     let unattached = SpdkAttachError::Authority(AdmissionError::Unattached);
@@ -1328,7 +1328,8 @@ fn the_soak_s_attach_connects_each_nvme_row_that_attach_refuses_and_refuses_each
         SCRIPT.take();
         script_recorded(&bdf, recorded, super::super::identify_fixture::SECTORS);
         assert!(attached().remove(&bdf));
-        let connects = soak && recorded.kind == DeviceKind::Nvme;
+        let ruled = recorded.kind == DeviceKind::Nvme || recorded.pci == RECORDED[3].pci;
+        let connects = soak && ruled;
         let held_lock = (!connects).then(|| super::connect_tests::held_device_lock(&setup, &bdf));
         let placement = crate::bind::authority_tests::Placement;
         let ended = if soak {
@@ -1358,7 +1359,7 @@ fn the_soak_s_attach_connects_each_nvme_row_that_attach_refuses_and_refuses_each
         let (as_stated, refusal) = match ended {
             Ok(disk) if connects => {
                 let record = disk.acceptance();
-                let judged = record.kind() == DeviceKind::Nvme
+                let judged = record.kind() == recorded.kind
                     && record.accepted()
                     && record.verdicts() == case.verdicts;
                 let connected = order == [&connect[..], &ATTACHED_UNIDENTIFIED].concat();
@@ -1382,7 +1383,7 @@ fn the_soak_s_attach_connects_each_nvme_row_that_attach_refuses_and_refuses_each
     assert_eq!(
         wrong,
         Vec::<String>::new(),
-        "a soak attach that asks `serves_kind` alone refuses nvme, and one that follows the table or the reach alone connects an hdd row"
+        "a soak attach that asks `serves_kind` alone refuses nvme and the st1 row, and one that follows the reach alone connects a direct hdd row"
     );
 }
 

@@ -63,6 +63,8 @@ mod scripted;
 #[cfg(test)]
 mod second_failure_tests;
 #[cfg(test)]
+mod second_host_tests;
+#[cfg(test)]
 mod second_store_tests;
 #[cfg(test)]
 mod shared_store_tests;

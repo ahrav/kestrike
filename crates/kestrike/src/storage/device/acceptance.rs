@@ -514,9 +514,15 @@ const _: () = assert!(
 
 /// `soaks_kind` governs admission of a single-reach pair to bound soak runs.
 pub(crate) fn soaks_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
-    kind == DeviceKind::Nvme
-        && crate::bind::identity_reach(kind, pci) == Reach::Instance
-        && attaches_kind(kind, pci)
+    let reach = crate::bind::identity_reach(kind, pci);
+    let ruled = match kind {
+        DeviceKind::Nvme => reach == Reach::Instance,
+        DeviceKind::Hdd => {
+            pci == crate::bind::ControllerIdentity::EBS.pci && reach == Reach::Attached
+        }
+        DeviceKind::Ebs => false,
+    };
+    ruled && attaches_kind(kind, pci)
 }
 
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.

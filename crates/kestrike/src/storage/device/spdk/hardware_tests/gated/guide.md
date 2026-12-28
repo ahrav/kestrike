@@ -1881,8 +1881,8 @@ fill of that class takes two commands, and all ten points hold.
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
 tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
-accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
-authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+accepts neither kind, and of the shipped programs the soak run alone attaches the two under an
+authority, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
 switch: the store client's create writes such a record at generation 1 in every build
 (`ShardRecord::creatable`).
 
