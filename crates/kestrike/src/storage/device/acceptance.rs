@@ -752,11 +752,9 @@ impl DeviceAcceptance {
         }
     }
 
+    /// The read share of the kind's row of the attach shape's rule.
     pub fn read_share(&self) -> ReadShare {
-        match self.kind {
-            DeviceKind::Ebs => ReadShare::Lent,
-            DeviceKind::Nvme | DeviceKind::Hdd => ReadShare::Kept,
-        }
+        super::shape::AttachShape::facts(self.kind).read_share
     }
 
     /// Whether some slot reads [`SupplyRefusal::NoMechanism`] or [`SupplyRefusal::SharedNamespace`].

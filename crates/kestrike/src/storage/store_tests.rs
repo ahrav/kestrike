@@ -3861,9 +3861,10 @@ fn a_read_group_that_is_not_sent_counts_no_unavailable_read() {
     owner.read::<CoveragePage>(keys[0]).unwrap();
     store.schedule(Arm::StaleCurrentRead);
     let asked = store.0.borrow().requests(&keys[1]);
-    let results = owner.read_until::<CoveragePage>(&[keys[0], keys[0], keys[1]], |read| {
-        matches!(read, Err(StoreError::Withdrawn))
-    });
+    let results =
+        owner.read_until::<CoveragePage>(&[keys[0], keys[0], keys[1]], usize::MAX, |read| {
+            matches!(read, Err(StoreError::Withdrawn))
+        });
     let results: Vec<Result<(), StoreError>> =
         results.into_iter().map(|result| result.map(drop)).collect();
     let regression = Err(StoreError::Regression(Regression::Value(keys[0])));
@@ -4110,7 +4111,7 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
         }
         log.log.fail.set(fails);
         let mut shown = 0;
-        let results = owner.read_until::<CoveragePage>(&keys, |read| {
+        let results = owner.read_until::<CoveragePage>(&keys, usize::MAX, |read| {
             shown += 1;
             read.is_err() || shown == 3
         });
@@ -5426,7 +5427,7 @@ fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
                 assert!(read.is_ok() && !unwinds, "the caller unwinds");
                 false
             };
-            reader.read_until(&keys, shown).len()
+            reader.read_until(&keys, usize::MAX, shown).len()
         }));
         let later = reader.read::<CoveragePage>(keys[0]).map(drop);
         if !unwinds {

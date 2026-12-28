@@ -82,7 +82,7 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
 segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
-above 0 beside edges, a journal of closed or open, and a shape that is
+above 0 beside edges, a concurrency above 0, a journal of closed or open, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
@@ -163,7 +163,7 @@ the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 
 hit_bytes under the whole compare, or a share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
-pool_bytes beside the whole compare or none beside edges, a
+pool_bytes beside the whole compare or none beside edges, a concurrency of 0, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
@@ -183,7 +183,7 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes or journal,
+in clock, compare, pool_bytes, concurrency or journal,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -197,7 +197,8 @@ one unit begins a phase before another unit ended the phase ahead of it; and a m
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
 The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
-cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause and shape_selected; for each phase and
+cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
+shape_product; for each phase and
 unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
@@ -239,7 +240,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 15] = [
+pub(crate) const COMPARED: [&str; 16] = [
     "form",
     "run",
     "cycle",
@@ -254,6 +255,7 @@ pub(crate) const COMPARED: [&str; 15] = [
     "clock",
     "compare",
     "pool_bytes",
+    "concurrency",
     "journal",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
@@ -520,6 +522,7 @@ fn unitless(mut record: Value) -> Value {
         }
     }
     fields.entry("pool_bytes").or_insert(Value::Null);
+    fields.entry("concurrency").or_insert(Value::Null);
     record
 }
 
@@ -804,9 +807,15 @@ struct Record {
     clock_cause: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape_selected: Option<bool>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
     compare: String,
     #[serde(deserialize_with = "stated")]
     pool_bytes: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
     phases: Vec<String>,
     journal: String,
     cpus: Keyed<Owned>,
@@ -876,6 +885,10 @@ struct MergedUnit {
     clock_cause: Option<String>,
     #[serde(rename = "shape_selected", deserialize_with = "stated")]
     _shape_selected: Option<bool>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -937,6 +950,8 @@ struct Merged {
     #[serde(deserialize_with = "stated")]
     pool_bytes: Option<u64>,
     #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
+    #[serde(deserialize_with = "stated")]
     journal: Option<String>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
@@ -996,6 +1011,7 @@ impl Merged {
                 self.clock.is_none(),
                 self.compare.is_none(),
                 self.pool_bytes.is_none(),
+                self.concurrency.is_none(),
                 self.journal.is_none(),
             ];
             return unstated.iter().all(|&none| none);
@@ -1007,6 +1023,7 @@ impl Merged {
             && classed.is_some_and(|(class, compare)| paired(class, compare))
             && sealed.is_some_and(|(class, clock)| trusted(class, clock))
             && (self.compare.as_deref()).is_some_and(|compare| drawn(compare, self.pool_bytes))
+            && self.concurrency.is_some_and(|slots| slots > 0)
             && self.journal.as_deref().is_some_and(journaled);
         if !owned {
             return false;
@@ -1287,6 +1304,8 @@ impl Shaped {
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join.unwrap_or(0),
+            read_buffers: None,
+            write_buffers: None,
         }
     }
 
@@ -1400,6 +1419,7 @@ impl Record {
             && paired(&self.class, &self.compare)
             && trusted(&self.class, &self.clock)
             && drawn(&self.compare, self.pool_bytes)
+            && self.concurrency.is_some_and(|slots| slots > 0)
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),
@@ -1898,6 +1918,8 @@ pub(crate) fn record(
             "hugepages": unit.record["hugepages"],
             "clock_cause": unit.record["clock_cause"],
             "shape_selected": unit.record["shape_selected"],
+            "shape_run": unit.record["shape_run"],
+            "shape_product": unit.record["shape_product"],
         })
     });
     record.insert("units".to_owned(), Value::Array(each.collect()));

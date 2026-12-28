@@ -20,11 +20,12 @@ objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
 Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. Where the variable is
-unset, the tenure attaches with the shape that the product selects for the workload's kind, and the run holds
-as many requests in flight as that shape has read operations, whatever rates.concurrency reads. That shape
-passes the checks a record passes: a population whose attach passes the kind's attach budget is refused, at
-the input check or, on the plan sized from the tape, behind the bind with exit 1. Such a run takes a smaller
-population or names a record.
+unset, the tenure attaches with the shape that the product selects for the workload's kind. The run holds in
+flight what rates.concurrency says under either, and RECORD states that count under concurrency. The selected
+shape passes the checks a record passes: a workload whose rates.concurrency is above the shape's read
+operations is refused at the input check, with both counts, and so is a population whose attach passes the
+kind's attach budget, at the input check or, on the plan sized from the tape, behind the bind with exit 1.
+Such a run takes a smaller count or population, or names a record.
 A run for a row that an earlier seal holds names KESTRIKE_CELL_CLOCK=scripted and its shape record. Where such
 a row ran with no record, it ran with the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
@@ -35,7 +36,10 @@ RECORD states under io the bounds the run's last volume attach was tried with, a
 where that attach was refused, and null where the run tried no volume attach; under shape it states the record
 that was read: null where the variable is unset, else an object of the file's sha256 and its members, write_join
 among them where it is nonzero; and under shape_selected whether the product's own shape check admitted every
-volume attach of the run over the attached drive: true, false, or null where the run attached no volume. Two
+volume attach of the run over the attached drive: true, false, or null where the run attached no volume; under
+shape_run the bounds the owner ran the attached volume under, read from that volume, and under shape_product the
+same members of the host's plan for the attached device, both null where the run attached no volume: a run whose
+two objects differ in a member is no run of the product. Two
 runs compare by the members of io and shape; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
@@ -401,9 +405,10 @@ refused open states null.
 RECORD states under journal the word closed, since the measured owner acknowledges a fill with no suffix log
 open. A shipped owner writes a block of its journal for its fills, so no fill figure and no mixed figure of
 this command is a shipped owner's.
-KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK are the measure command's own: the composed
-measure and the measure of io2 read none of them, compare whole, draw each body ahead of its fill, run five
-phases, attach the cases' clock and keep the harness's bounds where KESTRIKE_CELL_SHAPE is unset.
+KESTRIKE_CELL_CLOCK is the measure command's own: the composed measure and the measure of io2 attach the cases'
+clock and keep the harness's bounds where KESTRIKE_CELL_SHAPE is unset. The composed measure reads
+KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this text states them. The measure of io2 reads neither: it
+compares whole, draws each body ahead of its fill and runs five phases.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only

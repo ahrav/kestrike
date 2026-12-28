@@ -1084,6 +1084,8 @@ impl Tick<'_> {
             .iter()
             .find(|held| held.entry.host == record.owner);
         let live = owner.is_some_and(|held| held.verdict == HostEvidence::Live);
+        let gone = owner.is_some_and(|held| held.verdict == HostEvidence::Lost);
+        let silent = silent && (!gone || (stands && !volume.ended(record.owner)));
         let waits = self.taking.contains(&shard);
         let unlisted = live && !waits && ids.is_some_and(|ids| !shows(ids));
         let slot = !(named && paired) || unlisted;
@@ -2635,6 +2637,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         if live.is_some_and(|seq| self.detach_reaches(tick, shard, entry.instance, Some(seq))) {
             return Verdict::Wait(Reason::Settling);
+        }
+        let owner = records.record.owner;
+        let named = records.record.standby.is_some_and(|named| named != host);
+        let succeeds = named && tick.silent.contains(&shard) && lost(view, owner);
+        if succeeds && read.ended(owner) {
+            return Verdict::Wait(Reason::Moved);
         }
         *writes -= 1;
         let surveyed = SurveyedReceipt(records.receipt_version);

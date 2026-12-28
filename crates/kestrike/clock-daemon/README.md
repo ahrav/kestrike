@@ -420,7 +420,7 @@ made, the 30 s that an owner's unit waits for the record's unit have no second 3
 segment did not open,
 where its layout is another, where disruption support is off, where the table is empty or a living daemon
 stands outside it, the start goes on at once; on x86-64, where the reader opens no path again, it also goes
-on at once where the marker device did not open. The soak's start ends its wait at a SIGTERM as well.
+on at once where the marker device did not open, and, where the segment's file stands on another file system than a tmpfs, at the first reading whose cause is `UnorderedWriter`. The soak's start ends its wait at a SIGTERM as well.
 
 In this tree the soak's start is the one start that opens its reader this way (`soak/bound.rs`). The check
 that an owner runs before a planned restart, where its duties hold the composition of its next start

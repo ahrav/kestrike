@@ -1876,6 +1876,8 @@ fn driven<T>(
         cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
+        tick: of.shape.tick(),
+        bounded: of.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -3036,11 +3038,6 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         (None, Arena::Stand) => None,
     };
-    if let (None, Some(selected)) = (&inputs.shape, &plan.shape.record) {
-        let slots = selected.values().read_ops;
-        staged_under(slots, &plan.shape.classes)?;
-        plan.shape.concurrency = slots;
-    }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
@@ -3337,18 +3334,6 @@ pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edg
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
 
-pub(crate) fn staged_under(slots: u32, classes: &[super::ops::Class]) -> Result<(), String> {
-    let sizes = classes.iter().map(super::ops::Class::staged);
-    let Some(largest) = super::ops::overstaged(slots as usize, sizes) else {
-        return Ok(());
-    };
-    let rule = format!(
-        "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
-        super::ops::STAGED_LIMIT
-    );
-    Err(Reader::refused("SHAPE", "", &rule))
-}
-
 pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
     if class == "characterization" || clock != "segment-untrusted" {
         return Ok(());
@@ -3639,8 +3624,10 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             clock: clocks.word(),
             clock_cause: clocks.cause(),
             shape_selected: clocks.selected(),
+            compared: clocks.compared(),
             notes: clocks.notes(),
             pool_bytes,
+            concurrency: Some(plan.shape.concurrency),
         },
     );
     let locked = sealing.is_some();

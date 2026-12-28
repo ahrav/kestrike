@@ -60,7 +60,11 @@ charge beside its budget, and its line `layout` the `units`, `slots`,
 blocks. For a sizing that the plan refuses it prints the plan's refusal and
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
-alone. With `--engine-bytes <n>` the command plans under that engine budget
+alone. Its plan is of a volume of kind `ebs`, with no mapped device. An
+owner's start plans on the kind that its host's mappings file records
+(`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
+queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` the
+command prints the figures of `ebs`. With `--engine-bytes <n>` the command plans under that engine budget
 in place of 268,435,456, and prints the value on its first line. Its line
 `budgets` gives the start's allowance, the capture's headroom and their sum
 with the engine budget.
@@ -68,8 +72,8 @@ with the engine budget.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which
-holds 4 puts in all.
+are those of an owner on the device kinds `ebs` and `hdd`, which holds 4
+puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -81,7 +85,7 @@ filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
-PUT was refused a run for, and makes it by evicting the residents of one
+PUT found no run for, and makes it by evicting the residents of one
 window around its longest free run. On a simulated device, on a volume whose
 units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
@@ -104,15 +108,31 @@ percent of the units or more at every publication behind the fill.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
-- **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
-  holds one bit for each object slot and each unit of 4 KiB, and the plan
-  holds it to 67,108,864 bytes. At 1,024 keys a volume of
-  2,199,036,084,224 bytes plans, and one of 4,096 bytes more is refused.
+- **A volume as large as a drive plans.** The warm load's guard holds one
+  bit for each object slot and each unit of 4 KiB, and the start's
+  allowance counts it in the recovery's input bytes and in the slot's
+  decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
+  plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
+  charge of 196,402,464 bytes. Under the absent `engine_bytes` a volume of
+  7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  is refused at the engine budget. On that drive the absent key admits
+  458,688 keys of 1,024 bytes, and the start's allowance there passes
+  1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
   larger `object_bytes`, and its refusal names the limit. The command prints
   the size the storage places as `placed_bytes`.
+- **A volume is full by its slots as well as by its bytes.** Each object
+  that rests takes one object slot and the units of its bytes, and the owner
+  evicts down to the lesser of the two. Size a volume by both: `keys_max` for the
+  count of its objects and `volume_bytes` for their bytes. A volume sized by
+  its bytes alone runs out of slots where its objects are smaller than that
+  sizing took them to be, and the units past the last slot stay empty. A
+  restart reads by the slots as well, in both of its parts: the checkpoint
+  grows with the objects that rest and the delta blocks with `keys_max`, up
+  to 16,387 blocks, whatever the volume's bytes
+  ([How a tenure ends](#how-a-tenure-ends)).
 
 A workload of more objects than one owner rests under that budget takes a
 larger `engine_bytes` or more owners, whatever the volume size. Neither
@@ -129,6 +149,8 @@ from the layout's entries, `keys_max` and 64 more:
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
   policy's side list, the arena's backing, and a thirty-second of that sum.
+  The recovery's input bytes hold the warm load's guard, so this budget
+  follows the volume's units as well.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
@@ -136,9 +158,9 @@ from the layout's entries, `keys_max` and 64 more:
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is 7,693,265,528 bytes, the capture's headroom 3,880,034,268 bytes
-and the sum 15,868,267,092 bytes.
+3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+allowance is about 7,697 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 15,872 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -178,17 +200,18 @@ each takes:
   attach and the endpoint charge; for each tenure a second budget of the
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
-  hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
+  hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
   `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum. A larger owner's three budgets are larger
-  ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
+  stand beside that sum. A larger owner's three budgets are larger, and so
+  is the start budget of a volume whose guard lifts a warm start's charges
+  past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
 
-The 19 pages are the arena's alone. The native environment takes hugepages
+The 21 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
 
@@ -243,7 +266,7 @@ them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places. The
-caps are the same on each device kind. On a device of the kind `hdd`,
+caps are the same on `ebs` and `hdd`. On a device of the kind `hdd`,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
@@ -262,6 +285,11 @@ The plan's index holds 4 fill records, one for each put of the widest cap,
 and a BEGIN that found none free would end `Failed` with status 9: in the
 plan's cases two clients that keep 4 fills in flight meet none.
 
+A put whose object finds no free run of units waits for one, at most 60 ms,
+and keeps its place through the wait. The plan gives each put a waiting
+place, 4 on `ebs` and `hdd`, so no put ends for the count of the puts that
+wait.
+
 A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
 session and for a put, where both ends advertise it: a session takes the
 lesser of its two ends' windows, so a client that advertises 4 keeps 4
@@ -275,6 +303,91 @@ key. A zone of N owners is read by at most 2 client processes for each
 owner, each on one owner's share of the keys. A host that reads N shards
 runs N client processes, each with a network interface, an arena and a
 polling CPU of its own, and no more than 2 hosts read a whole zone that way.
+
+## Under a stated rate
+
+An owner's file may hold the two rates its volume is provisioned for,
+`volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
+reads them. An owner that starts from a file with either key is refused at
+its start, by both keys, on every kind of device, and `kestrike-inspect plan`
+plans through the same function (`Plan::starting`). The table a rate derives
+waits for the stop that ends an owner's open writes ahead of the disable, and
+for its runs on a device, so an owner's file states neither key today. On
+`hdd` the two keys move no count of the plan, and on a local `nvme` drive,
+which sends no reservation Report, they move none either. The rest of this
+section states what the plan's rule (`Plan::of`) derives from the two rates.
+
+With both,
+the plan takes its command table, its request slots and its buffers from one
+rule: from the commands its driver keeps accepted at once, from the buffers
+the plan grants and from those rates. State the provisioned figures and none
+that the provider does not guarantee, and state them again where the volume
+or its rate changes. One key without the other is refused by both keys. The
+zone's adapter creates each volume as io2 with the IOPS of its spec, and the
+spec gives the two figures for that volume's owner (`VolumeSpec::rates`):
+the IOPS, and 0.256 MiB a second for each of them up to 4,000 MiB a second.
+
+For an io2 volume of 16,000 operations and 4,194,304,000 bytes a second,
+under a `report_deadline_us` of 100,000, the plan asks its driver for a table
+of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
+2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
+slots, and gives each of two clients a share of 80 and a session 80 slots.
+At most 32 writes stand open at the device at once, one for each put. Its
+arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
+maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
+2 MiB.
+
+Where the driver keeps 48 of them, the same owner attaches once and serves
+over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
+11 puts. A host whose volume gives a shorter queue therefore starts with
+fewer requests in flight and the same memory.
+
+The table is at most what the volume ends in half the Report deadline at the
+lesser of its two rates, so that a reservation Report behind a full table
+returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
+ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
+A rate whose bound is under the table of an owner with no stated rate is
+refused at the plan, with both numbers. The bound holds for a volume that
+completes at its stated rates: an owner whose Report returns late serves
+nothing until its next Report certifies, and keeps its state.
+
+With neither key the plan is the one this page states above: a table of 16
+commands, 8 gets and 4 puts. A volume's layout is the same under every rate
+and every queue, so a volume laid out before a rate was stated opens under
+one, and the other way.
+
+## On a local NVMe device
+
+On a device of the kind `nvme` the plan takes the same rule with neither
+rate key: a local drive sends no reservation Report, so the commands its
+driver keeps are the one bound on its table. The plan asks the driver for 2
+queue pairs and a table of 96 commands: 72 for reads, 23 for writes and 1 for
+the metadata command. It holds 72 gets and 23 puts, 95 request slots, and
+gives each of two clients a share of 47 and a session 47 slots, 11 of them
+for a client's puts. At most 24 writes stand open at the device at once: the
+23 write slots and the metadata slot. Its arena holds 256 read buffers and 64
+write buffers of 131,072 bytes, 16 maintenance buffers and 1,112 receive
+buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
+datagrams in a poll and sends as many.
+
+Each of the 23 puts has a waiting place for a free run of units, as each of
+the 4 puts has on `ebs` and `hdd`.
+
+Its low-unit mark is 4,349 units where the mark of an owner of 4 puts is 758,
+so fewer objects rest on its volume than the table above gives, and a volume
+that places fewer units than the mark is refused at the plan.
+
+Where the driver keeps 48 commands, the same owner attaches once and serves
+over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
+11 puts. Where it keeps 24, the table is 24: 16 reads and 7 writes, 16 gets
+and 7 puts. A driver that keeps fewer is refused at the serving gate.
+
+A client that uses a session's slots asks for them and holds the receive
+buffers they take
+([the receive buffers of a session's gets](client-host.md#hugepages)). An
+earlier build refuses a configuration that holds either key, so take both
+out before one starts
+([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
 
 ## How a tenure ends
 
@@ -308,12 +421,15 @@ make a roll due:
   publications. The roll is due the room of 32 blocks ahead of that bound
   as well, at 3,960,100 bytes.
 
-A due roll starts only where the shard record names a standby, or on a
-shard of single reach (`Instance` or `Attached`), which takes no standby:
-there it starts 50 seconds or more behind the tenure's open. A shard of
-shared reach with no standby does not roll: at the last block each PUT ends
-failed, and each removal that needs a record is refused, until the process
-stops.
+A due roll starts at once where the shard record names a standby. Where the
+record names none it starts 50 seconds or more behind the tenure's open, and
+only on an owner that holds a composition of its next start that admits: on a
+shard of single reach (`Instance` or `Attached`), which takes no standby, and
+on a shard of shared reach until the zone loop names one, as behind every
+takeover. The owner that the start plan builds holds no composition
+(`Plan::serving`), so over such a record it starts no roll: at the last
+block each PUT ends failed, and each removal that needs a record is
+refused, until a standby is named or the process stops.
 The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
 
@@ -323,8 +439,9 @@ So the delta blocks bound what an owner takes in the long run:
   changes at the pace of its device and its store, and each 16,355 blocks
   end a tenure in a restart, which fences every page of the shard's
   coverage again.
-- **On a shard of single reach** a tenure's blocks are all the owner
-  records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
+- **With no standby named**, on an owner that holds a composition of its
+  next start, a tenure's blocks are all the
+  owner records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
   10 of those changes a second. Past that pace the tenure reaches its last
@@ -341,6 +458,18 @@ or sooner.
 No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
+
+Behind a planned end of an incarnation that ran 50 seconds or longer the
+supervisor starts the next one with no wait. Behind a planned end of a shorter
+run it waits 1 second, and behind every other end 1 second that doubles to 8
+over ends in a row
+(BACKOFF-FIRST in `crates/kestrike/src/host/supervise.rs`). So the
+supervisor's backoff is no part of that time for a roll that comes 50 seconds
+or more behind its incarnation's start. The 50 seconds are
+the least time a roll over a record that names no standby stands behind its
+tenure's open, so a planned end that comes sooner is held as one that can repeat at
+once: a roll that a shard with a standby starts inside 50 seconds, a
+requested restart and a transfer that soon wait the second.
 
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
@@ -371,6 +500,16 @@ Where the device cannot read a command, the load reads the command's units
 one at a time. It opens without the units that stay unreadable, up to 4 in a
 load on either device, and holds the start above that
 ([the durability record](durability-guarantees.md) states the rule).
+
+Another part of that time is the fence of the coverage. A start reads and then
+writes each of the shard's `B` pages ahead of its first answer
+(`Fencing::fenced` in `crates/kestrike/src/storage/cache/coverage.rs`), in
+store calls of 64 pages, and of fewer where 64 pages of `C_page` bytes pass
+sixteen times the 409,600 bytes of the store's item: as many pages as
+those bytes hold, sixteen at the least. That is two store round trips for
+each such call, so 32 round trips for 1,024 pages where a call carries 64,
+and up to 30 s on a table sized by
+[the store guide's rule](agents/reconciler.md#store-reads).
 
 ## Invalidated keys
 
@@ -451,6 +590,47 @@ about 8.6 hours; at one delete in a hundred of the same changes they are
 used in about 18 days. No document names the rate at which a service
 invalidates distinct keys: whoever creates a shard needs that figure first.
 
+**What the entries cost at each start.** An entry is paid for when its
+invalidation commits, and again at every start for the shard's whole life.
+A start reads and then writes each of the `B` pages whole, whatever the
+tenure before it changed (`Fencing::fenced` in
+`crates/kestrike/src/storage/cache/coverage.rs`), so its price follows the
+pages' size and not the changes. Under the production class a page write
+costs one write unit for each started 1,024 bytes of its item, and a page
+read one read unit for each started 4,096. An owner that ends its tenures
+by its slots starts about every 5 minutes on any shard whose objects change
+([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
+a minute on. The two rules multiply: `B` page writes of
+the pages' size about every 5 minutes.
+
+Runs of five tenures in a row on a simulated store and device, of an owner
+with the plan's 4 slots and one change of a cached key a second, ended each
+tenure 302.99 s behind its open, and each start wrote every page. At that
+pace, 303 s, a day holds 285 starts. By the two unit rules, on pages of
+equal counts:
+
+- 430 pages of 233 entries, 100,190 entries: 4.8 MB and 4,730 write units
+  a start, 1.37 GB and 1.35 million write units a day.
+- 430 pages of 2,326 entries, 1,000,180 entries: 48.0 MB and 47,300 write
+  units a start, 13.7 GB and 13.5 million write units a day.
+- 430 pages of 6,401 entries, 2,752,430 entries: 132.1 MB, 129,430 write
+  units and 32,680 read units a start, 37.7 GB and 36.9 million write units
+  a day.
+- 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
+  write units a start, 37.7 GB and 37.1 million write units a day.
+
+An owner that spends its delta blocks first starts more often, above 54
+blocks a second at 4,096 keys or more: up to 1,728 times a day on single
+reach, six times these figures.
+
+An entry of the third row costs 13.4 write units for each day it stands.
+Its commit, alone in a page write, costs the 301 units of its page once, so
+the starts pass the commit's price after 22 days. The starts write more
+page bytes than the changes of their tenures wherever fewer than `B / 303`
+changes a second each take a page write: 1.4 a second on 430 pages and 3.4
+on 1,024. No store of a provider was called for these figures, and a
+start's store calls took no time in the runs.
+
 A warm start charges its budget nothing for the coverage: it reads the
 table through its fencing's own pointer (`WarmSource::new` in
 `crates/kestrike/src/storage/volume/warm.rs`), so a restart and a takeover
@@ -475,7 +655,9 @@ that measure stood under the ceiling's bytes.
 - **A host.** The shard's named standby takes the shard over on the same
   volume. [The durability guarantees](durability-guarantees.md) state what a
   write keeps across it. The shard then has no standby until the zone loop
-  designates one. The loop admits 16 new attach starts in 600 s, and a shard
+  designates one, and until then the successor's tenure ends as a tenure
+  with no standby does
+  ([How a tenure ends](#how-a-tenure-ends)). The loop admits 16 new attach starts in 600 s, and a shard
   that has no standby for 600 s is meant to raise the alarm
   `no-standby-past-target`. On this tree that alarm stays quiet behind the
   warm-up hold for a run whose every directory lists a host in the zone
@@ -545,8 +727,9 @@ steps for both.
   of owners.
 - Rest more objects on a larger volume once the keys bind.
 - Record more than 16,387 delta blocks of changes in one tenure, which ends
-  by a roll only where the shard record names a standby or the shard is of
-  single reach.
+  by a roll where the shard record names a standby, or, where it names none,
+  50 seconds or more behind the tenure's open on an owner that holds a
+  composition of its next start.
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.
 - Move a shard to a standby or replace a volume in a program of this tree:
@@ -565,7 +748,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
-  and 190 hugepages of 2 MiB, beside what the native environment takes. The
+  and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count

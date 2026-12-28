@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::cell::binding::{Records, attach};
+use super::cell::binding::{Records, attach, compared};
 use super::cell::device::{Spdk, io_shape};
 use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
 use super::cell::shape::Planner;
@@ -124,6 +124,7 @@ pub(super) struct Composed<'r, R> {
     drawn: bool,
     made: Option<(bool, &'static Storage<TestPlatform>)>,
     attached: Option<&'static Storage<TestPlatform>>,
+    pub(super) compared: Option<(serde_json::Value, serde_json::Value)>,
 }
 
 impl<'r, R> Composed<'r, R> {
@@ -136,6 +137,7 @@ impl<'r, R> Composed<'r, R> {
             drawn: false,
             made: None,
             attached: None,
+            compared: None,
         }
     }
 
@@ -247,8 +249,12 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
         };
         self.attached = Some(storage);
         let budget = self.member.attach_budget;
-        let volume: RigVolume<'static, 'a, Self::Disk> =
+        let mut volume: RigVolume<'static, 'a, Self::Disk> =
             self.rig.attach_under(storage, authority, budget)?;
+        let same = |(ran, product): &(serde_json::Value, serde_json::Value)| ran == product;
+        if self.compared.as_ref().is_none_or(same) {
+            self.compared = compared(&mut volume, self.rig.arena());
+        }
         Ok(volume)
     }
 

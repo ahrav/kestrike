@@ -334,13 +334,17 @@ fn monotonic_us() -> u64 {
     now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
 }
 
-/// For paths other than `*_tests.rs`, `naming` matches `name` or `crate::host` only in code tokens; it treats comments and string literals as opaque.
+/// For paths other than `*_tests.rs`, `naming` matches `name`, and `crate::host` ahead of any path but `::plan`, whose values open no gate, only in code tokens; it treats comments and string literals as opaque.
 fn naming(tree: &[(String, String)], name: &str) -> Vec<String> {
     use crate::oracle::guard_tests::tokens;
     let host = ["crate", "::", "host"];
+    let plan = ["::", "plan"];
     let names = |text: &str| {
         let tokens = tokens(text);
-        tokens.contains(&name) || tokens.windows(3).any(|window| window == host)
+        let mut windows = tokens.windows(host.len()).enumerate();
+        let hosted = windows
+            .any(|(at, window)| window == host && !tokens[at + host.len()..].starts_with(&plan));
+        tokens.contains(&name) || hosted
     };
     let sources = tree.iter().filter(|(path, _)| !path.ends_with("_tests.rs"));
     let mut found: Vec<String> = (sources.filter(|(_, text)| names(text)))
@@ -373,8 +377,11 @@ fn no_source_of_the_executor_names_the_host_gate() {
             "// HostGate\nconst NOTE: &str = \"crate::host::HostGate\";",
         ),
         source("gate_tests.rs", "use crate::host::HostGate;"),
+        source("binding.rs", "use crate::host::plan::Plan;"),
+        source("sim.rs", "use crate::host::{plan, serve};"),
     ];
-    assert_eq!(naming(&planted, "HostGate"), ["device.rs", "owner.rs"]);
+    let named = ["device.rs", "owner.rs", "sim.rs"];
+    assert_eq!(naming(&planted, "HostGate"), named);
 }
 
 /// Each missing or malformed variable, a class outside the four, a targets file beside another class than `candidate` and a `candidate` with none are refused by the variable's name.
@@ -2699,7 +2706,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
+    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);\n        let (io, short) = queued(io, granted(disk.attach_facts()));\n        self.io = Some(io);\n        if short {\n            let _ = self.stop_driver(disk);\n            return Err(Refused::new(QUEUE_SHORT));\n        }\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
     at(body, assigned);
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device
@@ -3970,11 +3977,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_product":null,"shape_run":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4239,7 +4246,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4250,6 +4257,7 @@ fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_
         other: u64::MAX,
     };
     ran.drained = super::phases::PHASES.map(|phase| (phase, most)).to_vec();
+    ran.concurrency = u32::MAX;
     let long = "\u{e9}".repeat(40_000);
     ran.cut = Some(Cut::new(long.clone()));
     let shape = serde_json::json!({
@@ -4275,6 +4283,8 @@ fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_
         ..provenance()
     };
     let refused = Err(long.clone());
+    let bounds = r#"{"queue_pairs":4294967295,"table_depth":4294967295,"read_ops":4294967295,"read_commands":4294967295,"read_ahead":255,"metadata_commands":4294967295,"write_commands":4294967295,"open_writes":4294967295,"write_join":4294967295,"buffer_bytes":4294967295,"read_buffers":4294967295,"write_buffers":4294967295,"maintenance_buffers":4294967295,"submit_burst":4294967295,"terminal_burst":4294967295,"validate_bytes":18446744073709551615,"events":18446744073709551615}"#;
+    let bounds = || serde_json::from_str::<serde_json::Value>(bounds).unwrap();
     let sets = (Some(PATCH_SET), PATCH_SET);
     let run = (&inputs, "made");
     let note = super::clocked::Note {
@@ -4285,6 +4295,7 @@ fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_
         clock: "segment-untrusted",
         clock_cause: Some(long.clone()),
         shape_selected: Some(false),
+        compared: Some((bounds(), bounds())),
         notes: vec![note; 3],
         pool_bytes: Some(u64::MAX),
         ..Attached::scripted()
@@ -4327,16 +4338,20 @@ fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_
         ),
         (r#""clock_wait_us":18446744073709551615"#, 3),
         (r#""pool_bytes":18446744073709551615"#, 1),
+        (r#""concurrency":4294967295"#, 1),
         (r#""label":"committed""#, 3),
     ];
     let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
     assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
+    let objects = format!("\"shape_product\":{0},\"shape_run\":{0}", bounds());
+    assert_eq!(line.matches(&objects).count(), 1, "{objects}");
     let added: usize = (members.iter())
         .map(|(member, times)| times * (member.len() + 1))
         .sum::<usize>()
         + caused.len()
-        + 1;
-    assert!((623..=625).contains(&added), "{added}");
+        + objects.len()
+        + 2;
+    assert!((1596..=1598).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
@@ -4681,6 +4696,33 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let attached = Attached::scripted();
     let plain = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
     let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
+    assert_eq!(
+        (ran.concurrency, member(&plain, "concurrency")),
+        (2, 2.into())
+    );
+    let planned = |ran: Result<&Ran, String>| {
+        let attached = Attached {
+            concurrency: Some(7),
+            ..Attached::scripted()
+        };
+        let ended = cell_ended(run, ran, released(), judge, provenance(), attached);
+        member(&ended, "concurrency")
+    };
+    assert_eq!(planned(Ok(&ran)), 2, "the run's own count");
+    assert_eq!(
+        planned(Err("no tenure".to_owned())),
+        7,
+        "the plan's count where no run stood"
+    );
+    let unrun = cell_ended(
+        run,
+        Err("no tenure".to_owned()),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(member(&unrun, "concurrency"), serde_json::Value::Null);
     let names = ["clock", "compare", "journal"];
     let stated: Vec<_> = names.iter().map(|name| member(&plain, name)).collect();
     let expected = serde_json::json!(["scripted", "whole", "closed"]);
@@ -4692,8 +4734,10 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         clock: "scripted",
         clock_cause: None,
         shape_selected: None,
+        compared: None,
         notes: Vec::new(),
         pool_bytes: Some(1 << 31),
+        concurrency: None,
         compare: "edges",
         end: super::phases::End::Saturation,
     };

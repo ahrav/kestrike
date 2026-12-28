@@ -97,6 +97,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
+        concurrency: 2,
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -2828,7 +2829,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 48] = [
+const RECORD_KEYS: [&str; 51] = [
     "form",
     "run",
     "cycle",
@@ -2873,8 +2874,11 @@ const RECORD_KEYS: [&str; 48] = [
     "clock",
     "clock_cause",
     "shape_selected",
+    "shape_run",
+    "shape_product",
     "compare",
     "pool_bytes",
+    "concurrency",
     "journal",
     "phases",
 ];
@@ -4249,7 +4253,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 21);
+    assert_eq!(keys_of(&unitless).len(), 22);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -5092,6 +5096,8 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
         "hugepages",
         "clock_cause",
         "shape_selected",
+        "shape_run",
+        "shape_product",
     ];
     let phase = [
         "phase",
@@ -7176,6 +7182,21 @@ fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
     assert_eq!(record["pool_bytes"], 1_u64 << 31);
     drop(pair);
     let other = "cell-record is not of the form the measure command writes";
+    let mut counted = Pair::golden();
+    set(&mut counted, 1, "concurrency", json!(72));
+    let refusal = refused(&counted, None);
+    assert!(
+        refusal.contains("differs from unit 1 in concurrency"),
+        "two counts of requests in flight: {refusal}"
+    );
+    drop(counted);
+    let refusal = form_refused("concurrency", json!(0));
+    assert!(refusal.ends_with(other), "no request in flight: {refusal}");
+    let refusal = form_refused("concurrency", Value::Null);
+    assert!(
+        refusal.ends_with(other),
+        "no count beside exit 0: {refusal}"
+    );
     let refusal = form_refused("pool_bytes", json!(1_u64 << 31));
     assert!(
         refusal.ends_with(other),

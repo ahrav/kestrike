@@ -223,6 +223,22 @@ impl Peer {
         Ok(())
     }
 
+    pub fn retarget(
+        &mut self,
+        generation: ObservationGeneration,
+        now: u64,
+    ) -> Result<(), DetectRefusal> {
+        let carried = (self.holds_declared() || self.carried) && !self.affirmed;
+        let unheard = self.unheard;
+        self.retrack(generation, now)?;
+        *self = Self {
+            carried,
+            unheard,
+            ..*self
+        };
+        Ok(())
+    }
+
     pub fn reattempt(
         &mut self,
         generation: ObservationGeneration,
@@ -230,14 +246,10 @@ impl Peer {
     ) -> Result<(), DetectRefusal> {
         let tracked_since = self.tracked_since;
         let declared = if self.affirmed { 0 } else { self.declared };
-        let carried = (self.holds_declared() || self.carried) && !self.affirmed;
-        let unheard = self.unheard;
-        self.retrack(generation, now)?;
+        self.retarget(generation, now)?;
         *self = Self {
             tracked_since,
             declared,
-            carried,
-            unheard,
             ..*self
         };
         Ok(())
@@ -595,6 +607,15 @@ impl Detector {
     ) -> Option<Result<(), DetectRefusal>> {
         self.tracked(handle)
             .map(|peer| peer.retrack(generation, now))
+    }
+    pub fn retarget(
+        &mut self,
+        handle: PeerSlot,
+        generation: ObservationGeneration,
+        now: u64,
+    ) -> Option<Result<(), DetectRefusal>> {
+        self.tracked(handle)
+            .map(|peer| peer.retarget(generation, now))
     }
     pub fn reattempt(
         &mut self,

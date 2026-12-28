@@ -39,6 +39,7 @@ pub(super) struct Ran {
     pub(super) composed: Option<String>,
     pub(super) settings: Option<serde_json::Value>,
     pub(super) commands: Vec<(&'static str, [u64; 2])>,
+    pub(super) compared: Option<(serde_json::Value, serde_json::Value)>,
 }
 
 pub(super) trait Bench<'a> {
@@ -95,6 +96,7 @@ pub(super) struct Runner<'r, C> {
     fresh: u64,
     settings: Option<serde_json::Value>,
     commands: Vec<(&'static str, [u64; 2])>,
+    compared: Option<(serde_json::Value, serde_json::Value)>,
 }
 
 #[derive(Clone, Copy)]
@@ -695,7 +697,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 let within = self
                     .within
                     .ok_or_else(|| Cut::new("composition: unfitted"))?;
-                self.over(&mut Composed::over(rig, &plan.shape, within), stretch)
+                let mut composed = Composed::over(rig, &plan.shape, within);
+                composed.compared = self.compared.take();
+                let ended = self.over(&mut composed, stretch);
+                self.compared = composed.compared;
+                ended
             }
             None => self.over(rig, stretch),
         }
@@ -760,6 +766,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         fresh: plan.shape.keys,
         settings: None,
         commands: Vec::new(),
+        compared: None,
     };
     let cut = match slots {
         None => Some(Cut::new("concurrency")),
@@ -776,10 +783,12 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
             written: runner.written,
             restart_wait_us: None,
             busy: runner.busy,
+            concurrency: plan.shape.concurrency,
             cut,
         },
         composed: runner.lines.map(Lines::into_text),
         settings: runner.settings,
         commands: runner.commands,
+        compared: runner.compared,
     }
 }

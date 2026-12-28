@@ -813,6 +813,8 @@ fn a_run_that_ends_behind_its_fills_writes_the_filled_files_and_the_run_of_five_
         ("fills-reads", [0, 3371]),
     ];
     assert_eq!(short.commands, commands);
+    let (shape_run, shape_product) = short.compared.clone().expect("the attach's two shapes");
+    assert!(shape_run.is_object() && shape_product.is_object());
     for phase in named {
         assert!(count(&phased(&short, phase)["evicted"]) > 0, "{phase}");
     }
@@ -904,6 +906,26 @@ fn a_run_charges_each_attach_for_the_population_s_history_where_the_tape_s_keys_
         plan.shape.keys
     );
     assert_eq!(under.len(), 3);
+}
+
+#[test]
+fn a_run_s_record_states_the_count_that_its_phases_held_in_flight() {
+    use super::cell::measure_tests::{inputs, provenance, released};
+    use super::cell::record::{Attached, Unjudged, cell_ended};
+    let (plan, ran) = full_run(895, 531, 8);
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((plan.shape.concurrency, ran.cell.concurrency), (8, 8));
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let run = (&inputs, "made-composed");
+    let stated = |ran: Result<&phases::Ran, String>| {
+        let judge = || Ok::<_, Unjudged>(Vec::new());
+        let scripted = Attached::scripted();
+        let end = cell_ended(run, ran, released(), judge, provenance(), scripted);
+        end.record["concurrency"].clone()
+    };
+    assert_eq!(stated(Ok(&ran.cell)), serde_json::json!(8));
+    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
 }
 
 #[test]

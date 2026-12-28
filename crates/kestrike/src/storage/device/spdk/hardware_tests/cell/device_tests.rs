@@ -11,8 +11,9 @@ use super::binding::{
 use super::commands::within;
 use super::commands_tests::{euid, listed};
 use super::device::{
-    Bound, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
-    held_dir_with, initialized, limits, refused_draw, started, taken_authorities, unmarked,
+    Bound, QUEUE_SHORT, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn,
+    granted, held_dir, held_dir_with, initialized, limits, queued, refused_draw, started,
+    taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
@@ -2613,6 +2614,8 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -5515,8 +5518,10 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let field = ",pair:crate::storage::gate_fixture::own(),";
         assert_eq!(literal.matches(field).count(), 1, "{literal}");
     }
-    let attach = "letattached=attach_or_hold(&mutregistration,|registration|{bind(&self.host,self.lock,registration,requested(self.depth),pair,limits,)});";
+    let attach = "letattached=attach_or_hold(&mutregistration,|registration|{bind(&self.host,self.lock,registration,config,pair,limits)});";
     assert_eq!(started.concat().matches(attach).count(), 1, "{started:?}");
+    let asked = "letconfig=asked(self.depth,self.lock);";
+    assert_eq!(started.concat().matches(asked).count(), 1, "{started:?}");
     assert!(!started.contains(&"gate_fixture"), "{started:?}");
     for body in [&start, &started] {
         assert_eq!(body.concat().matches("self.pair").count(), 0, "{body:?}");
@@ -5588,6 +5593,8 @@ fn the_bound_rig_plans_under_the_budget_its_bench_holds() {
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -5630,6 +5637,8 @@ pub(crate) fn rig_under<'a, 'l>(
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -6104,6 +6113,89 @@ fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_throug
     drop(rig);
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
+}
+
+#[test]
+fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_with_no_entry() {
+    let sample = Record::sample();
+    let of_kind = [
+        ("nvme", sample.of_another_kind(), 2),
+        ("ebs", Some(sample.clone()), 1),
+        ("hdd", sample.of_one_host(), 1),
+    ];
+    let mut rows = vec![("no entry", None, 1)];
+    for (kind, record, pairs) in of_kind {
+        rows.extend(record.map(|record| (kind, Some(record), pairs)));
+    }
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        assert_eq!(rows.len(), 4, "the head form writes a record of each kind");
+    }
+    for (kind, record, pairs) in rows {
+        let (plan, scratch) = (plan(), BuildScratch::new());
+        if let Some(record) = &record {
+            record.write(scratch.path());
+        }
+        let lock = OwnerLock::acquire(scratch.path()).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = crate::native::Environment::detached();
+        let own = crate::storage::gate_fixture::own();
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        let handed = Cell::new(None);
+        let refused = rig.start_by(
+            (own, super::device::Medium::Gate),
+            |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+            |_, _, _, config, _, _| {
+                handed.set(Some((config.queue_pairs, config.queue_depth)));
+                Err(crate::storage::SpdkAttachError::Config)
+            },
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("Config"), "{kind}");
+        let depth = u32::from(rig.depth).max(10);
+        assert_eq!(
+            handed.get(),
+            Some((pairs, depth)),
+            "{kind}: the pairs and the depth the bind step is asked"
+        );
+        drop(rig);
+        let released = arena.release().map_err(|blocked| blocked.registrations);
+        assert!(released.is_ok(), "{kind}: {released:?}");
+    }
+}
+
+#[test]
+fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_asks() {
+    use crate::storage::QueueGrant;
+    use serde_json::json;
+    let grant = |pairs| QueueGrant {
+        entries: 128,
+        commands: 96,
+        pairs,
+    };
+    let rows = [
+        (2, 2, false),
+        (2, 1, true),
+        (2, 3, false),
+        (1, 1, false),
+        (1, 2, false),
+    ];
+    for (requested, pairs, short) in rows {
+        let stated = json!({
+            "table_depth": 8,
+            "queue": {"pairs_requested": requested, "pairs": pairs, "entries": 128, "commands": 96},
+        });
+        let read = queued(json!({"table_depth": 8}), Some((requested, grant(pairs))));
+        assert_eq!(read, (stated, short), "{pairs} pairs of {requested}");
+    }
+    let unstated = (json!({"table_depth": 8, "queue": null}), true);
+    assert_eq!(queued(json!({"table_depth": 8}), None), unstated);
+    let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
+    assert_eq!(granted(Some(&facts)), None, "facts that state no grant");
+    facts.identify.grant(grant(1));
+    let of_ebs = Some((1, grant(1)));
+    assert_eq!(granted(Some(&facts)), of_ebs, "the fixture's kind is ebs");
+    assert_eq!(granted(None), None);
+    assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 
 #[test]

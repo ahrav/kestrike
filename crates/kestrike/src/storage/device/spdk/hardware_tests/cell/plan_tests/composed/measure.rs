@@ -364,6 +364,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            tick: self.tick,
+            bounded: self.bounded,
             budget: self.budget,
             unstopped: false,
             io: None,
@@ -624,6 +626,7 @@ fn measured(var: Var<'_>) -> i32 {
     if own_euid() != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
+    let concurrency = plan.shape.concurrency;
     let kind_word = composed.workload.kind.as_str();
     let kind = |binder| binding::by_kind(var, kind_word, binder);
     let binder = match kind_gate(var, host, &inputs.state, kind_word, &kind) {
@@ -687,6 +690,7 @@ fn measured(var: Var<'_>) -> i32 {
     let mut third: Option<String> = None;
     let mut stated = (None, Vec::new());
     let mut pool_bytes = None;
+    let mut compared = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, &*binder, limit_us),
@@ -759,6 +763,7 @@ fn measured(var: Var<'_>) -> i32 {
                 let (ran, stopped) = tenures(&of, &mut provenance.io, &mut custody, run, last)?;
                 third = ran.composed;
                 stated = (ran.settings, ran.commands);
+                compared = ran.compared;
                 Ok((ran.cell, stopped))
             });
             concluded(ran, || {
@@ -808,6 +813,8 @@ fn measured(var: Var<'_>) -> i32 {
         compare: compare.word(),
         end,
         pool_bytes,
+        compared,
+        concurrency: Some(concurrency),
         ..Attached::scripted()
     };
     let mut ended = cell_ended(

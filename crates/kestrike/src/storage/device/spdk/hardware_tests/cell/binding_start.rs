@@ -2222,6 +2222,32 @@ pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
     None
 }
 
+pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {
+    super::super::TICK
+}
+
+pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {
+    None
+}
+
+pub(crate) fn events<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> usize {
+    16
+}
+
+pub(crate) fn bounded<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) {
+}
+
+pub(crate) fn compared<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    None
+}
+
 pub(crate) fn shape_admitted<D: crate::storage::Disk>(
     _storage: &Storage<TestPlatform>,
     _arena: &crate::storage::BufferArena<TestPlatform>,
