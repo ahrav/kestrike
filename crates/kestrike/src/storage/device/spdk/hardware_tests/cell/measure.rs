@@ -3008,6 +3008,11 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted, None),
     };
+    let gets = match arena {
+        Arena::Cell => gets_named(var)?,
+        #[cfg(test)]
+        Arena::Stand => None,
+    };
     let journal = match arena {
         Arena::Cell => Word::named(var)?.beside(clock == Provider::Segment)?,
         #[cfg(test)]
@@ -3031,7 +3036,10 @@ pub(crate) fn checked_over(
             return Err(Reader::refused(End::VARIABLE, "saturation", SEALED_FIVE));
         }
         if let Some(fills) = fills {
-            return Err(Reader::refused(FILLS, &fills.to_string(), SEALED_FILLS));
+            return Err(Reader::refused(FILLS, &fills.word(), SEALED_FILLS));
+        }
+        if let Some(gets) = gets {
+            return Err(Reader::refused(GETS, &gets.word(), SEALED_GETS));
         }
     }
     patched(&inputs.class, sets)?;
@@ -3093,11 +3101,11 @@ pub(crate) fn checked_over(
         Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
     journal_laid(journal, &mut plan, (&workload.kind, end))?;
-    let puts = match (inputs.shape.as_deref(), arena) {
-        (None, Arena::Cell) => binding::puts(&workload.kind),
-        _ => None,
+    let planned = match (inputs.shape.as_deref(), arena) {
+        (None, Arena::Cell) => (binding::gets(&workload.kind), binding::puts(&workload.kind)),
+        _ => (None, None),
     };
-    plan.fills = fills_of(fills, &inputs.class, plan.shape.concurrency, puts)?;
+    apart(&mut plan, (gets, fills), &inputs.class, planned)?;
     fills_held(&plan)?;
     let sized = plan.storing();
     super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;
@@ -3404,7 +3412,37 @@ pub(crate) const SEALED_FIVE: &str = "unset beside the classes candidate, baseli
 
 pub(crate) const FILLS: &str = "FILLS_IN_FLIGHT";
 
-pub(crate) const FILLS_RULE: &str = "a whole number of digits alone, 1 to 1024";
+pub(crate) const GETS: &str = "GETS_IN_FLIGHT";
+
+pub(crate) const FILLS_RULE: &str = "the word plan, or a whole number of digits alone, 1 to 1024";
+
+pub(crate) const SEALED_GETS: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from requests under the workload's one count, rates.concurrency";
+
+pub(crate) const PLANNED: &str = "a count beside a shape record or a workload of a kind the product selects no shape for: the word plan reads the host's plan for the workload's kind";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Count(u32),
+    Plan,
+}
+
+impl Asked {
+    pub(crate) fn word(self) -> String {
+        match self {
+            Self::Count(count) => count.to_string(),
+            Self::Plan => "plan".to_owned(),
+        }
+    }
+
+    pub(crate) fn count(self, name: &str, planned: Option<u32>) -> Result<u32, String> {
+        match self {
+            Self::Count(count) => Ok(count),
+            Self::Plan => planned
+                .filter(|&count| count > 0)
+                .ok_or_else(|| Reader::refused(name, "plan", PLANNED)),
+        }
+    }
+}
 
 pub(crate) const SEALED_FILLS: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from fills at the workload's rates.concurrency";
 
@@ -3434,16 +3472,73 @@ pub(crate) fn fills_of(
 
 pub(crate) fn fills_named(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-) -> Result<Option<u32>, String> {
-    let Some(word) = Reader(var).set(FILLS)? else {
+) -> Result<Option<Asked>, String> {
+    asked(var, FILLS)
+}
+
+pub(crate) fn gets_named(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Asked>, String> {
+    asked(var, GETS)
+}
+
+fn asked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<Asked>, String> {
+    let Some(word) = Reader(var).set(name)? else {
         return Ok(None);
     };
+    if word == "plan" {
+        return Ok(Some(Asked::Plan));
+    }
     let plain = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
     let count = plain.then(|| word.parse::<u32>().ok()).flatten();
     let count = count.filter(|count| (1..=super::inputs::CONCURRENCY_MAX).contains(count));
     count
-        .map(Some)
-        .ok_or_else(|| Reader::refused(FILLS, &word, FILLS_RULE))
+        .map(|count| Some(Asked::Count(count)))
+        .ok_or_else(|| Reader::refused(name, &word, FILLS_RULE))
+}
+
+pub(crate) fn apart(
+    plan: &mut Plan,
+    (gets, fills): (Option<Asked>, Option<Asked>),
+    class: &str,
+    (planned_gets, puts): (Option<u32>, Option<u32>),
+) -> Result<(), String> {
+    let slots = plan.shape.concurrency;
+    let stated = fills.map(|fills| fills.count(FILLS, puts)).transpose()?;
+    plan.fills = fills_of(stated, class, slots, puts)?;
+    let asked = gets
+        .map(|gets| gets.count(GETS, planned_gets))
+        .transpose()?;
+    let (name, word) = match (gets, fills) {
+        (None, None) => return Ok(()),
+        (Some(gets), _) => (GETS, gets.word()),
+        (None, Some(fills)) => (FILLS, fills.word()),
+    };
+    let Some(record) = plan.shape.record.as_ref() else {
+        return match gets {
+            Some(gets) => Err(Reader::refused(GETS, &gets.word(), FILLS_SHAPED)),
+            None => Ok(()),
+        };
+    };
+    let (hits, filling) = (asked.unwrap_or(slots), plan.fills.unwrap_or(slots));
+    let read_ops = record.values().read_ops;
+    if asked.is_some() && hits > read_ops {
+        let rule = format!("a count at or below the {read_ops} read operations of the run's shape");
+        return Err(Reader::refused(GETS, &hits.to_string(), &rule));
+    }
+    let limit = super::owner::lease_limit(hits.max(filling) as usize);
+    let held = (hits as usize).saturating_add((filling as usize).saturating_mul(2));
+    if held > limit {
+        let rule = format!(
+            "counts whose requests in flight hold at most the {limit} lease credits of the tenure's storage, twice the larger count and 16: {hits} gets hold one each and {filling} fills two each, {held} together"
+        );
+        return Err(Reader::refused(name, &word, &rule));
+    }
+    plan.shape.record = Some(record.hitting(hits));
+    Ok(())
 }
 
 /// `fills_held` admits a plan whose `fills` is `None`. For `Some(count)` it requires a shape record on the plan, `count` fills of the largest class within `STAGED_LIMIT` bytes, and `Shape::admitted` to pass on the shape [`Plan::storing`] returns.
@@ -3823,6 +3918,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             pool_bytes,
             concurrency: Some(plan.shape.concurrency),
             fills_in_flight: Some(plan.fills.unwrap_or(plan.shape.concurrency)),
+            gets_in_flight: plan.shape.values().gets,
             journal,
             bodies: (
                 arrival.map_or(arrival::Word::Whole, |_| arrival::Word::Fragments),

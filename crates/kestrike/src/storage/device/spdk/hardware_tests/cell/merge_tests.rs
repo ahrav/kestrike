@@ -4368,7 +4368,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 24);
+    assert_eq!(keys_of(&unitless).len(), 25);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -8112,5 +8112,80 @@ fn a_restart_holds_a_row_of_each_word_and_sums_the_hit_and_the_acknowledged_fill
             Err(unread.clone()),
             "{op} {word}"
         );
+    }
+}
+
+fn bounded(pair: &mut Pair, at: usize, (gets, fills): (u64, u64)) {
+    set(pair, at, "class", json!("characterization"));
+    set(pair, at, "fills_in_flight", json!(fills));
+    let (dir, record) = pair.unit(at);
+    record["bounds"] = json!({"gets": gets, "fills": fills});
+    let waited = json!({"most": gets, "waited": 3, "wait_p99_us": 271});
+    let idle = json!({"most": 1, "waited": 0, "wait_p99_us": null});
+    record["in_flight"] = json!({"steady": {"gets": waited, "fills": idle}});
+    rewritten(dir, record);
+}
+
+/// The merge requires `bounds` and `in_flight` to follow the measure command's record format. All units must agree on the presence and value of `bounds`. When all units omit `bounds`, the merge emits `"one count"`.
+#[test]
+fn units_that_differ_in_their_bounds_are_refused_and_a_unit_with_none_reads_as_one_count() {
+    let other = "cell-record is not of the form the measure command writes";
+    let unlike = "differs from unit 1 in bounds";
+    let pair = Pair::golden();
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bounds"], json!("one count"), "units with no member");
+    drop(pair);
+
+    let mut pair = Pair::golden();
+    bounded(&mut pair, 1, (8, 32));
+    set(&mut pair, 0, "class", json!("characterization"));
+    set(&mut pair, 0, "fills_in_flight", json!(32));
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "one count beside two: {refusal}");
+    bounded(&mut pair, 0, (9, 32));
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "two counts of gets: {refusal}");
+    bounded(&mut pair, 0, (8, 32));
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bounds"], json!({"gets": 8, "fills": 32}));
+    assert_eq!(record["fills_in_flight"], json!(32));
+    drop(pair);
+
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 9] = [
+        ("no gets", |record| record["bounds"]["gets"] = json!(0)),
+        ("fills other than the record's", |record| {
+            record["bounds"]["fills"] = json!(31);
+        }),
+        ("a member more", |record| {
+            record["bounds"]["sum"] = json!(40)
+        }),
+        ("bounds of the merge's words", |record| {
+            record["bounds"] = json!("one count");
+        }),
+        ("bounds of null", |record| record["bounds"] = Value::Null),
+        ("a sealed class", |record| record["class"] = json!("noise")),
+        ("no places beside the bounds", |record| {
+            record.as_object_mut().unwrap().remove("in_flight");
+        }),
+        ("places beside no bounds", |record| {
+            record.as_object_mut().unwrap().remove("bounds");
+        }),
+        ("a kind's places of another member", |record| {
+            record["in_flight"]["steady"]["gets"]["least"] = json!(0);
+        }),
+    ];
+    for (name, change) in changes {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            bounded(&mut pair, at, (8, 32));
+            let (dir, record) = pair.unit(at);
+            change(record);
+            rewritten(dir, record);
+        }
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(other), "{name}: {refusal}");
     }
 }

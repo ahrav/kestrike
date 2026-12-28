@@ -136,6 +136,7 @@ pub(crate) struct Attached {
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
     pub(crate) fills_in_flight: Option<u32>,
+    pub(crate) gets_in_flight: Option<u32>,
     pub(crate) journal: Word,
     /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
     pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
@@ -156,6 +157,7 @@ impl Attached {
             pool_bytes: None,
             concurrency: None,
             fills_in_flight: None,
+            gets_in_flight: None,
             journal: Word::Closed,
             bodies: (super::arrival::Word::Whole, None),
         }
@@ -406,6 +408,10 @@ fn ended_with(
     record["concurrency"] = json!(slots);
     let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
     record["fills_in_flight"] = json!(fills);
+    if let Some(gets) = attached.gets_in_flight {
+        record["bounds"] = json!({"gets": gets, "fills": fills});
+        record["in_flight"] = json!(ran.map_or_else(Default::default, placed));
+    }
     record["journal"] = json!(attached.journal.word());
     if attached.journal == Word::Plan {
         let read = ran.map(|ran| &ran.journal);
@@ -431,6 +437,22 @@ fn ended_with(
         measures,
         record,
     }
+}
+
+fn placed(ran: &Ran) -> serde_json::Map<String, Value> {
+    let kind = |places: &super::timed::Places| {
+        json!({
+            "most": places.most,
+            "waited": places.waited,
+            "wait_p99_us": places.wait_p99_us,
+        })
+    };
+    let phased = |(phase, busy): &(&str, Busy)| {
+        let [gets, fills] = busy.turns.apart.as_ref()?;
+        let places = json!({"gets": kind(gets), "fills": kind(fills)});
+        Some(((*phase).to_owned(), places))
+    };
+    ran.busy.iter().filter_map(phased).collect()
 }
 
 fn opening(opening: Opening) -> Value {

@@ -1626,11 +1626,12 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
     ),
 ];
 
-const BEHIND: [(&str, &str); 6] = [
+const BEHIND: [(&str, &str); 7] = [
     ("COMPARE", "whole or edges"),
     ("ENDS", "saturation"),
     ("CLOCK", super::binding::CLOCK_WORDS),
     (super::measure::FILLS, super::measure::FILLS_RULE),
+    (super::measure::GETS, super::measure::FILLS_RULE),
     ("JOURNAL", super::journal::WORDS),
     (super::arrival::Word::VARIABLE, super::arrival::Word::RULE),
 ];

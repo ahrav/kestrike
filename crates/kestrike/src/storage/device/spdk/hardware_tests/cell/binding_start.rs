@@ -2331,6 +2331,10 @@ pub(crate) fn puts(_kind: &str) -> Option<u32> {
     None
 }
 
+pub(crate) fn gets(_kind: &str) -> Option<u32> {
+    None
+}
+
 pub(crate) fn paced(_kind: &str) -> u64 {
     0
 }

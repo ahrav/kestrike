@@ -558,7 +558,9 @@ fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_r
 #[test]
 fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_beside_a_shape() {
     use super::inputs_tests::{admitted, given};
-    use super::measure::{FILLS_RULE, FILLS_SHAPED, SEALED_FILLS, cell_checked, fills_named};
+    use super::measure::{
+        Asked, FILLS_RULE, FILLS_SHAPED, SEALED_FILLS, cell_checked, fills_named,
+    };
     use super::measure_tests::on_low_cpus;
     use super::shape::Record;
     let worded = |word: Option<&'static str>| {
@@ -566,9 +568,11 @@ fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_be
     };
     assert_eq!(fills_named(&worded(None)), Ok(None));
     for (word, count) in [("1", 1), ("32", 32), ("1024", 1024), ("0032", 32)] {
-        assert_eq!(fills_named(&worded(Some(word))), Ok(Some(count)), "{word}");
+        let asked = Ok(Some(Asked::Count(count)));
+        assert_eq!(fills_named(&worded(Some(word))), asked, "{word}");
     }
-    for word in ["", "0", "1025", "+4", "4 ", "four", "-1", "4294967297"] {
+    assert_eq!(fills_named(&worded(Some("plan"))), Ok(Some(Asked::Plan)));
+    for word in ["", "0", "1025", "+4", "4 ", "four", "-1", "4294967297", "Plan", "plan "] {
         let refused = format!("KESTRIKE_CELL_FILLS_IN_FLIGHT: {word}: {FILLS_RULE}");
         assert_eq!(fills_named(&worded(Some(word))), Err(refused), "{word:?}");
     }
@@ -617,9 +621,29 @@ fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_be
         let read = checked(&[tuning, ("FILLS_IN_FLIGHT", &word)]).unwrap();
         assert_eq!(read.plan.fills, Some(count));
         assert_eq!(read.plan.shape.concurrency, slots, "the workload's own count stands");
-        assert_eq!(read.plan.shape.record, unset.plan.shape.record);
+        let apart = unset.plan.shape.record.as_ref().map(|record| record.hitting(slots));
+        assert_eq!(read.plan.shape.record, apart, "the gets stand at the file's count");
         assert_eq!(read.plan.storing().values().fills, Some(count), "{count}");
     }
+    let gets = binding::gets("ebs").expect("the host's plan of ebs");
+    let both = [tuning, ("GETS_IN_FLIGHT", "plan"), ("FILLS_IN_FLIGHT", "plan")];
+    let planned = checked(&both).unwrap().plan;
+    assert_eq!((planned.shape.values().gets, planned.fills), (Some(gets), Some(puts)));
+    let hits = checked(&[tuning, ("GETS_IN_FLIGHT", "1")]).unwrap().plan;
+    assert_eq!(
+        (hits.shape.values().gets, hits.fills),
+        (Some(1), None),
+        "the fills stand at the count of load and refill"
+    );
+    let over = (reads + 1).to_string();
+    let rule = format!("a count at or below the {reads} read operations of the run's shape");
+    assert_eq!(
+        refusal(&[tuning, ("GETS_IN_FLIGHT", &over)]),
+        format!("KESTRIKE_CELL_GETS_IN_FLIGHT: {over}: {rule}")
+    );
+    let sealed = refusal(&[("CLASS", "noise"), ("GETS_IN_FLIGHT", "plan")]);
+    let rule = super::measure::SEALED_GETS;
+    assert_eq!(sealed, format!("KESTRIKE_CELL_GETS_IN_FLIGHT: plan: {rule}"));
     let above = (puts + 1).to_string();
     let rule = format!(
         "a count at or below the {puts} PUTs that the host's plan admits for the workload's kind"
@@ -656,6 +680,12 @@ fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_be
     let shape = ("SHAPE", shaped.to_str().unwrap());
     let recorded = checked(&[tuning, shape]).unwrap().plan;
     assert_eq!(recorded.fills, None, "a named record keeps the file's count");
+    let rule = super::measure::PLANNED;
+    assert_eq!(
+        refusal(&[tuning, shape, ("FILLS_IN_FLIGHT", "plan")]),
+        format!("KESTRIKE_CELL_FILLS_IN_FLIGHT: plan: {rule}"),
+        "a named record attaches no plan of the host"
+    );
     let sealed = checked(&[("CLASS", "baseline"), shape]).unwrap().plan;
     assert_eq!((sealed.shape.concurrency, sealed.fills), (reads, None));
     let largest = recorded.shape.largest().unwrap();

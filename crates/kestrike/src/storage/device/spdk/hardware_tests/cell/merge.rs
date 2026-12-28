@@ -86,7 +86,8 @@ edges, with edges beside the class characterization alone, a pool_bytes of null 
 above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of closed or open, beside open a
 store of memory, a journal_opening and journal_phases for the phases that ran, beside closed none of the three,
 bodies of the word whole alone or of the word fragments beside the edges compare with the members the rules
-below admit, and a shape that is
+below admit, bounds of the words one count or of a gets above 0 and the fills of fills_in_flight beside the
+class characterization, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the thirteen members the record lists for a unit, of their types, each with a
@@ -203,7 +204,9 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening or bodies,
+in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening, bodies or bounds, where
+a unit that states no bounds, having run its serving phases under the workload's one count, differs from one
+that states them,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -265,7 +268,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 18] = [
+pub(crate) const COMPARED: [&str; 19] = [
     "form",
     "run",
     "cycle",
@@ -284,6 +287,7 @@ pub(crate) const COMPARED: [&str; 18] = [
     "fills_in_flight",
     "journal",
     "bodies",
+    "bounds",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
@@ -564,6 +568,7 @@ fn unitless(mut record: Value) -> Value {
     fields.entry("concurrency").or_insert(Value::Null);
     fields.entry("fills_in_flight").or_insert(Value::Null);
     fields.entry("bodies").or_insert(Value::Null);
+    fields.entry("bounds").or_insert(Value::Null);
     record
 }
 
@@ -799,6 +804,65 @@ struct Checked {
     checks_us_max: u64,
 }
 
+pub(crate) const ONE_COUNT: &str = "one count";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bounded {
+    gets: u32,
+    fills: u32,
+}
+
+impl Bounded {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        self.gets > 0 && Some(self.fills) == fills.filter(|&fills| fills > 0) && unsealed(class)
+    }
+}
+
+fn unsealed(class: &str) -> bool {
+    class == "characterization"
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Counts {
+    One(String),
+    Apart(Keyed<Bounded>),
+}
+
+impl Counts {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        match self {
+            Self::One(word) => word == ONE_COUNT,
+            Self::Apart(Keyed(bounds)) => bounds.held(class, fills),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Kinds {
+    gets: Keyed<Places>,
+    fills: Keyed<Places>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Places {
+    most: u64,
+    waited: u64,
+    #[serde(deserialize_with = "stated")]
+    wait_p99_us: Option<u64>,
+}
+
 impl Bodied {
     fn fragments(&self) -> bool {
         matches!(self, Self::Fragments(_))
@@ -1015,6 +1079,10 @@ struct Record {
     bodies: Bodied,
     #[serde(default, deserialize_with = "marked")]
     fragments: Option<Keyed<std::collections::BTreeMap<String, Keyed<Checked>>>>,
+    #[serde(default, deserialize_with = "marked")]
+    bounds: Option<Keyed<Bounded>>,
+    #[serde(default, deserialize_with = "marked")]
+    in_flight: Option<Keyed<std::collections::BTreeMap<String, Keyed<Kinds>>>>,
     cpus: Keyed<Owned>,
     warm: Keyed<Warmed>,
     #[serde(deserialize_with = "stated")]
@@ -1274,6 +1342,8 @@ struct Merged {
     journal: Option<String>,
     #[serde(deserialize_with = "stated")]
     bodies: Option<Bodied>,
+    #[serde(deserialize_with = "stated")]
+    bounds: Option<Counts>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
@@ -1342,6 +1412,7 @@ impl Merged {
                 self.fills_in_flight.is_none(),
                 self.journal.is_none(),
                 self.bodies.is_none(),
+                self.bounds.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
@@ -1356,7 +1427,9 @@ impl Merged {
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
             && self.journal.as_deref().is_some_and(journaled)
             && (self.bodies.as_ref().zip(self.compare.as_deref()))
-                .is_some_and(|(bodies, compare)| bodies.held(compare));
+                .is_some_and(|(bodies, compare)| bodies.held(compare))
+            && (self.bounds.as_ref().zip(self.class.as_deref()))
+                .is_some_and(|(bounds, class)| bounds.held(class, self.fills_in_flight));
         if !owned {
             return false;
         }
@@ -1646,6 +1719,7 @@ impl Shaped {
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            gets: None,
         }
     }
 
@@ -1768,7 +1842,10 @@ impl Record {
             && journaled(&self.journal)
             && self.stored()
             && self.bodies.held(&self.compare)
-            && self.bodies.fragments() == self.fragments.is_some();
+            && self.bodies.fragments() == self.fragments.is_some()
+            && (self.bounds.as_ref())
+                .is_none_or(|Keyed(bounds)| bounds.held(&self.class, self.fills_in_flight))
+            && self.bounds.is_some() == self.in_flight.is_some();
         held.then(|| header_line(&header, &self.run))
     }
 
@@ -2313,7 +2390,10 @@ pub(crate) fn record(
     for key in COMPARED {
         let value = units
             .first()
-            .map_or(Value::Null, |unit| unit.record[key].clone());
+            .map_or(Value::Null, |unit| match (key, &unit.record[key]) {
+                ("bounds", Value::Null) => ONE_COUNT.into(),
+                (_, value) => value.clone(),
+            });
         record.insert(key.to_owned(), value);
     }
     record.insert("form".to_owned(), FORM.into());

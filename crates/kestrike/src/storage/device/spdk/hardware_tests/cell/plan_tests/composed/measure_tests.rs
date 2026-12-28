@@ -198,6 +198,78 @@ fn the_input_check_reads_the_phases_of_fills_the_end_and_the_compare_and_refuses
 }
 
 #[test]
+fn the_input_check_takes_the_two_counts_in_flight_beside_a_shape_record_and_plans_for_the_fills() {
+    use super::cell::measure::{FILLS_SHAPED, SEALED_FILLS, SEALED_GETS};
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let refused = |changes: &[(&str, &str)]| check(changes).map(drop).unwrap_err();
+    let named =
+        |name: &str, word: &str, rule: &str| format!("KESTRIKE_CELL_{name}: {word}: {rule}");
+    let (gets, fills) = ("GETS_IN_FLIGHT", "FILLS_IN_FLIGHT");
+    for sealed in ["baseline", "noise"] {
+        let class = ("CLASS", sealed);
+        assert_eq!(
+            refused(&[class, (fills, "4")]),
+            named(fills, "4", SEALED_FILLS)
+        );
+        assert_eq!(
+            refused(&[class, (gets, "plan")]),
+            named(gets, "plan", SEALED_GETS)
+        );
+    }
+    let class = ("CLASS", "characterization");
+    assert_eq!(
+        refused(&[class, (gets, "2")]),
+        named(gets, "2", FILLS_SHAPED)
+    );
+    assert_eq!(
+        refused(&[class, (fills, "2")]),
+        named(fills, "2", FILLS_SHAPED)
+    );
+
+    let shaped = scratch.path().join("shape.json");
+    let members = r#"{"read_ops":32,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    std::fs::write(&shaped, members).unwrap();
+    let shape = ("SHAPE", shaped.to_str().unwrap());
+    let phase = ("FILLS", "load");
+    let unset = check(&[class, shape, phase]).unwrap();
+    let counts = |read: &super::measure::Checked| {
+        let shape = &read.plan.shape;
+        (shape.values().gets, shape.filling())
+    };
+    assert_eq!(counts(&unset), (None, 2), "the file's one count");
+    assert_eq!(unset.composed.member.spare_slots, 2 + 150);
+    let apart = check(&[class, shape, phase, (gets, "8"), (fills, "1")]).unwrap();
+    assert_eq!(counts(&apart), (Some(8), 1));
+    assert_eq!(
+        apart.composed.member.spare_slots,
+        1 + 150,
+        "a slot for the one fill in flight and each of the 150 retired units"
+    );
+    let hits = check(&[class, shape, phase, (gets, "8")]).unwrap();
+    assert_eq!(
+        counts(&hits),
+        (Some(8), 2),
+        "the unset fills stand at the file's count"
+    );
+
+    let rule = "a count at or below the 32 read operations of the run's shape";
+    assert_eq!(
+        refused(&[class, shape, (gets, "33")]),
+        named(gets, "33", rule)
+    );
+    let rule = "counts whose requests in flight hold at most the 56 lease credits of the tenure's storage, twice the larger count and 16: 20 gets hold one each and 20 fills two each, 60 together";
+    assert_eq!(
+        refused(&[class, shape, (gets, "20"), (fills, "20")]),
+        named(gets, "20", rule)
+    );
+}
+
+#[test]
 fn the_record_s_member_full_states_the_drive_the_boot_the_span_the_settings_and_each_phase_s_commands()
  {
     use super::measure::{CONDITION, MARKS, full};

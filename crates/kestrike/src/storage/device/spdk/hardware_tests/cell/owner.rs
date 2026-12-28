@@ -39,6 +39,10 @@ const DELTA_UNITS: u64 = 32;
 pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const ENGINE_BUDGET: usize = 1 << 28;
+
+pub(crate) fn lease_limit(held: usize) -> usize {
+    2 * held + 16
+}
 pub(crate) const BUFFER_BYTES: u32 = 16_384;
 /// The record chunk length of the rig's volume. The attach admits a shape whose buffer length is a multiple of it.
 pub(crate) const CHUNK_LEN: u32 = 8192;
@@ -276,6 +280,10 @@ impl Shape {
         })
     }
 
+    pub(crate) fn filling(&self) -> u32 {
+        self.values().fills.unwrap_or(self.concurrency)
+    }
+
     /// `admitted` returns the cold plan's layout. A shape with a warm guard must also pass the warm plan's checks.
     pub(crate) fn admitted(&self) -> Result<Layout, String> {
         let (layout, ..) = self.plan(false)?;
@@ -451,8 +459,8 @@ impl Shape {
             recovery.input_bytes = recovery.input_bytes.max(input);
             recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
-        let filling = values.fills.unwrap_or(self.concurrency);
-        let held = self.concurrency.max(filling) as usize;
+        let filling = self.filling();
+        let held = values.gets.unwrap_or(self.concurrency).max(filling) as usize;
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
@@ -466,7 +474,7 @@ impl Shape {
                     .max()
                     .unwrap_or(0),
             ),
-            lease_limit: 2 * held + 16,
+            lease_limit: lease_limit(held),
             object_rights: (held + 1).max(8),
             reader_limit: 2,
             volume,

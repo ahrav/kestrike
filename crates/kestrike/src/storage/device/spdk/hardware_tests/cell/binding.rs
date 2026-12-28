@@ -2266,6 +2266,10 @@ pub(crate) fn puts(kind: &str) -> Option<u32> {
     DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
+pub(crate) fn gets(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().gets)
+}
+
 /// The bytes a second of a capture pass of the host's plan for a volume of `kind`.
 pub(crate) fn paced(kind: &str) -> u64 {
     use crate::storage::AttachShape;

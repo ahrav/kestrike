@@ -16,7 +16,7 @@ use super::cell::phases::{
 };
 use super::cell::samples::{Samples, unwritten};
 use super::cell::sim::Sim;
-use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forward};
+use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, forward, placed};
 use super::file::{Figures, Lines, Phased};
 use super::input::{Fills, Member};
 use super::ops::{Counted, Ended, Tally, Word, taken};
@@ -89,6 +89,7 @@ pub(super) struct Runner<'r, C> {
     member: Option<Member>,
     within: Option<Member>,
     slots: NonZeroUsize,
+    apart: Option<[NonZeroUsize; 2]>,
     clock: C,
     samples: Samples,
     lines: Option<Lines>,
@@ -378,6 +379,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         (bounds, fresh): (Bounds, Option<[u64; 2]>),
     ) -> Looped {
         let (classes, turn) = (self.plan.shape.classes.as_slice(), self.turn);
+        let bounds = (bounds, self.apart);
         let clock = RefCell::new(&mut self.clock);
         let mut turn_clock = || {
             let mut held = clock.borrow_mut();
@@ -388,7 +390,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             let tape = (rows, classes);
             let mut take = |sample: Sample| samples.take(sample);
             let ahead = processor();
-            let ran = counted(&mut local, &mut turn_clock, tape, mode, bounds, &mut take);
+            let ran = placed(&mut local, &mut turn_clock, tape, mode, bounds, &mut take);
             return Looped {
                 ran,
                 cpu: spent(ahead, processor()),
@@ -405,8 +407,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             let mut held = clock.borrow_mut();
             (*held)()
         };
-        let retry = bounds.filling || fresh.is_some();
-        let of = (storage, classes, bounds.cut_us);
+        let retry = bounds.0.filling || fresh.is_some();
+        let of = (storage, classes, bounds.0.cut_us);
         let Some(ops) = Counted::over(local, of, &mut call_clock, &ended, retry) else {
             return Looped {
                 ran: Err(Cut::new("reader")),
@@ -429,7 +431,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 Outcome::Acked | Outcome::Refused => Ok(()),
                 other => Err(Cut::new(format!(
                     "{}: fill of key {} {}",
-                    bounds.phase,
+                    bounds.0.phase,
                     sample.key,
                     other.word()
                 ))),
@@ -440,7 +442,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         let tape = (rows, classes);
         let ahead = processor();
-        let ran = counted(&mut ops, &mut turn_clock, tape, mode, bounds, &mut take);
+        let ran = placed(&mut ops, &mut turn_clock, tape, mode, bounds, &mut take);
         Looped {
             ran: match ops.unread() {
                 true => Err(Cut::new("clock")),
@@ -564,7 +566,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
 impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     fn fitted(&mut self) -> Result<(), Cut> {
         let (plan, tape) = (self.plan, self.tape);
-        let slots = self.slots.get();
+        let slots = match self.apart {
+            Some([_, fills]) => fills.get(),
+            None => self.slots.get(),
+        };
         let records = (plan.shape.classes.iter()).map(|class| class.staged());
         if let Some(largest) = overstaged(slots, records) {
             return Err(Cut::new(format!(
@@ -884,6 +889,10 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         member,
         within: None,
         slots: slots.unwrap_or(NonZeroUsize::MIN),
+        apart: (plan.shape.values().gets)
+            .and_then(|gets| NonZeroUsize::new(gets as usize))
+            .zip(NonZeroUsize::new(plan.shape.filling() as usize))
+            .map(|(gets, fills)| [gets, fills]),
         clock: forward(clock),
         samples: Samples::bounded(plan.samples_limit),
         lines: None,
@@ -923,7 +932,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
             restart_wait_us: None,
             busy: runner.busy,
             concurrency: plan.shape.concurrency,
-            fills: plan.shape.concurrency,
+            fills: plan.shape.filling(),
             journal: runner.journals.stated,
             cut,
         },
