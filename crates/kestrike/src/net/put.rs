@@ -23,6 +23,7 @@ use crate::storage::{
 use super::data_hash::DataHash;
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
 use super::frame::{DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, raw_body_crc};
+use super::geometry::FRAGMENT_LEN;
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::packet::PacketLease;
 use super::permit::PutPermits;
@@ -375,9 +376,21 @@ thread_local! {
     pub(super) static RESEND_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn debit_comparison(copy: &mut WorkBudget, header: &Header) -> bool {
-    copy.debit_command(WorkKind::Comparison, 0, header.datagram_len as usize)
-        .is_ok()
+fn debit_comparison(
+    copy: &mut WorkBudget,
+    spent: &mut (u64, usize),
+    (turn, share): (u64, usize),
+    header: &Header,
+) -> bool {
+    if spent.0 != turn {
+        *spent = (turn, 0);
+    }
+    let len = header.datagram_len as usize;
+    if len > share - spent.1 || copy.debit_command(WorkKind::Comparison, 0, len).is_err() {
+        return false;
+    }
+    spent.1 += len;
+    true
 }
 
 /// PutReport accumulates refusals and failures by stage over the PUT core's lifetime; `run_waiters` counts admitted PUTs waiting for a run.
@@ -463,6 +476,9 @@ pub(super) struct PutCore<'m> {
     commands: Box<[u32]>,
     /// For each peer, the volume's count of ended write commands when each of the peer's uploads was last observed together; zero from the start, when the peer has none. An upload's count rises only through [`receive`](Self::receive), which observes it at once, and falls only when that count of ended commands rises, so while the volume's count equals the peer's entry the peer's count in `commands` is what the peer holds.
     observed: Box<[u64]>,
+    share: usize,
+    /// Each entry tracks a peer's resend-comparison turn and byte total. The first debit attempt in a new turn resets the total, even if the attempt fails.
+    resent: Box<[(u64, usize)]>,
     /// Whether this turn lends: a PUT takes write commands beyond its peer's share.
     lending: bool,
     /// Whether a PUT of a peer below its share found no write command it may take this turn; the next turn then lends nothing.
@@ -590,7 +606,9 @@ impl<'m> PutCore<'m> {
         let ranks = ranks(config, slots);
         (config.puts as usize)
             .checked_mul(lane)?
-            .checked_add(usize::from(peers) * (2 * size_of::<u32>() + size_of::<u64>()))?
+            .checked_add(usize::from(peers).checked_mul(
+                2 * size_of::<u32>() + size_of::<u64>() + size_of::<(u64, usize)>(),
+            )?)?
             .checked_add((config.puts as usize).checked_mul(size_of::<(PeerId, u16)>())?)?
             .checked_add((config.puts as usize).div_ceil(u64::BITS as usize) * size_of::<u64>())?
             .checked_add(4 * words * size_of::<u64>())?
@@ -632,6 +650,8 @@ impl<'m> PutCore<'m> {
             peers: vec![0; usize::from(peers)].into_boxed_slice(),
             commands: vec![0; usize::from(peers)].into_boxed_slice(),
             observed: vec![0; usize::from(peers)].into_boxed_slice(),
+            share: (config.copy_bytes / usize::from(peers.max(1))).max(FRAGMENT_LEN as usize),
+            resent: vec![(0, 0); usize::from(peers)].into_boxed_slice(),
             lanes,
             free: (0..config.puts).rev().map(|lane| lane as u16).collect(),
             occupied: vec![0; words].into_boxed_slice(),
@@ -1609,8 +1629,10 @@ impl<'m> PutCore<'m> {
         }
         let lane = &mut self.lanes[usize::from(put.lane)];
         let at = (header.index % window) as usize;
+        let spent = &mut self.resent[usize::from(session.peer.0)];
+        let turn = (self.turn_number, self.share);
         let conflict = if header.index < put.consumed {
-            if !debit_comparison(&mut self.copy, header) {
+            if !debit_comparison(&mut self.copy, spent, turn, header) {
                 return false;
             }
             #[cfg(test)]
@@ -1618,7 +1640,7 @@ impl<'m> PutCore<'m> {
             let resent = self.key.digest(&lease.bytes()[HEADER_LEN..]);
             !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
         } else if let Some(held) = &lane.ring[at] {
-            if !debit_comparison(&mut self.copy, header) {
+            if !debit_comparison(&mut self.copy, spent, turn, header) {
                 return false;
             }
             held.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
