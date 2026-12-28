@@ -3931,17 +3931,27 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
         (base.kept_run, base.escrow_units, base.in_flight_units),
         (0, 0, 0)
     );
+    let placed = DomainReport {
+        ordered: true,
+        ..base
+    };
     let rows = [
         ("one free run as long as the mark", base, 758, 756, false),
         ("one free run a unit under the mark", base, 757, 756, true),
-        ("twelve charges", base, 1_000, 756, false),
-        ("eleven charges", base, 1_000, 693, true),
+        (
+            "no whole charge on a volume whose victims leave by the policy's order",
+            base,
+            1_000,
+            0,
+            false,
+        ),
+        ("twelve charges", placed, 1_000, 756, false),
+        ("eleven charges", placed, 1_000, 693, true),
         (
             "members under an eighth on a volume whose victims leave by place",
             DomainReport {
                 members: 12_699,
-                ordered: true,
-                ..base
+                ..placed
             },
             1_000,
             0,
@@ -3952,30 +3962,9 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
             DomainReport {
                 members: 100,
                 used_units: 23_400,
-                ordered: true,
-                ..base
+                ..placed
             },
             758,
-            0,
-            false,
-        ),
-        (
-            "members of an eighth",
-            DomainReport {
-                members: 12_698,
-                ..base
-            },
-            1_000,
-            0,
-            true,
-        ),
-        (
-            "members under an eighth",
-            DomainReport {
-                members: 12_699,
-                ..base
-            },
-            1_000,
             0,
             false,
         ),
@@ -3994,7 +3983,7 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
             "a thirty-second of the volume",
             DomainReport {
                 used_units: 96_875,
-                ..base
+                ..placed
             },
             3_125,
             0,
@@ -4004,7 +3993,7 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
             "past a thirty-second",
             DomainReport {
                 used_units: 96_874,
-                ..base
+                ..placed
             },
             3_126,
             0,
