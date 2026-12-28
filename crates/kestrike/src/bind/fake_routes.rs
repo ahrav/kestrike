@@ -14,7 +14,10 @@
 //! the tags of 6.2.0, 6.3.0 and 6.10.0 printed, for a host with one
 //! device that holds a link-local address, the two listings of
 //! [`LISTED`], with the fixture's names and address in the place of the
-//! host's.
+//! host's. Those listings hold the kernel's own entries and the two
+//! rules a host starts with. The place of a gateway, an encapsulation
+//! and next hops in a route, and of `not` and a selector in a rule,
+//! follows the tool's source and no listing a build printed.
 
 use std::fmt::Write as _;
 
@@ -262,14 +265,16 @@ pub(super) struct Rule {
     iif: Option<String>,
     oif: Option<String>,
     table: u32,
-    /// The protocol's number: 2 for a rule the kernel wrote and 3 for one
-    /// a caller added with no word.
+    /// The protocol's number: 2 for a rule the kernel wrote. A rule the
+    /// fixture adds carries 3, as one added under `protocol boot`; the
+    /// kernel gives a rule added with no such word the protocol 0. No
+    /// reader reads the member.
     protocol: u32,
 }
 
 impl Rule {
     /// A rule at `priority` from every source that looks the table
-    /// `table` up, as a caller adds it.
+    /// `table` up, as a caller adds it under `protocol boot`.
     pub(super) fn lookup(priority: u32, table: u32) -> Self {
         Self {
             priority,
