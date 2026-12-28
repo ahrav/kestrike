@@ -808,13 +808,14 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
 /// mount for a stale entry or for none, and one that reopens the entry and then gives the same refusal.
 /// The two readers of tests and the lab build open the mark's name as the admission does: under each cause,
-/// over either id, the read ahead of the lock fails by the cause's words in the entry's name, and the read
-/// under the lock finds no mark of the boot. Under the mount that does not read, each reader spends the
-/// scripted failure of that read. The missing mount ID is a mask that stands until the row ends it, and the
-/// rows record no use of it, so there they tell a reader by its answers alone. A reader that opens the name
-/// with no comparison of its mount with the directory's answers by the bytes: the read ahead of the lock
-/// then fails every row, and the read under the lock every row but the one of the missing mount ID over
-/// another boot's id, where both forms answer that no mark of the boot stands.
+/// over either id, the read ahead of the lock fails with an error of invalid data that holds the cause's
+/// words in the entry's name, and the read under the lock finds no mark of the boot. Under the mount that
+/// does not read, each reader spends the scripted failure of that read. The missing mount ID is a mask that
+/// stands until the row ends it, and the rows record no use of it, so there they tell a reader by its
+/// answers alone. A reader that opens the name with no comparison of its mount with the directory's answers
+/// by the bytes: the read ahead of the lock then fails every row, and the read under the lock every row but
+/// the one of the missing mount ID over another boot's id, where both forms answer that no mark of the boot
+/// stands. A read ahead of the lock that hands the refusal on under another kind of error fails every row.
 #[test]
 fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entry_s_name() {
     use super::held_directory::{UNCOMPARED, UNREAD, UNREPORTED};
@@ -892,7 +893,7 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
             fs::write(state.mark(), held).unwrap();
             arm();
             let ahead = OwnerLock::boot_mark_ahead(&state.dir, BOOT).map_or_else(
-                |error| error.to_string(),
+                |error| format!("{:?}: {error}", error.kind()),
                 |current| format!("a mark of the boot: {current}"),
             );
             let (left_ahead, _) = ended();
@@ -905,8 +906,8 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
                  scripted failure left: {left_ahead} and {left_under}"
             ));
             expected.push(format!(
-                "{row}: ahead of the lock, {}; under the lock, a mark of the boot: false; a scripted \
-                 failure left: false and false",
+                "{row}: ahead of the lock, InvalidData: {}; under the lock, a mark of the boot: false; \
+                 a scripted failure left: false and false",
                 why(MARK)
             ));
         }
@@ -974,7 +975,7 @@ fn judged_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
         if entry == MARK {
             for boot in [EARLIER, BOOT] {
                 let ahead = OwnerLock::boot_mark_ahead(&dir, boot).map_or_else(
-                    |error| error.to_string(),
+                    |error| format!("{:?}: {error}", error.kind()),
                     |current| format!("a mark of the boot: {current}"),
                 );
                 let under = lock.current_boot_mark(boot).is_some();
@@ -1023,13 +1024,14 @@ fn reported(root: &Path) -> i32 {
 /// mount point. So does one that compares device numbers. The two readers of tests and the lab build are
 /// asked at the covered mark's name in two boots: the one whose id the covering file holds, in which the
 /// covering file reads as a mark of the running boot, and the one whose id the entry under it holds. In
-/// both the read ahead of the lock fails as the admission's read does, by the words of an entry on another
-/// mount with the same two mount IDs, and the read under the lock finds no mark of the boot. A reader that
+/// both the read ahead of the lock fails as the admission's read does, with an error of invalid data that
+/// holds the words of an entry on another mount with the same two mount IDs, and the read under the lock
+/// finds no mark of the boot. A reader that
 /// opens the name with no comparison of its mount with the directory's fails those two rows: in the covering
 /// file's boot it answers, ahead of the lock and under it, that a mark of the boot stands, and in the other
 /// boot it answers ahead of the lock that none does, with no refusal. So does a reader that compares device
-/// numbers, and a read ahead of the lock that turns the refusal into the answer that no mark of the boot
-/// stands.
+/// numbers, a read ahead of the lock that turns the refusal into the answer that no mark of the boot
+/// stands, and one that hands the refusal on under another kind of error.
 #[test]
 fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount() {
     run_body(
@@ -1085,8 +1087,8 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
                 if entry == MARK {
                     readers.extend([EARLIER, BOOT].map(|boot| {
                         format!(
-                            "{entry} read in the boot {boot}: ahead of the lock, {mounts}; under the \
-                             lock, a mark of the boot: false"
+                            "{entry} read in the boot {boot}: ahead of the lock, InvalidData: {mounts}; \
+                             under the lock, a mark of the boot: false"
                         )
                     }));
                 }
