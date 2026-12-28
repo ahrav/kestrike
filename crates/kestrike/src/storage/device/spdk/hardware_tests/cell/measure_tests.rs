@@ -4726,6 +4726,7 @@ fn the_load_s_line_states_its_fills_and_their_making_each_null_where_its_nanosec
     }
 }
 
+#[test]
 fn the_two_words_of_the_cell_read_their_defaults_unset_and_refuse_every_other_word() {
     use super::ops::Compare;
     use super::phases::End;

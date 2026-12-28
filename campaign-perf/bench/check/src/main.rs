@@ -7,7 +7,7 @@ mod inputs;
 #[path = "../../src/json.rs"]
 #[expect(
     dead_code,
-    reason = "the check reads a workload's kind, a samples file's header and its whole numbers"
+    reason = "the check reads a workload's kind, a run's record and a samples file's whole numbers"
 )]
 mod json;
 mod measuring;

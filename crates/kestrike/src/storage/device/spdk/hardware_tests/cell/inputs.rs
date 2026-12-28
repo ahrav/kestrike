@@ -361,7 +361,7 @@ the variable is unset. Another word, an empty one included, is refused at the in
 the run is load, steady and saturation: it stops its tenure behind the saturation's closing line with the
 clean stop, releases the volume, and runs no second zeroing, no restart and no refill; the step gate asks
 three words and ends behind the third; and no judge starts, which takes a file of five phases: beside no end
-of exit 1 the command ends with exit 0, no MEASURE line, its BUSY line and a RECORD whose measures is 0 and
+of exit 1 the command ends with exit 0, no MEASURE line, its BUSY and FILL-BUSY lines and a RECORD whose measures is 0 and
 whose verdict is none. A run of three phases in which a get ended mismatched ends with exit 1, and RECORD
 states under judge the count of those gets. Such a run leaves the owner file of its clean stop in the state
 directory, where a full run's second zeroing removes it. No figure of such a run shows anything of a
