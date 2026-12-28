@@ -818,3 +818,219 @@ fn a_handoff_is_refused_over_a_wide_record_of_its_host_that_the_owner_s_report_d
         "with no serving entry of the wide record in the owner's report, its standby is ready by its own build's write range alone"
     );
 }
+
+const FIRST: [u8; 32] = [0xC0; 32];
+const BRIDGE: [u8; 32] = [0xC1; 32];
+const LAST: [u8; 32] = [0xC2; 32];
+
+/// Three builds by their checkpoint unit rows. `FIRST` writes the lowest version that this build reads, `BRIDGE`
+/// holds this build's row, and `LAST` reads the versions that this build writes and none below them. `compatible`
+/// admits `FIRST` beside `BRIDGE` and `BRIDGE` beside `LAST`, and refuses `FIRST` beside `LAST`.
+fn steps() -> Vec<([u8; 32], FormatSet)> {
+    let bridge = FormatSet::current();
+    let forms = Family::CheckpointUnit;
+    let row = bridge.versions(forms);
+    let lowest = (row.reads.0, row.reads.0);
+    assert!(
+        lowest.1 < row.writes.0,
+        "premise: this build reads a version below the ones it writes"
+    );
+    let written = Versions {
+        reads: row.reads,
+        writes: lowest,
+    };
+    let first = super::gate::with_row(bridge, forms, written);
+    let last = super::gate::with_row(bridge, forms, Versions::both(row.writes.0, row.writes.1));
+    for (present, target) in [
+        (first, bridge),
+        (bridge, first),
+        (bridge, last),
+        (last, bridge),
+    ] {
+        assert_eq!(compatible(&present, &target, false), Ok(()), "premise");
+    }
+    let unread = FormatRefusal::TargetReads(forms);
+    assert_eq!(compatible(&first, &last, false), Err(unread), "premise");
+    vec![(FIRST, first), (BRIDGE, bridge), (LAST, last)]
+}
+
+fn session_at(record: &ShardRecord, attempts: u32) -> NamedCheckpoint {
+    NamedCheckpoint {
+        session: session_of(record.generation.get() as u32, attempts * 2),
+        ..NamedCheckpoint::default()
+    }
+}
+
+fn handed_onto_the_bridge() -> (World, Gate) {
+    let mut world = solo();
+    for number in 1..=4 {
+        built(&mut world, number, Some(FIRST));
+    }
+    let mut gate = gate();
+    let onto_bridge = Release {
+        formats: steps(),
+        colors: vec![A],
+        ..release(1, BRIDGE)
+    };
+    let mut commands = vec![start(A, onto_bridge)];
+    let mut done = false;
+    for _ in 0..20 {
+        world.later(20);
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        for action in &outcome.admitted {
+            world.complete(action);
+            built(&mut world, action.host.get(), Some(BRIDGE));
+        }
+        done = outcome.state == State::Done;
+        if done {
+            break;
+        }
+    }
+    assert!(done, "premise: the wave onto the bridge reads done");
+    world.later(20);
+    let command = handoff(&world, 3, 0x7C);
+    let first = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        verdict(&first),
+        Verdict::Admitted,
+        "the first exit: the bridge reads what the first build writes"
+    );
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    let record = world.records.get_mut(&shard(3)).unwrap();
+    assert_eq!(record.owner, host(1), "premise");
+    record.checkpoint = Some(session_at(record, record.attempts - 2));
+    record.standby = Some(host(3));
+    for number in 2..=4 {
+        built(&mut world, number, Some(BRIDGE));
+    }
+    for _ in 0..20 {
+        if gate.unreleased().count() == 0 {
+            break;
+        }
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+    }
+    assert_eq!(
+        gate.unreleased().count(),
+        0,
+        "premise: the handoff is released"
+    );
+    (world, gate)
+}
+
+fn onto_last() -> Release {
+    Release {
+        formats: steps(),
+        colors: vec![A],
+        ..release(2, LAST)
+    }
+}
+
+#[test]
+fn a_roll_onto_a_build_that_reads_less_of_the_checkpoint_forms_waits_for_a_checkpoint_of_the_owner_s_own_tenure()
+ {
+    let (mut world, mut gate) = handed_onto_the_bridge();
+    world.later(20);
+    let held = tick(&mut gate, &mut world, vec![start(A, onto_last())]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!(
+        held_at(&held),
+        (State::Held, Some(Reason::Incompatible), Vec::new()),
+        "the second exit: the owner's tenure on the bridge took the slot that the first build wrote, and the \
+         restart's target does not read that build's version"
+    );
+    for _ in 0..3 {
+        world.later(20);
+        let again = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            held_at(&again),
+            (State::Held, Some(Reason::Incompatible), Vec::new())
+        );
+    }
+    let (mut cold, mut beside) = (world.clone(), gate.clone());
+    cold.records.get_mut(&shard(3)).unwrap().checkpoint = None;
+    cold.later(20);
+    let rolled = tick(&mut beside, &mut cold, Vec::new());
+    assert_eq!(
+        held_at(&rolled),
+        (State::Admitting, None, vec![(1, 1)]),
+        "a record that names no checkpoint gives the target no slot to load"
+    );
+    let record = world.records.get_mut(&shard(3)).unwrap();
+    record.checkpoint = Some(session_at(record, record.attempts));
+    world.later(20);
+    let rolled = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        held_at(&rolled),
+        (State::Admitting, None, vec![(1, 1)]),
+        "the record names a checkpoint of the owner's own tenure, which the bridge wrote"
+    );
+}
+
+#[test]
+fn control_ends_uncompared_rolls_the_owner_over_a_slot_that_the_first_build_wrote() {
+    let (mut world, mut gate) = handed_onto_the_bridge();
+    world.later(20);
+    let rolled = with_plant(Plant::EndsUncompared, || {
+        tick(&mut gate, &mut world, vec![start(A, onto_last())])
+    });
+    assert_eq!(
+        held_at(&rolled),
+        (State::Admitting, None, vec![(1, 1)]),
+        "two exits that the comparison of written versions admits leave the shard on a build that does not read \
+         the slot's version"
+    );
+}
+
+const NEXT: [u8; 32] = [0xC3; 32];
+
+#[test]
+fn a_roll_beside_a_standby_whose_build_reads_less_of_the_checkpoint_forms_waits_for_the_owner_s_own_checkpoint()
+ {
+    let (mut world, mut gate) = handed_onto_the_bridge();
+    let mut formats = steps();
+    formats.push((NEXT, FormatSet::current()));
+    let onto_next = Release {
+        formats,
+        colors: vec![A],
+        ..release(2, NEXT)
+    };
+    let (mut equal, mut beside) = (world.clone(), gate.clone());
+    equal.later(20);
+    let rolled = tick(&mut beside, &mut equal, vec![start(A, onto_next.clone())]);
+    assert_eq!(
+        held_at(&rolled),
+        (State::Admitting, None, vec![(1, 1)]),
+        "the target and each standby read what the bridge reads, so the earlier tenure's slot holds no roll"
+    );
+    built(&mut world, 3, Some(LAST));
+    world.later(20);
+    let held = tick(&mut gate, &mut world, vec![start(A, onto_next)]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!(
+        held_at(&held),
+        (State::Held, Some(Reason::Incompatible), Vec::new()),
+        "the target reads what the bridge reads, and the standby that takes shard 3 over behind the roll does not"
+    );
+    let record = world.records.get_mut(&shard(3)).unwrap();
+    record.checkpoint = Some(session_at(record, record.attempts));
+    world.later(20);
+    let rolled = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(held_at(&rolled), (State::Admitting, None, vec![(1, 1)]));
+}
+
+#[test]
+fn a_handoff_onto_a_build_that_reads_less_of_the_checkpoint_forms_is_admitted_over_an_earlier_tenure_s_slot()
+ {
+    let (mut world, mut gate) = handed_onto_the_bridge();
+    built(&mut world, 3, Some(LAST));
+    world.later(20);
+    let command = handoff(&world, 3, 0x7D);
+    let outcome = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        verdict(&outcome),
+        Verdict::Admitted,
+        "a transfer withdraws behind the checkpoint that its own drain publishes, which the owner's build writes"
+    );
+}

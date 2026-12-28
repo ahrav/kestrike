@@ -320,7 +320,7 @@ fn built(report: &HostReport, action: &Action) -> bool {
     }
 }
 
-fn tenure(record: &ShardRecord) -> Option<u64> {
+pub(crate) fn tenure(record: &ShardRecord) -> Option<u64> {
     let generation = u32::try_from(record.generation.get()).ok()?;
     Some(session_of(generation, record.attempts.checked_mul(2)?))
 }

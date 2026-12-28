@@ -180,7 +180,7 @@ use crate::failover::report::{
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, Lineage, admitted_entries, at_tenure, ended_exit, entry_of, exiting, exiting_entry,
-    grade, graded, in_progress, owner_entry, records, standby_of, target, transfer_entries,
+    grade, graded, in_progress, owner_entry, records, standby_of, target, tenure, transfer_entries,
 };
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
@@ -5232,6 +5232,14 @@ impl Gate {
             if record.owner == host {
                 let compared = action.compared(fact.shard, running);
                 standby_ready(fact, record, own, (observation, self.commanded()), compared)?;
+                if let ActionKind::Restart { digest, .. } = action.kind
+                    && !names_own(record)
+                {
+                    let standby = standby_of(fact, record, observation).ok();
+                    let standby = standby.map(|(_, report)| report.host.build.digest);
+                    let takers = [Some(Some(digest)), standby];
+                    slot_read(self.commanded(), takers, running)?;
+                }
             }
             if record.standby == Some(host) {
                 owner_ready(record, observation)?;
@@ -5477,6 +5485,33 @@ fn ends_read(
         };
         (Reason::Incompatible, Some(detail))
     })
+}
+
+fn names_own(record: &ShardRecord) -> bool {
+    (record.checkpoint).is_none_or(|named| Some(named.session) == tenure(record))
+}
+
+fn slot_read(
+    wave: Option<(&Release, bool)>,
+    takers: [Option<Option<[u8; 32]>>; 2],
+    running: Option<[u8; 32]>,
+) -> Result<(), Reason> {
+    #[cfg(test)]
+    if super::tests::planted(super::tests::Plant::EndsUncompared) {
+        return Ok(());
+    }
+    let running = running.ok_or(Reason::Stale)?;
+    let set = |digest: &[u8; 32]| {
+        let listed = wave.and_then(|(release, _)| release.formats(digest));
+        listed.ok_or(Reason::Digest)
+    };
+    for taker in takers.into_iter().flatten() {
+        let taker = taker.ok_or(Reason::Stale)?;
+        if taker != running && !set(&taker)?.loads(set(&running)?) {
+            return Err(Reason::Incompatible);
+        }
+    }
+    Ok(())
 }
 
 fn standby_writes(
