@@ -1504,14 +1504,23 @@ object's absence is accounted to it.
   "recorded in the tenure's suffix or refused."), so the log refuses each
   fill while the retry runs and, where the retry reaches its proof, from the retry's start until
   that open, ahead of any
-  change. A PUT's reservation asks the log ahead of any claim of the storage: a PUT whose reservation reads
-  the log required and never opened ends at its PREPARE with the status `Contended`, with no payload written
-  (`crates/kestrike/src/storage/capture.rs`, `Storage::admits_fill_record`, the sentences of its documentation
-  on what a PUT's reservation asks and on its errors, and the arm of its body that gives
-  `FillReserveError::HistoryUnready`; `crates/kestrike/src/net/put.rs`, the invariant of the module's
-  documentation on the suffix log, and `reserve_status`, the arm of its body that gives that cause the status
+  change. A PUT's first PREPARE reads the log ahead of any claim of the storage, and reads a log that is
+  required and not open as short of the journal's room: a PUT of one extent waits there ahead of its grant,
+  with no payload written, and is granted where the log opens inside its wait or ends with the status
+  `ObjectPressure` at the end of it, and a PUT of several extents ends with that status at its PREPARE
+  (`crates/kestrike/src/storage/capture.rs`, `Storage::admits_prepare`, which `reserve` of
+  `crates/kestrike/src/net/put.rs` calls, the sentences of its documentation on the room it returns;
+  `crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::admits_puts`, the sentence of its
+  documentation on a required log; `crates/kestrike/src/net/put.rs`, the invariants of the module's
+  documentation on the suffix log and on the journal's room). A placement of several extents that reaches
+  its shard hold under a log required and never opened, as one whose log came to be required behind its
+  PREPARE, ends there with the status `Contended`, with no payload written
+  (`crates/kestrike/src/storage/capture.rs`, `Storage::admits_fill_record`, which `PutCore::place` of
+  `crates/kestrike/src/net/put.rs` calls, the sentences of its documentation on what a placement asks and on
+  its errors, and `history`, the arm of its body that gives `FillReserveError::HistoryUnready`;
+  `crates/kestrike/src/net/put.rs`, `reserve_status`, the arm of its body that gives that cause the status
   `Contended`). The refusal behind the fill's whole record is left for a fill whose publication is the first
-  to read the log, as a PUT whose reservation found the capture mutex held or was answered before the log was
+  to read the log, as a PUT whose PREPARE found the capture mutex held or was answered before the log was
   required, and a PUT answers that
   refusal with the status `ObjectPressure` (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
   the variants `Incomplete` and `History`:
@@ -1523,7 +1532,7 @@ object's absence is accounted to it.
   until the next retry starts, no sooner than the same rule places it, and that retry holds the log again
   (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::hold`:
   "hold withdraws that requirement and leaves one that"). Where a pass at the open that no change releases
-  stages a unit write, the log refuses in the same two ways each fill from that write
+  stages a unit write, the log refuses in the same ways each fill from that write
   until the pass ends, and where the pass reaches its proof, until the open behind a committed Publish. The tree gives a
   floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends,
   `s` the turn time at which the retry starts, `v` the view period and `c` the turn time at which the policy's
