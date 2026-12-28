@@ -4779,6 +4779,14 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 Steps 1 to 4, 6 and 7 give a judged run of one cell, step 5 the figure of a host over several such
 runs, step 8 the raw measure of a cell, and steps 9 to 11 a judged pair. [The raw measure tools](#the-raw-measure-tools) states how to read a `MEASURE` line.
 
+`measure-raw-pair` refuses, for `plan` and for `lines`, a workload file whose `sizes.volume_gib` is
+above 95 or whose `rates.requests_per_second` is above 13,900: it prints the member, its value and
+the ceiling under the file's path on standard error and exits 1. `measure-drive plan` refuses such
+a file with the same sentence and exits 2; `measure-drive dry` reads no workload file.
+`measure-pair lines` refuses such a file with the same sentence and exits 1, ahead of its samples
+file. `measure-tape tape` still writes a tape for such a workload, and no figure of a pair follows
+from it.
+
 ## The raw measure tools
 
 `measure-tape`, `measure-judge` and `measure-raw` share the module
