@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
+    Recorded, SPDK, core_below, inspection_arena, owner_lock, recorded, release, started_within,
     startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
@@ -319,7 +319,7 @@ pub(super) fn opened(
         Err(ended) => return ended,
     };
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
     let config = EnvConfig {
