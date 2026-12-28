@@ -59,9 +59,9 @@ fn coverage(pages: u16, entries: usize, placement: Placement) -> Coverage {
 
 /// The entries the table holds for each page, counted from its slots: a full slot's entry stands on the second page
 /// of its key when its control byte holds `SECOND`. Slots of a saturated page are left out, as `on_page` leaves
-/// them out.
-fn counted(coverage: &Coverage) -> Vec<usize> {
-    let mut on_page = vec![0; coverage.on_page.len()];
+/// them out, and their count is the second value: a saturation leaves them in the table until a move drops them.
+fn counted(coverage: &Coverage) -> (Vec<usize>, usize) {
+    let (mut on_page, mut left) = (vec![0; coverage.on_page.len()], 0);
     let tables = [
         (&coverage.control, &coverage.slots),
         (&coverage.old.control, &coverage.old.slots),
@@ -76,9 +76,10 @@ fn counted(coverage: &Coverage) -> Vec<usize> {
             let pages = pages_of(&entry_in(slot).0, coverage.pages);
             let page = usize::from(pages[usize::from(byte & SECOND != 0)]);
             on_page[page] += usize::from(!coverage.saturated[page]);
+            left += usize::from(coverage.saturated[page]);
         }
     }
-    on_page
+    (on_page, left)
 }
 
 #[test]
@@ -141,48 +142,65 @@ fn no_page_fills_far_ahead_of_the_others() {
 
 #[test]
 fn every_added_interval_stays_covered_and_each_page_counts_its_own_entries() {
+    // The seeds in which a table move dropped the slots that a saturation had left in the table.
+    let mut dropped = 0;
     for seed in 1..=64 {
         let mut words = Words(seed);
-        let (pages, room) = (8, 12);
+        let (pages, room) = (8, 15);
         let mut coverage = coverage(pages, room, Placement::Two);
-        let keys: Vec<[u8; 32]> = (0..48).map(|_| words.key()).collect();
+        let keys: Vec<[u8; 32]> = (0..120).map(|_| words.key()).collect();
         let mut added: HashMap<[u8; 32], Vec<Interval>> = HashMap::new();
-        for step in 0..160 {
-            let key = keys[(words.next() % 48) as usize];
+        let mut moved = false;
+        for step in 0..600 {
+            let key = keys[(words.next() % 120) as usize];
             // Three bands of versions a key, and the intervals of one band share a version, so a page holds at
             // most three intervals of a key: under the bound of four, past which a hull would cover versions
             // that no added interval holds.
             let low = 20 * (words.next() % 3) + words.next() % 5;
             let add = interval(low, low + 4 + words.next() % 4);
+            // `admits_with` states, ahead of the add, whether the coverage with the interval admits a version.
+            let version = CacheVersion(words.next() % 70);
+            let admits = coverage.admits_with((key, add), version);
+            let left = counted(&coverage).1;
             let page = coverage.add(key, add);
+            assert_eq!(
+                admits,
+                !coverage.excludes(&key, version),
+                "seed {seed} step {step}: {version:?} with {add:?}"
+            );
             assert!(
                 pages_of(&key, coverage.pages).contains(&page),
                 "seed {seed} step {step}"
             );
             added.entry(key).or_default().push(add);
-            assert_eq!(
-                counted(&coverage),
-                coverage.on_page,
-                "seed {seed} step {step}"
-            );
+            let (on_page, after) = counted(&coverage);
+            moved |= after < left;
+            assert_eq!(on_page, coverage.on_page, "seed {seed} step {step}");
             assert_eq!(coverage.full, coverage.on_page.iter().sum::<usize>());
             assert!(coverage.on_page.iter().all(|&held| held <= room));
-        }
-        for (key, intervals) in &added {
-            for version in 0..70 {
-                let version = CacheVersion(version);
-                let held = intervals.iter().any(|held| held.contains(version));
+            // Each hundred steps, while few pages are saturated and at the end: a version is covered where an
+            // added interval of its key holds it or a page of its key is saturated, and nowhere else.
+            if step % 100 != 99 {
+                continue;
+            }
+            for (key, intervals) in &added {
                 let saturated = pages_of(key, coverage.pages)
                     .iter()
                     .any(|&page| coverage.saturated[usize::from(page)]);
-                assert_eq!(
-                    coverage.covers(key, version),
-                    held || saturated,
-                    "seed {seed}: version {version:?} of a key with intervals {intervals:?}"
-                );
+                for version in 0..70 {
+                    let version = CacheVersion(version);
+                    let held = intervals.iter().any(|held| held.contains(version));
+                    assert_eq!(
+                        coverage.covers(key, version),
+                        held || saturated,
+                        "seed {seed} step {step}: version {version:?} of a key with intervals {intervals:?}"
+                    );
+                }
             }
         }
+        dropped += usize::from(moved);
     }
+    assert!(dropped > 0, "no run moved its table behind a saturation");
 }
 
 /// A key of four pages whose pages are `first` and `second`.
@@ -288,4 +306,27 @@ fn a_page_saturates_only_when_both_pages_of_a_key_are_full_and_a_later_tenure_ke
     }
     assert!(!fencing.known_saturated(&key(0, 3, 8)));
     assert!(fencing.admits(&key(0, 3, 8), CacheVersion(7)));
+}
+
+#[test]
+fn a_hull_takes_the_intervals_of_its_own_page_and_leaves_the_key_s_other_page() {
+    // Four pages of eight entries and a bound of four intervals of one key on a page. The key's pages are 1 and 2.
+    let mut coverage = coverage(4, 8, Placement::Two);
+    let key = key(1, 2, 1);
+    coverage.add_at(2, key, interval(100, 109));
+    for n in 0..4 {
+        coverage.add_at(1, key, interval(10 * n, 10 * n + 1));
+    }
+    assert_eq!(coverage.on_page, [0, 4, 1, 0]);
+    // A fifth interval apart from the four on page 1 makes that page's intervals their hull, from 0 to 41. The
+    // interval on page 2 stands as it was, so the versions between 41 and 100 stay uncovered.
+    coverage.add_at(1, key, interval(40, 41));
+    assert_eq!(coverage.on_page, [0, 1, 1, 0]);
+    assert_eq!(counted(&coverage).0, coverage.on_page);
+    assert_eq!(
+        coverage.intervals_of(&key),
+        [interval(0, 41), interval(100, 109)]
+    );
+    assert!(coverage.covers(&key, CacheVersion(5)) && coverage.covers(&key, CacheVersion(105)));
+    assert!(!coverage.covers(&key, CacheVersion(50)));
 }

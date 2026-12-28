@@ -58,7 +58,9 @@
 //!   blocks each key that could have stood on it. A page write merges an entry into its own page's intervals of
 //!   the key and reads no other page, so each rule above holds page by page, and an entry's write goes to the page
 //!   that its hold chose ([`Fencing::hold`], [`Fencing::cover_begin_on`]). The choice only spreads the entries: a
-//!   key new to both pages takes the one with fewer entries. No program of this tree places under it:
+//!   key new to both pages takes the one with fewer entries. A shard's tenures all place under one placement: a
+//!   tenure under [`Placement::One`] reads a page that another wrote saturated under [`Placement::Two`] as blocking
+//!   that page's own keys alone. No program of this tree places under [`Placement::Two`]:
 //!   [`Fencing::new`] places under [`Placement::One`], no shard record names a placement, and the cases alone call
 //!   [`Fencing::placed`].
 
@@ -2364,14 +2366,16 @@ impl Fencing {
     }
 
     /// The fencing with its entries standing under `placement`. A shard's every writer and reader places under one
-    /// placement for the shard's life: a tenure under [`Placement::One`] refuses a page that holds an entry on the
-    /// second page of its key ([`Withdraw::Malformed`]), and adopts no part of it.
+    /// placement for the shard's life. A tenure under [`Placement::One`] refuses a page that holds an entry on the
+    /// second page of its key ([`Withdraw::Malformed`]) and adopts no part of it, but it reads a saturated page as
+    /// blocking the keys of that page alone: a page that a tenure under [`Placement::Two`] wrote saturated also
+    /// blocks each key whose second page it is, and a tenure under [`Placement::One`] would admit those keys.
     ///
     /// # Panics
     ///
-    /// When a page is fenced or the coverage holds an entry.
+    /// When a page is fenced or an entry entered the coverage.
     pub fn placed(mut self, placement: Placement) -> Self {
-        let fresh = self.fenced == 0 && self.coverage.full == 0;
+        let fresh = self.fenced == 0 && self.coverage.control.is_empty();
         assert!(
             fresh,
             "the placement stands ahead of the first page and the first entry"
@@ -2803,7 +2807,8 @@ impl Fencing {
     ///
     /// # Panics
     ///
-    /// When `entries` is empty or names keys of two pages.
+    /// When `entries` is empty or names keys of two pages. Under [`Placement::Two`], when it names a key that may
+    /// not stand on the page that its first entry takes.
     pub fn cover_page<S: Store, L: WatermarkLog>(
         &mut self,
         client: &mut Client<S, L>,
@@ -2841,7 +2846,8 @@ impl Fencing {
     ///
     /// # Panics
     ///
-    /// When `entries` is empty or names keys of two pages.
+    /// When `entries` is empty or names keys of two pages. Under [`Placement::Two`], when it names a key that may
+    /// not stand on the page that its first entry takes.
     pub fn cover_begin(&mut self, entries: &[Entry]) -> Result<Option<PageRequest>, Withdraw> {
         if let Some(withdraw) = self.withdrawn {
             return Err(withdraw);
