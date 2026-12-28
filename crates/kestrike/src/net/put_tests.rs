@@ -3747,21 +3747,23 @@ fn three_data_frames_of_one_batch_authenticate_in_one_pass() {
     });
 }
 
-/// One of three PUT DATA frames of a batch arrives with a changed body byte under its original header and tags. The pass of three chains refuses that frame alone, and its upload ends with `IntegrityError`.
+/// In a batch of three PUT DATA frames, the receiver drops only the frame whose body byte changed after sealing. The receiver retains the other two frames and publishes the object when the original frame arrives.
 #[test]
-fn a_changed_frame_among_three_ends_the_upload() {
+fn a_changed_frame_among_three_is_refused_alone() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(3 * FRAGMENT_LEN as usize, 28);
         let (at, serial) = ready_upload(&mut scene, &object);
         super::owner::TRIPLED_DATA.with(|count| count.set(0));
         let dropped = scene.owner.report().dropped;
+        let mut sent = Vec::new();
         for index in 0..3 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             if index != 1 {
                 scene.inject_edited(1, &header, &body, |_| {});
                 continue;
             }
-            let mut datagram = scene.sealed(1, &header, &body, |_| {});
+            sent = scene.sealed(1, &header, &body, |_| {});
+            let mut datagram = sent.clone();
             datagram[HEADER_LEN + 100] ^= 1;
             scene.nets[1].borrow_mut().inject(1, &datagram);
         }
@@ -3773,16 +3775,22 @@ fn a_changed_frame_among_three_ends_the_upload() {
         );
         assert_eq!(
             scene.owner.report().dropped,
-            dropped + 2,
-            "the changed frame is dropped, and the fragment behind it finds its upload ended"
+            dropped + 1,
+            "the changed frame is dropped alone"
         );
         scene.turns(10);
         let replies = scene.replies(1);
         let errors: Vec<_> = replies.iter().filter_map(error).collect();
-        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
+        assert_eq!(errors, [], "{replies:?}");
         assert!(replies.iter().all(|reply| reply.kind != Kind::PutResult));
-        assert_eq!(scene.live(), 0);
+        assert_eq!(scene.live(), 1);
         assert!(!scene.visible(5), "nothing is published");
+        scene.nets[1].borrow_mut().inject(1, &sent);
+        scene.turns(14);
+        let replies = scene.replies(1);
+        assert!(replies.iter().any(|reply| reply.kind == Kind::PutResult));
+        assert_eq!(scene.owner.report().dropped, dropped + 1);
+        assert_eq!(scene.fetch(5), object);
     });
 }
 
@@ -6681,33 +6689,41 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
 }
 
 #[test]
-fn a_forged_fragment_in_a_pair_ends_the_upload() {
+fn a_forged_fragment_in_a_pair_is_refused_alone() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(4 * FRAGMENT_LEN as usize, 23);
         let (at, serial) = ready_upload(&mut scene, &object);
         let dropped = scene.owner.report().dropped;
+        let mut sent = Vec::new();
         for index in 0..4 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             if index != 1 {
                 scene.inject_edited(1, &header, &body, |_| {});
                 continue;
             }
-            let mut forged = scene.sealed(1, &header, &body, |_| {});
+            sent = scene.sealed(1, &header, &body, |_| {});
+            let mut forged = sent.clone();
             forged[HEADER_LEN + 4000] ^= 1;
             scene.nets[1].borrow_mut().inject(1, &forged);
         }
         scene.turns(14);
         assert_eq!(
             scene.owner.report().dropped,
-            dropped + 3,
-            "the forged fragment and the two behind it, which find their upload ended"
+            dropped + 1,
+            "the forged fragment is dropped alone"
         );
         let replies = scene.replies(1);
         let errors: Vec<_> = replies.iter().filter_map(error).collect();
-        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
+        assert_eq!(errors, [], "{replies:?}");
         assert!(replies.iter().all(|reply| reply.kind != Kind::PutResult));
-        assert_eq!(scene.live(), 0);
+        assert_eq!(scene.live(), 1);
         assert!(!scene.visible(5), "nothing is published");
+        scene.nets[1].borrow_mut().inject(1, &sent);
+        scene.turns(14);
+        let replies = scene.replies(1);
+        assert!(replies.iter().any(|reply| reply.kind == Kind::PutResult));
+        assert_eq!(scene.owner.report().dropped, dropped + 1);
+        assert_eq!(scene.fetch(5), object);
     });
 }
 
@@ -7934,7 +7950,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_consumed_short_final_fragment_compares_by_its_retained_bytes,
     a_duplicate_prepare_keeps_the_sampled_expiry,
     a_failed_final_header_write_ends_the_upload_unpublished,
-    a_forged_fragment_in_a_pair_ends_the_upload,
+    a_forged_fragment_in_a_pair_is_refused_alone,
     a_fragment_above_the_grant_is_dropped,
     a_fragment_ahead_of_a_frame_a_replay_window_later_is_taken,
     a_fragment_ahead_of_a_frame_inside_its_replay_window_is_taken,
