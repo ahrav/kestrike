@@ -152,7 +152,9 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN};
+use super::evict::{
+    Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
+};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -232,6 +234,7 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    pub(super) sweep: SweepWords,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at [`KEPT_MOST`].
@@ -259,6 +262,7 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            sweep: SweepWords::none(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             met_step: AtomicU64::new(u64::MAX),
@@ -1301,7 +1305,7 @@ impl<P: Platform> Storage<P> {
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
         let escrow_units = self.pool.telemetry().escrow();
-        let sweep = super::evict::Sweep::of(tables.domain);
+        let sweep = self.sweep();
         DomainReport {
             free_units,
             placeable_units,

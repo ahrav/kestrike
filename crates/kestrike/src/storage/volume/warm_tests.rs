@@ -6852,3 +6852,33 @@ fn a_warm_load_s_commit_lists_its_restored_slots_by_place_ahead_of_the_first_req
         },
     );
 }
+
+#[test]
+fn a_warm_load_s_commit_starts_a_sweep_at_the_load_s_clock_and_a_loaded_sweep_replaces_it() {
+    use super::super::super::evict::Sweep;
+    let (store, entries, _) = written(3);
+    relaunch(
+        &store,
+        |storage, reader| decoded(storage, &entries, reader, false),
+        |storage, volume, control| {
+            settle(volume, control);
+            assert_eq!(volume.readiness(), State::Loaded);
+            let live = storage.live_pool().unwrap();
+            let start = live.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(start, 3, "premise: the load stores its last installed step");
+            assert_eq!(
+                storage.sweep(),
+                Sweep { start, victims: 0 },
+                "a load with no stored sweep starts one with no victim counted"
+            );
+            let loaded = Sweep {
+                start: 1,
+                victims: 2,
+            };
+            storage.resume_sweep(loaded);
+            assert_eq!(storage.sweep(), loaded);
+            let report = storage.domain_report().unwrap();
+            assert_eq!((report.sweep_step, report.sweep_taken), (1, 2));
+        },
+    );
+}

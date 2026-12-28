@@ -2292,6 +2292,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if committed {
             pool.commit_warm();
             pool.list_places();
+            let start = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            storage.resume_sweep(super::super::evict::Sweep { start, victims: 0 });
         }
         access.release();
         if !committed {
