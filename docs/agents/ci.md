@@ -1927,7 +1927,9 @@ when the step's test selection or the nightly pin changes.
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
   lane's header lists them. The artifact reference among those inputs
   (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
-  program, which stands outside this repository. At its start the lane
+  program, which stands outside this repository.
+  [The guest inputs of the QEMU lane](#the-guest-inputs-of-the-qemu-lane)
+  states how to make the four inputs without it. At its start the lane
   copies the inputs file and then the reference into a directory of its
   own, which `mktemp -d` makes under `RUNNER_TEMP` and the lane removes
   behind the envelope or at its exit. The lane parses its copy of the
@@ -2388,6 +2390,117 @@ advisory ASan cancellation rule. While no online runner carries an enabled
 lane's label, the job stays queued, the gate stays unsuccessful, and the run stays open until GitHub ends
 it after a day; `hardware.yml` cannot start and the next scheduled run waits
 behind it. A manual run confirms that a new registration takes jobs.
+
+### The guest inputs of the QEMU lane
+
+The four inputs that `/etc/kestrike/guest-inputs.env` names are made from public
+packages and one install of this repository's `install.sh`. A guest made so ran
+the lane's case at `main`'s commit `b047608e67`: on 28 December 2026 the tool
+`guest-binder` reported `qualified pass` in three of three runs, 59.6 to 60.3 s
+each, with QEMU 11.0.0 and the kernel 6.1.190-237.446 of Amazon Linux 2023. Those
+runs were under `tcg` on an aarch64 host, with a test executable cross-compiled for
+x86-64, so they show the inputs and are no run of the lane.
+
+1. Fetch the guest's packages and its kernel. The commands need no root. On a host
+   of another machine give `dnf` the option `--forcearch x86_64`. The guest's
+   kernel leaves `CONFIG_IOMMUFD` unset, as the bind requires
+   (`check_wc_kernel` of `crates/kestrike/src/bind/wc.rs`), and holds its modules
+   uncompressed: the package `kernel`, version 6.1, does both.
+
+   ```sh
+   export guest=$HOME/guest; mkdir -p "$guest"/{packages,kernel}
+   dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir "$guest/packages" \
+     bash coreutils util-linux iproute kmod glibc openssl-libs numactl-libs libuuid libaio libgcc libstdc++ zlib filesystem
+   dnf download --destdir "$guest" kernel
+   rpm2cpio "$guest"/kernel-6.1.*.rpm | (cd "$guest/kernel" && cpio -idm --quiet)
+   ```
+
+2. Write the guest's init as `$guest/init`. The kernel hands it each
+   `KESTRIKE_GUEST_*` word of the command line in its environment.
+
+   ```sh
+   cat > "$guest/init" <<'END'
+   #!/bin/bash
+   export PATH=/usr/bin:/usr/sbin HOME=/root LC_ALL=C
+   mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs devtmpfs /dev
+   mount -t tmpfs -o mode=755 tmpfs /run; mount -t tmpfs -o mode=1777 tmpfs /tmp
+   for module in irqbypass vfio vfio_virqfd vfio_iommu_type1 vfio-pci-core vfio-pci dummy veth; do
+     insmod "/lib/modules/$(uname -r)/$module.ko"
+   done
+   for _ in {1..100}; do [ ! -b /dev/nvme0n1 ] || break; sleep 0.1; done
+   groups=(/sys/kernel/iommu_groups/[0-9]*)
+   echo "guest-binder: ready kernel=$(uname -r) modules=$(cut -d' ' -f1 /proc/modules | sort | paste -sd,) iommu=${#groups[@]}"
+   cd /root
+   /usr/lib/kestrike/kestrike-tests --ignored --exact "$KESTRIKE_GUEST_TEST_ID" --test-threads=1 --nocapture
+   echo "guest-binder: exit $?"
+   echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; sleep 30
+   END
+   ```
+
+3. Make the kernel image and the initrd. The initrd holds the packages, the
+   modules, the kernel's configuration under `/boot` and the write-combining
+   manifest that `KESTRIKE_GUEST_WC_MANIFEST` names, whose `kernel`,
+   `config_sha256` and `module` lines are taken from those files. The user
+   namespace gives the archive's files to root.
+
+   ```sh
+   export modules=$(echo "$guest"/kernel/lib/modules/*); export release=${modules##*/}
+   install -m 0644 "$modules/vmlinuz" "$guest/vmlinuz"
+   unshare --user --map-root-user bash -eu > "$guest/initrd.img" <<'END'
+   root=$(mktemp -d "$guest/root.XXXXXX"); held=$root/lib/modules/$release
+   for package in "$guest"/packages/filesystem-*.rpm "$guest"/packages/*.rpm; do
+     rpm2cpio "$package" | (cd "$root" && cpio -idmu --quiet)
+   done
+   rm -rf "$root"/usr/share/{doc,man,info,locale} "$root"/usr/lib*/python3*
+   mkdir -p "$held" "$root"/{proc,sys,dev,run,tmp,etc/kestrike}; chmod 0755 "$root"
+   for module in irqbypass vfio vfio_virqfd vfio_iommu_type1 vfio-pci-core vfio-pci dummy veth; do
+     install -m 0644 "$(find "$modules/kernel" -name "$module.ko")" "$held/"
+   done
+   install -m 0644 "$modules/config" "$root/boot/config-$release"
+   install -m 0755 "$guest/init" "$root/init"
+   digest() { sha256sum < "$1" | cut -c1-64; }
+   { echo "kernel=$release"; echo "config_sha256=$(digest "$modules/config")"; echo "patch=distribution"
+     for name in vfio vfio_pci_core vfio_pci; do
+       file=$held/${name//_/-}.ko
+       echo "module=$name:/usr${file#"$root"}:$(digest "$file"):$(tr '\0' '\n' < "$file" | sed -n '/^srcversion=/{s///p;q}')"
+     done; } > "$root/etc/kestrike/wc-manifest.json"
+   (cd "$root" && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0) | gzip -1n
+   rm -rf "$root"
+   END
+   ```
+
+4. Where the hardware build's program has published no artifact reference, write
+   one from the portable install that this checkout's `install.sh build` made.
+   Such a reference states that install and no build outside the checkout.
+
+   ```sh
+   install=/opt/spdk-v25.05.1-x86-64-v2 name=x86_64-unknown-linux-gnu-x86-64-v2
+   generated=crates/spdk-sys/src/generated; record=$generated/installs/$name; mkdir -p "$guest/measure"
+   crates/spdk-sys/native/install.sh measure "$install/lib" "$install/include" "$guest/measure" > /dev/null
+   digest() { sha256sum < "$1" | cut -c1-64; }
+   jq -n --arg install "$install" --arg generated "$name" --arg header "$(sed -n 's/^Header digest: //p' "$record")" \
+     --arg generator "$(sed -n 's|^// Generator digest: ||p' "$generated/outputs/$(sed -n 's/^Output: //p' "$record")/bindings.rs")" \
+     --arg archives "$(digest "$guest/measure/native-archives.txt")" --arg rows "$(digest "$guest/measure/native-archive-rows.txt")" \
+     '{target: "x86_64-unknown-linux-gnu", rustflags: "-Ctarget-cpu=x86-64-v2", generated: $generated, header_digest: $header,
+       generator_digest: $generator, archives: $archives, archives_sha256: $rows, install: $install, source: "install.sh build"}' \
+     > "$guest/artifact-reference.json"
+   ```
+
+5. Write the inputs file. `KESTRIKE_GUEST_ACCEL` is `kvm` where the lane's account
+   can open `/dev/kvm`, and `tcg` elsewhere.
+
+   ```sh
+   printf 'KESTRIKE_GUEST_%s\n' "QEMU=$(command -v qemu-system-x86_64)" "KERNEL=$guest/vmlinuz" \
+     "INITRD=$guest/initrd.img" "ARTIFACT=$guest/artifact-reference.json" "ACCEL=kvm" > "$guest/guest-inputs.env"
+   ```
+
+6. Measure before the lane can credit a run with new inputs. The envelope refuses a
+   host whose machine, accelerator or `RUNNER_NAME` is another than those of
+   `verification/qemu/measurement.json`. A lane started on such a host builds the
+   test executable, writes the combined `evidence/guest-initrd.img` and then ends
+   at the envelope, so take the record's seconds and memory from runs of the lane's
+   `guest-binder` command over that initrd, under the runner's quota of four CPUs
+   and 12 GiB, and land the record ahead of the run that is to be credited.
 
 ### The Kani subject list
 
