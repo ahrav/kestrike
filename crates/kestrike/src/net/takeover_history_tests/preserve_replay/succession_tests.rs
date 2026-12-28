@@ -1,0 +1,291 @@
+//! The replay's steps of loss, takeover, fence, recovery, repeated landing and damage: the takeover histories' world
+//! over the store and the media that the first tenure leaves, and each successor's takeover and warm load on it.
+
+use std::collections::BTreeSet;
+
+use super::super::deposed_commands::Windowed;
+use super::super::{
+    Answer, Event, Serving, Source, World, content, fence_ahead, first, serve, store_client,
+};
+use super::{KEYS, Replay, State, holds, object};
+use crate::failover::evidence::Pair;
+use crate::failover::records::Host;
+use crate::failover::restart::{Failed, LocalSource, Restarted};
+use crate::failover::takeover::Check;
+use crate::failover::takeover::tests::takeover_of;
+use crate::storage::MetadataOutcome;
+use crate::storage::checkpoint::PossiblyNamed;
+use crate::storage::store_tests::{shard, stored};
+use crate::storage::warm_sim::{TenureA, block_unit, checkpoint_entries, layout};
+
+use super::tenure_tests::Tenure;
+
+/// What a run holds between two steps.
+pub(super) struct Scene<'s, 'a> {
+    /// The first tenure, until its loss.
+    pub(super) tenure: Option<Tenure<'s, 'a>>,
+    /// The world over the first tenure's store and media, from the first step that needs one on.
+    pub(super) world: Option<World>,
+    /// What a successor's takeover returned, until its loss or its attach.
+    taken: Option<Restarted>,
+}
+
+impl<'s, 'a> Scene<'s, 'a> {
+    pub(super) fn new(tenure: Tenure<'s, 'a>) -> Self {
+        Self {
+            tenure: Some(tenure),
+            world: None,
+            taken: None,
+        }
+    }
+
+    /// The first tenure, ahead of its loss.
+    pub(super) fn first(&mut self) -> Result<&mut Tenure<'s, 'a>, String> {
+        (self.tenure.as_mut()).ok_or_else(|| "a step of the lost first tenure".into())
+    }
+
+    /// The model's phase by who stands: a tenure over its volume, a successor whose takeover ended and which attached no
+    /// volume, or neither.
+    pub(super) fn stands(&self) -> &'static str {
+        match (&self.tenure, &self.taken) {
+            (Some(_), _) => "serving",
+            (None, Some(_)) => "fenced",
+            (None, None) => "lost",
+        }
+    }
+
+    /// The world, which the first call builds: the checkpoint the store names is its seeded cut, and the writes the
+    /// first tenure's device executed are the ones it lands again.
+    fn world(&mut self) -> Result<&mut World, String> {
+        if self.world.is_none() {
+            let tenure = self.first()?;
+            let named = stored(&tenure.records).1.checkpoint;
+            let named = named.ok_or("a loss with no named checkpoint")?;
+            let media = tenure.dev.control.shared_media();
+            let entries = checkpoint_entries(tenure.storage, &media, (shard(), named));
+            let a = TenureA {
+                media,
+                entries,
+                named,
+                attempts: tenure.dev.control.attempts(),
+                // No history of a world reads the capturing tenure's own counts.
+                writer: (0, 0),
+                absent: 0,
+            };
+            let world = World::over(a, tenure.records.clone(), false, |_| None);
+            self.world = Some(world);
+        }
+        self.world.as_mut().ok_or_else(|| "no world".into())
+    }
+
+    /// Drops the first tenure with its volume and its device, or the successor that ended its takeover.
+    pub(super) fn lose(&mut self) -> Result<(), String> {
+        if self.tenure.is_some() {
+            self.world()?;
+            self.tenure = None;
+            return Ok(());
+        }
+        holds("loss of no tenure", self.taken.take().is_some())
+    }
+}
+
+/// The pair of `host`'s local record.
+fn pair_of(world: &World, host: Host) -> Option<Pair> {
+    world.host(host).1.local().ok().map(|local| local.pair())
+}
+
+/// The pair that holds the shared reservation, and each registered pair.
+fn registrants(world: &World) -> (Option<Pair>, Vec<Pair>) {
+    let reservation = world.reservation.borrow();
+    let holder = reservation.entries.iter().find(|entry| entry.holder);
+    let pairs = reservation.entries.iter().map(|entry| entry.pair).collect();
+    (holder.map(|entry| entry.pair), pairs)
+}
+
+impl Replay<'_> {
+    /// Damages the unit that the last fill of model unit `unit` took.
+    pub(super) fn corrupt(&mut self, scene: &mut Scene<'_, '_>, unit: i64) -> Result<(), String> {
+        let filled = self.fills.values().rev().find(|filled| filled.unit == unit);
+        let filled = filled.ok_or("damage of a unit that no fill took")?;
+        let at = filled.fact.device_unit as u32;
+        let world = scene.world()?;
+        if !self.drops("corrupt") {
+            world.corrupt(at);
+        }
+        Ok(())
+    }
+
+    /// Lands model write `w` while its attempt lives: a fill's payload write again, or a removal record's block for the
+    /// first time, its completion left out.
+    pub(super) fn land(&mut self, scene: &mut Scene<'_, '_>, w: i64) -> Result<(), String> {
+        if let Some(filled) = self.fills.get(&w) {
+            let landed = scene.world()?.land_again(filled.fact.device_unit as u32);
+            return holds("land: the unit's one write", landed == 1);
+        }
+        holds("land of no write", self.removals.contains_key(&w))?;
+        scene.first()?.land_waiting()
+    }
+
+    /// The takeover of the record's standby, or of the fresh host the reconciler designates where the record names none,
+    /// behind the fence of the owner that a standby's takeover waits on. It compares the model state `after` once the
+    /// takeover's record write is acknowledged and its preempt not issued. Where `fenced` it then goes on through its
+    /// preempt, which must end the holder's registration and no other; otherwise the successor is lost there.
+    pub(super) fn take_over(
+        &mut self,
+        scene: &mut Scene<'_, '_>,
+        after: &State,
+        fenced: bool,
+    ) -> Result<(), String> {
+        let stopped = !fenced || self.drops("fence");
+        let world = scene.world.as_mut().ok_or("a takeover ahead of a loss")?;
+        if stored(&world.records).1.standby.is_none() {
+            world.designate_fresh();
+        }
+        let standby = stored(&world.records).1.standby;
+        let host = standby.ok_or("a takeover by no standby")?;
+        fence_ahead(&world.records, world.shard, host);
+        let scene_ahead = &*scene;
+        let world = scene_ahead.world.as_ref().ok_or("no world")?;
+        let (card, local) = world.host(host);
+        let (holder, mut pairs) = registrants(world);
+        let mut differs = None;
+        let mut window = || {
+            differs = self.agree(scene_ahead, after).err();
+            if stopped || differs.is_some() {
+                return Err(Failed(None));
+            }
+            Ok(())
+        };
+        let mut device = Windowed {
+            card,
+            window: &mut window,
+        };
+        let path = takeover_of(&world.records, host);
+        let taken = path.run(&mut store_client(&world.records), &local, &mut device);
+        if let Some(differs) = differs {
+            return Err(differs);
+        }
+        let taken = match taken {
+            Ok(taken) if !stopped => taken,
+            Err(refused) if stopped && refused.check == Check::Preempt(Failed(None)) => {
+                return Ok(());
+            }
+            ended => return Err(format!("takeover {:?}", ended.map(drop))),
+        };
+        let own = pair_of(world, host);
+        pairs.retain(|pair| Some(*pair) != holder && Some(*pair) != own);
+        let (now, mut left) = registrants(world);
+        left.retain(|pair| Some(*pair) != own);
+        holds("registrants", now == own && left == pairs)?;
+        scene.taken = Some(taken);
+        Ok(())
+    }
+
+    /// The successor's open, attach and activation, and a client's read of each key. It compares the model state `after`
+    /// while the successor serves.
+    pub(super) fn recover(
+        &mut self,
+        scene: &mut Scene<'_, '_>,
+        after: &State,
+    ) -> Result<(), String> {
+        self.unseen = false;
+        let taken = scene.taken.take();
+        let taken = taken.ok_or("recover: no session to attach under")?;
+        let world = scene.world.as_mut().ok_or("no world")?;
+        let (known, session) = (taken.read().version(), taken.session().get());
+        let named = taken.read().value().checkpoint;
+        let possible = PossiblyNamed::new((shard(), session), layout(), named);
+        serve(world, taken, Source::Named, |world, serving, outcome| {
+            if outcome != MetadataOutcome::Open {
+                return Err(format!("recover {outcome:?}"));
+            }
+            self.reads_agree(world, serving, after)?;
+            self.tenure_agrees(serving.storage, &possible, after)?;
+            self.load_agrees(serving, after)?;
+            self.kept_agrees(Some(known), after)?;
+            self.landed_agree(after)?;
+            self.world_agrees(Some(world), "serving", after)
+        })
+    }
+
+    /// The removal records whose block stands on the media against the model's: its `recover` takes each of them for
+    /// durable and leaves none pending.
+    fn landed_agree(&self, st: &State) -> Result<(), String> {
+        let landed = self.removals.iter();
+        let landed = landed.filter(|(_, (_, lsn))| !self.blank(block_unit(*lsn)));
+        let landed = landed.map(|(t, _)| t);
+        let agrees = st.tombs.iter().eq(landed) && st.pend_tomb.is_empty();
+        holds("removal records", agrees)
+    }
+
+    /// The keys whose read a client gets whole against the model's recovered entries, and those whose read ends with the
+    /// owner's integrity failure and no byte against its lost ones. Every other key misses.
+    fn reads_agree(
+        &self,
+        world: &mut World,
+        serving: &mut Serving<'_>,
+        st: &State,
+    ) -> Result<(), String> {
+        let (mut served, mut failed) = (BTreeSet::new(), BTreeSet::new());
+        for key in KEYS {
+            let n = object(key);
+            serving.read(world, n, &[first(n)]);
+            match world.events.last() {
+                Some(Event::Read { answer, .. }) => match answer {
+                    Answer::Hit(_, bytes) if *bytes == content(n, first(n)) => {
+                        served.insert(key);
+                    }
+                    Answer::Unreadable(_) => {
+                        failed.insert(key);
+                    }
+                    Answer::Missing => {}
+                    _ => return Err(format!("read of key {key}")),
+                },
+                _ => return Err(format!("no read of key {key}")),
+            }
+        }
+        let keys = |entries: &BTreeSet<i64>| -> Option<BTreeSet<i64>> {
+            let filled = entries.iter().map(|w| self.fills.get(w));
+            filled.map(|filled| Some(filled?.key)).collect()
+        };
+        holds("recovered entries", keys(&st.recovered) == Some(served))?;
+        holds("lost entries", keys(&st.lost) == Some(failed))
+    }
+
+    /// The load's own report: it installed the entries the model recovers and the ones it counts lost, and it counts no
+    /// failed unit and no damaged suffix, for a damaged payload unit as well.
+    fn load_agrees(&self, serving: &Serving<'_>, st: &State) -> Result<(), String> {
+        let warm = serving.owner.recovery_report().warm;
+        let installed = st.recovered.union(&st.lost).count() as u64;
+        let report = (warm.installed, warm.failed_units, warm.suffix_damage);
+        holds("load report", report == (installed, 0, 0))
+    }
+
+    /// The model's phase against who `stands`, or `bumped` where the record's owner does not hold the shared
+    /// reservation, and the model's damaged units against the world's damage rows with no repair behind them. Ahead of a
+    /// world the first tenure serves and nothing is damaged.
+    pub(super) fn world_agrees(
+        &self,
+        world: Option<&World>,
+        stands: &str,
+        st: &State,
+    ) -> Result<(), String> {
+        let holds_shard = world.is_none_or(|world| {
+            let owner = pair_of(world, stored(&world.records).1.owner);
+            owner.is_some() && registrants(world).0 == owner
+        });
+        let phase = if holds_shard { stands } else { "bumped" };
+        holds("phase", st.phase == phase)?;
+        let damaged = world.iter().flat_map(|world| {
+            let whole = |unit: u32| world.repairs.contains(&(unit, world.damage_rows(unit)));
+            world.damaged().filter(move |unit| !whole(*unit))
+        });
+        let model = |unit: u32| {
+            let mut fills = self.fills.values().rev();
+            let took = fills.find(|filled| filled.fact.device_unit == u64::from(unit));
+            took.map(|filled| filled.unit)
+        };
+        let damaged: Option<BTreeSet<i64>> = damaged.map(model).collect();
+        holds("damage rows", damaged.as_ref() == Some(&st.corrupted))
+    }
+}

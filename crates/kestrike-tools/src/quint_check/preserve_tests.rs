@@ -203,20 +203,17 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
     bound(&replay(), ("slotsExhausted", "preserve", "preserve.qnt"));
 }
 
-/// The actions of the committed trace `name`, as Quint recorded them behind the initial state.
-fn taken(name: &str) -> Vec<String> {
+/// The steps of the committed trace `name`, the states behind its initial one.
+fn taken(name: &str) -> usize {
     let path = format!("{FIXTURES}/{name}.itf.json");
     let written = crate::quint_check::sweep_tests::source_text(&source().join(".."), &path);
     let trace = crate::json::parse(&written).unwrap();
-    let states = array(object(&trace).get("states").unwrap());
-    let action = |state: &Value| text(object(state).get("mbt::actionTaken").unwrap()).to_owned();
-    states[1..].iter().map(action).collect()
+    array(object(&trace).get("states").unwrap()).len() - 1
 }
 
-/// Each declared count of driven steps is the count of actions its committed trace records ahead of the first that the
-/// replay leaves out, 49 of the 89 steps together. A declaration that drives a trace's `lose`, `landId` or `corrupt`,
-/// or stops ahead of an action the replay drives, fails. The judge takes the replay's report of those 49 steps and
-/// refuses a report of 50 or of every recorded step.
+/// Each declared count of driven steps is every step its committed trace records, 89 together. The judge takes the
+/// replay's report of those 89 steps and refuses a report of the 49 that the first tenures take, or of one step more or
+/// less.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
@@ -224,16 +221,13 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
     let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
     let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
     assert_eq!(steps.len(), declared.traces().len());
-    let own = ["ackId", "applyId", "capture", "drop", "fill", "tombDone"];
     for (trace, driven) in declared.traces().iter().zip(&steps) {
-        let taken = taken(trace.name());
-        let leading = (taken.iter()).take_while(|action| own.contains(&action.as_str()));
-        assert_eq!(*driven, Integer::from(leading.count()), "{}", trace.name());
+        let taken = Integer::from(taken(trace.name()));
+        assert_eq!(*driven, taken, "{}", trace.name());
     }
-    assert_eq!(Integer::sum(&steps), Some(Integer::from(49usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(49, true), (50, false), (89, false)] {
+    for (actions, held) in [(89, true), (49, false), (88, false), (90, false)] {
         let log = format!(
             "core replay: traces=9 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );
