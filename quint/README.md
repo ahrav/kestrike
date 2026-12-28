@@ -5246,7 +5246,11 @@ cases.
 The last row's seconds are one run at eight TLC workers on a 32-vCPU Graviton4
 (Neoverse V2) host with nothing else running, under Quint 0.33.0 and Apalache
 0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and Temurin
-21.0.12.1. Its longest history has 51 steps, so the bound cuts none.
+21.0.12.1. Its longest history has 51 steps, so the bound cuts none. The same
+model with two lost replies in place of one, a page-request limit of 18 and
+`BOUND` 90 finished with no violation at 233,154,077 distinct states and depth
+63, in 92 minutes at 18 workers on that host beside other runs; no case holds
+that run.
 
 Steps of each reach and mutant trace, the states after the initial one, from
 one run at eight TLC workers at revision 0a296d414; a parallel search need
