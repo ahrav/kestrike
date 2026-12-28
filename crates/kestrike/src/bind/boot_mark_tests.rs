@@ -1028,7 +1028,8 @@ fn reported(root: &Path) -> i32 {
 /// opens the name with no comparison of its mount with the directory's fails those two rows: in the covering
 /// file's boot it answers, ahead of the lock and under it, that a mark of the boot stands, and in the other
 /// boot it answers ahead of the lock that none does, with no refusal. So does a reader that compares device
-/// numbers, and one that turns the refusal into the answer that no mark of the boot stands.
+/// numbers, and a read ahead of the lock that turns the refusal into the answer that no mark of the boot
+/// stands.
 #[test]
 fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount() {
     run_body(
