@@ -885,7 +885,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 } => {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
-                        let version = info.identity().version;
+                        let identity = info.identity();
+                        let version = identity.version;
                         let (key, len) = (reading.key, reading.class.staged());
                         let (first, check) = (reading.pattern).get_or_insert_with(|| {
                             let check = match pool {
@@ -894,7 +895,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             };
                             (version, check)
                         });
-                        let (bytes, alike) = (chunk.bytes(), *first == version);
+                        let alike = *first == version && identity.key == key_bytes(key);
+                        let bytes = chunk.bytes();
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {

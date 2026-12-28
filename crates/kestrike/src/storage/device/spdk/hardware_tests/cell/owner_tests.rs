@@ -9746,6 +9746,16 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
 
 #[test]
 fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched() {
+    relabeled_chunks(2);
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_key_at_one_version_makes_its_get_mismatched() {
+    relabeled_chunks(1);
+}
+
+/// When `relabels` is true, later chunks of the get for key 2 carry the metadata from the first chunk of the get for key 3.
+fn relabeled_chunks(lender: u64) {
     for (relabels, outcome) in [(false, Outcome::Hit), (true, Outcome::Mismatched)] {
         let mut tuned = Shape {
             concurrency: 2,
@@ -9764,7 +9774,7 @@ fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched()
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
         let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-        let fills = [of(Op::Fill, 2, 1), of(Op::Fill, 3, 2)];
+        let fills = [of(Op::Fill, 2, 1), of(Op::Fill, 3, lender)];
         let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fills));
         assert_eq!(acked, [Outcome::Acked; 2]);
         let mut relabeled = Relabeled {
@@ -9774,7 +9784,7 @@ fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched()
             last: None,
         };
         let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
-        for (id, key, version, outcome) in [(0, 3, 2, Outcome::Hit), (1, 2, 1, outcome)] {
+        for (id, key, version, outcome) in [(0, 3, lender, Outcome::Hit), (1, 2, 1, outcome)] {
             assert_eq!(ops.start(id, of(Op::Get, key, version)), None);
             let mut ended = Vec::new();
             for _ in 0..65536 {
@@ -9783,7 +9793,11 @@ fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched()
                 }
                 ops.step(&mut ended);
             }
-            assert_eq!(ended, [(id, outcome)], "relabels {relabels}");
+            assert_eq!(
+                ended,
+                [(id, outcome)],
+                "relabels {relabels}, lender {lender}"
+            );
         }
         drop(ops);
         let _ = stop(&mut rig, tenure);
