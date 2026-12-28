@@ -13,6 +13,7 @@ use crate::failover::zone_loop::config::{
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
 };
 use crate::failover::zone_loop::tests::config as zone_tests;
+use crate::failover::zone_loop::tests::spread::Spread;
 use crate::host::config::{CLIENTS_MAX, Client, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
 use crate::net::ownership::Shard;
@@ -252,6 +253,38 @@ fn step_eight_of_the_activation_runbook_states_the_least_page_for_each_entry_a_k
         grouped(coverage_ceiling() / (INTERVALS as u64 * least))
     );
     assert!(step.contains(&sentence), "step 8 states: {sentence}");
+}
+
+/// Of two colors each holds one role of every shard, so 111 shards take 111 places in the smaller color. By hand: 11
+/// hosts hold 110 places and 12 hold 120. 23 hosts give the smaller color 11, and so do 24 or 25 with one of its hosts
+/// lost, so one shard keeps no standby; 24 whole, and 26 with one lost, give it 12.
+#[test]
+fn the_worked_example_s_shards_each_keep_a_standby_on_the_hosts_the_sizing_page_states() {
+    let left = |hosts, colors, lost: &[u64]| {
+        let partitions = 4;
+        let zone = Spread {
+            hosts,
+            partitions,
+            colors,
+        };
+        zone.unprotected(111, lost)
+    };
+    assert_eq!(
+        (left(23, 2, &[]), left(24, 2, &[]), left(23, 3, &[])),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        (left(24, 2, &[1]), left(25, 2, &[2]), left(26, 2, &[1])),
+        (1, 1, 0)
+    );
+    assert_eq!(left(24, 3, &[1]), 0);
+    let mut page = Page::read();
+    page.states(
+        "A shard's owner and its standby stand on hosts of two colors, so where the hosts have two colors each \
+         color holds one role of every shard and takes 12 hosts for the 111 shards: 24 hosts in all, or 26 to \
+         keep a standby for each shard with one host lost. Where they have three colors, 23 hosts and 24 are \
+         enough.",
+    );
 }
 
 #[test]
@@ -1576,10 +1609,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {hosts} hosts or more at a `host_roles_max` of {HOST_ROLES_MAX}."
     ));
     let max = u64::from(HOST_ROLES_MAX);
-    let spared = hosts + u64::from((hosts - 1) * max < roles);
     page.states(&format!(
-        "{hosts} hosts leave {} roles free. To keep a standby for each shard with one host lost takes \
-         {spared}.",
+        "{hosts} hosts leave {} roles free.",
         hosts * max - roles
     ));
     let role = example.budgets;

@@ -106,8 +106,8 @@ pub const HOST_HOLD: Fraction = Fraction {
     numerator: 1,
     denominator: 4,
 };
-/// Default: census entries that may name one host, 6.
-pub const STANDBYS_PER_HOST_MAX: u32 = 6;
+/// Default: census entries that may name one host, 10, so a host that owns no shard can fill each of its roles.
+pub const STANDBYS_PER_HOST_MAX: u32 = HOST_ROLES_MAX;
 /// The roles one host holds, owned shards and census entries together, 10: the value an operator writes into a
 /// directory's `host_roles_max`.
 pub const HOST_ROLES_MAX: u32 = 10;
@@ -770,6 +770,13 @@ impl ZoneBounds {
     /// [`ConfigRefusal::FenceBound`].
     pub fn fence_us(&self) -> u64 {
         self.fence_us
+    }
+
+    /// The takeover's bound, `fence_us + silent_us`. A nomination holds its standby's place for this span, counted
+    /// from the slot's failure (`unlisted_standby` in `zone_loop::plan`) or from the first survey that read the
+    /// standby's takeover waiting (`ZoneLoop::silent`).
+    pub fn takeover_us(&self) -> u64 {
+        self.fence_us.saturating_add(self.silent_us)
     }
 
     pub fn unserved_us(&self) -> u64 {
