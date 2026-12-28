@@ -4370,6 +4370,27 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
     );
 }
 
+#[test]
+fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_start_and_ahead_of_its_attach()
+ {
+    let source = include_str!("bound.rs");
+    let text = &source[source.find("\nfn bound_run<").unwrap()..];
+    let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+    let parts: Vec<&str> = body.split("*guard=Some(announced(bound.run));").collect();
+    let [ahead, behind] = parts[..] else {
+        panic!("the run's body installs its guard once: {body}");
+    };
+    let started = "Environment::initialize_reserved(&config,&mutreservation,Some(log))});letenv=matchinitialized{";
+    assert!(
+        ahead.contains(started),
+        "the guard stands behind the statement that binds the started environment: {ahead}"
+    );
+    assert!(
+        behind.starts_with("let(outcome,watchdog,arena)=attach_and_bump(&env,"),
+        "the attach is the guard's next statement: {behind}"
+    );
+}
+
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
     sim_run_for(storage, receipt, Duration::from_millis(200))
 }
