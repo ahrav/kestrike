@@ -4288,16 +4288,17 @@ record may be split across two blocks. A
 block below the certified end may be damaged. Host loss keeps the open block
 and every unlanded attempt from the successor; the successor's fence ends the
 attempts, and its recovery replays the checkpoint and then every suffix of
-the chain from the cut. The successor's suffix starts at the predecessor's
-reserved end.
+the chain from the cut, each up to the end that
+[its place in the chain](#closed-end-of-an-earlier-suffix) gives it. The
+successor's suffix starts at the predecessor's reserved end.
 
 A successor whose warm load refuses a damaged history falls back
 (`fallBack`, catalog entry G3 of the cold fallback's specification), the
 bring-up's verdict of drop and the drop together, with no held final status
 behind it
 (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`). The action is offered where the
-replay would report damage: a block from the cut to a certified end that is
-not on the medium undamaged under its session. One write of the successor's
+replay would report damage: a suffix has a hole below its certified end or a
+valid block behind its first hole. One write of the successor's
 record drops the checkpoint, the cut and the chain together: the record
 names no checkpoint, no entry and no earlier suffix, and the floor of
 required history is the reserved end. That tenure installed nothing and wrote
@@ -4309,9 +4310,10 @@ checkpoint loads nothing, keeps no suffix and owes no entry, whatever the
 medium still holds under the earlier sessions, and it stays unnamed until the
 tenure's first publish. A cold tenure that is lost before that publish opens
 cold again.
-The model keeps `recover` on a damaged history beside the fallback, so both
-the fault-local load that `Retained` states and the whole-load refusal that
-the ruled bound accepts are in its scheduler. The fallback empties the durable
+The model keeps `recover` on a damaged history beside the fallback. Such a load
+computes the entries that `Retained` and the other properties read, and the
+model refuses it as the code does: it writes nothing, and the run ends there.
+`fallBack` leads on from the same state. The fallback empties the durable
 evidence `Retained` reads, so a cold open is held to `DroppedNeverReturns`
 and loses the whole set by design. The refusal's other causes, the drop's
 conditions and the record's version are outside this model; the Rust tests
@@ -4352,16 +4354,17 @@ up to each suffix's first hole, and the inserts behind it are named as
 dropped. The checkpoint is level 0 and each suffix its own later level: a
 later level's entry supersedes an earlier entry on its unit, and two entries
 of one level on a unit are both withheld. A hole below a suffix's certified
-end is damage, and the recovery raises each suffix's certified end to the
-blocks it read whole.
+end is damage, and so is a hole of a suffix that a later valid block of it
+follows.
 
 | Property | Guarantee |
 |---|---|
 | `OneOwner` | No two recovered entries own one payload unit or one key (P6). |
 | `ReplayReflectsCut` | A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level (P5). |
-| `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER). |
-| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of one of its own tombstones was damaged. The ghost `tombAt` keeps the first and last block LSNs of every tombstone of an id, so a resurrected entry that the successor removes again keeps the exception its damaged tombstone grants, and damage to another record's block grants none. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds for an id from the first damage to the first or last block of any of its tombstones, a split tombstone that never became whole included. It holds per id, so a payload that a later removal of the same resurrected id released before its tombstone was durable falls under it too; the hold in `evict` and `replace` rules that release out, and no invariant checks the hold apart from `RecoveredIntact`. |
-| `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact (R2, R3). |
+| `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER), apart from one that a closed end hides from every load. |
+| `ClosedEndExact` | A load of the record as it stands applies from each suffix that a later one follows exactly the records that the load which established its end applied, and finds no hole below that end. Where a fault damaged a block below the end, the load finds the hole and is refused (CLOSED-TAIL). |
+| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides; damage to another record's block grants no exception. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
+| `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact (R2, R3). A tombstone that a closed end hides excuses no entry. |
 | `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). `fallback-keeps-chain`, whose drop clears the checkpoint's entries and keeps its name, the cut and the chain, breaks it at the next open, which replays X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
 | `UnnamedHoldsNothing` | A record that names no checkpoint holds no entry and no suffix. The shape the Rust refuses is a record with a suffix and no checkpoint, which this property excludes. `fallback-leaves-suffix`, whose drop clears the name and keeps the cut and the chain, breaks it at the fallback. |
 | `ColdOpenIsEmpty` | A cold open loads no entry and leaves none live. `cold-open-reloads-durable`, whose cold open loads the lost cold tenure's durable entries while the base and the chain stay empty, breaks it at the second cold open of `run-coldAgain`, where `DroppedNeverReturns` and `UnnamedHoldsNothing` hold. |
@@ -4374,12 +4377,12 @@ blocks it read whole.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 126 cases, five of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 142 cases, five of them
 over the second module, `suffixClosed`. `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
-`safety` under the free scheduler at `BOUND = 12`; each of the thirteen
+`safety` under the free scheduler at `BOUND = 12`; each of the fourteen
 free-scheduler properties alone and the six witnesses run at `BOUND = 9`.
 `HandoffCutIsExact`, `TransferAtCertifiedHead` and `TransferFollowsPublish`
 have no case of their own: `handoff-safety` checks them within `safety` under
@@ -4410,15 +4413,18 @@ recipe.
 | `run-staleUnit` | A unit of the predecessor's range with no block of its LSN ends that suffix's tail. |
 | `run-publishAfterRecordedRemoval` | A pass publishes after a recorded REMOVE of its snapshot member; the replay from the pass's cut excludes the member and installs the fill that took its unit. |
 | `run-uncertifiedCap` | An eviction is refused at the certified end plus the cap and admitted after a certify. |
-| `run-damagedTombReused` | X resurrects through its damaged REMOVE over a later fill's payload, with the damage reported, and enters the successor's published cut, which puts the damaged block below the replay's start; a later tenure's landing replaces that block, and the two recoveries after the publish load X and report no damage, with the exception still granted by the ghost's record. |
+| `run-damagedTombReused` | X's REMOVE lands above the end that the successor closed and is damaged there: no load reports it. The successor's publish drops the first suffix, a later tenure's landing takes the damaged block's unit, and X recovers with its own payload. |
 | `run-splitTombFirstDamaged` | A split REPLACE of X completes and is certified, a fill takes X's released unit, and the REPLACE's first block is damaged: X resurrects over the fill's payload with the damage reported. |
 | `run-splitTombLastDamaged` | The same with the REPLACE's second block damaged. |
-| `run-removedAgain` | X resurrects through its damaged REMOVE over a fill that took its unit; the successor removes X again, seals that REMOVE and loses its host before the block lands, and the next recovery resurrects X once more, with both tombstones on record and the first one damaged. |
+| `run-removedAgain` | X's REMOVE is pending when A is lost and lands once B has recorded its suffix. B, which loaded X, removes it again and is lost before that REMOVE lands: C reads A below its closed end alone and loads X once more, with A's REMOVE whole on the medium. |
 | `run-coldFallback` | X and Y are durable and certified and Y's block is damaged: the successor drops the checkpoint, the cut and the chain, and the next incarnation opens cold, loads nothing, X's intact INSERT included, and reports no damage. |
 | `run-coldFallbackRemovedKey` | The dropped checkpoint held X, whose REMOVE is whole on the medium above the dropped cut, beside Y's damaged INSERT: the cold open loads neither. |
 | `run-coldThenWarm` | The cold tenure inserts an entry of its own and publishes its first checkpoint, and the recovery after its host loss loads exactly that entry. |
 | `run-coldAgain` | The cold tenure's entry is durable in its block and the host is lost before the tenure's first checkpoint: the record names none, and the next incarnation opens cold and loads nothing. |
 | `run-fallBackUnnames` | The fallback's one write leaves the record with no checkpoint name, no entry and no suffix, its cut at the reserved end. |
+| `run-stopBetweenWrites` | B raises A's certified end and is lost ahead of its own suffix's record. X's REMOVE lands, and C, for which A is the last suffix, reads it and excludes X. |
+| `run-splitAtClosedEnd` | A's certified end stands between the two blocks of one INSERT. The second block lands behind B's suffix, and C applies nothing of the INSERT. |
+| `run-damageBelowClosedEnd` | A block below A's closed end is damaged: C's load is refused. |
 
 | Mutant | Breaks |
 |---|---|
@@ -4437,7 +4443,12 @@ recipe.
 | `release-beside-damage` | `RecoveredIntact`: the same early release with damage to the block before the lost one-block REMOVE, which grants that tombstone no exception. |
 | `tomb-first-block-unread` | `RecoveredIntact`: an exception that reads a tombstone's last block alone refuses `splitTombFirstDamaged`. |
 | `tomb-last-block-unread` | `RecoveredIntact`: an exception that reads a tombstone's first block alone refuses `splitTombLastDamaged`. |
-| `forgets-damaged-tombstone` | `RecoveredIntact`: a ghost that keeps only an id's latest tombstone refuses `removedAgain`, whose second REMOVE hides the damaged first one. |
+| `forgets-damaged-tombstone` | `RecoveredIntact`: a ghost that forgets every tombstone where a suffix closes, those below its end included, grants a damaged one no exception. |
+| `open-tail` | `ClosedEndExact`: a load reads the whole of a suffix that a later one follows, and applies the REMOVE that landed above its certified end. |
+| `record-read-past-the-closed-end` | `ClosedEndExact`: a load counts a split record whole by a block at the closed end. |
+| `own-suffix-with-no-raised-end` | `ClosedEndExact`: a tenure records its suffix ahead of the raised end, which hides records that its load applied. |
+| `end-past-hole` | `ClosedEndExact`: the raised end lies one block past the hole that the load met. |
+| `end-read-again-at-the-write` | `ClosedEndExact`: the write raises the end to what the medium holds then, a block that landed behind the load included. |
 | `cut-at-publish` | `RecoveredIntact`: a pass's cut taken at its publication instead of its start skips the recorded REMOVE of its snapshot member. |
 | `cap-skipped` | `UncertifiedBounded`: an append past the certified end plus the cap is admitted. |
 | `fallback-keeps-base` | `NoResurrection`: a fallback that keeps the checkpoint with its name and clears the chain lets the next open load X under its whole REMOVE. |
@@ -4492,8 +4503,7 @@ the preservation model does. The model's atomic publish captures and
 publishes in one step and its pass splits the snapshot from the publication,
 its removals are all recorded, its blocks hold one record each, its pending blocks land in any order and it has no slots, so
 block packing, sequence continuity, the record codec, the slot half of the
-one-owner rule, the admission bounds and the damage-or-tail classification of
-a hole after a valid block are checked by the Rust tests of
+one-owner rule and the admission bounds are checked by the Rust tests of
 `storage::recovery::delta`, `delta_replay` and `suffix`. A released payload
 unit is held until its tombstone's block completes and is then reusable by
 the same tenure; the model has no quarantine for a stale payload attempt, so
@@ -4509,15 +4519,55 @@ Unlike the preservation model, journal blocks may
 be damaged here: a damaged certified tombstone resurrects its entry, which may
 sit on a unit a later fill of its own level took; that entry's checked bytes
 then fail the hit's identity check, a safe miss, and `RecoveredIntact` names
-that one exception. The model's `recover` installs its load whatever the
+that one exception. The model's `recover` computes its load whatever the
 damage, and the Rust `SuffixReport::installable` is false for a load with a
 damage hole, so `Retained` and the `RecoveredIntact` exception describe the
-entries a replay computes. The model's recovery replays every suffix of the
-chain from the cut. The Rust replay reads a suffix that a later session's
-recorded suffix follows below its certified end and no further, so the two
-apply the same records only where a tenure's blocks land in LSN order, no
-block lands behind a recovery, the load that raised the end installed over
-no damage, and no block that load took for a hole reads whole later.
+entries a replay computes.
+
+### Closed end of an earlier suffix
+
+A load reads a suffix that a later one follows only below its certified end, and
+the chain's last suffix up to its reserved end (`readEnd`; `closed`, `replayed`
+and `records` in `storage/recovery/delta_replay.rs`). `ClosedEndExact` states what
+that rule owes: once a later tenure's suffix is recorded, each later load applies
+from the earlier suffix exactly the records that the load which established its
+end applied. The ghost `applied` holds those records.
+
+| Step | In the model | In the code |
+|---|---|---|
+| Load | `load(late)`: the fence ends every pending attempt but the one of `late`, and the end that the load established for the chain's last suffix is owed. | the warm load; `certified` in `storage/volume/warm.rs` |
+| First store write | `raiseEnd` | `certify_suffixes` in `storage/checkpoint.rs` |
+| Second store write | `openSuffix`; it waits until no end is owed. | `reserve_suffix`, which `open_checked` calls behind the first write |
+| All three with no stop between | `recover`, whose fence ends every attempt | the same calls |
+
+The host may be lost ahead of each write. A pending block may land behind the
+load, between the writes and in a later tenure, as long as no later block took its
+unit; a landing over a later tenure's block stays outside the model, as END
+states. Blocks of one tenure land in any order, and a load that meets a valid
+block behind a hole is refused. Every block can be damaged but one that a load
+still reads above its suffix's certified end, since a load takes that damage for
+the unflushed tail.
+
+`suffix-safety` takes every one of these steps within its 12 turns. Two further
+searches check `safety` for twelve turns behind a root of eight, and each must
+reach its last turn:
+
+| Search | Root | Distinct states | Depth |
+|---|---|---|---|
+| `suffix-chain-one-safety` | One lost tenure: X is durable, and the blocks of X's REMOVE and of Y's INSERT are pending. | 5,413,187 | 21 |
+| `suffix-chain-two-safety` | Two lost tenures: X is durable in the first suffix, and X's REMOVE is pending in the second. | 3,543,374 | 21 |
+
+The second search takes the model with `RESERVE = 1`, so that a region of four
+blocks holds four suffixes. Its witness `witnessFourSuffixes` reaches a load that
+reads the suffixes of four tenures and reports no damage. The witness
+`witnessClosedBlock` of the first search reaches a load that meets a valid block
+above a closed end.
+
+Limits: two keys, two payload units and four blocks, so a chain of four suffixes
+gives each tenure one block. The record holds at most four suffixes
+(`MAX_CHAIN`), the most that the second search reaches. The store's writes land
+whole and in order, and no write has an unknown outcome. Each load reads the
+medium in one step.
 
 ### Close of admission
 
@@ -4542,13 +4592,13 @@ scheduler. The bounds stand in the module's own text, so its cases bind none.
 | Case | Outcome |
 |---|---|
 | `closed-typecheck` | `quint typecheck` passes on the whole file. |
-| `closed-safety` | `closedSafety` holds: 18,971,868 distinct states, depth 13. |
+| `closed-safety` | `closedSafety` holds: 18,228,276 distinct states, depth 13. |
 | `closed-reach-neverClosedReleaseRecovered` | A recovery loads an entry whose unit the lost tenure returned under its closed admission, in 8 steps. |
 | `closed-mutant-close-read-ahead-of-the-gate-alone` | A claim samples the close ahead of the gate and does not read it again: it takes the returned unit and writes it, which breaks `ClosedReleaseUnclaimed`. |
 | `closed-mutant-placement-writes-with-the-close-unread` | A shard hold that reads no close lets a placement write the returned unit, which breaks `ClosedReleaseUnclaimed`. |
 
-`closed-safety` took 257 and 262 seconds at eight workers in two runs, the
-second beside two other runs, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
+`closed-safety` took 341 seconds at eight workers in one run beside two other
+runs, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
 that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 
 What the module leaves out: one claim runs at a time, ends at its write or at a
@@ -4568,24 +4618,22 @@ first module.
 
 ### Replay against the suffix log
 
-`crates/kestrike/src/storage/suffix_replay_fixtures` holds thirty directed
-traces of the unchanged model, 369 steps together: the recipe of each
+`crates/kestrike/src/storage/suffix_replay_fixtures` holds 33 directed
+traces of the unchanged model, 399 steps together: the recipe of each
 run of the two tables above, the four planned-exit runs among them. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
 uncertified limit its case binds (2 for `uncertifiedCap`, 4 for every other)
 and the model's SHA-256. `suffix_fixtures` writes them under the one seed
-`0x5f00`. Five recipes
-pick one of two pending blocks at a `complete`; at seven more seeds, each
-`0x10000` above the one before, those five recipes gave the same states.
+`0x5f00`. Four recipes pick one of two pending blocks at a `complete`.
 
 `crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
 of each: it drives a `SuffixLog` through each trace up to its first step other
 than a `fill`, `evict`, `replace`, `seal`, `land` or `complete`, and compares
-130 of the 369 steps, in twenty-nine traces. Of `handoffResumeAdmitsFill`,
+143 of the 399 steps, in 32 traces. Of `handoffResumeAdmitsFill`,
 which opens with `stopFills`, the initial state alone is compared. No trace
-is driven to its last state, and 104 later steps of those six actions
+is driven to its last state, and 105 later steps of those six actions
 stand behind a stop. An append is `frame` and `record` with an INSERT,
 a REMOVE or a REPLACE, `seal` is `seal_cut`, `land` is `take_within` with
 the block copied to the unit the log maps it to, and `complete` is that and
@@ -4641,7 +4689,8 @@ behind such an append (`splitCut` state 1, `splitTombFirstDamaged` and
 block. The count that `SuffixLog::queued` returns is the model's pending
 blocks, that early block, the open block where it holds a record, and the
 landed block behind a `land`, which the log holds as its outstanding write.
-One trace reaches a `land` (`splitCut` state 3). There the log hands out no
+Two traces reach a `land` (`splitCut` and `splitAtClosedEnd`, state 3). There
+the log hands out no
 block, and the front one is read once that state, the last the replay drives,
 is compared and the landed write acknowledged, which is no step of the model.
 
@@ -4650,10 +4699,10 @@ driven step takes its picks as Quint recorded them: the lane's runner holds
 each file to the recipe and the limit registered for its name, and the bytes
 made again hold the picks. Every other variable of the model is compared
 nowhere; the record `suffix-trace-correspondence` lists them. No step of
-the 130 disagrees.
+the 143 disagrees.
 
-The steps take `fill` 39 times, `evict` 4, `replace` 2, `seal` 43, `land`
-once and `complete` 41 times. Two appends are refused: the last `fill`
+The steps take `fill` 42 times, `evict` 6, `replace` 2, `seal` 48, `land`
+twice and `complete` 43 times. Two appends are refused: the last `fill`
 of `logFull` at the reserved end and the `evict` of `uncertifiedCap`
 at the uncertified limit. No driven step moves the session, the start,
 the certified end, the reserved end or the capacity, so each is compared
@@ -4666,7 +4715,9 @@ past both bounds, a refused I/O share and a charge kept past a failed write,
 since each take's share is new, and every action the driver has no step for:
 those of the store and of the pass, which this world does not hold; `corrupt`,
 for which the driver plants no fault; `lose`, which ends the tenure and with
-it the live log; `recover`, which opens a successor; `fallBack`, which drops
+it the live log; `recover`, `load`, `raiseEnd` and `openSuffix`, which open a
+successor and which [the restarts](#replay-through-the-restarts-of-a-chain)
+drive; `fallBack`, which drops
 the record behind a loss or a transfer; and those of the planned exit's
 machine.
 
@@ -4695,17 +4746,61 @@ refused by name.
 
 The `suffix-replay` case makes the traces again with `suffix_fixtures`,
 requires each to equal its committed fixture byte for byte and replays them;
-the runner holds its report to the 130 steps the family declares as driven.
+the runner holds its report to the 143 steps the family declares as driven.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
 the steps driven of it. They stand there in the place of the `constants` of
 every other case, since the defaults of the replay's own case text describe
-two of the thirty traces alone, `logFull` and `midRegion`. The replay is a
+two of the 33 traces alone, `logFull` and `midRegion`. The replay is a
 simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes
 DEPLOYED-COMPOSITION of `docs/storage-assumptions.md` as well, which it does
 not establish.
+
+### Replay through the restarts of a chain
+
+`crates/kestrike/src/storage/volume/suffix_chain_replay_tests.rs` drives 21 of
+the same traces from their initial state to their last, 253 steps: every run
+above that takes a `recover` or a `load` and none of `startPass`, `publishPass`,
+`fallBack` and the planned exit. Each tenure is one restart of the owner over a
+simulated device and the store double, through its fence, its warm load and its
+`open_suffix`.
+
+| Step | What the driver runs |
+|---|---|
+| `recover` | the restart and the warm load, then `open_suffix` with the ends that the load hands on |
+| `load` | the restart and the warm load |
+| `raiseEnd` | `open_suffix`, whose second write the store refuses unsent |
+| `openSuffix` | `open_suffix` over the record that then stands |
+| `certify`, `publish` | `certify` and `publish` of `storage/checkpoint.rs` |
+| `extend` | the reservation of the longer range; for a tenure with no recorded suffix, `open_suffix` |
+| `seal` | The driver packs the record's blocks with the record codec. |
+| `land`, `complete` | The driver writes the block to the medium. |
+| `corrupt` | The driver flips one bit of the block. |
+
+The replay drives 27 `recover` steps and four `load` steps. At each it compares
+the load's outcome, the entries it installed by slot, session, version and unit,
+a lookup of each key, the ends it hands on, and its count of closed suffixes. At
+each recorded suffix it compares the range, the head and the capacity of the
+storage's open log. At every state it compares the stored cut and the stored
+ancestry, with each suffix's session, start, certified end and reserved end. All
+253 steps agree.
+
+Three differences stand between the two. The model reserves up to its capacity,
+and the driver passes `open_suffix` the smaller of three blocks and what the
+capacity leaves. A split record's block is filled with removals of an entry that
+no trace holds, so that the record spans two blocks. A refused append reaches no
+call, since the replay against the suffix log covers it.
+
+A replay with the plant `OpenTail`, which reads a followed suffix whole, fails
+`removedAgain` at state 14 and `splitAtClosedEnd` at state 10 on the installed
+entries. A driver that hands `open_suffix` no ends, or an end one block past the
+hole, fails `chainABC` at state 5 on the stored ancestry, and one that drops the
+block which lands behind the load fails `stopBetweenWrites` at state 11 on the
+installed entries. The replay is a simulation result over these schedules. It runs
+one restart path, the owner's own on a volume of shared reach, under
+`BlockWrite::Atomic`.
 
 ## Saturation model
 
@@ -4907,7 +5002,8 @@ member abandons the pass; one pass and one host loss run; fills write one
 block each, and replacements, damage, split records and capture
 passes of the suffix model alone stay with its cases; the capture model's
 own crash and load are unused, since the suffix's recovery is the
-successor's.
+successor's. The suffix recovers once here and in `suffixPreserve`, over a
+chain of one suffix, so no closed end stands in either join.
 
 `coveragePreserve` (coverage.qnt as `C` at `TENURES = 2`, `FENCED_FIRST`;
 preserve.qnt as `P`):
@@ -4983,21 +5079,21 @@ preservation model, stay with those models' own cases.
 
 | Case | Root | `BOUND` | After the root | Distinct states | Depth | Seconds |
 |---|---|---|---|---|---|---|
-| `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 241,513 | 25 | 29.9 |
+| `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 241,723 | 25 | 35.4 |
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 5,851,736 | 20 | 149.6 |
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
-| `join-suffix-preserve-safety` | the initial state | 18 | 18 | 1,428,432 | 19 | 92.5 |
+| `join-suffix-preserve-safety` | the initial state | 18 | 18 | 1,427,904 | 19 | 119.5 |
 
-The last row is from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
+The first and the last row are from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
-Node.js v24.22.3 and Temurin 21.0.12.1. At a bound of 12 the same search ends at
-depth 13 with 257,536 distinct states in 20 seconds there, and it reaches no
+Node.js v24.22.3 and Temurin 21.0.12.1. At a bound of 12 the last search ends at
+depth 13 with 257,528 distinct states in 24 seconds there, and it reaches no
 recovery of an entry that a stale landing hit: the first stands at step 14.
 
 Quint hands Apalache a case as one JSON text and Apalache takes at most
 20,000,000 characters. The cases of `coveragePreserve` and `suffixPreserve` make
-about 17.1 and 19.0 million, so a case holds one projection and its two sources,
-and `joins.qnt` itself, at about 45.9 million, is past the bound.
+about 17.1 and 19.9 million, so a case holds one projection and its two sources,
+and `joins.qnt` itself, at about 47.6 million, is past the bound.
 
 Steps of each reach and mutant trace, the states after the initial one, from
 one run at eight TLC workers at revision 0a296d414; a parallel search need
