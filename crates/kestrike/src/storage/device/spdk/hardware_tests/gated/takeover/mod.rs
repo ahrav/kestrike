@@ -4,7 +4,8 @@
 //! Invariants:
 //!
 //! - ARMED-ONLY: the word names the form of the takeover. With the word unset a tenure runs the adapter it would
-//!   run without this module, over the shape and the queue depth it would have, and leaves no record of it.
+//!   run without this module, over the shape and the queue depth it would have, starts no worker and leaves no record
+//!   of it.
 //! - SAME-FORM: every start of a cycle takes the word of each earlier start whose owner entered a tenure, or no word
 //!   where those took none. A start of another word is refused ahead of its launch, and its owner ahead of its
 //!   tenure: a tenure over the longer shape could place an object in the named extents. A start reads the history that
@@ -19,7 +20,7 @@
 //!   carry tokens that no command table issues. An armed driver starts with a queue slot for each of its own
 //!   commands beside the cache's table, and an armed arena holds a buffer for each beside the cache's fills. The driver
 //!   of a kind that one host alone reaches gets no such slots: a start and an owner of that kind refuse the word.
-//! - BEHIND-OPEN: the disk writes a record only for an ask that it takes, and it takes one only where the owner's look
+//! - BEHIND-OPEN: the disk writes a record only for an ask that it takes, and it takes one only where the look for it
 //!   reads the start's accepted open record beside the ask, with the ask's session. A command asks only behind that
 //!   record as well. So a record of the disk stands beside that open record.
 
@@ -32,6 +33,7 @@ mod commands;
 mod commands_tests;
 
 mod desk;
+mod desk_tests;
 
 mod disk;
 mod disk_tests;
@@ -40,6 +42,8 @@ mod form;
 mod form_tests;
 
 mod records;
+
+mod worker;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::pending_command;

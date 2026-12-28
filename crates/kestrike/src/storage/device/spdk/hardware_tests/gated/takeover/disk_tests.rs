@@ -4,6 +4,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -25,11 +26,12 @@ use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
 use super::block::{Block, Tag};
 use super::commands::pending;
-use super::desk::{Armed, Shared, TURNS};
+use super::desk::{Armed, Shared, TURNS, laid};
 use super::disk::{Kept, Recorder};
 use super::form::{EXTENTS, Form, UNIT};
 use super::form_tests::accepted;
 use super::records::{ASK, Act, Ask, Of};
+use super::worker::{AHEAD, Piece};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::failover::bounds::Bounds;
@@ -118,7 +120,7 @@ impl Handle {
 }
 
 /// A command table issues tokens whose low 16 bits name a slot below its depth, at most 65,534.
-fn own(token: CommandToken) -> bool {
+pub(super) fn own(token: CommandToken) -> bool {
     token.raw() & 0xffff == 0xffff
 }
 
@@ -229,16 +231,25 @@ fn arms(setup: &Setup, patience_us: u64) -> Armed {
     }
 }
 
-/// The desk of a disk that [`arms`] arms.
+/// The desk of a disk that [`arms`] arms. Its worker runs until the desk is gone.
 fn armed(setup: &Setup, patience_us: u64) -> Shared {
-    arms(setup, patience_us).into()
+    let (desk, worker) = laid(arms(setup, patience_us));
+    std::thread::spawn(|| worker.serve());
+    desk
+}
+
+/// A turn of the owner that returns once the worker is done with each piece, so a case reads what stands behind it.
+fn turn(desk: &Shared) {
+    let mut desk = desk.borrow_mut();
+    desk.turned();
+    desk.settled();
 }
 
 fn asks(state: &Path, number: u64) {
     asks_as(state, number, SESSION);
 }
 
-fn asks_as(state: &Path, number: u64, session: u64) {
+pub(super) fn asks_as(state: &Path, number: u64, session: u64) {
     let of = Of {
         form: FORM,
         run: RUN.to_owned(),
@@ -263,9 +274,9 @@ fn picked(disk: &mut impl Disk, room: usize) -> Vec<Completion> {
 /// `turned` is a pick of the cache between two turns of the owner: it returns what the pick gave. The pick takes the
 /// ask that the first turn found, and the second turn publishes what the pick left.
 fn turned<D: Disk>(disk: &mut Recorder<'_, D>, room: usize) -> Vec<Completion> {
-    disk.desk.borrow_mut().turned();
+    turn(&disk.desk);
     let out = picked(disk, room);
-    disk.desk.borrow_mut().turned();
+    turn(&disk.desk);
     out
 }
 
@@ -622,7 +633,7 @@ fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
     let whole = free(&arena);
     let inner = Handle::default();
     let desk = armed(&setup, 0);
-    desk.borrow_mut().armed.clock = still;
+    desk.borrow_mut().clock = still;
     STEPPED_US.set(10_000);
     let mut disk = Recorder::new(inner.clone(), Rc::clone(&desk), &arena, Kept::default());
     passed(&mut disk);
@@ -649,13 +660,24 @@ fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
     turned(&mut disk, 8);
     assert_eq!(asked(), json!(1), "inside the period");
     STEPPED_US.set(30_000);
-    desk.borrow_mut().turned();
+    turn(&desk);
     for _ in 0..2 {
         picked(&mut disk, 8);
         assert_eq!(asked(), json!(1), "a pick publishes no record");
     }
-    desk.borrow_mut().turned();
+    turn(&desk);
     assert_eq!(asked(), json!(2));
+    // A look whose time comes while the disk has yet to take an ask is handed over behind that take: one ahead of it
+    // could give the disk the same ask again.
+    asks(&setup.state, 3);
+    STEPPED_US.set(40_000);
+    turn(&desk);
+    STEPPED_US.set(50_000);
+    desk.borrow_mut().turned();
+    picked(&mut disk, 8);
+    turn(&desk);
+    assert_eq!(asked(), json!(3));
+    assert!(desk.borrow().asked.is_none(), "the ask 3 once more");
 }
 
 /// The record answers an ask only while the driver holds a write that it took for each extent, behind a pick that
@@ -947,7 +969,7 @@ fn the_stream_s_end_is_on_record_through_the_hand_back_s_wait() {
         setup, inner, disk, ..
     } = Streaming::over(&arena, true);
     SEEN.set((setup.state.clone(), Vec::new()));
-    disk.desk.borrow_mut().armed.clock = seeing;
+    disk.desk.borrow_mut().clock = seeing;
     for token in inner.own(0) {
         inner.ends(token, LANDED);
     }
@@ -1350,14 +1372,15 @@ fn a_record_whose_directory_sync_failed_is_the_disk_s_last() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
-    let desk = armed(&setup, 0);
+    let (desk, worker) = laid(arms(&setup, 0));
+    let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    std::thread::spawn(move || scripted_run(&failing, |_| {}, || worker.serve()));
     let mut disk = Recorder::new(inner, Rc::clone(&desk), &arena, Kept::default());
     asks(&setup.state, 1);
     passed(&mut disk);
-    desk.borrow_mut().turned();
+    turn(&desk);
     picked(&mut disk, 8);
-    let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    scripted_run(&failing, |_| {}, || desk.borrow_mut().turned());
+    turn(&desk);
     let record = standing(&setup).unwrap();
     assert_eq!(
         (&record["ask"], &record["ended"]),
@@ -1371,7 +1394,7 @@ fn a_record_whose_directory_sync_failed_is_the_disk_s_last() {
 /// A disk that cannot confirm a record says so in its tenure's end, so the owner publishes no clean one. The disk
 /// publishes nothing behind the failure: where its first record failed, the name stays empty once the entry that
 /// stood there is gone, and a disk that went on would leave its closing record there. The entry that failed the
-/// closing record stays.
+/// closing record stays. Nothing reaches the worker behind the record that failed, a look as little as a record.
 #[test]
 fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
     for first in [true, false] {
@@ -1380,6 +1403,7 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
         let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
         let (dir, exercise) = (cycle.dir(), &cycle.exercise);
         let record = dir.join("cell-pending.1");
+        let reached = noting();
         let failed = &*Box::leak(Box::new(AtomicBool::new(false)));
         let device: Device = Box::new(|_| {
             let unconfirmed = TURNS
@@ -1413,7 +1437,27 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             "{first}: {tenured:?}"
         );
         assert_eq!(record.exists(), !first, "{first}");
+        let reached = reached.lock().unwrap();
+        let records = reached.iter().filter(|piece| **piece == RECORD).count();
+        let last = reached.last().copied();
+        assert_eq!((records, last), (2 - usize::from(first), Some(RECORD)));
     }
+}
+
+const RECORD: &str = "record";
+
+/// Notes each piece that reaches the worker of this thread's next armed tenure.
+fn noting() -> Arc<Mutex<Vec<&'static str>>> {
+    let reached = Arc::<Mutex<Vec<_>>>::default();
+    let notes = Arc::clone(&reached);
+    AHEAD.set(Some(Box::new(move |piece| {
+        let word = match piece {
+            Piece::Look { .. } => "look",
+            Piece::Record { .. } => RECORD,
+        };
+        notes.lock().unwrap().push(word);
+    })));
+    reached
 }
 
 /// A stop of the driver that the rig cuts short ends the tenure as unfinished, with the driver gone: no write of the
@@ -1486,6 +1530,7 @@ fn a_tenure_that_ended_with_another_cause_keeps_it_and_tells_of_the_unconfirmed_
     );
 }
 
+/// An unarmed tenure starts no worker: the hook that a worker takes with it stays in its place, and no piece reaches one.
 #[test]
 fn a_tenure_with_no_form_answers_no_ask_and_no_tenure_writes_a_named_extent_unasked() {
     for (given, asked) in [(Given::default(), true), (OWN, false)] {
@@ -1503,7 +1548,10 @@ fn a_tenure_with_no_form_answers_no_ask_and_no_tenure_writes_a_named_extent_unas
         };
         let rigs = (&mut rig, &mut doubled);
         let start = (1, &given);
+        let reached = noting();
         let (tenured, filled, _) = tenure_over(&cycle, rigs, start, untouched(), commands);
+        let (left, pieces) = (AHEAD.take().is_some(), reached.lock().unwrap().len());
+        assert_eq!((left, pieces == 0), (asked, asked), "{pieces} pieces");
         assert_eq!(filled, (0, String::new()), "{tenured:?}");
         assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
         assert_eq!(standing(&cycle.setup), None);

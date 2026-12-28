@@ -20,9 +20,9 @@
 //!   each named extent, behind a pick that offered them to the device. So the record shows four writes out at that
 //!   pick, and nothing of a later moment.
 //! - OFF-PICK: no call that the cache makes of the disk reads or writes the state directory. The disk takes an ask from
-//!   its [`Desk`](super::desk::Desk) and leaves its records there, and the owner's turn looks for the one and publishes
-//!   the other. The disk itself publishes at the driver's hand-back alone, behind which no turn comes. The turn runs on
-//!   the owner's thread, so a slow state directory still holds up the pick behind that turn.
+//!   its [`Desk`](super::desk::Desk) and leaves its records there. The owner's turn hands the look for the one and the
+//!   publication of the other to the tenure's worker and waits for neither, so a slow state directory holds up no pick
+//!   and no Report. The owner waits for the worker at the driver's hand-back alone, behind which no turn comes.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -399,19 +399,20 @@ impl<'a, D: Disk> Recorder<'a, D> {
         }
     }
 
-    /// `returned` gives the driver up for the rig's stop, behind the tenure's last pick and last turn. It publishes the
-    /// stream's end, submits nothing more, takes the terminals of the disk's own commands that come inside the armed
-    /// patience, and publishes the closing record. A write that the disk's last turn submitted can still wait in the
-    /// driver: the first pick here then rings its doorbell, so it reaches the device behind the tenure's last turn. The
-    /// cache's table released the driver idle or stopped, so no completion it picks here is one the cache waits for. A
-    /// pick of the driver that unwinds here ends the wait, and the unwind goes on behind that publication: the driver
-    /// is then not handed back.
+    /// `returned` gives the driver up for the rig's stop, behind the tenure's last pick and last turn. It has the
+    /// worker publish the stream's end, submits nothing more, takes the terminals of the disk's own commands that come
+    /// inside the armed patience, and has the worker publish the closing record. It waits for the worker's answer to each
+    /// record it handed over, a wait that their count bounds and no clock. A write that the disk's last turn submitted can
+    /// still wait in the driver: the first pick here then rings its doorbell, so it reaches the device behind the
+    /// tenure's last turn. The cache's table released the driver idle or stopped, so no completion it picks here is one
+    /// the cache waits for. A pick of the driver that unwinds here ends the wait for terminals, and the unwind goes on
+    /// behind the closing record: the driver is then not handed back.
     pub(super) fn returned(mut self) -> D {
         self.ceasing();
-        self.desk.borrow_mut().publish();
+        self.desk.borrow_mut().settled();
         let (clock, patience) = {
             let desk = self.desk.borrow();
-            (desk.armed.clock, desk.armed.patience_us)
+            (desk.clock, desk.patience_us)
         };
         let until = clock().map_or(0, |now| now.saturating_add(patience));
         let room = self.fresh.capacity();
@@ -424,7 +425,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
         }
         self.closed();
         self.freed();
-        self.desk.borrow_mut().publish();
+        self.desk.borrow_mut().settled();
         if let Some(payload) = unwound {
             resume_unwind(payload);
         }

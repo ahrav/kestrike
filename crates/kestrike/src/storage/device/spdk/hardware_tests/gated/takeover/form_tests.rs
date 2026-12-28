@@ -98,7 +98,7 @@ pub(super) fn accepted(base: &Base) -> String {
 
 /// Lays the start `ordinal` as an owner that enters it with the form `given` leaves it: the start record, the
 /// record of the form and the tenure record.
-fn enters(base: &Base, ordinal: u64, given: Option<Form>) {
+pub(super) fn enters(base: &Base, ordinal: u64, given: Option<Form>) {
     started(base, ordinal, 1_000_000);
     lodged(base, ordinal, given).unwrap();
     lays(base, "tenure", ordinal, &tenure_record(base, ordinal));

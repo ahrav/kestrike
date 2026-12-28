@@ -389,10 +389,12 @@ starts with four queue slots beside the cache's table depth; a driver that grant
 `takeover-bound`. An armed arena keeps four fill buffers for the disk, so an armed start admits a PUT width four
 buffers lower than an unarmed one.
 
-The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`, which the
-owner's turn reads for the disk at most once in 10 ms. The turn also publishes the disk's records: the disk itself
-runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. The turn
-runs on the owner's thread, so a slow state directory still delays the pick behind it. The disk takes
+The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`. The disk itself
+runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. A worker
+thread of the armed tenure does both for it. The owner's turn hands the worker one piece at a time, a look for an ask
+or a record to publish, and takes the answer at a later turn, so a slow state directory delays an ask's answer and
+holds up no pick and no Report. Two looks start at least 10 ms apart. At the hand-back of the driver the owner waits
+for the worker's answer to each record it handed over. The disk takes
 an ask of the session that the start's accepted open record states, and of no other.
 
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
@@ -423,7 +425,8 @@ write's sequence number, each a little-endian number of eight bytes. The stream 
 status that deposes the owner, on a write of the disk or on a command of the cache, at the driver's loss, at the
 first request for the driver's stop, at a pick of the driver that unwinds and at the tenure's hand-back. No later
 ask begins another. A record whose publication fails ends the tenure with `takeover-record`, so its owner leaves no
-clean end. A tenure that ended with another cause keeps that cause, and its owner tells of the record in one line.
+clean end. The worker ends with that failure: it publishes no record behind it and looks for no ask. A tenure that
+ended with another cause keeps that cause, and its owner tells of the record in one line.
 
 ## The clock's word
 

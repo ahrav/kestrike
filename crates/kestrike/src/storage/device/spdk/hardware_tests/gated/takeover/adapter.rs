@@ -14,7 +14,7 @@ use super::super::super::cell::owner::{CellRig, Refused};
 use super::super::hold::{self, Arming, Tenure, recapped};
 use super::super::owner::{Admitting, Attacher, Inside, Restarting, Stored, Tenured};
 use super::block::extents;
-use super::desk::{Armed, Shared, turning};
+use super::desk::{Armed, Shared, laid, turning};
 use super::disk::{Kept, Recorder};
 use super::form::EXTENTS;
 use crate::bind::FreshRecords;
@@ -138,11 +138,14 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 
 /// `tenured` is [`hold::tenured`] for a start that was given a takeover's form or none. With no `armed` it is that
 /// call and nothing else. With one the tenure runs over the recording disk, inside the writes record's wrapper
-/// where one runs, and the owner's turns serve the disk's desk. What a driver that was never handed back left there is
-/// published behind the tenure. A buffer that a command of the disk still held at the hand-back returns to its pool
-/// here, behind a stop the rig proved. A tenure whose disk could not confirm a record ends with the cause
-/// `takeover-record`, so its owner publishes no clean end. One that ended with another cause keeps that cause, which
-/// denies a clean end by itself, and the owner tells of the record.
+/// where one runs, and the owner's turns serve the disk's desk through a worker thread, which alone reads and writes the
+/// state directory for the disk. What a driver that was never handed back left on the desk is published behind the
+/// tenure. The exchange is closed behind that and the worker joined, also where the tenure unwinds, so the worker is
+/// gone ahead of the owner lock that holds the directory. One that did not start or that unwound counts as a record that
+/// was not confirmed. A buffer that a command of the disk still held at the hand-back returns to its pool here, behind
+/// a stop the rig proved. A tenure whose disk could not confirm a record ends with the cause `takeover-record`, so its
+/// owner publishes no clean end. One that ended with another cause keeps that cause, which denies a clean end by
+/// itself, and the owner tells of the record.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
@@ -159,7 +162,7 @@ where
         return hold::tenured(rig, inside, arming, tenure);
     };
     let (kept, ends) = (Kept::default(), armed.ends);
-    let desk = Shared::from(armed);
+    let (desk, worker) = laid(armed);
     let recording = TakeoverAdapter {
         inner: inside,
         arena: rig.arena(),
@@ -167,10 +170,24 @@ where
         ends,
         kept: Rc::clone(&kept),
     };
-    let turning = turning(&desk);
-    let (mut tenured, latched) = hold::tenured(rig, recording, arming, tenure);
-    drop(turning);
-    desk.borrow_mut().publish();
+    let (mut tenured, latched) = std::thread::scope(|threads| {
+        let turning = turning(&desk);
+        let started = std::thread::Builder::new()
+            .name("takeover-record-worker".to_owned())
+            .spawn_scoped(threads, move || worker.serve());
+        let tenured = hold::tenured(rig, recording, arming, tenure);
+        desk.borrow_mut().settled();
+        drop(turning);
+        let served = match started {
+            Ok(worker) => worker.join().is_ok(),
+            Err(error) => {
+                told(format_args!("takeover record worker {:?}", error.kind()));
+                false
+            }
+        };
+        desk.borrow_mut().unconfirmed |= !served;
+        tenured
+    });
     if desk.borrow().unconfirmed {
         match &tenured.ended {
             None => tenured.ended = Some(UNCONFIRMED.to_owned()),
