@@ -685,12 +685,22 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
 /// A tenure's suffix holds the payload of 1,027 blocks, 1,027 × 3,980 = 4,087,460 bytes of record bodies and
 /// part headers, and the log refuses a record that would pass it as it refuses one at its capacity. The
 /// reservation's question reads that payload. A REPLACE of one extent, the widest record of a one-extent FILL,
-/// takes 137 body bytes and one part header of 16, 153 bytes. With each record sealed into a block of its own,
-/// 26,714 of them take 4,087,242 bytes and leave 218, one such record's room and no more: the log answers the
-/// question `Ok` and the storage answers `Ok`. The log takes that record, which leaves 65 bytes: the log answers
-/// `Capacity`, the storage `HistoryFull`, and the log's own append of a further record is refused `Capacity`.
-/// The region, the reserved end and the uncertified allowance lie far past these blocks, so the payload alone
-/// refuses.
+/// takes 137 body bytes and one part header of 16, 153 bytes, and each record here is sealed into a block of its
+/// own. The region and the uncertified allowance lie far past these blocks.
+///
+/// - Behind 26,707 records 1,289 bytes are left, which the widest record of a FILL of 143 extents fills to the
+///   byte in an empty block: 57 + 72 + 8 × 143 body bytes and one part header. The question for 143 extents
+///   answers `Ok`.
+/// - 26,714 records take 4,087,242 bytes and leave 218, one such record's room and no more: the log answers the
+///   question `Ok` and the storage answers `Ok`.
+/// - The log takes that record, which leaves 65 bytes, and the next record's block is the reserved end. The
+///   payload and the reserved end both refuse that record, and the answer is the payload's: the log answers
+///   `Capacity`, the storage `HistoryFull`, and the log's own append of a further record is refused `Capacity`.
+/// - With the reserved end raised to the region's end, far past that block, the payload alone refuses, with the
+///   same answers.
+/// - The log's last `seal_cut` saved its head and the payload it counted. A floor one block below that cut
+///   takes nothing off the count and leaves both answers. A floor at the cut takes the saved count off: the log
+///   and the storage answer `Ok`, and the log takes a further record.
 #[test]
 fn a_reservation_is_refused_as_full_where_the_fill_s_widest_record_would_pass_the_tenure_s_payload()
 {
@@ -701,6 +711,9 @@ fn a_reservation_is_refused_as_full_where_the_fill_s_widest_record_would_pass_th
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
     const REGION: u64 = 32_768;
     const RECORDS: u64 = 26_714;
+    // Behind `FITTED` records the room left is the widest record of a FILL of `FITTING` extents, to the byte.
+    const FITTED: u64 = 26_707;
+    const FITTING: u32 = 143;
     assert_eq!(
         payload_cap(),
         4_087_460,
@@ -724,11 +737,12 @@ fn a_reservation_is_refused_as_full_where_the_fill_s_widest_record_would_pass_th
         slot_units: 0,
         entries: 0,
     };
+    // The reserved end is the block of the first record the payload refuses.
     let own = Suffix {
         session: SESSION,
         start: 0,
         certified: 0,
-        end: REGION,
+        end: RECORDS + 1,
     };
     let identity = (crate::storage::record::Crc32c::detect(), shard());
     s.with_suffix(|log| log.require()).unwrap();
@@ -746,7 +760,18 @@ fn a_reservation_is_refused_as_full_where_the_fill_s_widest_record_would_pass_th
             appended
         })
     };
-    for now in 0..RECORDS {
+    for now in 0..FITTED {
+        assert_eq!(sealed(now), Ok(Ok(())), "premise: record {now} lands");
+    }
+    assert_eq!(
+        (
+            s.with_suffix(|log| (log.payload_left(), log.admits_fill(FITTING as usize))),
+            s.admits_fill_record(FITTING)
+        ),
+        (Ok((1_289, Ok(()))), Ok(())),
+        "1,289 bytes of the payload are left, which the widest record of 143 extents fills to the byte"
+    );
+    for now in FITTED..RECORDS {
         assert_eq!(sealed(now), Ok(Ok(())), "premise: record {now} lands");
     }
     assert_eq!(
@@ -760,16 +785,53 @@ fn a_reservation_is_refused_as_full_where_the_fill_s_widest_record_would_pass_th
     assert_eq!(sealed(RECORDS), Ok(Ok(())), "the log takes that record");
     assert_eq!(
         (
-            s.with_suffix(|log| log.admits_fill(1)),
+            s.with_suffix(|log| (log.reserved(), log.admits_fill(1))),
             s.admits_fill_record(1)
         ),
-        (Ok(Err(Refusal::Capacity)), Err(HistoryFull)),
-        "65 bytes of the payload are left"
+        (Ok((RECORDS + 1, Err(Refusal::Capacity))), Err(HistoryFull)),
+        "65 bytes of the payload are left, and the record's block is the reserved end"
     );
     assert_eq!(
         sealed(RECORDS + 1),
         Ok(Err(Refusal::Capacity)),
         "the log's own verdict on a further record"
+    );
+    let far = s.with_suffix(|log| {
+        log.extend(REGION);
+        (log.reserved(), log.admits_fill(1))
+    });
+    assert_eq!(
+        (far, s.admits_fill_record(1)),
+        (Ok((REGION, Err(Refusal::Capacity))), Err(HistoryFull)),
+        "with the reserved end far past the block the payload alone refuses"
+    );
+    assert_eq!(
+        sealed(RECORDS + 1),
+        Ok(Err(Refusal::Capacity)),
+        "the log's own verdict under the raised end"
+    );
+    let below = s.with_suffix(|log| {
+        log.covered(log.cut() - 1);
+        (log.cut(), log.admits_fill(1))
+    });
+    assert_eq!(
+        (below, s.admits_fill_record(1)),
+        (Ok((RECORDS + 1, Err(Refusal::Capacity))), Err(HistoryFull)),
+        "a floor one block below the saved cut takes nothing off the count"
+    );
+    let reached = s.with_suffix(|log| {
+        log.covered(log.cut());
+        log.admits_fill(1)
+    });
+    assert_eq!(
+        (reached, s.admits_fill_record(1)),
+        (Ok(Ok(())), Ok(())),
+        "a floor at the saved cut takes the saved count off"
+    );
+    assert_eq!(
+        sealed(RECORDS + 2),
+        Ok(Ok(())),
+        "the log takes a record of that width"
     );
 }
 
