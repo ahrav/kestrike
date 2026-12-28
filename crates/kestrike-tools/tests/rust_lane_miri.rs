@@ -235,8 +235,18 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
     command.env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"));
     configure_corpus(&lane, &mut command, &corpus, false, &run);
+    fs::create_dir_all(lane.path("evidence")).expect("the evidence of an earlier run");
+    for name in ["controls.txt", "control-1.txt", "control-12.txt"] {
+        fs::write(lane.path("evidence").join(name), "an earlier run's\n").expect(name);
+    }
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(
+        control_logs(&lane),
+        0,
+        "a run that ends ahead of its controls"
+    );
+    assert!(!lane.path("evidence/controls.txt").exists());
     let dump = lane.read("cargo-env-dump.txt");
     let cleared = [
         "CARGO_RESOLVER_LOCKFILE_PATH=",
@@ -1341,6 +1351,14 @@ fn refusal(id: &str, exit: &str) -> String {
     }
 }
 
+fn control_logs(lane: &Lane) -> usize {
+    let listed = fs::read_dir(lane.path("evidence")).expect("the evidence lists");
+    let names = listed.map(|entry| entry.expect("an entry").file_name());
+    names
+        .filter(|name| name.to_string_lossy().starts_with("control-"))
+        .count()
+}
+
 #[test]
 fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     let corpus = Corpus::load("miri");
@@ -1438,6 +1456,7 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
             })
             .collect();
         assert_eq!(lane.read("evidence/controls.txt"), rows);
+        assert_eq!(control_logs(&lane), ran.len(), "an earlier row's log stays");
         if let Some(index) = refused_at {
             let failure = lane.read("evidence/failure.txt");
             assert!(failure.contains(&refusal(&ran[index].0, exit)), "{failure}");

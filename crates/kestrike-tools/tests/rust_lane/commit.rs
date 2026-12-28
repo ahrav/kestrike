@@ -69,6 +69,9 @@ fn a_lane_in_a_checkout_at_one_commit_records_that_commit_and_passes_its_check()
         "an earlier run's record\n",
     )
     .expect("a record");
+    fs::write(root.join("notes.txt"), "untracked\n").expect("an untracked file");
+    made(&root.join("evidence/.cargo"));
+    fs::write(root.join("evidence/.cargo/config.toml"), "").expect("an ignored file");
     let step = ran(&lane, &root, ":");
     assert_eq!(
         (step.code, step.stdout.as_str(), step.stderr.as_str()),
@@ -275,7 +278,7 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
         (
             "marked",
             "git update-index --assume-unchanged tracked.txt && echo hidden >> tracked.txt",
-            "the index marks an entry as other than a plain tracked file, h tracked.txt",
+            "git ls-files marks an entry as other than a plain tracked file, h tracked.txt",
         ),
         (
             "mode",
@@ -283,6 +286,16 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
             "git status shows  M tracked.txt",
         ),
         ("replaced", &replaced, "git status shows M  tracked.txt"),
+        (
+            "cargo",
+            "mkdir -p part/.cargo && echo '[build]' > part/.cargo/config",
+            "git ls-files marks an entry as other than a plain tracked file, ? part/.cargo/config",
+        ),
+        (
+            "attributes",
+            "echo '* text eol=crlf' > .gitattributes",
+            "git ls-files marks an entry as other than a plain tracked file, ? .gitattributes",
+        ),
     ] {
         let shown = |root: &Path| {
             let words = ["status", "--porcelain", "--untracked-files=no"];
