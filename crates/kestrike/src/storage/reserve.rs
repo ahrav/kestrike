@@ -1004,11 +1004,15 @@ fn try_hold(
     (phase, payload): (HeldPhase, usize),
     offered: bool,
 ) -> Option<usize> {
-    if offered {
-        hold_extent(extents, locator, phase, payload, pool.hold_floor())
-    } else {
-        None
+    if !offered {
+        return None;
     }
+    let held = hold_extent(extents, locator, phase, payload, pool.hold_floor());
+    if held.is_none() {
+        let refused = pool.holds_refused.load(Ordering::Relaxed);
+        (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+    }
+    held
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase
