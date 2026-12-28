@@ -81,6 +81,49 @@ fn control_the_rig_s_turns_are_not_read_in_a_span_of_a_file_whose_offers_moved_t
     rig.flying_in(&(0..TURN_US));
 }
 
+/// A case reads the calls the rig answered `busy` through a helper that refuses a rig whose
+/// clock moved, as the two spans above are refused: here behind a writer that took time.
+#[test]
+#[should_panic(expected = "the rig's records stand on the stand-in's clock")]
+fn control_the_rig_s_busy_calls_are_not_read_where_a_writer_moved_the_clock() {
+    let rig = Rig::default();
+    let mut slow = rig.slow_writer();
+    slow.write_all(b"a line\n").expect("the writer takes it");
+    rig.busy();
+}
+
+/// The helper of the admitted GETs refuses a rig whose read of its counters took time.
+#[test]
+#[should_panic(expected = "the rig's records stand on the stand-in's clock")]
+fn control_the_rig_s_gets_are_not_read_where_a_read_of_the_counters_moved_the_clock() {
+    let mut rig = Rig::default();
+    rig.bound_us = 7;
+    rig.bound(Phase::Load, Bound::Begin);
+    rig.gets();
+}
+
+/// The helper of the turns refuses a rig whose offer took time.
+#[test]
+#[should_panic(expected = "the rig's records stand on the stand-in's clock")]
+fn control_the_rig_s_turns_are_not_read_where_an_offer_moved_the_clock() {
+    let mut rig = Rig::default();
+    rig.offer_us = 1;
+    assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
+    rig.turns();
+}
+
+/// The ends of the rig's turns stand on the sample clock itself, so they are read on a rig
+/// whose clock moved: behind a turn of an offer that took a microsecond the one end reads the
+/// stand-in's turn and that microsecond.
+#[test]
+fn the_rig_s_turn_ends_are_read_on_the_sample_clock_where_an_offer_moved_the_clock() {
+    let mut rig = Rig::default();
+    rig.offer_us = 1;
+    assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
+    assert_eq!(turn(&mut rig), 1, "the turn decides the GET");
+    assert_eq!(rig.turn_ends(), [TURN_US + 1]);
+}
+
 /// The file of a run that closed, less each line `dropped` takes.
 fn without(dropped: impl Fn(&str) -> bool) -> String {
     let file = Case::new().closes(&mut Rig::default());

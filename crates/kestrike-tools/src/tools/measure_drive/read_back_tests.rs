@@ -160,12 +160,12 @@ fn a_read_back_the_client_answers_busy_is_offered_again_and_every_fill_is_read_b
     // Each busy turn offers the loop's next read-back once, the fourth, and nothing behind it.
     let next = acked[CONCURRENCY];
     let offers = [busy_us.start, busy_us.start + TURN_US].map(|at_us| (at_us, Call::Get, next));
-    assert_eq!(rig.busy, offers);
+    assert_eq!(rig.busy(), offers);
     // The read-back the client answered `busy` keeps its place behind the loop admitted ahead
     // of it: one read-back for each acknowledged fill, in the fills' order, the fourth from
     // the turn the client has room.
     assert_eq!(read_backs(&rig, &file), acked);
-    let admitted = rig.gets.iter().find(|(at_us, _)| *at_us >= busy_us.start);
+    let admitted = rig.gets().iter().find(|(at_us, _)| *at_us >= busy_us.start);
     assert_eq!(admitted, Some(&(busy_us.end, next)));
     assert_eq!(file.closed()[3], acked.len() as u64);
     // The file holds what a run with no fault holds through the read-back's opening line, found

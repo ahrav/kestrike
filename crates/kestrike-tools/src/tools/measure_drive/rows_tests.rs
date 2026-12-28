@@ -203,7 +203,7 @@ fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_fli
     rig.busy_us = 0..2 * TURN_US;
     let file = case.closes(&mut rig);
     assert_eq!(rig.changed, 2, "both holds reached the driver");
-    assert_eq!(rig.busy.len(), 2, "the client answered two offers busy");
+    assert_eq!(rig.busy().len(), 2, "the client answered two offers busy");
     let rows: Vec<&Sample> = file.spans.iter().flat_map(|span| &span.rows).collect();
     for row in &rows {
         let call = match row.op.as_str() {
@@ -355,7 +355,7 @@ fn a_closed_loop_offers_a_busy_request_again_and_counts_a_held_request_in_flight
     assert_eq!(load.rows[0].end_us - load.rows[0].start_us, 6 * TURN_US);
     // Each busy turn offers the loop's next request once, and nothing behind it.
     let offers = [0, TURN_US].map(|turn_us| (turn_us, Call::Put, case.load[0].key));
-    assert_eq!(rig.busy, offers);
+    assert_eq!(rig.busy(), offers);
     let flying = rig.flying_in(&(load.begin_us..load.end_us.unwrap()));
     // No request is in flight while the client is busy; behind that the loop is full while it
     // has a request to start, the held fill counted with the two beside it.
@@ -411,7 +411,7 @@ fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
         }
         // The driver tries the request once and answers neither end with a fill: it asks the
         // client what a run with no fault asks, call for call.
-        assert_eq!(rig.gets, reference.gets, "{phase}");
+        assert_eq!(rig.gets(), reference.gets(), "{phase}");
         assert_eq!(rig.puts, reference.puts, "{phase}");
     }
 }
@@ -462,7 +462,7 @@ fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_he
         assert_eq!((saturation.rows[0].end_us, end_us), (closes_us, closes_us));
         // Each turn of the span sends, a full loop in the first and the slots beside the held
         // GET in each turn behind it, and no turn at or behind the span's end does.
-        let sent = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
+        let sent = rig.gets().iter().filter(|(at_us, _)| *at_us >= begin_us);
         let sent: Vec<u64> = sent.map(|(at_us, _)| at_us - begin_us).collect();
         let mut spans = vec![0; CONCURRENCY];
         for turn in 1..turns {
@@ -509,7 +509,7 @@ fn a_saturation_get_the_client_answers_busy_is_offered_again_in_its_place() {
     // behind it.
     let next = case.saturation[CONCURRENCY].key;
     let offers = [busy_us.start, busy_us.start + TURN_US].map(|at_us| (at_us, Call::Get, next));
-    assert_eq!(rig.busy, offers);
+    assert_eq!(rig.busy(), offers);
     // The request the client answered `busy` keeps its place behind the loop admitted ahead of
     // it: it starts in the turn the client has room, and the rows follow the section from its
     // first request.
@@ -551,7 +551,7 @@ fn a_get_answered_busy_in_the_span_s_last_turn_is_not_offered_again_and_the_phas
     assert_eq!(saturation.begin_us, begin_us);
     // The busy turn offers the loop's next request once, and nothing is offered behind it.
     let next = case.saturation[sent % case.saturation.len()].key;
-    assert_eq!(rig.busy, [(last_us, Call::Get, next)]);
+    assert_eq!(rig.busy(), [(last_us, Call::Get, next)]);
     let admitted = rig.gets_in(&(begin_us..u64::MAX)).len();
     assert_eq!((admitted, saturation.rows.len()), (sent, sent));
     // The last rows end where the busy turn starts, and the phase a turn later, at the span's
@@ -601,14 +601,14 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     let load = closed(case.load.len());
     let steady = load + offered + 1;
     let saturation = steady + read_back + (case.saturation_us / TURN_US) as usize;
-    assert_eq!(rig.turn_ends.len(), saturation, "the turns of the run");
+    assert_eq!(rig.turn_ends().len(), saturation, "the turns of the run");
     assert_eq!(slow.line_starts_us.len(), file.lines.len());
     let last_turns = [load, steady, saturation];
     for (span, turns) in file.spans.iter().zip(last_turns) {
         let end_us = span.end_us.expect("each phase closes");
         assert_eq!(
             end_us,
-            rig.turn_ends[turns - 1],
+            rig.turn_ends()[turns - 1],
             "phase {} ends where its last turn ends",
             span.name
         );
@@ -617,11 +617,13 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
         let (first, rows) = (file.line_of(&span.name, 0), span.rows.len());
         let starts_us = &slow.line_starts_us;
         assert!(rows > 0, "phase {}", span.name);
-        // The stand-in's clock where the phase's last turn ends is its start and a turn, and
-        // what the end stamp holds beside it is the writer's time by then: the time the writer
+        // The stand-in's clock moves by its turns alone, a turn of `TURN_US` each, so where the
+        // phase's last turn ends it reads that turn's count of turns. The writer moved the
+        // rig's clock, so the rig's record of that clock is not read here. What the end stamp
+        // holds beside it is the writer's time by then: the time the writer
         // had taken where it took the phase's opening line, which stands ahead of the first row,
         // so no line of the phase stands ahead of the stamp.
-        let turn_end_us = rig.turns[turns - 1].0 + TURN_US;
+        let turn_end_us = turns as u64 * TURN_US;
         assert_eq!(
             starts_us[first - 1],
             end_us - turn_end_us,
@@ -694,7 +696,7 @@ fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_
     let whole = case.closes(&mut rig);
     let steady_end_us = whole.span("steady").end_us.expect("the phase closes");
     let turns = rig
-        .turn_ends
+        .turn_ends()
         .iter()
         .filter(|end_us| **end_us <= steady_end_us);
     let turns = turns.count();
@@ -721,7 +723,7 @@ fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines, whole.lines[..refused]);
     assert_eq!(
-        rig.turn_ends.len(),
+        rig.turn_ends().len(),
         turns,
         "no turn behind the steady phase's"
     );

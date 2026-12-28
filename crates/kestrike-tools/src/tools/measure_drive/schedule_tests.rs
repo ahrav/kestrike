@@ -131,8 +131,8 @@ fn a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_
             .filter(|(since_us, _)| *since_us <= turn_us);
         offered.extend(waits.map(|(_, key)| (turn_us, Call::Get, *key)));
     }
-    assert_eq!(rig.busy, offered);
-    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us == busy_us.end);
+    assert_eq!(rig.busy(), offered);
+    let admitted = rig.gets().iter().filter(|(at_us, _)| *at_us == busy_us.end);
     let admitted: Vec<u64> = admitted.map(|(_, key)| *key).collect();
     let waited: Vec<u64> = held_back.iter().map(|(_, key)| *key).collect();
     assert_eq!(admitted, waited);
@@ -178,7 +178,7 @@ fn a_fill_offered_while_the_client_is_busy_holds_its_first_offer_its_admission_a
     // decides it.
     assert_eq!(fill.end_us, admitted_us + 3 * TURN_US, "{}", fill.line);
     // Each turn of the busy span offers the fill again.
-    let offers = rig.busy.iter().filter(|(_, call, _)| *call == Call::Put);
+    let offers = rig.busy().iter().filter(|(_, call, _)| *call == Call::Put);
     let offers: Vec<(u64, Call, u64)> = offers.copied().collect();
     let turns = (0..3).map(|turn| (miss.end_us + turn * TURN_US, Call::Put, miss.key));
     assert_eq!(offers, turns.collect::<Vec<_>>());
@@ -239,7 +239,7 @@ fn the_steady_phase_closes_behind_a_request_that_waits_as_the_last_one_comes_due
     assert_eq!(stamps, waited, "{}", last.line);
     // Each turn of the busy span offers the request again, and nothing beside it.
     let turns = (0..3).map(|turn| (offered_us + turn * TURN_US, Call::Get, last.key));
-    assert_eq!(rig.busy, turns.collect::<Vec<_>>());
+    assert_eq!(rig.busy(), turns.collect::<Vec<_>>());
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn each_request_that_comes_due_in_one_long_turn_is_offered_at_its_end_and_each_m
         assert_eq!(stamps, (offered_us, offered_us), "{}", row.line);
     }
     // The long turn's end admits the three in the tape's order.
-    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us == long_us.end);
+    let admitted = rig.gets().iter().filter(|(at_us, _)| *at_us == long_us.end);
     let admitted: Vec<u64> = admitted.map(|(_, key)| *key).collect();
     assert_eq!(admitted, keys.clone().collect::<Vec<u64>>());
     // The next turn decides both misses, and the pass behind it offers and admits both fills.

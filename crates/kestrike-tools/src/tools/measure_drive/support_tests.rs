@@ -338,7 +338,10 @@ pub(super) const CALLS: usize = 100_000;
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is a run's sample clock where the driver takes its zero from the client
 /// and neither a [`Slow`] writer, nor a read of the rig's counters, nor an offer moves the rig's
-/// clock.
+/// clock. A case reads the calls answered `busy`, the admitted GETs and the turns through
+/// [`Rig::busy`], [`Rig::gets`] and [`Rig::turns`], which refuse a rig whose clock moved, and
+/// the turns' ends, which the rig stamps on the sample clock itself, through
+/// [`Rig::turn_ends`].
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
@@ -356,9 +359,9 @@ pub(super) struct Rig {
     /// decision the rig changed, a decision it held back apart.
     pub(super) changed_at: Option<usize>,
     /// Each call answered `busy`: the clock at the call, its operation and its key.
-    pub(super) busy: Vec<(u64, Call, u64)>,
+    busy: Vec<(u64, Call, u64)>,
     /// Each admitted GET: the clock at its call and its key.
-    pub(super) gets: Vec<(u64, u64)>,
+    gets: Vec<(u64, u64)>,
     /// Each admitted PUT: its key, its metadata and its body.
     pub(super) puts: Vec<(u64, Vec<u8>, Vec<u8>)>,
     /// Each admitted call in the order of admission: its operation, its key and the count of
@@ -382,9 +385,9 @@ pub(super) struct Rig {
     /// The name of a second member, at 7, that the rig's header states where this holds one.
     pub(super) member: Option<String>,
     /// The clock at each turn's start and the count of requests in flight there.
-    pub(super) turns: Vec<(u64, usize)>,
+    turns: Vec<(u64, usize)>,
     /// The sample clock at each turn's end.
-    pub(super) turn_ends: Vec<u64>,
+    turn_ends: Vec<u64>,
     /// The microseconds a [`Slow`] writer of this rig has added to the rig's clock.
     written_us: Rc<Cell<u64>>,
     /// The requests the stand-in has yet to decide, by their tokens, each with the rig's clock
@@ -436,6 +439,34 @@ impl Rig {
             moved_us, 0,
             "the rig's records stand on the stand-in's clock, which a writer, a read of the counters or an offer left {moved_us} us behind the sample clock"
         );
+    }
+
+    /// Each call the rig answered `busy`, in the order of the calls: the stand-in's clock at
+    /// the call, its operation and its key.
+    pub(super) fn busy(&self) -> &[(u64, Call, u64)] {
+        self.on_the_sample_clock();
+        &self.busy
+    }
+
+    /// Each GET the rig admitted, in the order of admission: the stand-in's clock at its call
+    /// and its key.
+    pub(super) fn gets(&self) -> &[(u64, u64)] {
+        self.on_the_sample_clock();
+        &self.gets
+    }
+
+    /// Each turn of the rig: the stand-in's clock at its start and the count of requests in
+    /// flight there.
+    pub(super) fn turns(&self) -> &[(u64, usize)] {
+        self.on_the_sample_clock();
+        &self.turns
+    }
+
+    /// The sample clock at the end of each turn of the rig. The rig stamps an end with its own
+    /// clock, the stand-in's and what a writer, a read of the counters and an offer added to
+    /// it, so the ends stand on the sample clock on every rig and no rig is refused.
+    pub(super) fn turn_ends(&self) -> &[u64] {
+        &self.turn_ends
     }
 
     /// The count of requests in flight at the start of each turn that starts inside `span_us`,
