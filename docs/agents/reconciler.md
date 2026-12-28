@@ -2756,7 +2756,12 @@ Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
 stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
-`crates/kestrike/src/host/agent.rs`). Past that loss the zone host hold
+`crates/kestrike/src/host/agent.rs`). A third host in a partition ends that,
+whatever the count of partitions: three lost peers reach the threshold, each
+survivor that watches them suspects itself, and the shards of that partition
+wait for a person. So a zone that has to recover the loss of a partition by
+itself grows by a partition of two hosts and keeps two hosts in each. Past
+that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
 loop starts no new standby attach until those hosts read live again or a
@@ -2984,6 +2989,14 @@ removal; `status.json` holds the last tick alone, and `kestrike-record`
 reads the table that stands. This guide therefore gives no act for a table
 made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
+
+The table is the zone. A loop that starts over a table that holds records
+takes them for its own zone's, whatever its directory lists and over an
+empty watermark too: the key of a shard record holds the shard's number and
+no zone, and a record made in the table that the loop opened passes the
+client's `Namespace` check
+([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
+A zone that shall begin empty needs a table of its own.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
