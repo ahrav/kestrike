@@ -148,6 +148,8 @@ pub(crate) struct Shape {
 pub(crate) struct Cpus {
     owner: u32,
     recovery: CpuSet,
+    /// The memory node the host states for `owner`; `None` where it states none.
+    node: Option<u32>,
 }
 
 impl Cpus {
@@ -158,6 +160,19 @@ impl Cpus {
     pub(crate) fn recovery(&self) -> CpuSet {
         self.recovery
     }
+
+    pub(crate) fn node(&self) -> Option<u32> {
+        self.node
+    }
+
+    /// The node of the arena and of the storage: `owner`'s, and 0 where the host states none.
+    pub(crate) fn memory_node(&self) -> u32 {
+        self.node.unwrap_or(0)
+    }
+
+    pub(crate) fn on(self, node: Option<u32>) -> Self {
+        Self { node, ..self }
+    }
 }
 
 /// The thread that runs the owner's loop calls `cpus` before the environment's start pins it to `owner`. `cpus` samples the thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
@@ -166,7 +181,8 @@ pub(crate) fn cpus() -> Result<Cpus, String> {
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let cpu = unsafe { libc::sched_getcpu() };
     let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());
-    cpus_of(set, cpu)
+    let pair = cpus_of(set, cpu)?;
+    Ok(pair.on(super::binding::node_of(pair.owner)))
 }
 
 /// When `cpu` falls outside a nonempty `set`, the recovery uses the entire set. Errors start with `recovery-cpus:` and identify the failed read or, when the recovery set is empty, the owner's CPU.
@@ -188,7 +204,12 @@ pub(crate) fn cpus_of(
             "recovery-cpus: the thread may use the owner's CPU {owner} alone"
         ));
     }
-    Ok(Cpus { owner, recovery })
+    let node = None;
+    Ok(Cpus {
+        owner,
+        recovery,
+        node,
+    })
 }
 
 /// Driver environment startup requires `cpus.owner` to be below `spdk_sys::RTE_MAX_LCORE`.
@@ -205,6 +226,20 @@ pub(crate) fn startable(cpus: &Cpus) -> Result<(), String> {
 impl Shape {
     pub(crate) fn values(&self) -> Values {
         (self.record.as_ref()).map_or_else(|| Values::absent(self.concurrency), Record::values)
+    }
+
+    pub(crate) fn node(&self) -> u32 {
+        self.cpus.map_or(0, |cpus| cpus.memory_node())
+    }
+
+    pub(crate) fn placement(&self) -> PlacementConfig {
+        let control_home = self.node() as usize;
+        PlacementConfig { control_home }
+    }
+
+    /// The platform of the storage: where the host states the node of the owner's processor, the storage lies on it.
+    pub(crate) fn platform(&self) -> TestPlatform {
+        super::binding::platform_on(self.cpus.and_then(|cpus| cpus.node()))
     }
 
     pub(crate) fn largest(&self) -> Result<usize, String> {
@@ -281,11 +316,11 @@ impl Shape {
 
     #[cfg(test)]
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.pooled(self.values().pools())
+        self.pooled(self.values().pools(self.node()))
     }
 
     pub(crate) fn cell_pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.pooled(self.values().cell_pools())
+        self.pooled(self.values().cell_pools(self.node()))
     }
 
     fn pooled(
@@ -343,11 +378,13 @@ impl Shape {
         payload: usize,
         units: u64,
         slots: usize,
-    ) -> crate::storage::VolumeConfig {
-        match self.cpus {
+    ) -> Result<crate::storage::VolumeConfig, String> {
+        let mut volume = match self.cpus {
             Some(cpus) => super::binding::volume_on(cpus.recovery(), payload, units, slots),
             None => crate::storage::test_volume_with(payload, units, slots),
-        }
+        };
+        volume.nodes = super::shape::mask_of(self.node())?;
+        Ok(volume)
     }
 
     pub(super) fn plan(
@@ -358,7 +395,7 @@ impl Shape {
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
-        let mut volume = self.fixture(payload, layout.units, slots);
+        let mut volume = self.fixture(payload, layout.units, slots)?;
         volume.record.chunk_len = CHUNK_LEN;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
@@ -390,6 +427,8 @@ impl Shape {
             recovery.input_bytes = recovery.input_bytes.max(input);
             recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
+        let filling = values.fills.unwrap_or(self.concurrency);
+        let held = self.concurrency.max(filling) as usize;
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
@@ -403,8 +442,8 @@ impl Shape {
                     .max()
                     .unwrap_or(0),
             ),
-            lease_limit: 2 * self.concurrency as usize + 16,
-            object_rights: (self.concurrency as usize + 1).max(8),
+            lease_limit: 2 * held + 16,
+            object_rights: (held + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -412,7 +451,7 @@ impl Shape {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [self.concurrency.max(1) as usize; SHARDS];
+        let fills = [filling.max(1) as usize; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
@@ -440,10 +479,9 @@ impl Shape {
 
     pub(crate) fn storage(&self, warm: bool) -> Result<Storage<TestPlatform>, String> {
         let (_, validated, index) = self.plan(warm)?;
-        let placement = PlacementConfig { control_home: 0 };
-        let storage =
-            Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
-                .map_err(|failure| format!("storage: {:?}", failure.error))?;
+        let placement = self.placement();
+        let storage = Storage::initialize_indexed(&validated, index, &placement, self.platform())
+            .map_err(|failure| format!("storage: {:?}", failure.error))?;
         storage.platform.ticks(&[Some(1)]);
         Ok(storage)
     }
