@@ -914,15 +914,17 @@ pub(super) fn earlier(
 }
 
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
-/// instant, and the state directory's open records state whether an earlier start of the cycle stands. It lodges
-/// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
-/// open of a start with an instant stands without its armed record. `armed` is what the owner's words arm of
-/// the writes record, as [`admitted`] read it.
+/// instant, and the state directory's open records state whether an earlier start of the cycle stands. `armed` is
+/// what the owner's words arm of the writes record, as [`admitted`] read it.
 ///
 /// A start that was given a takeover's form runs over the shape that [`takeover::shortened`] returns. Ahead of every
-/// record of its own, `served` exits 2 for a form that is not the cycle's ([`takeover::same`]). The owner's entry
-/// lodges the form's record under the owner lock and ahead of the tenure record, and an owner whose record is not
-/// confirmed there exits 1 with no tenure.
+/// record of its own, `served` exits 2 for a form that is not the cycle's ([`takeover::same`]) and for an entry at
+/// the armed record's name that is not this start's ([`Armed::unopposed`]).
+///
+/// The owner's entry lodges the form's record and behind it the armed record, under the owner lock and ahead of the
+/// tenure record. An owner whose record is not confirmed there exits 1 with no tenure. So no accepted open of a
+/// start with an instant stands without its armed record, and an owner that its clock, its form or the owner lock
+/// refuses leaves none.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -951,7 +953,7 @@ pub(crate) fn served(
     if let Err(why) = takeover::same(base, ordinal, crash.takeover) {
         return usage(&why);
     }
-    if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
+    if let Err(why) = Armed::unopposed(&base.state, base, ordinal, crash) {
         return usage(&why);
     }
     if let Err(why) = clock::entered(clock, &base.state, base, ordinal) {
@@ -961,8 +963,11 @@ pub(crate) fn served(
     let _clocked = clocking(clock == Provider::Segment);
     let watching = instants::watching(watch);
     let mut road = Owned::default();
-    let form = || takeover::lodged(base, ordinal, crash.takeover);
-    let exit = commands::owner_held(&exercise.base, ordinal, Some(&form), |lock| {
+    let lodge = || {
+        takeover::lodged(base, ordinal, crash.takeover)?;
+        Armed::lodged(&base.state, base, ordinal, crash)
+    };
+    let exit = commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {
         let clean = tenure(
             exercise,
             (ordinal, lock),
@@ -1332,7 +1337,6 @@ fn tenure(
         ends: shape.bytes,
         clock: clock_us,
         patience_us: takeover::PATIENCE_US,
-        unconfirmed: std::rc::Rc::default(),
     });
     let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);
     let stop_requested = requested.load(Ordering::Acquire);
@@ -1819,8 +1823,9 @@ pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i3
 }
 
 /// `armed` lodges the armed record of the start that just launched, the state directory's last start, where
-/// `crash` names an instant, as [`Armed::lodged`] does. The owner's command lodged the record ahead of its tenure,
-/// so the start finds it standing and counts it as written where it reads as the record this start writes.
+/// `crash` names an instant, as [`Armed::lodged`] does. The owner's entry lodged the record ahead of its tenure,
+/// so the start finds it standing and counts it as written where it reads as the record this start writes. A start
+/// that was given no instant looks at no record here: its owner's entry refused one that stood.
 ///
 /// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
 /// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or

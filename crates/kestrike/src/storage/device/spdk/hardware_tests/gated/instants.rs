@@ -562,17 +562,41 @@ impl Armed {
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
     }
 
+    /// `unopposed` looks at the armed record's name of start `ordinal` and writes nothing. It passes a name with no
+    /// entry, and an entry that reads as the record of `given`.
+    ///
+    /// # Errors
+    ///
+    /// `unopposed` returns [`recorded`]'s error, and an error that names the record: for the record of another
+    /// instant or stream, and for each record where the start was given no instant.
+    pub(super) fn unopposed(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        given: &Given,
+    ) -> Result<(), String> {
+        let own = Self::of((base, ordinal), given);
+        let name = record_name("armed", ordinal);
+        match recorded::<Self>(dir, "armed", ordinal, base)? {
+            None => Ok(()),
+            standing if standing == own => Ok(()),
+            _ if own.is_none() => Err(format!("{name} stands, and its start is given no instant")),
+            _ => Err(format!("{name} holds another record than this start's")),
+        }
+    }
+
     /// `lodged` publishes the armed record of start `ordinal` that was given `given`, and none for a start that
     /// was given no instant. It is the record's first write: an entry that stands at the record's name stays, and
-    /// counts as written only where it reads as the record this start writes. The owner's command lodges the
-    /// record ahead of its tenure, so an accepted open of a start with an instant stands beside its armed record,
-    /// and the start lodges it again behind its launch.
+    /// counts as written only where it reads as the record this start writes. The owner's entry lodges the record
+    /// under the owner lock and ahead of its tenure record, so an accepted open of a start with an instant stands
+    /// beside its armed record, and an owner that is refused ahead of that step leaves none. The start lodges it again
+    /// behind its launch.
     ///
     /// # Errors
     ///
     /// `lodged` returns an error that names the record: for a stream outside the domain that [`Given::streams`]
-    /// holds, with nothing written; for an entry that reads as another record than this start's; and the kind of
-    /// the publication's failure.
+    /// holds, with nothing written; for an entry that reads as another record than this start's; for an entry that
+    /// stands where the start was given no instant; and the kind of the publication's failure.
     pub(crate) fn lodged(
         dir: &Path,
         base: &Base,
@@ -580,7 +604,7 @@ impl Armed {
         given: &Given,
     ) -> Result<(), String> {
         let Some(record) = Self::of((base, ordinal), given) else {
-            return Ok(());
+            return Self::unopposed(dir, base, ordinal, given);
         };
         let name = record_name("armed", ordinal);
         if let Err(why) = given.streams() {

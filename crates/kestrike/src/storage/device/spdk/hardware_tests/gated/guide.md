@@ -344,6 +344,11 @@ at that name shows no entered tenure, so no reader of owner records counts it. T
   the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`), contradicts it. Where no
   such record stands, a lost form record goes unseen.
 
+The owner of a start that was given an instant leaves `cell-armed.<start>` with the instant in the same step,
+behind the form's record. An owner that its clock, its form or the owner lock refuses leaves none. Where an
+entry stands there that is not this start's, or that stands for a start given no instant, the owner exits 2
+ahead of its first custody step and the entry stays.
+
 An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
 end of those bytes are the named extents: no object, delta or checkpoint of an armed cycle's cache can lie there.
 The owner's driver keeps its cap at `KESTRIKE_CELL_BYTES`. What the four units hold ahead of the exercise's first
@@ -362,8 +367,9 @@ starts with four queue slots beside the cache's table depth; a driver that grant
 buffers lower than an unarmed one.
 
 The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`, which the
-disk reads at most once in 10 ms, on the owner's thread. It takes an ask of the session that the start's accepted
-open record states, and of no other.
+owner's turn reads for the disk at most once in 10 ms. The turn also publishes the disk's records: the disk itself
+runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. The disk
+takes an ask of the session that the start's accepted open record states, and of no other.
 
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
 owner's record shows the journal idle: certified and
@@ -372,8 +378,8 @@ can still run or start behind that, so the line shows no quiet store. Then `pend
 write submitted for each named extent, and prints `PENDING <record>` once four writes that the driver took are out
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
-waits by itself, and at once behind a refused open or where the record
-of its ask states a stream that has ended, another session or other extents. It exits 2 where
+waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session or other extents, and where it cannot sync the state
+directory ahead of its line. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
 directory.
@@ -386,13 +392,14 @@ directory.
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
-| `ended` | `null` while the disk may still submit, and for good where the owner was killed or the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes whose terminal the disk did not take. Each of those may have landed, and may still land until the driver's stop is proven. |
+| `ended` | `null` while the disk may still submit, and for good where the owner was killed or the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes whose terminal the disk did not take. Each of those may have landed, and may still land until the driver's stop is proven. The disk states the end at once, with each write still out as outstanding, and once more behind the last terminal or the hand-back's wait. |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
 write's sequence number, each a little-endian number of eight bytes. The stream ends for the tenure at the first
-status that deposes the owner, on a write of the disk or on a command of the cache, at the driver's loss and at the
-tenure's hand-back. No later ask begins another. A record whose publication fails ends the tenure with
-`takeover-record`, so its owner leaves no clean end.
+status that deposes the owner, on a write of the disk or on a command of the cache, at the driver's loss, at the
+first request for the driver's stop, at a pick of the driver that unwinds and at the tenure's hand-back. No later
+ask begins another. A record whose publication fails ends the tenure with `takeover-record`, so its owner leaves no
+clean end. A tenure that ended with another cause keeps that cause, and its owner tells of the record in one line.
 
 ### `overwrite` and `readback`
 
@@ -401,7 +408,8 @@ the tenure's own. Once no write of that stream is out, the disk writes a verifie
 and reads it back behind its write. The command prints `OVERWRITE <record>`. `readback` waits until
 `KESTRIKE_CELL_READBACK_MS` have passed behind that record's time (2,000 where unset; below the command's
 limit), has the disk read each named extent again and prints `READBACK <record>`. It is exit 1 with no line where
-the tenure that serves wrote no overwrite record.
+the tenure that serves wrote no overwrite record. Like `pending`, both end with 1 and no line where they cannot sync
+the state directory ahead of it.
 
 Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
 by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that
@@ -1776,11 +1784,13 @@ command, so the pattern needs a key of a longer class behind the first publicati
 `verification/measurement/targets/workload-ebs.json` one class of four is longer.
 
 **The checkpoint's ceiling.** The gated owner captures on a time ceiling of 1 ms into three slots, and a slot
-takes one capture a tenure, so the three captures of a tenure stand ahead of its first fill. Under
+takes one capture a tenure. A capture that the ceiling alone makes due starts only where the suffix log holds a
+record at or above the cut of the tenure's named checkpoint. So a tenure keeps its free slots ahead of its first
+fill, and a capture and its publication can still run or start behind its last act. Under
 `checkpoint-write` and `checkpoint-landed` the cycle's first tenure captures on a ceiling of one sixteenth
 of `KESTRIKE_CELL_LIMIT_S`, 10 s at a limit of 160. Its open then takes one ceiling. The second capture
-starts one ceiling behind the first and the third one ceiling behind the second, so the hold stands where
-the fill's first publication lands inside two ceilings behind the open. The first capture is whole and
+starts one ceiling behind the first at the earliest and the third one ceiling behind the second, so the hold
+stands where the fill's first publication lands inside two ceilings behind the open. The first capture is whole and
 named ahead of the open: the owner writes its open record only once the store names a checkpoint of its
 session, and a warm attach reads the slot the store names. The held write goes to another slot.
 

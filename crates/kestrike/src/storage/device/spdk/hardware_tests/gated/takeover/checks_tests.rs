@@ -23,15 +23,16 @@ use super::block::{Block, Tag};
 use super::commands::{overwrite, pending, readback, waited};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, own, passed, picked, roomy, unit,
+    FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, own, passed, picked, roomy,
+    turned, unit,
 };
 use super::form::Form;
 use super::form::{EXTENTS, UNIT};
 use super::records::{ASK, Act, Ask, Of, Overwrite, Pending, Readback, Reread, Written};
 use crate::bind::authority_tests::owner_setup;
-use crate::storage::DeviceStatus;
 use crate::storage::gate_fixture;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{DeviceStatus, Disk, QuiesceStatus};
 
 fn blocks(tag: Tag, session: u64, first: u64) -> [Vec<u8>; EXTENTS] {
     std::array::from_fn(|extent| {
@@ -77,26 +78,31 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     };
     passed(&mut disk);
     asks(dir, 1, Act::Readback);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         (kinds(0), record("readback")),
         (vec![], None),
         "no overwrite yet"
     );
     asks(dir, 2, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let tokens = inner.own(0);
     asks(dir, 3, Act::Overwrite);
     for token in &tokens[1..] {
         inner.ends(*token, LANDED);
     }
-    picked(&mut disk, 8);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
+    turned(&mut disk, 8);
     let begun = EXTENTS;
     assert_eq!(kinds(begun), [], "a write of the stream is still out");
-    assert_eq!(record("pending").unwrap()["ended"], Value::Null);
+    let ended = record("pending").unwrap()["ended"].clone();
+    assert_eq!(
+        (&ended["submitted"], &ended["outstanding"]),
+        (&json!(begun), &json!(1)),
+        "the ask for the check ended the stream"
+    );
     inner.ends(tokens[0], LANDED);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let starts = [FIRST, FIRST + 4096, FIRST + 8192, FIRST + 12_288];
     assert_eq!(kinds(begun), starts.map(|start| ("write", start)));
     let first = begun as u64 + 1;
@@ -115,7 +121,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     for at in [0, 2, 3] {
         inner.ends(tokens[at], DeviceStatus::Kernel(4096));
     }
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let read = [starts[0], starts[2], starts[3]].map(|start| ("read", start));
     assert_eq!(kinds(written), read);
     assert_eq!(record("overwrite"), None);
@@ -123,6 +129,8 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
         inner.ends(tokens[at], status);
     }
     picked(&mut disk, 8);
+    assert_eq!(record("overwrite"), None, "a pick publishes no record");
+    disk.desk.borrow_mut().turned();
     let sequence = |at: usize| first + at as u64;
     let of = |ask: u64| json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": ask});
     let differs = |offset: u64, tag: Option<&str>, sequence: Option<u64>| json!({"offset": offset, "tag": tag, "session": tag.map(|_| SESSION), "sequence": sequence});
@@ -164,13 +172,14 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
         .insert(starts[3], late[3].clone());
     let from = kinds(0).len();
     asks(dir, 4, Act::Readback);
-    picked(&mut disk, 8);
-    let submitted_us = STEPPED_US.get();
+    turned(&mut disk, 8);
+    // The clock moved once more behind the pick, at the owner's turn.
+    let submitted_us = STEPPED_US.get() - 10_000;
     assert_eq!(kinds(from), starts.map(|start| ("read", start)));
     for token in inner.own(from) {
         inner.ends(token, LANDED);
     }
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let reread = |at: usize, equal: bool, differs: Value| json!({"range": ranges()[at], "read": landed, "equal": equal, "differs": differs});
     let mut expected = of(4);
     expected["waited_us"] = json!(submitted_us - at_us.as_u64().unwrap());
@@ -183,12 +192,54 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     assert_eq!(record("readback"), Some(expected.clone()));
     // A stream begun behind the overwrite writes over its blocks, so the disk answers no readback of them.
     asks(dir, 5, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let from = kinds(0).len();
     asks(dir, 6, Act::Readback);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!((kinds(from), record("readback")), (vec![], Some(expected)));
     drop(disk.returned());
+}
+
+/// A request for the driver's stop and a pick of the driver that unwinds end a check as they end a stream: no read
+/// follows a write that lands, no record is stated, and no further ask is taken. A disk that went on would submit
+/// behind the request, or under the token of a write whose buffer it gave up.
+#[test]
+fn a_check_goes_no_further_behind_a_request_for_the_driver_s_stop_or_an_unwound_pick() {
+    for unwinds in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (inner, dir) = (Handle::default(), setup.state.as_path());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 0),
+            &arena,
+            Kept::default(),
+        );
+        passed(&mut disk);
+        asks(dir, 1, Act::Overwrite);
+        turned(&mut disk, 8);
+        let written = inner.own(0);
+        assert_eq!(written.len(), EXTENTS);
+        if unwinds {
+            inner.0.borrow_mut().pick_unwinds = true;
+            let pick = std::panic::AssertUnwindSafe(|| picked(&mut disk, 8));
+            assert!(std::panic::catch_unwind(pick).is_err());
+        } else {
+            assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        }
+        for token in written {
+            inner.ends(token, LANDED);
+        }
+        asks(dir, 2, Act::Overwrite);
+        for _ in 0..2 {
+            turned(&mut disk, 8);
+        }
+        drop(disk.returned());
+        assert_eq!(inner.own(EXTENTS), [], "{unwinds}");
+        let record = state::read(dir, &record_name("overwrite", 1)).unwrap();
+        assert_eq!(record, None, "{unwinds}");
+    }
 }
 
 type Run = (i32, String);
