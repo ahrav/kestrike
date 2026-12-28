@@ -265,7 +265,7 @@ pub(crate) fn incarnate<'s, 'm>(
         fresh.receive,
         Vec::from(owners),
         (config, &PRINCIPALS),
-        fixed(owner),
+        crate::entropy::fixed_draws(owner),
     );
     let Ok(owner) = started else {
         panic!("an incarnation's owner starts");

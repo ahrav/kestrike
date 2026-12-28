@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-fence-sends-no-detach-behind-a-hold-third",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-fence-sends-no-detach-behind-a-hold adds the later requests of a batch: none goes out behind a reread that read the receipt held. Its LIMITS state that a hold is two writes, the receipt written held and behind it the shard record written back (HOLD-BARRIER), and that it latches at the second, so a flip past its last receipt read can commit between the two and every flip parked at an earlier shard read refuses from the second on, where they read that both of the hold's writes refuse the flip. They add the window between a later request's reread and that request beside the one behind the barrier, with one request of a batch at most behind a hold. The record's tests add LfNoHeldLaterRequest and LfNoLandInsideHold, and its controls add later-request-without-reread.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-fence-sends-no-detach-behind-a-hold",
+    "reason": "The model takes the hold as two steps (Hold, HoldBack), as Reconciler::latch and Reconciler::hold_barrier write it, and one detach request a step (Send), each later one behind the reread Reconciler::barred_stands (Reread), where DetachUnheld reads the receipt as well. loss-fence (136197719 distinct states) and loss-fence-turning (291065862) pass with DetachUnheld among Safety's invariants. LfNoLandInsideHold reaches a commit between the hold's two writes (23 states) and LfNoHeldLaterRequest a later request behind a hold that latched behind its reread (15). later-request-without-reread drops the reread and violates DetachUnheld at Reread (14), and barrier-skips-receipt still violates it at Detach (7)."
+  }
+}

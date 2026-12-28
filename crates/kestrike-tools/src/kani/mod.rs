@@ -7,14 +7,16 @@
 //! [`declaration::batches`] cuts, each one `cargo kani` process with files `kani.argv`, `kani.txt` and
 //! `kani.exit` for a profile of one batch and `kani-N.*` for batch N of a profile of several. The lane
 //! writes the run record [`RUN_RECORD`] as the batches run ([`run::record_run`]), and
-//! [`judge::derive`] judges the evidence directory: the identity, the manifests, the source surface,
-//! the cargo configuration, the listing, the run record and each batch, in that order, and derives the
+//! [`judge::derive`] judges the evidence directory: the identity, the manifests, the dependency
+//! record [`built::LISTED`], the source surface, the cargo configuration, the listing, the run
+//! record and each batch, in that order, and derives the
 //! report and the receipt. A refusal carries the judge's exit code: 1 an outcome mismatch, 2 a tool
 //! failure or drift, 3 an interrupted run.
 //!
 //! Every path the judge reads is under the checkout's top or the evidence directory its starter
 //! names, and the judge trusts both: it reads, hashes and writes them by name.
 
+pub mod built;
 pub mod command;
 pub mod compare;
 pub mod declaration;
@@ -28,7 +30,7 @@ pub(crate) mod top;
 
 pub use declaration::{Declaration, Harness, batch_files, batches, declaration, profile_cases};
 pub use surface::{
-    COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, PACKAGES, build_sources, compiled_sources, packages,
+    COMPILED, GIT_SECONDS, MANIFESTS, PACKAGES, build_sources, compiled_sources, packages,
 };
 
 #[cfg(target_os = "linux")]

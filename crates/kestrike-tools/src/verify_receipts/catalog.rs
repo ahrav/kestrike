@@ -10,13 +10,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::checker::{Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
+use super::checker::{CHECKERS, Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::lane::{Arch, Build, Mode};
 use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
-use super::records::{keyed, malformed, records_of};
+use super::records::{absent, keyed, malformed, records_of};
 use super::report::Refusal;
 use super::rooting::{Kind, Rooting, rooting_and_harness};
 use super::shared::{nonblank, read_json, spelled};
@@ -66,6 +66,11 @@ pub(super) struct WorkflowJob {
     pub budget: Integer,
     pub upload: bool,
     pub credit: bool,
+    /// Whether a step of the job starts the credit command, whatever the step's condition
+    /// and its spelling. `credit` asks the condition `if: always()` in that one spelling as
+    /// well, for the gate's structure; the check of an uncovered lane reads this member, so
+    /// that a condition the reader does not recognize hides no credit command from it.
+    pub starts_credit: bool,
     /// The architecture of the hosts the job runs on, where its `runs-on` line names one.
     pub arch: Option<Arch>,
 }
@@ -101,6 +106,8 @@ fn decimal(digits: &str) -> Result<Integer, Fault> {
 /// last `runs-on:` line at an indent of four sets its architecture by [`runner_arch`]. A job
 /// uploads where one step holds `uses: actions/upload-artifact`, `if: always()` and
 /// `if-no-files-found: error`, and credits where one step holds [`CREDIT_STEP`] and `if: always()`.
+/// It starts the credit command where one step holds [`CREDIT_STEP`], under any condition or
+/// none.
 ///
 /// # Errors
 ///
@@ -126,6 +133,7 @@ pub(super) fn workflow_jobs(text: &str) -> Result<Vec<(Text, WorkflowJob)>, Faul
                     budget: Integer::from(0u64),
                     upload: false,
                     credit: false,
+                    starts_credit: false,
                     arch: None,
                 };
                 jobs.push((name, job, Vec::new()));
@@ -147,6 +155,7 @@ pub(super) fn workflow_jobs(text: &str) -> Result<Vec<(Text, WorkflowJob)>, Faul
         .map(|(name, mut job, steps)| {
             job.upload = steps.iter().any(|s| s.upload && s.always && s.strict);
             job.credit = steps.iter().any(|s| s.credit && s.always);
+            job.starts_credit = steps.iter().any(|s| s.credit);
             (name, job)
         })
         .collect())
@@ -227,6 +236,54 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
         Some(Value::String(text)) => Some(text),
         _ => None,
     }
+}
+
+/// `checker_files` names each file of a checker job's declaration that the judgment of
+/// `catalog` under the workflow's `jobs` reads by its path in the checkout, each once and in the order of
+/// [`CHECKERS`]: the files of [`Checker::admission_files`] for a job that a record of the
+/// catalog names, whose tests and modules the judgment holds to the job's declaration, and for
+/// a profiled job whose workflow job starts the credit command, under any condition of the
+/// step, whose profiles the judgment holds to the records.
+/// A record that the judgment passes over, a malformed one among them, names its job here as
+/// well, so the list holds each such file the judgment opens and may hold one it does not.
+/// It holds no model under `quint/`: the listing of the Quint runner's cases, which the
+/// judgment starts for a control of a Quint record, reads the lane's models by their paths
+/// in the checkout as well.
+///
+/// # Errors
+///
+/// `checker_files` returns the fault of [`records_of`].
+pub(super) fn checker_files(
+    catalog: &Value,
+    jobs: &[(Text, WorkflowJob)],
+) -> Result<Vec<&'static str>, Fault> {
+    let records = records_of(catalog)?;
+    let recorded = |job: &str| {
+        records.iter().any(|record| match record {
+            Value::Object(fields) => {
+                text_of(fields.get("job")).is_some_and(|named| named.to_str() == Some(job))
+            }
+            _ => false,
+        })
+    };
+    let credited = |job: &str| {
+        let named = |(name, workflow): &(Text, WorkflowJob)| {
+            workflow.starts_credit && name.to_str() == Some(job)
+        };
+        jobs.iter().any(named)
+    };
+    let mut files = Vec::new();
+    for checker in &CHECKERS {
+        let job = checker.job();
+        if recorded(job) || checker.profiled() && credited(job) {
+            for file in checker.admission_files() {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
@@ -977,8 +1034,8 @@ fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> 
 
 impl Catalog<'_> {
     /// `refusals` reports `baseline-mismatch` first when the catalog and inventory baselines
-    /// differ. It then reports refusals in record order, followed by those for credited lanes that
-    /// no record names, then those of the enveloped domains.
+    /// differ. It then reports refusals in record order, followed by those for lanes whose job
+    /// starts the credit command and that no record names, then those of the enveloped domains.
     ///
     /// # Errors
     ///
@@ -1010,6 +1067,7 @@ impl Catalog<'_> {
         let required = Required::read(inventory, catalog, self.fuzz, self.library)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
+        refusals.extend(absent(catalog)?);
         refusals.extend(keyed(catalog, self.fuzz));
         for (index, record) in records.iter().enumerate() {
             if let Some(refused) = malformed(index, record, self.fuzz) {
@@ -1019,7 +1077,7 @@ impl Catalog<'_> {
             self.record(record, (needs, &job), &required, &mut marks, &mut refusals)?;
         }
         for (name, workflow) in jobs {
-            if !workflow.credit || ENVELOPED.contains(&name.to_str().unwrap_or_default()) {
+            if !workflow.starts_credit || ENVELOPED.contains(&name.to_str().unwrap_or_default()) {
                 continue;
             }
             for module in self.modules_of(name.to_str().unwrap_or_default())? {

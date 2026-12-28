@@ -1,0 +1,1749 @@
+//! The mark of the boot refuses a start by the boot it holds, is laid over no entry, and is removed only as the
+//! file a removal names.
+//!
+//! - REFUSED-BY-BOOT: an admission refuses every mark but the well-formed id of another boot beside the
+//!   well-formed id of the running one, and leaves a mark it refuses as it stood. It judges each entry at a
+//!   process's aside name the same way, ahead of the mark's name, and leaves a stale one where it stands. It
+//!   judges an entry only as the held directory's own entry on that directory's mount: an entry on another
+//!   mount, one whose mount ID the kernel does not give and one whose mount does not read refuse the start
+//!   at the read, whatever the file there holds.
+//! - CREATE-ONLY: a lay takes a name that links nothing and leaves every entry that stands at it.
+//! - REMOVES-ITS-FILE: a lift and an admission's removal take the mark's name only while it links their file,
+//!   put back an entry of another writer that reached the name behind their look, and leave that entry at the
+//!   process's name where the mark's name is taken again ahead of the return.
+//!
+//! The ids are written out here and the expected standings are worked by hand from the kernel's form of a boot
+//! id: five groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits, joined by hyphens.
+
+use std::cell::RefCell;
+use std::fs;
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use super::authority_tests::states;
+use super::configfs_pin_tests::{
+    MOUNT_FAILED, NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace,
+};
+use super::fixture::{ReplayScratch, not_run, run_body};
+use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
+use super::{BootMarkRefusal, MarkedBoot, OwnerLock};
+
+const MARK: &str = "cell-unstopped";
+const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
+
+/// A state directory of one case with its owner lock taken, removed at the drop.
+struct State {
+    dir: PathBuf,
+    lock: OwnerLock,
+}
+
+impl State {
+    fn new() -> Self {
+        let owner = fs::metadata("/proc/self").unwrap().uid();
+        let dir = crate::scratch::own_dir(&states(owner), "boot-mark", 0o700);
+        let lock = OwnerLock::acquire(&dir).unwrap();
+        Self { dir, lock }
+    }
+
+    fn mark(&self) -> PathBuf {
+        self.dir.join(MARK)
+    }
+
+    /// Each entry of the directory but the owner lock's file: its name, its inode and, for a regular file, its
+    /// bytes.
+    fn entries(&self) -> Vec<(String, u64, Option<Vec<u8>>)> {
+        entries_of(&self.dir)
+    }
+}
+
+/// Each entry of the directory at `dir` but the owner lock's file: its name, its inode and, for a regular file,
+/// its bytes.
+fn entries_of(dir: &Path) -> Vec<(String, u64, Option<Vec<u8>>)> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name() != "bind.lock")
+        .map(|entry| {
+            let meta = fs::symlink_metadata(entry.path()).unwrap();
+            let bytes = meta.is_file().then(|| fs::read(entry.path()).unwrap());
+            (entry.file_name().into_string().unwrap(), meta.ino(), bytes)
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+impl Drop for State {
+    /// A panicking case keeps its own panic: the removal's error is checked only outside an unwind.
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.dir);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
+/// An answer as a case compares it: `ok`, a refusal's variant, or a failed step's name with its error's kind.
+fn told<T>(answer: Result<T, BootMarkRefusal>) -> String {
+    match answer {
+        Ok(_) => "ok".to_owned(),
+        Err(BootMarkRefusal::Step(step, error)) => format!("{step}: {:?}", error.kind()),
+        Err(refusal) => format!("{refusal:?}"),
+    }
+}
+
+fn steps(reached: &Reached) -> Vec<RecordStep> {
+    reached.iter().map(|(step, _)| *step).collect()
+}
+
+fn inode(path: &Path) -> u64 {
+    fs::symlink_metadata(path).unwrap().ino()
+}
+
+/// The name a removal by this process renames the mark's entry to.
+fn aside(state: &State) -> PathBuf {
+    state
+        .dir
+        .join(format!("{MARK}.{}.aside", std::process::id()))
+}
+
+/// The names that two processes' removals rename the mark's entry to: this process's, and one with the
+/// largest id a `u32` spells, which the name's form admits and no process of the host holds.
+fn asides() -> [String; 2] {
+    [std::process::id(), u32::MAX].map(|pid| format!("{MARK}.{pid}.aside"))
+}
+
+/// An answer as its caller reads it: `ok`, or the refusal's own text.
+fn said<T>(answer: Result<T, BootMarkRefusal>) -> String {
+    answer.map_or_else(|refusal| refusal.to_string(), |_| "ok".to_owned())
+}
+
+/// The words of the refusal of an entry that holds the running boot's id, which stand behind the entry's
+/// name.
+const CURRENT: &str = "holds this boot's id: a process may have taken this state directory's device in this \
+                       boot, and no stop of it was proven; reboot the host before the next start";
+
+/// The steps of a removal that unlinks its file, and of one that puts another writer's entry back.
+const REMOVAL: [RecordStep; 6] = [
+    RecordStep::Probe,
+    RecordStep::Rename,
+    RecordStep::Probe,
+    RecordStep::Unlink,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
+const RETURN: [RecordStep; 6] = [
+    RecordStep::Probe,
+    RecordStep::Rename,
+    RecordStep::Probe,
+    RecordStep::Rename,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
+/// The steps of a lay whose mark stands: the file ahead of its link, the directory behind it, and the look at
+/// the name behind the directory's sync.
+const LAY: [RecordStep; 7] = [
+    RecordStep::Create,
+    RecordStep::Write,
+    RecordStep::FileSync,
+    RecordStep::Link,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+    RecordStep::Probe,
+];
+
+/// A hook that runs `act` at the `nth` occurrence of `at` in a run, counted from 1, and at no other step.
+fn at_step(
+    at: RecordStep,
+    nth: usize,
+    mut act: impl FnMut() + 'static,
+) -> impl FnMut(RecordStep) + 'static {
+    let mut seen = 0;
+    move |step| {
+        seen += usize::from(step == at);
+        if step == at && seen == nth {
+            act();
+        }
+    }
+}
+
+/// Another writer's mark of the running boot: a file that holds [`BOOT`], made at a side name of the state
+/// directory and held open, so that its inode names that one file until the case ends.
+struct Another {
+    side: PathBuf,
+    inode: u64,
+    _held: fs::File,
+}
+
+impl Another {
+    fn new(state: &State) -> Self {
+        let side = state.dir.join("another");
+        fs::write(&side, BOOT).unwrap();
+        let held = fs::File::open(&side).unwrap();
+        let inode = held.metadata().unwrap().ino();
+        Self {
+            side,
+            inode,
+            _held: held,
+        }
+    }
+
+    /// A hook that renames the file onto `to` at the `nth` occurrence of `at`, over whatever stands there, as
+    /// a writer that takes no part in a removal's steps does.
+    fn arriving(
+        &self,
+        at: RecordStep,
+        nth: usize,
+        to: PathBuf,
+    ) -> impl FnMut(RecordStep) + 'static {
+        let side = self.side.clone();
+        at_step(at, nth, move || fs::rename(&side, &to).unwrap())
+    }
+
+    /// The entries of a state directory that holds this file at the mark's name and nothing else.
+    fn alone(&self) -> [(String, u64, Option<Vec<u8>>); 1] {
+        [(MARK.to_owned(), self.inode, Some(BOOT.as_bytes().to_vec()))]
+    }
+}
+
+type Run<'a> = Box<dyn FnOnce() -> Result<(), BootMarkRefusal> + 'a>;
+
+/// A removal over `state` with the inode and the bytes of the file it is to remove: a lift of a mark laid
+/// there, or an admission over a stale mark.
+fn removal(state: &State, lift: bool) -> (u64, &'static str, Run<'_>) {
+    if lift {
+        let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+        let run = Box::new(move || state.lock.lift_boot_mark(laid));
+        (inode(&state.mark()), BOOT, run)
+    } else {
+        fs::write(state.mark(), EARLIER).unwrap();
+        let run = Box::new(|| state.lock.admit_boot(Some(BOOT)));
+        (inode(&state.mark()), EARLIER, run)
+    }
+}
+
+/// REFUSED-BY-BOOT: a mark is current where it holds the running boot's id byte for byte, stale only where it
+/// and the running boot's id are two well-formed ids, malformed where its own bytes are no id, and unbooted
+/// where it holds an id and the running boot's does not read as one. A judgment that takes every mark of
+/// other bytes for stale, or that tells a mark stale against a running boot's id of no form, fails it.
+#[test]
+fn a_mark_is_stale_only_as_one_well_formed_id_beside_another() {
+    let judged = [
+        (BOOT, BOOT, MarkedBoot::Current),
+        (EARLIER, BOOT, MarkedBoot::Stale),
+        // An id's bytes with a line end, in upper case, with a hyphen moved, one digit short, and no bytes.
+        (
+            "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\n",
+            BOOT,
+            MarkedBoot::Malformed,
+        ),
+        (
+            "F0E1D2C3-B4A5-4968-8776-5A4B3C2D1E0F",
+            BOOT,
+            MarkedBoot::Malformed,
+        ),
+        (
+            "f0e1d2c3b-4a5-4968-8776-5a4b3c2d1e0f",
+            BOOT,
+            MarkedBoot::Malformed,
+        ),
+        (
+            "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0",
+            BOOT,
+            MarkedBoot::Malformed,
+        ),
+        ("", BOOT, MarkedBoot::Malformed),
+        // A running boot's id of no form: a mark that repeats it is this boot's, another id proves no boot
+        // ended, and other bytes are no id.
+        ("b1", "b1", MarkedBoot::Current),
+        (EARLIER, "b1", MarkedBoot::Unbooted),
+        (EARLIER, "", MarkedBoot::Unbooted),
+        ("b2", "b1", MarkedBoot::Malformed),
+    ];
+    for (held, boot, standing) in judged {
+        assert_eq!(
+            MarkedBoot::of(held.as_bytes(), boot),
+            standing,
+            "{held:?} in {boot:?}"
+        );
+    }
+    assert_eq!(
+        MarkedBoot::of(&[0xff; 36], BOOT),
+        MarkedBoot::Malformed,
+        "no text"
+    );
+}
+
+/// REFUSED-BY-BOOT: an admission refuses a mark of the running boot, a mark of no boot's id, a mark of
+/// another boot beside a running boot's id of no form, and every mark where the boot's id was not read, and
+/// an entry at the mark's name that is a directory or a link, a link to nothing among them. Each refused entry
+/// stands as it stood, by its
+/// inode and its bytes. With no mark every start is admitted and nothing is written. An admission that takes
+/// an unread boot for one that admits, or that removes a mark it cannot tell stale, fails it, and so does one
+/// that takes a link to nothing for no mark.
+#[test]
+fn an_admission_refuses_every_mark_it_cannot_tell_stale_and_leaves_it_standing() {
+    let state = State::new();
+    for boot in [Some(BOOT), Some("b1"), None] {
+        assert_eq!(
+            told(state.lock.admit_boot(boot)),
+            "ok",
+            "no mark in {boot:?}"
+        );
+    }
+    assert_eq!(
+        state.entries(),
+        [],
+        "an admission over no mark writes nothing"
+    );
+
+    let refused = [
+        (BOOT, Some(BOOT), "Current"),
+        ("b1", Some("b1"), "Current"),
+        ("no boot's id", Some(BOOT), "Malformed"),
+        // Another boot's id with a line end behind it: an entry longer than an id is none.
+        (
+            "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f\n",
+            Some(BOOT),
+            "Malformed",
+        ),
+        (
+            "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\n",
+            Some(BOOT),
+            "Malformed",
+        ),
+        (EARLIER, Some("b1"), "Unbooted"),
+        (EARLIER, None, "Unread"),
+        (BOOT, None, "Unread"),
+        ("no boot's id", None, "Unread"),
+    ];
+    for (held, boot, refusal) in refused {
+        fs::write(state.mark(), held).unwrap();
+        let before = state.entries();
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(boot));
+        assert_eq!(told(answer), refusal, "{held:?} in {boot:?}");
+        assert_eq!(
+            steps(&reached),
+            [],
+            "{held:?} in {boot:?}: no removal is begun"
+        );
+        assert_eq!(state.entries(), before, "{held:?} in {boot:?}");
+        fs::remove_file(state.mark()).unwrap();
+    }
+
+    // A directory and a link to another boot's mark: neither is read as a mark, and neither is followed. A
+    // link to nothing is an entry at the name as well, whatever the boot's id: it is no absent mark.
+    fs::create_dir(state.mark()).unwrap();
+    let before = state.entries();
+    let answer = told(state.lock.admit_boot(Some(BOOT)));
+    assert!(answer.starts_with("read: "), "a directory: {answer}");
+    assert_eq!(state.entries(), before, "a directory");
+    fs::remove_dir(state.mark()).unwrap();
+    fs::write(state.dir.join("elsewhere"), EARLIER).unwrap();
+    symlink("elsewhere", state.mark()).unwrap();
+    let before = state.entries();
+    let answer = told(state.lock.admit_boot(Some(BOOT)));
+    assert!(answer.starts_with("read: "), "a link: {answer}");
+    assert_eq!(state.entries(), before, "a link");
+    fs::remove_file(state.mark()).unwrap();
+    symlink("nowhere", state.mark()).unwrap();
+    let before = state.entries();
+    for boot in [Some(BOOT), Some("b1"), None] {
+        let answer = told(state.lock.admit_boot(boot));
+        assert!(
+            answer.starts_with("read: "),
+            "a link to nothing in {boot:?}: {answer}"
+        );
+        assert_eq!(state.entries(), before, "a link to nothing in {boot:?}");
+    }
+}
+
+/// REFUSED-BY-BOOT at a process's aside name. A removal renames the mark's entry to a name of its process
+/// ahead of its comparison, so a return that failed, or a process that ended between the two renames, leaves
+/// the entry there, while the mark's name links nothing or links the entry that made the return fail. An
+/// admission judges such an entry as it judges the
+/// mark, at this process's name and at another process's alike: the running boot's id, bytes of no id, another
+/// boot's id beside a running boot's id of no form, and any bytes where the boot's id was not read each refuse
+/// the start in the mark's own words, with the entry's name in the place of the mark's, and so do a directory,
+/// a link to a stale file and a link to nothing at the name. The refusal stands ahead of both answers that
+/// admit: where the mark's name links nothing, and beside another boot's mark at that name, which stays with
+/// no removal begun. Each entry stands as it stood, by its inode and its bytes. An admission that reads the
+/// mark's name alone fails it, and so do one that lists only where the mark's name links nothing, one that
+/// reads its own process's name alone or other processes' names alone, one that takes an entry for stale
+/// beside a boot's id it did not read, and one that follows a link at the name.
+#[test]
+fn an_entry_at_a_process_s_aside_name_is_judged_as_the_mark_is_ahead_of_both_admitting_answers() {
+    type Stand = fn(&Path);
+    let state = State::new();
+    let reboot = "reboot the host before the next start";
+    let current = CURRENT.to_owned();
+    let malformed = format!("holds no boot's id; {reboot} and remove the file");
+    let unbooted = format!("stands and the host's boot id is malformed; {reboot}");
+    let unread = format!("stands and the host's boot id cannot be read; {reboot}");
+    let refused = [
+        (BOOT, Some(BOOT), &current),
+        ("b1", Some("b1"), &current),
+        ("no boot's id", Some(BOOT), &malformed),
+        (EARLIER, Some("b1"), &unbooted),
+        (EARLIER, None, &unread),
+        (BOOT, None, &unread),
+    ];
+    // A directory and two links at the name: none is read as a mark and none is followed.
+    let stood: [(&str, Stand, Stand); 3] = [
+        (
+            "a directory",
+            |entry| fs::create_dir(entry).unwrap(),
+            |entry| fs::remove_dir(entry).unwrap(),
+        ),
+        (
+            "a link to a stale file",
+            |entry| symlink("elsewhere", entry).unwrap(),
+            |entry| fs::remove_file(entry).unwrap(),
+        ),
+        (
+            "a link to nothing",
+            |entry| symlink("nowhere", entry).unwrap(),
+            |entry| fs::remove_file(entry).unwrap(),
+        ),
+    ];
+    for aside in asides() {
+        let entry = state.dir.join(&aside);
+        for (held, boot, why) in refused {
+            // With the mark's name linking nothing, and beside another boot's mark there.
+            for marked in [false, true] {
+                fs::write(&entry, held).unwrap();
+                if marked {
+                    fs::write(state.mark(), EARLIER).unwrap();
+                }
+                let before = state.entries();
+                let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(boot));
+                let row = format!("{held:?} at {aside} in {boot:?}, another boot's mark: {marked}");
+                assert_eq!(said(answer), format!("{aside} {why}"), "{row}");
+                assert_eq!(steps(&reached), [], "{row}: no removal is begun");
+                assert_eq!(state.entries(), before, "{row}");
+                fs::remove_file(&entry).unwrap();
+                if marked {
+                    fs::remove_file(state.mark()).unwrap();
+                }
+            }
+        }
+        fs::write(state.dir.join("elsewhere"), EARLIER).unwrap();
+        for (what, stand, clear) in stood {
+            stand(&entry);
+            let before = state.entries();
+            let answer = said(state.lock.admit_boot(Some(BOOT)));
+            let read = format!("{aside}: read: ");
+            assert!(answer.starts_with(&read), "{what} at {aside}: {answer}");
+            assert_eq!(state.entries(), before, "{what} at {aside}");
+            clear(&entry);
+        }
+        fs::remove_file(state.dir.join("elsewhere")).unwrap();
+    }
+}
+
+/// REFUSED-BY-BOOT for a stale entry at a process's aside name: the well-formed id of another boot beside the
+/// well-formed id of the running one gives no refusal of its own, at this process's name and at another
+/// process's. The admission writes nothing there: each entry stands by its inode and its bytes, with no step
+/// reached. A stale mark at the mark's name is removed through this process's name, so its removal needs that
+/// name free. While the stale entry stands there the admission refuses at the removal's rename aside, and
+/// every entry stands. With that name free it removes the mark by a removal's own steps, and the other
+/// process's entry stands as it stood. An admission that refuses every entry at an aside name fails it, and
+/// so does one that unlinks a stale entry there, to make room at its own name or for any other reason.
+#[test]
+fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
+    let state = State::new();
+    let [own, other] = asides();
+    for aside in [&own, &other] {
+        fs::write(state.dir.join(aside), EARLIER).unwrap();
+    }
+    let before = state.entries();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(said(answer), "ok");
+    assert_eq!(steps(&reached), [], "no step is reached");
+    assert_eq!(state.entries(), before);
+
+    fs::write(state.mark(), EARLIER).unwrap();
+    let before = state.entries();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(
+        told(answer),
+        "rename aside: AlreadyExists",
+        "a stale mark beside a stale entry at this process's name"
+    );
+    assert_eq!(steps(&reached), REMOVAL[..2], "the look and the rename");
+    assert_eq!(state.entries(), before);
+    fs::remove_file(state.mark()).unwrap();
+
+    fs::remove_file(state.dir.join(&own)).unwrap();
+    let before = state.entries();
+    fs::write(state.mark(), EARLIER).unwrap();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(said(answer), "ok", "beside a stale mark");
+    assert_eq!(steps(&reached), REMOVAL, "the stale mark's removal");
+    assert_eq!(
+        state.entries(),
+        before,
+        "the stale mark is gone and the other process's entry stands"
+    );
+}
+
+/// REFUSED-BY-BOOT over two entries at aside names: a stale entry beside one of the running boot refuses the
+/// start in the name of the entry that holds the running boot's id, whichever of the two the admission opens
+/// first. Both entries stand through the two runs, by their inodes, and only their bytes change places. The
+/// case takes the order of the two from the admission's own opens and from no listing of its own: it counts
+/// the opens of each run, which grow with each entry judged. One run makes more opens than the other, so
+/// that run judged the stale entry ahead of the running boot's, and the other judged the running boot's
+/// entry first; the two counts stand in the failure's message. The two runs rest on one unchanged directory
+/// listing its two names in one order twice, and the comparison fails where it does not. Each run reaches no
+/// step and leaves both entries as they stood. An admission that judges the first listed entry alone, or
+/// that admits at the first stale one, fails the run that makes more opens.
+#[test]
+fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_lists_first() {
+    use super::held_directory::CALLS;
+    let state = State::new();
+    let names = asides();
+    let paths = names.each_ref().map(|name| state.dir.join(name));
+    for path in &paths {
+        fs::write(path, EARLIER).unwrap();
+    }
+    let stood = paths.each_ref().map(|path| inode(path));
+    let mut opens = Vec::new();
+    for (running, stale) in [(0, 1), (1, 0)] {
+        fs::write(&paths[running], BOOT).unwrap();
+        fs::write(&paths[stale], EARLIER).unwrap();
+        let before = state.entries();
+        let ahead = CALLS.get();
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        opens.push(CALLS.get() - ahead);
+        let row = format!("the running boot's id at {}", names[running]);
+        assert_eq!(
+            said(answer),
+            format!("{} {CURRENT}", names[running]),
+            "{row}"
+        );
+        assert_eq!(steps(&reached), [], "{row}: no step is reached");
+        assert_eq!(state.entries(), before, "{row}");
+        let stand = paths.each_ref().map(|path| inode(path));
+        assert_eq!(stand, stood, "{row}: the two entries stand");
+    }
+    opens.sort_unstable();
+    assert!(
+        opens[0] < opens[1],
+        "one run judges the running boot's entry alone, and the other judges the stale entry ahead of it: \
+         the opens of the two runs are {opens:?}"
+    );
+}
+
+/// REFUSED-BY-BOOT across the admission's two reads: the listing stands ahead of the look at the mark's name,
+/// and that look stands behind the open of every listed name, so an entry of the running boot that reaches
+/// the mark's name behind the listing is read there.
+///
+/// The first run holds the look's place. Three stale entries stand at aside names, and a file of the running
+/// boot's id stands at a name that is no aside name. Behind the admission's third pin, which is the pin of
+/// the last aside name it opens whatever the listing's order, another process renames that file onto the
+/// mark's name, which linked nothing until then. The admission reads it there and refuses as `Current`, with
+/// no step reached and the three stale entries standing. A look at the mark's name that finds no entry pins
+/// nothing, so an admission that looks at the mark's name ahead of any aside name's open has made its look
+/// by then: it admits and fails the run, whether it judges the entries behind that look or keeps the look's
+/// answer for its end.
+///
+/// Three further runs hold an entry that a removal returns from a listed aside name. Two stale entries and
+/// one of the running boot stand at aside names, and behind the admission's second pin another process's
+/// return renames the running boot's entry onto the mark's name. Each run lists its directory once, puts the
+/// running boot's id, in place, into the entry the listing gave at one position, and holds that position's
+/// outcome. No entry is created, renamed or removed between that listing and the admission, so a run whose
+/// admission opens the names in another order than the listing gave fails. Where the running boot's entry
+/// is the first opened, the admission refuses in its aside name ahead of its second pin, and the return does
+/// not run. Where it is the second, the return runs behind its pin, and the admission refuses in its aside
+/// name from the file it holds. Where it is the third, it links nothing at its aside name when the admission
+/// comes to it, and the look at the mark's name reads it and refuses as `Current`. In each no step is
+/// reached, the stale entries stand as they stood, and the running boot's file stands by its inode: at the
+/// mark's name where the return ran, at its aside name where it did not.
+///
+/// It shows nothing of an entry that a removal sets aside behind the listing.
+#[test]
+fn an_entry_returned_to_the_mark_s_name_behind_the_listing_is_read_there() {
+    use super::held_directory::PINNED;
+    /// Arms `act` to run behind the `nth` successful pin the calling thread makes from here on, counted
+    /// from 1.
+    fn behind_pin(nth: usize, act: impl FnOnce() + 'static) {
+        match nth {
+            0 | 1 => PINNED.set(Some(Box::new(act))),
+            _ => PINNED.set(Some(Box::new(move || behind_pin(nth - 1, act)))),
+        }
+    }
+    let stale = || Some(EARLIER.as_bytes().to_vec());
+    let running = || Some(BOOT.as_bytes().to_vec());
+    let [own, other] = asides();
+    let names = [own, other, format!("{MARK}.{}.aside", u32::MAX - 1)];
+
+    let state = State::new();
+    for name in &names {
+        fs::write(state.dir.join(name), EARLIER).unwrap();
+    }
+    let arriving = state.dir.join("arriving");
+    fs::write(&arriving, BOOT).unwrap();
+    let mut stands: Vec<_> = (names.iter())
+        .map(|name| (name.clone(), inode(&state.dir.join(name)), stale()))
+        .collect();
+    stands.push((MARK.to_owned(), inode(&arriving), running()));
+    stands.sort();
+    let mark = state.mark();
+    behind_pin(3, move || fs::rename(&arriving, &mark).unwrap());
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    let unrun = PINNED.take().is_some();
+    assert!(
+        !unrun,
+        "the file reached the mark's name behind the third pin"
+    );
+    assert_eq!(
+        told(answer),
+        "Current",
+        "a file that reaches the mark's name"
+    );
+    assert_eq!(steps(&reached), [], "a file that reaches the mark's name");
+    assert_eq!(
+        state.entries(),
+        stands,
+        "a file that reaches the mark's name"
+    );
+
+    for position in 0..names.len() {
+        let state = State::new();
+        for name in &names {
+            fs::write(state.dir.join(name), EARLIER).unwrap();
+        }
+        let listed = (state.lock.directory())
+            .names_where(|name| name != b"bind.lock")
+            .unwrap();
+        let listed: Vec<_> = (listed.into_iter())
+            .map(|name| name.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            listed.len(),
+            names.len(),
+            "the directory lists its three entries: {listed:?}"
+        );
+        let returned = state.dir.join(&listed[position]);
+        fs::write(&returned, BOOT).unwrap();
+        let (refusal, returns) = match position {
+            0 => (format!("Aside({:?}, Current)", listed[position]), false),
+            1 => (format!("Aside({:?}, Current)", listed[position]), true),
+            _ => ("Current".to_owned(), true),
+        };
+        let mut stands: Vec<_> = (listed.iter().enumerate())
+            .map(|(at, name)| match (at == position, returns) {
+                (true, true) => (MARK.to_owned(), inode(&returned), running()),
+                (true, false) => (name.clone(), inode(&returned), running()),
+                (false, _) => (name.clone(), inode(&state.dir.join(name)), stale()),
+            })
+            .collect();
+        stands.sort();
+        let mark = state.mark();
+        behind_pin(2, move || fs::rename(&returned, &mark).unwrap());
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        let ran = PINNED.take().is_none();
+        let row = format!("the running boot's entry listed at position {position}");
+        assert_eq!((told(answer), ran), (refusal, returns), "{row}");
+        assert_eq!(steps(&reached), [], "{row}");
+        assert_eq!(state.entries(), stands, "{row}");
+    }
+}
+
+/// REFUSED-BY-BOOT reads a process's aside name by its whole form and no other name: the mark's name, a
+/// period, a process's id as a process writes it and `.aside`. The running boot's id under the mark's name
+/// with the record writer's staging suffix behind it, under a name with no id, with the id 0, which no
+/// process has, with an id of a leading zero, of a sign or past a `u32`, under an aside
+/// name with a suffix behind it and under another record's aside name refuses no start, whether the boot's id
+/// was read or not, and each entry stands. An admission that takes every name that opens with the mark's name
+/// for a mark fails it, and so does one that reads the id by a parse that takes a sign or a leading zero, or
+/// that takes the id 0. Beside those entries the same bytes under the name with the id 1, the least id a
+/// process has, refuse the start in that name, and every entry stands: the form's bound stands between 0
+/// and 1. An admission that takes an id from 2 on fails it.
+#[test]
+fn a_name_that_is_no_process_s_aside_name_refuses_no_start() {
+    let state = State::new();
+    let names = [
+        "cell-unstopped.tmp",
+        "cell-unstopped.aside",
+        "cell-unstopped..aside",
+        "cell-unstopped.0.aside",
+        "cell-unstopped.04242.aside",
+        "cell-unstopped.+4242.aside",
+        "cell-unstopped.4294967296.aside",
+        "cell-unstopped.4242.aside.tmp",
+        "cell-identity.4242.aside",
+    ];
+    for name in names {
+        fs::write(state.dir.join(name), BOOT).unwrap();
+    }
+    let before = state.entries();
+    for boot in [Some(BOOT), None] {
+        assert_eq!(said(state.lock.admit_boot(boot)), "ok", "in {boot:?}");
+    }
+    assert_eq!(state.entries(), before);
+
+    let least = "cell-unstopped.1.aside";
+    fs::write(state.dir.join(least), BOOT).unwrap();
+    let before = state.entries();
+    assert_eq!(
+        said(state.lock.admit_boot(Some(BOOT))),
+        format!("{least} {CURRENT}"),
+        "the id 1 beside the id 0"
+    );
+    assert_eq!(state.entries(), before);
+}
+
+/// REFUSED-BY-BOOT reads a process's aside name in any ASCII case: a directory that folds ASCII case resolves
+/// each such spelling to the entry a removal's name reaches, and a directory can hold an entry under another
+/// case than a removal wrote. Under the name in upper case the running boot's id refuses the start in the entry's
+/// own spelling, and so do bytes of no id under the name in mixed case, each with the entry as it stood;
+/// another boot's id under the upper-case name admits the start and stays. A name that differs from the form
+/// by more than ASCII case is none: in upper case the id 0, the record writer's staging name, another
+/// record's aside name and the aside name with a period behind it refuse no start, and neither do two
+/// spellings with a character outside ASCII, a long s in the mark's name and a joiner inside the suffix.
+/// Those two rows hold the matcher's bound and show nothing of how a directory that folds names resolves
+/// such a spelling. A matcher that compares the listed spelling byte for byte admits beside the first two
+/// entries and fails it, and so do one that drops a trailing period ahead of its match, one that folds
+/// beyond ASCII and one that passes over bytes outside ASCII.
+#[test]
+fn an_aside_name_stored_in_another_ascii_case_is_judged_as_the_mark_is() {
+    let state = State::new();
+    let malformed = "holds no boot's id; reboot the host before the next start and remove the file";
+    let rows = [
+        (
+            "CELL-UNSTOPPED.4242.ASIDE",
+            BOOT,
+            format!("CELL-UNSTOPPED.4242.ASIDE {CURRENT}"),
+        ),
+        (
+            "Cell-Unstopped.4242.aSiDe",
+            "no boot's id",
+            format!("Cell-Unstopped.4242.aSiDe {malformed}"),
+        ),
+        ("CELL-UNSTOPPED.4242.ASIDE", EARLIER, "ok".to_owned()),
+        ("CELL-UNSTOPPED.0.ASIDE", BOOT, "ok".to_owned()),
+        ("CELL-UNSTOPPED.TMP", BOOT, "ok".to_owned()),
+        ("CELL-IDENTITY.4242.ASIDE", BOOT, "ok".to_owned()),
+        ("CELL-UNSTOPPED.4242.ASIDE.", BOOT, "ok".to_owned()),
+        ("cell-un\u{17f}topped.4242.aside", BOOT, "ok".to_owned()),
+        ("cell-unstopped.4242.asi\u{200d}de", BOOT, "ok".to_owned()),
+    ];
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for (name, held, answer) in rows {
+        let entry = state.dir.join(name);
+        fs::write(&entry, held).unwrap();
+        let before = state.entries();
+        let (told, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        seen.push(format!(
+            "{held:?} at {name}: {}; steps {:?}; the entry stands: {}",
+            said(told),
+            steps(&reached),
+            state.entries() == before
+        ));
+        expected.push(format!(
+            "{held:?} at {name}: {answer}; steps []; the entry stands: true"
+        ));
+        fs::remove_file(&entry).unwrap();
+    }
+    assert_eq!(seen, expected);
+}
+
+/// REFUSED-BY-BOOT where the state directory does not list: the admission refuses, since a listing it could
+/// not make shows no aside name free of a mark, and the listing is its first read. The thread's next opens
+/// are scripted to end interrupted, one more than an open retries, so the first open of the admission fails:
+/// it answers that its listing failed, with every scripted interruption spent there, over a mark's name that
+/// links nothing and over a stale mark, which stands with no removal begun. The admission behind it, whose
+/// directory lists, removes the stale mark and admits. An admission that admits over a listing it could not
+/// make fails it, and so does one that looks at the mark's name ahead of its listing, whose first open is
+/// the mark's and whose answer names the read: an entry that a removal returned to the mark's name between
+/// such a look and the listing would be read at neither.
+#[test]
+fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_mark_s_name() {
+    use super::held_directory::{INTERRUPTED, OPEN_RETRIES};
+    let state = State::new();
+    for stale in [false, true] {
+        if stale {
+            fs::write(state.mark(), EARLIER).unwrap();
+        }
+        let before = state.entries();
+        INTERRUPTED.set(OPEN_RETRIES + 1);
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        let unspent = INTERRUPTED.replace(0);
+        assert_eq!(
+            told(answer),
+            "listing: Interrupted",
+            "a stale mark: {stale}"
+        );
+        assert_eq!(unspent, 0, "a stale mark: {stale}");
+        assert_eq!(steps(&reached), [], "a stale mark: {stale}");
+        assert_eq!(state.entries(), before, "a stale mark: {stale}");
+    }
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
+    assert_eq!(state.entries(), [], "the stale mark is removed");
+}
+
+/// REFUSED-BY-BOOT on the directory's mount, for the two causes that take no mount: a mount that does not
+/// read, and a mount ID the kernel does not give. An entry is judged only as the held directory's own entry
+/// on that directory's mount, so each cause refuses the start at the read, in the entry's name and by the
+/// cause's own words, at the mark's name, at this process's aside name and at another process's, over another
+/// boot's id and over the running boot's alike: the bytes are not what refuses. No step of a removal is
+/// reached, each entry stands by its inode and its bytes, and the scripted failure of the mount's read is
+/// spent at the entry. Each row with an entry also scripts a failure of the comparison that stands behind a
+/// reopen of the entry, and that failure is left unspent: the admission refuses ahead of a reopen that
+/// succeeds, so it reads no byte of the entry. That seam shows no attempt at a reopen that failed. With no
+/// entry at any name each cause admits: a name that links nothing is no mark,
+/// and the scripted failure is left unspent, since no entry's mount was compared. The causes are scripted
+/// at the two seams that stand in the held directory: the thread's next comparison of an entry's mount with
+/// its directory's fails with an input/output error, and every `statx` answer on the thread lacks its mount
+/// ID. Neither seam fails the entry's own read alone: the first stands in for the whole comparison, and the
+/// second fails the directory's read first. An admission that opens an entry with no comparison of its mount
+/// with the directory's fails every row
+/// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
+/// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
+/// mount for a stale entry or for none, and one that reopens the entry and then gives the same refusal.
+#[test]
+fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entry_s_name() {
+    use super::held_directory::{UNCOMPARED, UNREAD, UNREPORTED};
+    /// A cause, the seam that scripts it, whether the seam is one failure that an entry's comparison
+    /// spends, and the cause's words for an entry's name.
+    type Cause = (&'static str, fn(), bool, fn(&str) -> String);
+    let causes: [Cause; 2] = [
+        (
+            "a mount that does not read",
+            || UNREAD.set(Some(libc::EIO)),
+            true,
+            |name| {
+                let error = std::io::Error::from_raw_os_error(libc::EIO);
+                format!(
+                    "the mount of the file {name} or of its directory could not be read: {error}"
+                )
+            },
+        ),
+        (
+            "a mount ID the kernel does not give",
+            || UNREPORTED.set(libc::STATX_MNT_ID),
+            false,
+            |name| {
+                format!("the kernel reports no mount ID for the file {name} or for its directory")
+            },
+        ),
+    ];
+    /// Ends the seams, and answers whether a scripted failure of a mount's read was left unspent, and
+    /// whether a scripted failure of a reopened entry's comparison was.
+    fn ended() -> (bool, bool) {
+        UNREPORTED.set(0);
+        (UNREAD.take().is_some(), UNCOMPARED.take().is_some())
+    }
+    let [own, other] = asides();
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for (cause, arm, once, why) in causes {
+        for name in [MARK, &own, &other] {
+            for held in [EARLIER, BOOT] {
+                let state = State::new();
+                fs::write(state.dir.join(name), held).unwrap();
+                let before = state.entries();
+                arm();
+                UNCOMPARED.set(Some(libc::EIO));
+                let (answer, reached) =
+                    scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+                let (left, unopened) = ended();
+                let row = format!("{cause} at {name} over {held}");
+                seen.push(format!(
+                    "{row}: {}; steps {:?}; a scripted failure left: {left}; no reopen of the entry: \
+                     {unopened}; every entry stands: {}",
+                    said(answer),
+                    steps(&reached),
+                    state.entries() == before
+                ));
+                expected.push(format!(
+                    "{row}: {name}: read: {}; steps []; a scripted failure left: false; no reopen of \
+                     the entry: true; every entry stands: true",
+                    why(name)
+                ));
+            }
+        }
+        let state = State::new();
+        arm();
+        let answer = said(state.lock.admit_boot(Some(BOOT)));
+        let (left, _) = ended();
+        seen.push(format!(
+            "{cause} with no entry: {answer}; a scripted failure left: {left}; no entry: {}",
+            state.entries().is_empty()
+        ));
+        expected.push(format!(
+            "{cause} with no entry: ok; a scripted failure left: {once}; no entry: true"
+        ));
+    }
+    assert_eq!(seen, expected);
+}
+
+/// The deadline of the case that mounts, and the part of it that the case keeps behind its copy's cutoff.
+const DEADLINE: Duration = Duration::from_secs(60);
+const STOP: Duration = Duration::from_secs(10);
+/// The codes a copy exits with where a step of its own fails: the owner lock of a state directory, a
+/// descriptor's mount ID, a bound file that shows on no mount of its own, and its report.
+const NO_LOCK: i32 = 50;
+const NO_PLACE: i32 = 51;
+const NOT_COVERED: i32 = 52;
+const NO_REPORT: i32 = 53;
+
+/// The two state directories of the case that mounts, each with the name of its entry of the running boot,
+/// which a file is bound over: another process's aside name, with nothing at the mark's name, and the mark's
+/// own name.
+const COVERED: [(&str, &str); 2] = [("aside", "cell-unstopped.4294967295.aside"), ("mark", MARK)];
+
+/// The mount ID the kernel states for a descriptor of the entry at `path`, the `mnt_id` of its `fdinfo`: a
+/// read that makes no `statx`.
+fn mount_id(path: &Path) -> Result<u64, i32> {
+    let held = fs::File::open(path).map_err(|_| NO_PLACE)?;
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd()));
+    let info = info.map_err(|_| NO_PLACE)?;
+    let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+    id.and_then(|id| id.trim().parse().ok()).ok_or(NO_PLACE)
+}
+
+/// Runs in a copy, in a user namespace and a mount namespace of its own: binds the file `cover` of `root`
+/// over the entry of each state directory of [`COVERED`], takes the directory's owner lock behind the mount,
+/// so that the lock's descriptor is opened in the namespace that holds the mount, and returns four rows for
+/// each directory: whether the covering file has the directory's device number, what a read of the entry by
+/// its path gives, the words of an entry on another mount with the two mount IDs the kernel states, and the
+/// admission's answer.
+fn judged_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let cover = root.join("cover");
+    let mut rows = Vec::new();
+    for (state, entry) in COVERED {
+        let dir = root.join(state);
+        mount_code(&cover, &dir.join(entry), c"", libc::MS_BIND)?;
+        let lock = OwnerLock::acquire(&dir).map_err(|_| NO_LOCK)?;
+        let device = |path: &Path| fs::metadata(path).map(|meta| meta.dev());
+        let one = device(&cover).map_err(|_| NO_PLACE)? == device(&dir).map_err(|_| NO_PLACE)?;
+        let read = fs::read(dir.join(entry)).map_err(|_| NO_PLACE)?;
+        let (file, directory) = (mount_id(&dir.join(entry))?, mount_id(&dir)?);
+        if file == directory {
+            return Err(NOT_COVERED);
+        }
+        rows.extend([
+            format!("{entry}: the covering file has its directory's device number: {one}"),
+            format!("{entry}: a read by its path gives {}", String::from_utf8_lossy(&read)),
+            format!(
+                "the file {entry} stands on another mount (mount ID {file}) than its directory (mount ID \
+                 {directory})"
+            ),
+            said(lock.admit_boot(Some(BOOT))),
+        ]);
+    }
+    Ok(rows)
+}
+
+/// Writes the rows of [`judged_under_mounts`] to the file `report` of `root`, one a line, and returns the
+/// copy's exit code.
+fn reported(root: &Path) -> i32 {
+    let rows = match judged_under_mounts(root) {
+        Ok(rows) => rows,
+        Err(code) => return code,
+    };
+    let report = (fs::OpenOptions::new().write(true).create_new(true))
+        .mode(0o600)
+        .open(root.join("report"));
+    match report.and_then(|mut report| report.write_all(rows.join("\n").as_bytes())) {
+        Ok(()) => 0,
+        Err(_) => NO_REPORT,
+    }
+}
+
+/// REFUSED-BY-BOOT on the directory's mount, over a real mount. A regular file that holds another boot's id
+/// is bound over an entry that holds the running boot's, in the mount namespace of the process that starts:
+/// over an entry at another process's aside name, with nothing at the mark's name, and over the mark's own
+/// name. A read of either entry by its path gives the covering file's bytes, which read as a stale entry.
+/// The admission refuses each start at the read, in the entry's name, as an entry on another mount than its
+/// directory, with the two mount IDs the kernel states for the two descriptors. The covering file is a file
+/// of the directory's own file system, so it has the directory's device number, and the mount ID alone tells
+/// it from the entry. Read outside that namespace, where no mount covers them, each entry and the covering
+/// file stand as they stood, by their inodes and their bytes. The rows show the refusal and the files that
+/// stand, and not that the covering file was left unopened: the rows of the scripted causes hold that the
+/// refusal stands ahead of a reopen. The case mounts in a user namespace and a mount
+/// namespace of a copy's own: where its host refuses the user namespace, the wait for the copy fails with
+/// that refusal, and where it refuses the mount, the case is not run. An admission that opens an entry with no
+/// comparison of its mount with the directory's fails it: it admits the start beside the covered aside entry,
+/// and at the mark's name it goes on to the removal of a stale mark, whose rename the kernel refuses for a
+/// mount point. So does one that compares device numbers.
+#[test]
+fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount() {
+    run_body(
+        "bind::boot_mark_tests::a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount",
+        DEADLINE,
+        || {
+            let owner = fs::metadata("/proc/self").unwrap().uid();
+            // The guard removes the tree where the case returns or unwinds, as where the wait for the copy
+            // panics. It stays in this process: the copy ends through `_exit` and drops nothing.
+            let scratch = ReplayScratch::create(&states(owner), "boot-mark-mount");
+            let root = scratch.path();
+            let cover = root.join("cover");
+            fs::write(&cover, EARLIER).unwrap();
+            for (state, entry) in COVERED {
+                let dir = root.join(state);
+                fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+                drop(OwnerLock::acquire(&dir).unwrap());
+                fs::write(dir.join(entry), BOOT).unwrap();
+            }
+            let standing = || {
+                let entries = COVERED.map(|(state, _)| entries_of(&root.join(state)));
+                (entries, inode(&cover), fs::read(&cover).unwrap())
+            };
+            let before = standing();
+            let until = Instant::now() + (DEADLINE - STOP);
+            let code = in_a_copy_by(until, || reported(root));
+            let report = fs::read_to_string(root.join("report"));
+            let after = standing();
+            fs::remove_dir_all(root).unwrap();
+            match code {
+                0 => {}
+                NO_MOUNT => {
+                    return not_run("this host refuses a mount in a user and mount namespace");
+                }
+                MOUNT_FAILED => panic!("premise: a mount fails with an error other than a refusal"),
+                NO_LOCK => panic!("premise: the copy takes the owner lock of each state directory"),
+                NO_PLACE => panic!("premise: an entry's device and mount ID read in the copy"),
+                NOT_COVERED => panic!("premise: the bound file stands on a mount of its own"),
+                NO_REPORT => panic!("premise: the copy writes its report"),
+                code => panic!("the copy exited {code}"),
+            }
+            let report = report.expect("the copy's report");
+            let seen: Vec<&str> = report.lines().collect();
+            let mut expected = Vec::new();
+            for (at, (_, entry)) in COVERED.into_iter().enumerate() {
+                let mounts = seen.get(4 * at + 2).copied().unwrap_or_default();
+                expected.extend([
+                    format!("{entry}: the covering file has its directory's device number: true"),
+                    format!("{entry}: a read by its path gives {EARLIER}"),
+                    mounts.to_owned(),
+                    format!("{entry}: read: {mounts}"),
+                ]);
+            }
+            assert_eq!(
+                seen, expected,
+                "each start is refused at the read, in its entry's name"
+            );
+            assert!(
+                before == after,
+                "each entry and the covering file stand as they stood"
+            );
+        },
+    );
+}
+
+/// REFUSED-BY-BOOT and CREATE-ONLY across two boots: an admission removes another boot's mark behind a look,
+/// a rename aside, a look there and a synced unlink, and admits. The lay that follows writes and syncs its
+/// file ahead of its link, syncs the directory behind it and looks at the name behind that sync, the mark
+/// holds the boot's id in a file of mode
+/// 0600 with one name, and no other entry is made. The boot's next admission is refused by that
+/// mark, and the next boot's admission removes it. A lay that links ahead of its file's sync, or an
+/// admission that leaves a stale mark for the lay to meet, fails it.
+#[test]
+fn another_boot_s_mark_is_removed_and_the_running_boot_s_mark_refuses_its_next_start() {
+    let state = State::new();
+    fs::write(state.mark(), EARLIER).unwrap();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(told(answer), "ok");
+    assert_eq!(steps(&reached), REMOVAL);
+    assert_eq!(
+        state.entries(),
+        [],
+        "the stale mark is gone, with no entry set aside"
+    );
+
+    let (laid, reached) = scripted_run(&[], |_| {}, || state.lock.lay_boot_mark(BOOT));
+    let laid = laid.expect("the name links nothing");
+    assert_eq!(steps(&reached), LAY);
+    let meta = fs::symlink_metadata(state.mark()).unwrap();
+    assert!(meta.is_file());
+    assert_eq!((meta.mode() & 0o7777, meta.nlink()), (0o600, 1));
+    assert_eq!(
+        state.entries(),
+        [(MARK.to_owned(), meta.ino(), Some(BOOT.as_bytes().to_vec()))]
+    );
+
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+    drop(laid);
+    assert_eq!(
+        told(state.lock.admit_boot(Some(BOOT))),
+        "Current",
+        "a closed mark stands"
+    );
+    assert_eq!(
+        told(state.lock.admit_boot(Some(EARLIER))),
+        "ok",
+        "in another boot"
+    );
+    assert_eq!(state.entries(), []);
+}
+
+/// CREATE-ONLY: a lay over a name that links a file, a directory or a dangling link refuses as `Taken` and
+/// the entry stands by its inode and its bytes; a lay given a boot's id of no form refuses ahead of its first
+/// step; and a lay whose creation, write, file sync or link fails leaves the name linking nothing. While a lay
+/// writes and syncs its file and until it links it, the directory holds no entry of the lay's: the file has no
+/// name. Another writer's file that reaches the name at the lay's link, behind every look a lay could make,
+/// stands by its inode behind a `Taken` lay. A write that takes part of the id is followed by the rest ahead of
+/// the file's sync, and one that fails behind such a part links nothing. A lay that replaces the entry at the
+/// name fails it, whether it renames over the entry or looks first and then publishes by a step that replaces;
+/// so do a lay that stages its file under a name and a lay that writes once and drops the count.
+#[test]
+fn a_lay_replaces_no_entry_and_links_nothing_behind_a_failed_step() {
+    type Stand = fn(&Path);
+    let state = State::new();
+    let stood: [(&str, Stand); 3] = [
+        ("a file", |mark| {
+            fs::write(mark, "another writer's").unwrap()
+        }),
+        ("a directory", |mark| fs::create_dir(mark).unwrap()),
+        ("a dangling link", |mark| symlink("nowhere", mark).unwrap()),
+    ];
+    for (what, stand) in stood {
+        stand(&state.mark());
+        let before = state.entries();
+        assert_eq!(told(state.lock.lay_boot_mark(BOOT)), "Taken", "{what}");
+        assert_eq!(state.entries(), before, "{what}");
+        match fs::symlink_metadata(state.mark()).unwrap().is_dir() {
+            true => fs::remove_dir(state.mark()).unwrap(),
+            false => fs::remove_file(state.mark()).unwrap(),
+        }
+    }
+
+    for boot in ["", "b1", "F0E1D2C3-B4A5-4968-8776-5A4B3C2D1E0F"] {
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lay_boot_mark(boot));
+        assert_eq!(
+            (told(answer).as_str(), steps(&reached)),
+            ("Unformed", vec![]),
+            "{boot:?}"
+        );
+    }
+    let failed = [
+        (RecordStep::Create, "creation: StorageFull"),
+        (RecordStep::Write, "write: StorageFull"),
+        (RecordStep::FileSync, "sync: StorageFull"),
+        (RecordStep::Link, "link: StorageFull"),
+    ];
+    for (step, answer) in failed {
+        let script = [(step, Scripted::Errno(libc::ENOSPC))];
+        let (laid, _) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+        assert_eq!(told(laid), answer);
+        assert_eq!(state.entries(), [], "{step:?}");
+    }
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (dir, saw) = (state.dir.clone(), Rc::clone(&seen));
+    let looking = move |step| {
+        let unlinked = [RecordStep::Write, RecordStep::FileSync, RecordStep::Link];
+        if unlinked.contains(&step) {
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .filter(|name| name != "bind.lock")
+                .collect();
+            saw.borrow_mut().push((step, names));
+        }
+    };
+    let (laid, _) = scripted_run(&[], looking, || state.lock.lay_boot_mark(BOOT));
+    let laid = laid.expect("the name links nothing");
+    let unnamed = [
+        (RecordStep::Write, vec![]),
+        (RecordStep::FileSync, vec![]),
+        (RecordStep::Link, vec![]),
+    ];
+    assert_eq!(*seen.borrow(), unnamed, "the entries at each step");
+    assert_eq!(told(state.lock.lift_boot_mark(laid)), "ok");
+
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::Link, 1, state.mark());
+    let (laid, _) = scripted_run(&[], arriving, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(
+        told(laid),
+        "Taken",
+        "a file that reaches the name at the link"
+    );
+    assert_eq!(state.entries(), other.alone());
+    fs::remove_file(state.mark()).unwrap();
+
+    let script = [(RecordStep::Write, Scripted::Short(7))];
+    let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    let laid = laid.expect("a write that takes seven bytes is followed by the rest");
+    let written = [&LAY[..2], &LAY[1..]].concat();
+    assert_eq!(steps(&reached), written, "two writes ahead of the sync");
+    assert_eq!(fs::read(state.mark()).unwrap(), BOOT.as_bytes());
+    assert_eq!(told(state.lock.lift_boot_mark(laid)), "ok");
+    let script = [
+        (RecordStep::Write, Scripted::Short(7)),
+        (RecordStep::Write, Scripted::Errno(libc::ENOSPC)),
+    ];
+    let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(told(laid), "write: StorageFull");
+    assert_eq!(steps(&reached), [&LAY[..2], &LAY[1..2]].concat());
+    assert_eq!(state.entries(), []);
+}
+
+/// CREATE-ONLY: a lay whose directory sync fails behind its link, or whose directory cannot be opened for that
+/// sync, reports that sync and removes the mark it linked by a removal's own steps (a look, a rename aside, a
+/// look there and a synced unlink), so the start it refuses, which took no device, leaves no mark that would
+/// refuse the boot's later starts. Where another writer's file reaches the name at the failing sync, the
+/// cleanup's look finds it and it stands, by its inode, and refuses the boot's next admission. Where the
+/// cleanup fails too, the lay still reports its own sync: a cleanup that cannot rename the mark aside leaves
+/// it at its name, which refuses the next admission, and one that cannot unlink it leaves it at the process's
+/// name, which refuses the next admission as well, in that entry's name: an admission cannot tell it from
+/// another writer's mark that a failed return left there. A lay that leaves its mark behind the failed sync
+/// fails it, and so do a cleanup that unlinks the mark's name with no look or with no sync, a lay that reports
+/// its cleanup's error in the place of its sync's, and an admission that reads the mark's name alone.
+#[test]
+fn a_lay_whose_directory_sync_fails_removes_the_mark_it_linked() {
+    let state = State::new();
+    for (failed, ahead) in [
+        (RecordStep::DirectorySync, 6),
+        (RecordStep::DirectoryOpen, 5),
+    ] {
+        let script = [(failed, Scripted::Errno(libc::ENOSPC))];
+        let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+        assert_eq!(told(laid), "directory sync: StorageFull", "{failed:?}");
+        assert_eq!(
+            steps(&reached),
+            [&LAY[..ahead], &REMOVAL[..]].concat(),
+            "{failed:?}"
+        );
+        assert_eq!(state.entries(), [], "{failed:?}");
+        assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok", "{failed:?}");
+    }
+
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::DirectorySync, 1, state.mark());
+    let script = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
+    let (laid, reached) = scripted_run(&script, arriving, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(told(laid), "directory sync: StorageFull");
+    assert_eq!(
+        steps(&reached),
+        [&LAY[..6], &REMOVAL[..1]].concat(),
+        "the cleanup looks at the name and no more"
+    );
+    assert_eq!(state.entries(), other.alone(), "the other writer's file");
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+    fs::remove_file(state.mark()).unwrap();
+
+    let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    let aside_refused = format!("Aside({set_aside:?}, Current)");
+    for (failed, stands, next) in [
+        (RecordStep::Rename, MARK, "Current"),
+        (
+            RecordStep::Unlink,
+            set_aside.as_str(),
+            aside_refused.as_str(),
+        ),
+    ] {
+        let script = [
+            (RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC)),
+            (failed, Scripted::Errno(libc::EACCES)),
+        ];
+        let (laid, _) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+        assert_eq!(told(laid), "directory sync: StorageFull", "{failed:?}");
+        let entries: Vec<_> = (state.entries().into_iter())
+            .map(|(name, _, bytes)| (name, bytes))
+            .collect();
+        assert_eq!(
+            entries,
+            [(stands.to_owned(), Some(BOOT.as_bytes().to_vec()))],
+            "{failed:?}"
+        );
+        assert_eq!(told(state.lock.admit_boot(Some(BOOT))), next, "{failed:?}");
+        fs::remove_file(state.dir.join(stands)).unwrap();
+    }
+}
+
+/// CREATE-ONLY behind the directory's sync: a lay answers that the mark stands only where the name still links
+/// the file it laid. Where another writer takes the entry from the name at the lay's directory sync, the lay
+/// refuses at its look and leaves no entry; where another writer renames its own file onto the name there, the
+/// lay refuses as `Displaced`, that file stands by its inode and its bytes, and the boot's next admission is
+/// refused by it. A lay that answers behind its directory sync with no look at the name fails both.
+#[test]
+fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync() {
+    let state = State::new();
+    let mark = state.mark();
+    let taken = at_step(RecordStep::DirectorySync, 1, move || {
+        fs::remove_file(&mark).unwrap()
+    });
+    let (laid, reached) = scripted_run(&[], taken, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(told(laid), "look: NotFound");
+    let unlaid = [
+        RecordStep::Probe,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    assert_eq!(steps(&reached), [&LAY[..], &unlaid[..]].concat());
+    assert_eq!(state.entries(), []);
+
+    let other = state.dir.join("another");
+    fs::write(&other, BOOT).unwrap();
+    let arrived = inode(&other);
+    let mark = state.mark();
+    let replaced = at_step(RecordStep::DirectorySync, 1, move || {
+        fs::rename(&other, &mark).unwrap()
+    });
+    let (laid, _) = scripted_run(&[], replaced, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(told(laid), "Displaced");
+    assert_eq!(
+        state.entries(),
+        [(MARK.to_owned(), arrived, Some(BOOT.as_bytes().to_vec()))],
+        "the other writer's file"
+    );
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+}
+
+/// REMOVES-ITS-FILE: a lift removes the mark its lay wrote, behind a look, a rename aside, a look there and a
+/// synced unlink, and leaves no entry. Where another writer's file holds the name at the lift, with the same
+/// bytes, the lift refuses as `Displaced` and that file stands; where the name links nothing the lift ends
+/// behind a directory sync; and where an entry stands at the process's name the lift refuses at its rename
+/// and both entries stand. Both then refuse the boot's next admission, the mark by the running boot's id and
+/// the entry at the process's name by the bytes of no id it holds, and the admission tells the entry's
+/// refusal, in the entry's name. The case shows which of the two refusals is told, and nothing of the order
+/// of the admission's reads. A lift that tells its mark by the bytes at the name fails it, and so does an
+/// admission that answers for the mark's name where an entry at an aside name refuses too.
+#[test]
+fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
+    let state = State::new();
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
+    assert_eq!(told(answer), "ok");
+    assert_eq!(steps(&reached), REMOVAL);
+    assert_eq!(state.entries(), []);
+
+    // Another writer's file of the same bytes, placed while the laid file is still open, so the two differ
+    // by their inodes.
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    let own = inode(&state.mark());
+    fs::remove_file(state.mark()).unwrap();
+    fs::write(state.mark(), BOOT).unwrap();
+    let before = state.entries();
+    assert_ne!(before[0].1, own);
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
+    assert_eq!(told(answer), "Displaced");
+    assert_eq!(
+        steps(&reached),
+        [RecordStep::Probe],
+        "the name is looked at and no more"
+    );
+    assert_eq!(state.entries(), before);
+    fs::remove_file(state.mark()).unwrap();
+
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    fs::remove_file(state.mark()).unwrap();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
+    assert_eq!(told(answer), "ok", "a name that links nothing");
+    let synced = [
+        RecordStep::Probe,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    assert_eq!(steps(&reached), synced);
+
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    fs::write(aside(&state), "an entry at the process's name").unwrap();
+    let before = state.entries();
+    assert_eq!(
+        told(state.lock.lift_boot_mark(laid)),
+        "rename aside: AlreadyExists"
+    );
+    assert_eq!(state.entries(), before);
+    let own = aside(&state).file_name().unwrap().to_owned();
+    assert_eq!(
+        told(state.lock.admit_boot(Some(BOOT))),
+        format!("Aside({own:?}, Malformed)")
+    );
+    assert_eq!(state.entries(), before);
+}
+
+/// REMOVES-ITS-FILE in the window between a removal's look and its rename: another writer puts its own mark of
+/// the running boot at the name in the place of the laid one, as the measurement cell's owner lodges its mark
+/// ahead of its attach. The lift's rename takes that mark aside, its look there reads another file than
+/// the one it laid, and it renames the mark back, syncs the directory and refuses as `Displaced`: the file
+/// that writer made stands at the mark's name, by the inode it had ahead of the run, no entry stands at the
+/// process's name, and the boot's next admission is refused. An admission's removal of a stale mark holds the
+/// same against a writer that replaces the stale mark behind the admission's read. A removal that unlinks the
+/// mark's name behind its look fails both, and so does a return that puts a copy of the bytes at the name in
+/// the place of the file it took.
+#[test]
+fn a_mark_that_reaches_the_name_behind_a_removal_s_look_is_put_back() {
+    let state = State::new();
+
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+    let (answer, reached) = scripted_run(&[], arriving, || state.lock.lift_boot_mark(laid));
+    assert_eq!(told(answer), "Displaced");
+    assert_eq!(steps(&reached), RETURN);
+    assert_eq!(
+        state.entries(),
+        other.alone(),
+        "the other writer's file at the mark's name, and no entry at the process's"
+    );
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+    fs::remove_file(state.mark()).unwrap();
+
+    fs::write(state.mark(), EARLIER).unwrap();
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+    let (answer, reached) = scripted_run(&[], arriving, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(told(answer), "Displaced");
+    assert_eq!(steps(&reached), RETURN);
+    assert_eq!(
+        state.entries(),
+        other.alone(),
+        "the other writer's file at the mark's name, and no entry at the process's"
+    );
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+}
+
+/// REFUSED-BY-BOOT at a removal's second read: a writer changes the stale mark's bytes in place behind the
+/// admission's read, here at the removal's first rename, so the inode stays the one the admission read and the
+/// look at the process's name finds the removal's own file. The second read finds the running boot's id, or an
+/// id with a byte behind it, and the entry is renamed back, the directory is synced and the admission refuses
+/// as `Current`, or as `Malformed`: the mark stands at its name by its inode with the bytes the writer left, and
+/// no entry stands at the process's name. A removal that unlinks the file it read by its inode alone fails it.
+#[test]
+fn a_stale_mark_rewritten_in_place_behind_the_admission_s_read_stands() {
+    /// At the first rename of the run, writes `bytes` over the start of the file at `mark`, which it neither
+    /// truncates nor replaces.
+    fn rewriting(mark: PathBuf, bytes: &'static str) -> impl FnMut(RecordStep) + 'static {
+        let mut written = false;
+        move |step| {
+            if step == RecordStep::Rename && !written {
+                written = true;
+                let mut file = fs::OpenOptions::new().write(true).open(&mark).unwrap();
+                file.write_all(bytes.as_bytes()).unwrap();
+            }
+        }
+    }
+    let state = State::new();
+    let rewritten = [
+        (BOOT, "Current"),
+        ("f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f\n", "Malformed"),
+    ];
+    for (bytes, refusal) in rewritten {
+        fs::write(state.mark(), EARLIER).unwrap();
+        let stale = inode(&state.mark());
+        let (answer, reached) = scripted_run(&[], rewriting(state.mark(), bytes), || {
+            state.lock.admit_boot(Some(BOOT))
+        });
+        assert_eq!(told(answer), refusal, "{bytes:?}");
+        assert_eq!(steps(&reached), RETURN, "{bytes:?}");
+        assert_eq!(
+            state.entries(),
+            [(MARK.to_owned(), stale, Some(bytes.as_bytes().to_vec()))],
+            "{bytes:?}: the same file at the mark's name, and no entry at the process's"
+        );
+        fs::remove_file(state.mark()).unwrap();
+    }
+}
+
+/// CREATE-ONLY under a process mask that takes the owner's own bits: the mark's mode is set on the file itself,
+/// so a lay under the mask 0777 leaves a mark of mode 0600, which the next boot's admission reads as stale and
+/// removes. The mask is the process's, so the case runs in a child of its own. A lay that leaves the mode to
+/// the mask fails it: the mark has no mode bit, as the plain file made beside it shows, and its owner's
+/// admission in the next boot cannot read it.
+#[test]
+fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads() {
+    crate::exact_child::run(
+        "bind::boot_mark_tests::a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads",
+        std::time::Duration::from_secs(60),
+        || {
+            let state = State::new();
+            let plain = state.dir.join("plain");
+            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
+            let before = unsafe { libc::umask(0o777) };
+            let made = (fs::OpenOptions::new().write(true).create_new(true))
+                .mode(0o600)
+                .open(&plain)
+                .and_then(|file| file.metadata())
+                .map(|meta| meta.mode() & 0o7777);
+            let laid = state.lock.lay_boot_mark(BOOT);
+            // SAFETY: `umask` takes `before` by value and restores the mask in effect before `umask(0o777)`.
+            unsafe { libc::umask(before) };
+            assert_eq!(
+                made.ok(),
+                Some(0),
+                "premise: a plain create of mode 0600 under the mask 0777 has no mode bit"
+            );
+            fs::remove_file(&plain).unwrap();
+            drop(laid.expect("a lay under the mask"));
+            let mode = fs::symlink_metadata(state.mark()).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "the mark's mode");
+            assert_eq!(
+                told(state.lock.admit_boot(Some(EARLIER))),
+                "ok",
+                "the next boot's admission reads the mark and removes it"
+            );
+            assert_eq!(state.entries(), []);
+        },
+    );
+}
+
+/// REMOVES-ITS-FILE where a step of a removal fails or the mark's name is taken again ahead of the return,
+/// for a lift and for an admission's removal of a stale mark alike:
+///
+/// - Another writer's mark reaches the name behind the removal's look and a third writer's entry takes the
+///   name ahead of the return. The return replaces nothing and refuses as `return: AlreadyExists`: the third
+///   writer's entry stands at the mark's name, and the other writer's file at the process's name by its inode.
+///   Both refuse the boot's next admission, and the refusal it tells is the one of the entry at the process's
+///   name, in that name, as a mark of the running boot, and not the one of the third writer's bytes of no id
+///   at the mark's name; both entries stand as they stood. The case shows which of the two refusals is told,
+///   and nothing of the order of the admission's reads.
+/// - The look at the process's name fails over another writer's mark. The mark is renamed back, the directory
+///   is synced and the look's error is the refusal.
+/// - The unlink fails. The removal's own file stays at the process's name, and the unlink's error is the
+///   refusal. The boot's next admission refuses a lift's file there, which holds the running boot's id, in
+///   that entry's name, and admits beside a stale mark's file, which stays.
+/// - The directory sync behind the unlink fails. The file is gone and the sync's error is the refusal.
+/// - The removal's first look, at the mark's name, fails. The removal ends there with the look's error, and
+///   the mark stands at its name as it stood.
+/// - The directory sync behind a return fails, over another writer's mark that was put back. That sync's
+///   error is the refusal, in the place of `Displaced`, and the mark stands at the mark's name.
+///
+/// A return by a rename that replaces, an unlink behind a failed look, an `ok` over a failed unlink or a
+/// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
+/// return each fail it. So do an admission that answers for the mark's name where an entry at a process's
+/// name refuses too, which tells the third writer's bytes of no id, and one that reads the mark's name alone,
+/// which admits beside the lift's file.
+#[test]
+fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
+    let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    let aside_current = format!("Aside({set_aside:?}, Current)");
+    let pass = (RecordStep::Probe, Scripted::Pass);
+    for lift in [true, false] {
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let other = Another::new(&state);
+        let mut arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+        let mark = state.mark();
+        let mut third = at_step(RecordStep::Rename, 2, move || {
+            fs::write(&mark, "a third writer's").unwrap()
+        });
+        let hook = move |step| {
+            arriving(step);
+            third(step);
+        };
+        let (answer, reached) = scripted_run(&[], hook, run);
+        assert_eq!(told(answer), "return: AlreadyExists", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN[..4], "lift: {lift}");
+        let stands = [
+            (
+                MARK.to_owned(),
+                inode(&state.mark()),
+                Some(b"a third writer's".to_vec()),
+            ),
+            (
+                set_aside.clone(),
+                other.inode,
+                Some(BOOT.as_bytes().to_vec()),
+            ),
+        ];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+        let next = told(state.lock.admit_boot(Some(BOOT)));
+        assert_eq!(next, aside_current, "lift: {lift}");
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let other = Another::new(&state);
+        let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+        let script = [pass, (RecordStep::Probe, Scripted::Errno(libc::EACCES))];
+        let (answer, reached) = scripted_run(&script, arriving, run);
+        assert_eq!(told(answer), "look: PermissionDenied", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN, "lift: {lift}");
+        assert_eq!(state.entries(), other.alone(), "lift: {lift}");
+
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let script = [(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
+        let (answer, reached) = scripted_run(&script, |_| {}, run);
+        assert_eq!(told(answer), "removal: PermissionDenied", "lift: {lift}");
+        assert_eq!(steps(&reached), REMOVAL[..4], "lift: {lift}");
+        let stands = [(set_aside.clone(), own, Some(bytes.as_bytes().to_vec()))];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+        let next = match lift {
+            true => aside_current.as_str(),
+            false => "ok",
+        };
+        assert_eq!(
+            told(state.lock.admit_boot(Some(BOOT))),
+            next,
+            "lift: {lift}"
+        );
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let script = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
+        let (answer, reached) = scripted_run(&script, |_| {}, run);
+        assert_eq!(told(answer), "removal: StorageFull", "lift: {lift}");
+        assert_eq!(steps(&reached), REMOVAL, "lift: {lift}");
+        assert_eq!(state.entries(), [], "lift: {lift}");
+
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let script = [(RecordStep::Probe, Scripted::Errno(libc::EACCES))];
+        let (answer, reached) = scripted_run(&script, |_| {}, run);
+        assert_eq!(told(answer), "look: PermissionDenied", "lift: {lift}");
+        assert_eq!(steps(&reached), REMOVAL[..1], "lift: {lift}");
+        let stands = [(MARK.to_owned(), own, Some(bytes.as_bytes().to_vec()))];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let other = Another::new(&state);
+        let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+        let script = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
+        let (answer, reached) = scripted_run(&script, arriving, run);
+        assert_eq!(told(answer), "directory sync: StorageFull", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN, "lift: {lift}");
+        assert_eq!(state.entries(), other.alone(), "lift: {lift}");
+    }
+}
+
+/// REMOVES-ITS-FILE where a link stands at a name: a removal reads each name as the entry itself and follows
+/// no link. A link at the mark's name to the very file a lift holds, which stands under another name, is
+/// another entry than that file: the lift refuses as `Displaced` at its first look, and the link and the file
+/// stand. The same link put at the name behind a removal's look, for a lift and for a stale admission, is
+/// taken aside, read there as another entry than the removal's file, and renamed back: the link stands at the
+/// mark's name and the file under its other name. A look that follows a link takes the link for the removal's
+/// file and unlinks it.
+#[test]
+fn a_link_to_a_removal_s_own_file_is_another_entry_than_the_file() {
+    let state = State::new();
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    fs::rename(state.mark(), state.dir.join("kept")).unwrap();
+    symlink("kept", state.mark()).unwrap();
+    assert_eq!(
+        fs::read(state.mark()).unwrap(),
+        BOOT.as_bytes(),
+        "premise: the link resolves to the laid file"
+    );
+    let before = state.entries();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
+    assert_eq!(told(answer), "Displaced");
+    assert_eq!(steps(&reached), [RecordStep::Probe]);
+    assert_eq!(state.entries(), before);
+
+    for lift in [true, false] {
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let (mark, kept) = (state.mark(), state.dir.join("kept"));
+        let linking = at_step(RecordStep::Rename, 1, move || {
+            fs::rename(&mark, &kept).unwrap();
+            symlink("kept", &mark).unwrap();
+        });
+        let (answer, reached) = scripted_run(&[], linking, run);
+        assert_eq!(told(answer), "Displaced", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN, "lift: {lift}");
+        let entries = state.entries();
+        let named: Vec<_> = (entries.iter())
+            .map(|(name, _, bytes)| (name.as_str(), bytes.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [(MARK, None), ("kept", Some(bytes.as_bytes()))],
+            "lift: {lift}: the link at the mark's name and the file under its other name"
+        );
+        assert_eq!(entries[1].1, own, "lift: {lift}: the removal's own file");
+        assert_eq!(
+            fs::read_link(state.mark()).unwrap(),
+            Path::new("kept"),
+            "lift: {lift}"
+        );
+    }
+}
+
+/// Each of the three acts goes through the lock's held descriptor of the state directory, and none by the
+/// directory's path. The locked directory is renamed aside, and a stand-in takes its path with a mark of the
+/// running boot of its own. Under the lock an admission finds no mark and admits. Its listing is the locked
+/// directory's too: an entry of the running boot at a process's aside name there refuses the start in that
+/// name, and the same entry in the stand-in alone refuses none. A lay links its mark in the
+/// locked directory and reports a directory sync that is scripted to fail for that directory's device and
+/// inode alone; the lift removes the laid mark; and an admission removes a stale mark of the locked directory.
+/// The stand-in keeps its one entry through all of it. An act by the lock's saved path meets the stand-in's
+/// mark and fails it: its admission is refused as `Current`. An admission that lists by that path, or that
+/// opens a listed name by it, reads no aside entry of the locked directory and fails it as well.
+#[test]
+fn each_act_goes_through_the_held_directory_and_none_by_its_path() {
+    /// Puts the locked directory back at its path, in the stand-in's place, so that the state's own drop
+    /// removes it.
+    struct Back(PathBuf, PathBuf);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let removed = fs::remove_dir_all(&self.0).and_then(|()| fs::rename(&self.1, &self.0));
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
+    }
+    let state = State::new();
+    let held = state.dir.with_extension("held");
+    fs::rename(&state.dir, &held).unwrap();
+    let _back = Back(state.dir.clone(), held.clone());
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state.dir)
+        .unwrap();
+    fs::write(state.mark(), BOOT).unwrap();
+    let stand_in = state.entries();
+    let locked = fs::metadata(&held).unwrap();
+
+    assert_eq!(
+        told(state.lock.admit_boot(Some(BOOT))),
+        "ok",
+        "no mark stands in the locked directory"
+    );
+    let [_, other] = asides();
+    fs::write(held.join(&other), BOOT).unwrap();
+    let before = (entries_of(&held), state.entries());
+    assert_eq!(
+        said(state.lock.admit_boot(Some(BOOT))),
+        format!("{other} {CURRENT}"),
+        "an aside entry of the locked directory"
+    );
+    assert_eq!((entries_of(&held), state.entries()), before);
+    fs::rename(held.join(&other), state.dir.join(&other)).unwrap();
+    assert_eq!(
+        told(state.lock.admit_boot(Some(BOOT))),
+        "ok",
+        "an aside entry of the stand-in alone"
+    );
+    fs::remove_file(state.dir.join(&other)).unwrap();
+    let on_locked = Scripted::ErrnoOn {
+        errno: libc::ENOSPC,
+        device: locked.dev(),
+        inode: locked.ino(),
+    };
+    let script = [(RecordStep::DirectorySync, on_locked)];
+    let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(told(laid), "directory sync: StorageFull");
+    assert_eq!(
+        reached[5],
+        (RecordStep::DirectorySync, Some(on_locked)),
+        "the sync that failed is the locked directory's"
+    );
+    assert_eq!(entries_of(&held), []);
+
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    let named: Vec<_> = (entries_of(&held).into_iter())
+        .map(|(name, _, bytes)| (name, bytes))
+        .collect();
+    assert_eq!(named, [(MARK.to_owned(), Some(BOOT.as_bytes().to_vec()))]);
+    assert_eq!(told(state.lock.lift_boot_mark(laid)), "ok");
+    assert_eq!(entries_of(&held), []);
+
+    fs::write(held.join(MARK), EARLIER).unwrap();
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
+    assert_eq!(entries_of(&held), []);
+    assert_eq!(state.entries(), stand_in, "the stand-in's mark stands");
+}

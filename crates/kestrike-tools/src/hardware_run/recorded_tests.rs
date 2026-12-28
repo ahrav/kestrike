@@ -6,7 +6,9 @@
 //!
 //! When replay behavior intentionally differs from a recorded script rule, maintainers remove
 //! the rows governed by that rule, identify each removed row and the reason for removal, and lower
-//! the family's pin.
+//! the family's pin; or they keep a row, name the difference under the head's `in_source`, and
+//! have the replay case state each member that differs and compare every other member with the
+//! row.
 
 pub(crate) use crate::hardware_lane::recorded::{COMMIT, INTERPRETER, MANIFEST, SCRIPTS};
 use crate::json::{self, Object, Value};

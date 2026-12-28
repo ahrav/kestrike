@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-eighth",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-settles-behind-every-detach asks that the committed flip's first clean listing stands at least a settle period behind the start of every detach request any loop sent, and its second clean listing a settle period behind the first. It asked a tick and a settle period behind every detach. Its LIMITS state that no bound holds from a request's start to its effect at the provider.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The cases of the lane let a detach request start in the tick behind its barrier's, as the code does: ZoneLoop::promote starts each request less than a tick behind its barrier's start on the loop's clock, and that time can cross into the next tick. With that step the former invariant is violated, in 26 states, by a request that starts one settle period, and no tick more, ahead of the other loop's first listing; the control first-listing-a-tick-later keeps that violation. The corrected invariant holds over the whole graph of loss-fence, loss-fence-turning, loss-fence-stalled and loss-fence-late. A pause with no bound between the barrier and the request violates it in 22 states under the settings of loss-fence-stalled."
+  }
+}

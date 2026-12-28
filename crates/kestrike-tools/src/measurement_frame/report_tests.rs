@@ -3252,6 +3252,7 @@ fn a_revision_contrast_judges_its_ticket_by_the_hit_gates_result_before_its_demo
         &Text::from(COMMIT),
         &Text::from(NO_PATCH),
         Some([&Text::from(base.as_str()), &Text::from(NO_PATCH)]),
+        None,
     )
     .expect("UTF-8 parts");
     let frame = records.get(RecordKind::Frame).document().clone();

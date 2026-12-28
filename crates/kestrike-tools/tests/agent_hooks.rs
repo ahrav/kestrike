@@ -259,10 +259,16 @@ impl Repo {
 
     /// `commit` commits the index with no hook, also where it holds no change.
     fn commit(&self) {
-        let done =
-            run(self
-                .authored()
-                .args(["commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]));
+        let done = run(
+            crate::git_support::unmaintained(&mut self.authored()).args([
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--no-verify",
+                "-m",
+                "x",
+            ]),
+        );
         assert_eq!(done.code, Some(0), "git commit: {done}");
     }
 }
@@ -876,6 +882,20 @@ fn the_staged_scan_reads_the_whole_index_from_a_directory_below_the_top() {
     }
 }
 
+/// `stable_pins` lists each stable toolchain that the workflow text `text` pins, in the text's order. A
+/// pin is the text between `STABLE: "` and the next quote on a line that only blanks open, as the
+/// launcher reads it; a comment may follow the closing quote.
+pub(crate) fn stable_pins(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            line.trim_start_matches([' ', '\t'])
+                .strip_prefix("STABLE: \"")
+        })
+        .filter_map(|rest| rest.split_once('"'))
+        .map(|(pin, _)| pin.to_owned())
+        .collect()
+}
+
 /// The workflow `tracker-references` installs the stable toolchain that `agent-checks.yml` pins
 /// and then starts the tool on the head's tree.
 #[test]
@@ -883,30 +903,18 @@ fn the_tracker_workflow_installs_the_pinned_stable_and_scans_the_head() {
     let read = |name: &str| {
         fs::read_to_string(top().join(".github/workflows").join(name)).expect("the workflow reads")
     };
-    // A pin is the text between `STABLE: "` and the next quote on a line that only blanks open,
-    // as the launcher reads it; a comment may follow the closing quote.
-    let pins = |text: &str| -> Vec<String> {
-        text.lines()
-            .filter_map(|line| {
-                line.trim_start_matches([' ', '\t'])
-                    .strip_prefix("STABLE: \"")
-            })
-            .filter_map(|rest| rest.split_once('"'))
-            .map(|(pin, _)| pin.to_owned())
-            .collect()
-    };
     assert_eq!(
-        pins("  STABLE: \"1.2.3\" # the pin\n# STABLE: \"0\"\n"),
+        stable_pins("  STABLE: \"1.2.3\" # the pin\n# STABLE: \"0\"\n"),
         ["1.2.3"]
     );
-    let pinned = pins(&read("agent-checks.yml"));
+    let pinned = stable_pins(&read("agent-checks.yml"));
     assert_eq!(
         pinned.len(),
         1,
         "agent-checks.yml pins one stable toolchain"
     );
     let workflow = read("tracker-references.yml");
-    assert_eq!(pins(&workflow), pinned);
+    assert_eq!(stable_pins(&workflow), pinned);
     // The steps of the one job, each from its `- ` to the next, with comment lines left out.
     let live: Vec<&str> = workflow
         .lines()
@@ -1033,7 +1041,13 @@ fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone(
     passes(&["symbolic-ref", "HEAD", "refs/heads/first"]);
     fs::write(repo.path.join("tracked.txt"), "tracked\n").expect("the file is written");
     passes(&["add", "--", "tracked.txt"]);
-    passes(&["commit", "-q", "-m", "base"]);
+    passes(
+        &[
+            &crate::git_support::UNMAINTAINED[..],
+            &["commit", "-q", "-m", "base"],
+        ]
+        .concat(),
+    );
     passes(&["branch", "other"]);
     let snapshot = || index_and_worktree(&repo.path, &git);
     let head_of = |state: &State| {
@@ -1140,7 +1154,13 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
         fs::write(repo.path.join(name), text).expect("the file is written");
         passes(&["add", "--", name]);
     }
-    passes(&["commit", "-q", "-m", "base"]);
+    passes(
+        &[
+            &crate::git_support::UNMAINTAINED[..],
+            &["commit", "-q", "-m", "base"],
+        ]
+        .concat(),
+    );
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(repo.path.join("flagged.txt"), text).expect("the file is written");
         passes(&["stash", "-q"]);
@@ -1738,6 +1758,10 @@ const RECORD: &str = r#"pipe=$( { { yes 2>/dev/null || echo "$?" >&3; } | :; } 3
 if [ "$pipe" = 141 ]; then pipe=default; else pipe=ignored; fi
 printf '%s|%s|%s|%s' "${refs-absent}" "${LC_ALL-absent}" "${TMOUT-absent}" "$pipe" > "$record"
 "#;
+
+/// `MOVER` stands in for the launcher: `ACT` is the change a case makes while the checks run.
+const MOVER: &str =
+    "#!/bin/sh\ncat > /dev/null\nif [ \"$1\" = pre-push-checks ]; then eval \"$ACT\"; fi\n";
 
 /// The global hook's stand-in that writes its standard input to `guard.input` beside itself and exits
 /// with the value of `GUARD_EXIT`, or 37.
@@ -2724,5 +2748,96 @@ fn pre_push_ends_with_the_tool_s_refusal_of_a_scratch_directory_others_can_write
         );
         assert!(aged(&scratch), "{mode:o}: an entry was made under TMPDIR");
         assert_eq!(names(&scratch), Vec::<String>::new(), "{mode:o}");
+    }
+}
+
+#[test]
+fn a_source_that_names_another_object_at_the_hook_s_end_fails_the_push() {
+    let repo = Repo::new("pre-push-moved");
+    let id = |name: &str| {
+        let done = run(repo.command("git").args(["rev-parse", name]));
+        assert_eq!(done.code, Some(0), "{name}: {done}");
+        done.stdout.trim_end().to_owned()
+    };
+    for name in ["first commit", "second commit"] {
+        let mut git = repo.authored();
+        let commit = crate::git_support::unmaintained(&mut git);
+        let done = run(commit.args(["commit", "-q", "--allow-empty", "--no-verify", "-m", name]));
+        assert_eq!(done.code, Some(0), "{name}: {done}");
+    }
+    let (first, second) = (id("HEAD~1"), id("HEAD"));
+    let zero = "0".repeat(40);
+    let line = |source: &str, object: &str| format!("{source} {object} refs/heads/x {zero}\n");
+    let tag = run(repo.authored().args(["tag", "-a", "-m", "t", "v1", &first]));
+    assert_eq!(tag.code, Some(0), "{tag}");
+    let named = line("refs/heads/x", &first);
+    let tagged = line("refs/tags/v1", &id("v1"));
+    let moves = format!("git update-ref refs/heads/x {second}");
+    let moved = format!(
+        "pre-push: refs/heads/x named {first} as the hook began and names {second} at its end; push again\n"
+    );
+    let rows = [
+        ("nothing moves", named.clone(), "", "", String::new()),
+        (
+            "a branch moves",
+            named.clone(),
+            moves.as_str(),
+            "",
+            moved.clone(),
+        ),
+        (
+            "the second line's branch moves",
+            format!("{tagged}{named}"),
+            &moves,
+            "",
+            moved.clone(),
+        ),
+        (
+            "the user-wide hook moves the branch",
+            named.clone(),
+            "",
+            &moves,
+            moved,
+        ),
+        (
+            "the push names a commit's id",
+            line(&first, &first),
+            &moves,
+            "",
+            String::new(),
+        ),
+        (
+            "the line deletes",
+            DELETION.to_owned(),
+            &moves,
+            "",
+            String::new(),
+        ),
+        (
+            "a search with a space finds its commit",
+            line(":/first commit", &first),
+            "",
+            "",
+            String::new(),
+        ),
+    ];
+    let hooks = repo.install_guard("#!/bin/sh\ncat > /dev/null\neval \"$GUARD_ACT\"\n");
+    for (row, input, act, guard_act, stderr) in rows {
+        for global in ["", hooks.to_str().expect("the path is UTF-8")] {
+            if global.is_empty() && !guard_act.is_empty() {
+                continue;
+            }
+            repo.git(&["config", "--global", "core.hooksPath", global]);
+            repo.git(&["update-ref", "refs/heads/x", &first]);
+            let mut command = repo.hook_with(&hook_text(), MOVER);
+            command.env("ACT", act).env("GUARD_ACT", guard_act);
+            let done = fed(&mut command, &input);
+            assert_eq!(done.stderr, stderr, "{row}: {done}");
+            assert_eq!(
+                done.code,
+                Some(i32::from(!stderr.is_empty())),
+                "{row}: {done}"
+            );
+        }
     }
 }

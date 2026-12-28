@@ -107,7 +107,7 @@ pub(crate) fn canonical_request(headers: &[(String, String)], body: &[u8]) -> St
     text.push('\n');
     text.push_str(&signed_names(headers));
     text.push('\n');
-    text.push_str(&hex(&Sha256::digest(body)));
+    text.push_str(&sha256_hex(body));
     text
 }
 
@@ -130,7 +130,7 @@ pub(crate) fn string_to_sign(date: &str, scope: Scope<'_>, canonical: &str) -> S
     format!(
         "AWS4-HMAC-SHA256\n{date}\n{}\n{}",
         credential_scope(date, scope),
-        hex(&Sha256::digest(canonical.as_bytes()))
+        sha256_hex(canonical.as_bytes())
     )
 }
 
@@ -149,6 +149,11 @@ fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(data);
     mac.finalize().into_bytes().into()
+}
+
+/// The SHA-256 of `bytes` as 64 lowercase hexadecimal digits.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -396,7 +396,8 @@ fn arm_file(
     }
 }
 
-/// `compared_runs` gives the harness names of a recorded comparison and the paths of its two
+/// `compared_runs` gives the harness names of a recorded comparison, in the order and with the
+/// repeats of its argv, and the paths of its two
 /// exports, `compare-without.json` and `compare-with.json` in `evidence`.
 ///
 /// # Errors

@@ -66,6 +66,7 @@ fn pipe() -> (File, File) {
 /// and that thread's ID. Both threads stay until `cue` closes or carries a
 /// second byte.
 fn lead(mut cue: File, mut ack: File, target: &CStr) -> i32 {
+    crate::exact_child::child_only();
     let (reported, tids) = mpsc::channel::<u32>();
     let stay = |released: mpsc::Receiver<()>| {
         let reported = reported.clone();
@@ -127,6 +128,7 @@ struct Copy {
 
 impl Copy {
     fn fork(target: &CStr) -> Self {
+        crate::exact_child::child_only();
         let (cue_read, cue) = pipe();
         let (ack, ack_write) = pipe();
         let parent = libc::pid_t::try_from(std::process::id()).unwrap();

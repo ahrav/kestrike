@@ -29,8 +29,13 @@
 //! `Owner::report_entry` builds over `Duties::observed`, and the driver seals each as one report under its
 //! status's phase and exit label, as the host agent's seal does. The tenure serves no read, so its reports read
 //! phase `serving` at one tenure and one served count and fire `owner-stalled`. While every capture start is
-//! refused, the tenure owes its publication and the history fires `chain-at-cap`, `owner-stalled` and
-//! `publication-stuck`; its twin, whose capture publishes, fires `chain-at-cap` and `owner-stalled`.
+//! refused, the tenure owes its publication and the history fires `chain-at-cap`, `owner-stalled`,
+//! `publication-stuck` and `replacement-refused`; its twin, whose capture publishes, fires `chain-at-cap` and
+//! `owner-stalled`.
+//!
+//! The histories of a duties-run tenure over a device that answers, stands behind a stopped process or stalls are
+//! in `device`. They seal each status's entry as `Owner::report_entry` built it, with no phase and no exit label,
+//! as that module states.
 
 use super::*;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -46,6 +51,8 @@ use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, StoreError, Tallied, Tally};
 
 use super::fleet::alarms;
+
+mod device;
 
 /// The successor's process: its store client, the client's tally at the start of its served tenure, its volume's
 /// recovery status and the records it published.
@@ -345,19 +352,28 @@ fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
     }
 }
 
-/// Serves the tenure of C's takeover of a shard whose chain stands at its cap under the production serving duties,
-/// with a capture policy whose starts admit at most `slot_bound` storage slots and a link, until `limit` statuses
-/// carried an entry. The tenure's clock moves, so its authority reports as a fleet tenure's does, and the duties
-/// take the fleet's periods and the world's suffix bounds. They publish a status every [`STATUS_VIEWS`] view
-/// periods. The driver seals each status's entry as one report of C, under the status's phase and exit label as
-/// the host agent seals it. Returns the driver, whether the tenure's log was open at the end and how many suffixes
-/// the stored record named then.
-fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usize) {
+/// The production serving duties of a single-shard tenure, over the world's store.
+type Served<'w> = crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
+
+/// Serves the tenure of C's clean takeover of `world`'s shard under the production serving duties, with a capture
+/// policy whose starts admit at most `slot_bound` storage slots and a link whose statuses come every `status_us`
+/// microseconds, and runs `body` over the tenure's world, the tenure, its duties, their link and the driver. The
+/// duties take the fleet's periods over the world's bounds and the world's suffix bounds, and they carry the
+/// driver's recovery status, which reads the completed takeover. Returns the driver with what `body` returned.
+fn serve_under_duties<R>(
+    mut world: World,
+    (slot_bound, status_us): (usize, u64),
+    body: impl for<'t, 'w> FnOnce(
+        &'t mut World,
+        &'t mut Serving<'w>,
+        Served<'w>,
+        &'static crate::host::Link,
+        &'t mut Driver,
+    ) -> R,
+) -> (Driver, R) {
     use crate::host::duties::capture_tests::policy_bounded;
     use crate::host::duties::step_tests::NEVER;
     let host = c_host();
-    let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Full);
-    world.set_moving_clock(honest(0));
     let mut driver = Driver::new(&world);
     let (taken, _) = take_over(&world, &mut driver, host, (None, &[]));
     driver.recovery.complete();
@@ -365,12 +381,12 @@ fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usi
     let linked = crate::host::duties::Linked {
         link,
         run: crate::host::link::tests::run(1),
-        status_us: STATUS_VIEWS * super::fleet::DUTY_VIEW_US,
+        status_us,
         recovery: Some(driver.recovery),
         ended: None,
     };
     let taken = taken.expect("the takeover");
-    let ended = serve(
+    let played = serve(
         &mut world,
         taken,
         Source::Named,
@@ -387,7 +403,28 @@ fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usi
                 client.expect("the duties' store client"),
                 (periods, policy_bounded(NEVER, slot_bound)),
             );
-            let mut duties = duties.linked(linked);
+            body(world, serving, duties.linked(linked), link, &mut driver)
+        },
+    );
+    (driver, played)
+}
+
+/// Serves the tenure of C's takeover of a shard whose chain stands at its cap under the production serving duties,
+/// with a capture policy whose starts admit at most `slot_bound` storage slots and a link, until `limit` statuses
+/// carried an entry. The tenure's clock moves, so its authority reports as a fleet tenure's does, and the duties
+/// take the fleet's periods and the world's suffix bounds. They publish a status every [`STATUS_VIEWS`] view
+/// periods. The driver seals each status's entry as one report of C, under the status's phase and exit label as
+/// the host agent seals it. Returns the driver, whether the tenure's log was open at the end and how many suffixes
+/// the stored record named then.
+fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usize) {
+    let host = c_host();
+    let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Full);
+    world.set_moving_clock(honest(0));
+    let status_us = STATUS_VIEWS * super::fleet::DUTY_VIEW_US;
+    let (driver, ended) = serve_under_duties(
+        world,
+        (slot_bound, status_us),
+        |world, serving, mut duties, link, driver| {
             let mut collected = false;
             while driver.sealed.len() < limit {
                 let now = serving.step();
@@ -462,10 +499,11 @@ fn plateau(entries: &[VolumeEntry]) {
 }
 
 /// A tenure the production serving duties run at a full chain owes the Publish that reopens its log. While every
-/// capture start is refused, each status reads `publication_due` true beside a full ancestry gauge and an
-/// unavailable suffix backlog, and the history fires `chain-at-cap`, `owner-stalled` and `publication-stuck`, once
-/// each. Its twin, whose capture publishes, opens its log over a record that names the tenure's suffix alone and
-/// fires `chain-at-cap` once, on the reports before the Publish, `owner-stalled` once and no `publication-stuck`.
+/// capture start is refused, each status reports `publication_due` as true, full ancestry, and an unavailable
+/// suffix backlog, and the history fires `chain-at-cap`, `owner-stalled`, `publication-stuck` and
+/// `replacement-refused`, once each. Its twin,
+/// whose capture publishes, opens its log over a record that names the tenure's suffix alone and fires
+/// `chain-at-cap` once, on the reports before the Publish, `owner-stalled` once and no `publication-stuck`.
 /// Neither tenure serves a read, so the sealed entries of each hold the serving [`plateau`] that `owner-stalled`
 /// reads.
 #[test]
@@ -482,7 +520,12 @@ fn a_duties_run_tenure_at_a_full_chain_fires_publication_stuck_while_its_publica
     plateau(&entries);
     assert_eq!(
         listed(&held.fired(&shipped)),
-        ["chain-at-cap", "owner-stalled", "publication-stuck"],
+        [
+            "chain-at-cap",
+            "owner-stalled",
+            "publication-stuck",
+            "replacement-refused"
+        ],
         "the held publication"
     );
     for entry in &entries {

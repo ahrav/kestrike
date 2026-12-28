@@ -10,6 +10,8 @@ mod fixture;
 fn every_record_has_its_observed_code_and_line() {
     let rows = fixture::rows();
     assert_eq!(rows.len(), 124);
+    let endless = rows.iter().filter(|r| r.data == b"\t\t0\n").count();
+    assert_eq!(endless, 1);
     for r in rows {
         let (code, line) = verdict(
             &r.data,
@@ -19,7 +21,12 @@ fn every_record_has_its_observed_code_and_line() {
             r.what.as_deref().map(OsStr::new),
         );
         assert_eq!(code, r.code, "{}: {}", r.group, r.line);
-        fixture::assert_line(&r.data, line.to_str().unwrap(), &r.line);
+        let expected = if r.data == b"\t\t0\n" {
+            r"peak-rss.txt line 1 is not a file name, an end and a peak in KiB parted by tabs: '\t\t0'"
+        } else {
+            &r.line
+        };
+        fixture::assert_line(&r.data, line.to_str().unwrap(), expected);
     }
 }
 
@@ -521,6 +528,7 @@ fn a_tree_peak_of_another_run_of_the_same_binary_is_named_as_another_run_s() {
 #[test]
 fn a_record_is_read_from_a_regular_file_alone_up_to_its_limit_and_with_no_wait() {
     use super::check::record;
+    use crate::verify_receipts::test_support::{fifo_at, unwaited};
     use std::os::unix::fs::symlink;
     let dir = crate::paths::tests::Scratch::new("peak-record");
     let whole = dir.0.join("whole");
@@ -544,11 +552,10 @@ fn a_record_is_read_from_a_regular_file_alone_up_to_its_limit_and_with_no_wait()
         Err("No such file or directory".to_owned())
     );
     let pipe = dir.0.join("pipe");
-    let named = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
-    // SAFETY: `named` is a NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    fifo_at(&pipe);
+    let read = pipe.clone();
     assert_eq!(
-        record(pipe.as_os_str(), 8),
+        unwaited(&pipe, move || record(read.as_os_str(), 8)),
         Err("it is no regular file".to_owned())
     );
 }
@@ -572,8 +579,8 @@ fn each_bound_is_held_over_every_matching_row() {
 
 #[test]
 fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first() {
-    let shape = " is not a file name, an end and a tree's peak in KiB, alone or ahead of an own peak \
-                 at most as large, parted by tabs: ";
+    let shape = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
+                 ahead of an own peak at most as large, parted by tabs: ";
     for row in [
         "kestrike-0a\texit 0\t5\t6",
         "kestrike-0a\texit 0\t5\t",
@@ -581,6 +588,15 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         "kestrike-0a\texit 0\t\t4",
         "kestrike-0a\texit 0\t5\t+4",
         "kestrike-0a\texit 0",
+        "kestrike-0a\tsignal 9\t5\t4",
+        "kestrike-0a\tsignal 9\t5\t5",
+        "kestrike-0a\t\t5\t4",
+        "kestrike-0a\tsignal\t5\t4",
+        "kestrike-0a\texited\t5\t4",
+        "kestrike-0a\texit \t5\t4",
+        "kestrike-0a\texit 256\t5\t4",
+        "kestrike-0a\texit +1\t5\t4",
+        "kestrike-0a\texit 01\t5\t4",
     ] {
         let record = format!("other-1\texit 0\t9\t9\n{row}\n");
         let (code, line) = judged(&record, "other-[0-9a-f]+", 1, 1);
@@ -591,6 +607,8 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         );
         assert_eq!(line, refusal);
     }
+    let ended = "other-1\texit 0\t9\t9\nkestrike-0a\tsignal 9\t5\nkestrike-0b\texit 255\t5\t4\n";
+    assert_eq!(judged(ended, "other-[0-9a-f]+", 1, 1).0, 0);
     let cut = "kestrike-0a\texit 0\t5\t4";
     assert!(
         judged(cut, "kestrike-[0-9a-f]+", 1, 1)
@@ -602,6 +620,61 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         "no peak resident memory recorded for a test process named other-[0-9a-f]+ in peak-rss.txt"
     );
     assert_eq!(judged("no row\n", "(?=x)", 1, 1).0, 2);
+}
+
+#[test]
+fn a_tree_s_peak_alone_stands_beside_an_exit_or_a_signal_and_its_number() {
+    let checked = |row: &str| {
+        let (code, line) = verdict(
+            format!("other-1\texit 0\t9\n{row}\n").as_bytes(),
+            "peak-rss.txt".as_ref(),
+            "other-1".as_ref(),
+            &1u64.into(),
+            None,
+        );
+        (code, line.to_str().unwrap().to_owned())
+    };
+    let owned = |row: &str| judged(&format!("other-1\texit 0\t9\t9\n{row}\n"), "other-1", 1, 1);
+    for end in ["exit 0", "exit 255", "signal 1", "signal 64"] {
+        let row = format!("kestrike-0a\t{end}\t5");
+        assert_eq!((checked(&row).0, owned(&row).0), (0, 0), "{end}");
+    }
+    for end in [
+        "",
+        "exit",
+        "exited 0",
+        "exit -1",
+        "exit 01",
+        "exit 256",
+        "signal",
+        "signal +9",
+        "signal 09",
+        "signal 0",
+        "signal 65",
+        "exit 0 signal 9",
+    ] {
+        let row = format!("kestrike-0a\t{end}\t5");
+        for (shape, (code, line)) in [
+            (
+                " is not a file name, an end and a peak in KiB",
+                checked(&row),
+            ),
+            (
+                " is not a file name, an end and a tree's peak in KiB",
+                owned(&row),
+            ),
+        ] {
+            assert_eq!(code, 1, "{end}: {line}");
+            assert!(
+                line.starts_with(&format!("peak-rss.txt line 2{shape}")),
+                "{end}: {line}"
+            );
+            assert!(
+                line.ends_with(&crate::text::Text::from(row.as_str()).repr()),
+                "{line}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -625,13 +698,72 @@ fn an_own_peak_is_one_to_nineteen_digits_and_a_line_feed_and_an_empty_file_holds
 }
 
 #[test]
-fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_stands() {
+fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_is_resolved() {
     use super::run::scratch_parent;
-    use std::path::Path;
-    assert_eq!(scratch_parent(None).unwrap(), Path::new("/tmp"));
-    assert_eq!(scratch_parent(Some("".into())).unwrap(), Path::new("/tmp"));
+    let default = std::fs::canonicalize("/tmp").unwrap();
+    assert_eq!(scratch_parent(None).unwrap(), default);
+    assert_eq!(scratch_parent(Some("".into())).unwrap(), default);
+    let scratch = crate::paths::tests::Scratch::new("peak-scratch-parent");
+    let real = std::fs::canonicalize(&scratch.0).unwrap().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink("real", scratch.0.join("link")).unwrap();
+    let linked = scratch.0.join("link").into_os_string();
+    assert_eq!(scratch_parent(Some(linked)).unwrap(), real);
+    let here = std::env::current_dir().unwrap();
     assert_eq!(
-        scratch_parent(Some("/var/tmp".into())).unwrap(),
-        Path::new("/var/tmp")
+        scratch_parent(Some("/proc/self/cwd".into())).unwrap(),
+        std::fs::canonicalize(&here).unwrap()
     );
+    assert_eq!(scratch_parent(Some(".".into())).unwrap(), here);
+    assert!(scratch_parent(Some(real.join("absent").into())).is_err());
+}
+
+#[test]
+fn a_log_goes_to_a_name_with_a_hexadecimal_suffix_outside_the_manifest_s_own_harnesses() {
+    use super::run::logged;
+    let scratch = crate::paths::tests::Scratch::new("peak-logged");
+    let manifest = scratch.0.join("Cargo.toml");
+    let tables =
+        "[[test]]\nname = \"sim-worker\"\nharness = false\n\n[[test]]\nname = \"net_unit\"\n";
+    std::fs::write(&manifest, tables).unwrap();
+    for (name, expected) in [
+        ("kestrike-0123abcd", true),
+        ("net_unit-00ff", true),
+        ("sim_worker-4567", false),
+        ("sim-worker-4567", false),
+        ("rust_out", false),
+        ("kestrike-", false),
+        ("kestrike-0123ABCD", false),
+        ("kestrike-0123abcg", false),
+        ("-0123abcd", true),
+    ] {
+        let found = logged(name, Some(manifest.as_os_str()));
+        assert_eq!(found, Ok(expected), "{name}");
+    }
+    assert_eq!(logged("sim_worker-4567", None), Ok(true));
+    let absent = scratch.0.join("absent.toml");
+    let refused = logged("kestrike-0123abcd", Some(absent.as_os_str())).unwrap_err();
+    assert!(refused.starts_with("unreadable input "), "{refused}");
+}
+
+#[test]
+fn a_record_is_published_under_a_new_name_and_never_over_an_entry() {
+    use super::run::publish;
+    let scratch = crate::paths::tests::Scratch::new("peak-publish");
+    let log = scratch.0.join("log");
+    std::fs::write(&log, "ok a\n").unwrap();
+    let directory = scratch.0.join("records");
+    std::fs::create_dir(&directory).unwrap();
+    let record = directory.join(format!("a-00ff.{}.outcomes", std::process::id()));
+    publish(&log, directory.as_os_str(), "a-00ff").unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "ok a\n");
+    std::fs::write(&log, "ok b\n").unwrap();
+    let taken = publish(&log, directory.as_os_str(), "a-00ff").unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "ok a\n");
+    let absent = publish(&scratch.0.join("absent"), directory.as_os_str(), "b-00ff").unwrap_err();
+    assert_eq!(absent.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    assert!(publish(&scratch.0, directory.as_os_str(), "c-00ff").is_err());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
 }

@@ -10,9 +10,7 @@
 //! publication apply ([`expired`]), so the sweep never removes an object a
 //! lookup could still serve. Rounding the deadline down lets removal precede
 //! a deadline within `u32::MAX` seconds by less than one second on this
-//! thread's timeline, never
-//! follow it by more than the delay of how often a funded caller runs the
-//! sweep. A `None` sample
+//! thread's timeline. A `None` sample
 //! skips the stage: nothing is examined, the cursor stays and the report
 //! says `clock_unavailable`. The sweep decides no validity: lookup refuses
 //! an expired resident as `Expired` whether or not the sweep has reached it.
@@ -58,17 +56,16 @@
 //! pending mark stay, and the call reports zero visits and the stage done. A
 //! bind that lowers the bound after the copy was read delays that resident's
 //! removal to the next call, which is the sweep's one error. Removal still
-//! follows the whole-second rule, and a funded loop still reaches every
-//! expired resident: once a sample reaches any resident's deadline it is at
-//! or past the bound, and the sweep runs.
+//! follows the whole-second rule.
 
 use std::sync::atomic::Ordering;
 
-use super::budget::WorkBudget;
+use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
     Commit, EvictError, Kept, Retained, SELECT_MIN, Victim, funded_visits, pay_visits,
     prefetch_retirement_lines, retention,
 };
+use super::maintain::PREDICATE_READ;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::policy::{POLICY_NONE, PolicySlot};
@@ -102,6 +99,7 @@ pub(crate) struct ExpiryReport {
     pub budget_exhausted: bool,
     /// The clock gave no sample; the stage was skipped.
     pub clock_unavailable: bool,
+    pub at_bound: bool,
 }
 
 impl<P: Platform> Storage<P> {
@@ -121,7 +119,9 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn expire_step(&self, budget: &mut WorkBudget) -> Result<ExpiryReport, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
         let reserve = self.commit_bundle();
-        budget.preflight(SELECT_MIN + reserve)?;
+        let marks = live.watermarks();
+        let room_read = if marks.is_some() { PREDICATE_READ } else { 0 };
+        budget.preflight(SELECT_MIN + room_read + reserve)?;
         let mut report = ExpiryReport::default();
         // The published bound, in whole seconds, read without the gate: a
         // sample whose seconds lie below it can reach no resident's deadline,
@@ -139,16 +139,39 @@ impl<P: Platform> Storage<P> {
             report.clock_unavailable = true;
             return Ok(report);
         };
+        let owed = live.sweep_owed.load(Ordering::Relaxed);
         if !expired(sample, bound) {
+            if owed != 0 {
+                live.pay_sweep(owed, owed);
+            }
             return Ok(report);
         }
         // An expired incumbent can never be served: no replacement check.
         let refuse_replacing = false;
         let mut next = None;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
-            let visits = funded_visits(budget, reserve);
+            let mut most = usize::MAX;
+            if let Some(marks) = marks {
+                budget
+                    .debit(WorkKind::Comparison)
+                    .expect("the preflight covered the room read");
+                if !self.read_domain(tables, marks).short() {
+                    if owed == 0 {
+                        return None;
+                    }
+                    most = owed;
+                }
+            }
+            if !tables.apart_fits(live.image.largest_units, live.image.apart_limit) {
+                report.at_bound = true;
+                return None;
+            }
+            let visits = funded_visits(budget, reserve).min(most);
             let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
             pay_visits(budget, report.visited);
+            if owed != 0 {
+                live.pay_sweep(owed, report.visited);
+            }
             chosen
         })?;
         // The next step's removal starts its walk at this bucket when the
@@ -157,9 +180,27 @@ impl<P: Platform> Storage<P> {
             self.prefetch_bucket(fingerprint, true);
         }
         report.commit = framed.commit;
+        // A committed removal returned an index entry and ends the owed
+        // pass. The fill's next `IndexFull` refusal asks for a new one.
+        if owed != 0 && matches!(framed.commit, Some(Commit::Evicted { .. })) {
+            live.pay_sweep(owed, owed);
+        }
         report.stale_marks = framed.stale_marks;
         report.mark_pending = framed.mark_pending;
         Ok(report)
+    }
+
+    pub fn expired_in_place(&self) -> Option<usize> {
+        let live = self.live_pool()?;
+        let sample = self.platform.now_ticks()?;
+        let access = live.lock()?.poison_on_unwind();
+        let standing = |record: &&Record| {
+            is_resident(record.ident.load(Ordering::Relaxed))
+                && expired(sample, record.expires_at_s())
+        };
+        let count = live.records().iter().filter(standing).count();
+        access.release();
+        Some(count)
     }
 }
 

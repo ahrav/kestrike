@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-serving-table-token-and-metadata-admission",
+  "kind": "contract-change",
+  "changed": "The availability withhold (crates/kestrike/src/failover/withhold.rs, exceeds) takes a third condition at the decision's time: the peer read counts only while it is at most P_US old, where P_US is twice W_US, 10 s. The invariant of serving-table-token-and-metadata-admission read \"a peer read follows the mark by more than M\"; it now reads \"a peer read that is at most P old at the decision follows the mark by more than M\", and states the two consequences: one peer read given once withholds until it is P old and no longer, and peer reads that stay current withhold until the own read is answered. Before the change one peer read more than M behind the mark withheld every GET until the tenure's own next answered read, whatever its age, so a store outage that reached a tenure more than M ahead of its last reading peer took that tenure's hits for the outage's whole length. The own-read bound W, the mark's rule, M and the inputs' sources stand as they were: Withhold::peer keeps the latest read it was given, and the detector and the host agent send it as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "serving-table-token-and-metadata-admission",
+    "reason": "The record's clause on the withhold now holds the age of the peer read, with five cases beside the ones it had: the serving table given one peer read once (misses from 5.000001 s to second 14 and hits from 14.000001 s to one year), the serving table beside peer reads that arrive each second up to 9 s old (no hit behind the first miss in ten minutes), the owner's GET path over the same single peer read, and two cases over the host agents of two owners at a view period of 2.5 s, one whose reads fail 6 s ahead of its peer's and one that is cut off alone. A bound of W on the peer read's age fails the second and the last of them and the record's guest-stop case."
+  }
+}

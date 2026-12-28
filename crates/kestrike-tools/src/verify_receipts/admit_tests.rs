@@ -7,8 +7,9 @@
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
 //! The cases of a citation's place read the checkout itself.
 //! The case of the `saved-join-only` list and the case of the `blocked` mapping read a scratch
-//! top that holds a workflow and a Quint declaration alone, and the second removes the
-//! declaration for its last answers. The first reads the checkout's workflow first. The case of
+//! top that holds a workflow and a Quint declaration alone, and the case of an absent
+//! declaration one that holds a workflow and the declaration's directory with no file in it.
+//! The first reads the checkout's workflow first. The case of
 //! the path list as the runner and the upload action read it reads a scratch top that holds a
 //! workflow alone.
 
@@ -18,8 +19,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, bounded, limited,
-    quint_shards_uploaded, read_strict, saved_join_only,
+    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, bounded, limited,
+    quint_blocks, quint_shards_uploaded, quint_withheld, read_strict, saved_join_only,
 };
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
@@ -28,7 +29,9 @@ use crate::selector::{READ_BYTES, load_inventory, read_committed};
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::records::{keyed, malformed};
 use crate::verify_receipts::shared::READ_LIMIT;
-use crate::verify_receipts::test_support::{ROOM, fifo_at, no_room, unwaited, wide};
+use crate::verify_receipts::test_support::{
+    BUFFER_NO_ROOM, ROOM, fifo_at, no_room, padded, unwaited, wide,
+};
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTRY: &str = "scripts/test-registry.json";
@@ -929,8 +932,7 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 /// gate, or a case beside no `tests` member is the same fault under an upload that lists the
 /// shards directory as under one that lists the saved files alone, with no Quint record in the
 /// catalog. So is a declaration that stands and holds no JSON text, a list in an object's place,
-/// or an object that repeats a member, which the lane's judge refuses to read. A checkout with
-/// no declaration is admitted under an upload that lists the directory and names no record.
+/// or an object that repeats a member, which the lane's judge refuses to read.
 #[test]
 fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -983,10 +985,47 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
             assert!(fault.starts_with(opening), "{declared} {paths:?}: {fault}");
         }
     }
-    fs::remove_file(&declaration).expect("the declaration is removed");
-    for paths in [lists[0], &["receipt.json", "/shards"]] {
+}
+
+/// A checkout with no declaration names no record and ends in no fault where no record asks
+/// for the file: under an upload that lists the directory, and under one that does not, a glob
+/// spelling of the directory among them, over a catalog with no Quint record or with one that
+/// fails the shape rule. Over a shape-valid Quint record an upload that does not list the
+/// directory still ends in the crash of the absent file. A check that chose that branch by a
+/// record's job alone would end the runs of the malformed record in the crash under the lists
+/// that do not name the directory, and one that passed every absent declaration would end
+/// the last two runs with no fault, where the case holds the crash of the absent file.
+#[test]
+fn an_absent_declaration_is_no_fault_where_no_shape_valid_quint_record_asks_for_it() {
+    let scratch = Scratch::new("verify-receipts-admit-absent");
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let catalog = json::parse(r#"{"records": []}"#).expect("a catalog");
+    let lacking = r#"{"records": [{"id": "lacking", "job": "quint"}]}"#;
+    let lacking = json::parse(lacking).expect("a catalog");
+    let named = |catalog: &Value| joined(&scratch.0, catalog).map_err(|fault| fault.to_string());
+    let listed: [&[&str]; 2] = [&["receipt.json", "shards"], &["receipt.json", "/shards"]];
+    let unlisted: [&[&str]; 2] = [&["receipt.json"], &["receipt.json", "shards/**"]];
+    for paths in listed.into_iter().chain(unlisted) {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
-        assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
+        assert_eq!(named(&catalog), Ok(Vec::new()), "{paths:?}");
+        assert_eq!(
+            named(&lacking),
+            Ok(Vec::new()),
+            "a malformed record, {paths:?}"
+        );
+    }
+    let record = citing("joined", "unit::free", "unit::free");
+    let asked = json::parse(&format!(r#"{{"records": [{record}]}}"#)).expect("a catalog");
+    for paths in unlisted {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        let fault = named(&asked).expect_err("the record asks for the file");
+        assert!(
+            fault.starts_with("Crash: unreadable ") && fault.contains("[Errno 2] No such file"),
+            "{paths:?}: {fault}"
+        );
     }
 }
 
@@ -997,6 +1036,13 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
 /// refused request, and without it. The crash names the file and the parser's reservation, so
 /// the case rejects a split form that words a refused reservation as a file that is no
 /// document, or that leaves the reservation out of its sentence.
+///
+/// The crash carries the mark of a refused reservation (`Fault::found_no_room`) and the
+/// control's carries none, for the parse and for the reader's own fault of the kind: a file
+/// with spaces behind its document up to twice the thread's limit, which the read buffer
+/// finds no room for ahead of any parse. Its crash names the file, then the reader's fault,
+/// which names the file ahead of the room for one more chunk of 8,192 bytes. A strict read
+/// that builds either crash with no mark fails the row.
 #[test]
 fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reservation() {
     let scratch = Scratch::new("verify-receipts-admit-no-room");
@@ -1006,18 +1052,24 @@ fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reserv
     let read = || {
         let read = read_strict(&scratch.0, "catalog.json", limited);
         read.map(|read| matches!(read, Value::Object(_)))
-            .map_err(|fault| fault.to_string())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
     fs::write(&path, catalog("0")).expect("the catalog is written");
     let fault = format!("Crash: unreadable {shown}: {}", no_room(&catalog("0")));
-    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    let under = refusals(|| heap::limited(ROOM, read));
+    assert_eq!(under, (Err((fault, true)), 1));
+    assert_eq!(read(), Ok(true));
+
+    fs::write(&path, padded(r#"{"records": []}"#)).expect("the catalog is written");
+    let fault = format!("Crash: unreadable {shown}: {shown}: {BUFFER_NO_ROOM}");
+    let under = refusals(|| heap::limited(ROOM, read));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(), Ok(true));
 
     fs::write(&path, catalog("NaN")).expect("the catalog is written");
-    let blamed = Err(format!(
-        "Crash: unreadable {shown}: holds NaN, which is no JSON value"
-    ));
+    let blamed = format!("Crash: unreadable {shown}: holds NaN, which is no JSON value");
+    let blamed = Err((blamed, false));
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed.clone(), 0));
     assert_eq!(read(), blamed);
 }
@@ -1139,4 +1191,67 @@ fn records_of_one_id_that_no_gate_withholds_are_each_named_in_the_saved_join() {
         citing("pair", "unit::free", "unit::free"),
     ];
     assert_eq!(unlisted_join(&records), ["ahead", "pair", "pair"]);
+}
+
+/// The filter copies the records the shape rule admits and no other. A catalog of 100,000 failing
+/// records ahead of one sound record yields that record for fewer bytes than one failing record in
+/// a thousand holds, and a catalog that is no object is lent with no copy.
+#[test]
+fn the_filter_copies_the_records_the_rule_admits_and_none_it_fails() {
+    let sound = r#"{"id": "sound", "property": "p", "transition": "t", "invariant": "i", "job": "workspace", "tests": ["a::one"], "controls": [], "reference": "r"}"#;
+    let failing = r#"{"id": "failing", "tests": ["a::two"]}, "#.repeat(100_000);
+    let catalog =
+        json::parse(&format!(r#"{{"records": [{failing}{sound}]}}"#)).expect("the catalog is JSON");
+    let fuzz: [Text; 0] = [];
+    let (kept, asked) = crate::heap::asked(|| admitted(&catalog, &fuzz));
+    let kept: &Value = &kept;
+    let kept: Vec<String> = records(kept).iter().map(json::line).collect();
+    let written = json::line(&json::parse(sound).expect("the record is JSON"));
+    assert_eq!(kept, [written]);
+    assert!(asked < 4096, "the filter asked for {asked} bytes");
+
+    let listed = json::parse(&format!("[{failing}{sound}]")).expect("the list is JSON");
+    let (lent, asked) = crate::heap::asked(|| admitted(&listed, &fuzz));
+    let lent: &Value = &lent;
+    assert_eq!(lent, &listed);
+    assert_eq!(asked, 0);
+
+    let sounds = format!("{sound}, ").repeat(1_000);
+    let passing =
+        json::parse(&format!(r#"{{"records": [{sounds}{sound}]}}"#)).expect("the catalog is JSON");
+    let (lent, asked) = crate::heap::asked(|| admitted(&passing, &fuzz));
+    let lent: &Value = &lent;
+    assert_eq!(lent, &passing);
+    assert_eq!(asked, 0, "a catalog whose records all pass is lent");
+}
+
+#[test]
+fn the_quint_gates_and_the_withheld_ids_agree_over_the_records_the_shape_rule_admits() {
+    let scratch = Scratch::new("verify-receipts-admit-gates");
+    let declaration = scratch.0.join(QUINT_DECLARATION);
+    fs::create_dir_all(declaration.parent().expect("a directory")).expect("the directory is made");
+    let declared =
+        r#"{"tests": ["unit::held", "unit::open"], "blocked": {"unit::held": "a gate"}}"#;
+    fs::write(&declaration, declared).expect("the declaration is written");
+    let by_control = r#"{"id": "by-control", "property": "p", "transition": "t", "invariant": "i",
+        "job": "quint", "tests": ["unit::open"],
+        "controls": [{"test": "unit::held", "violation": "v"}], "reference": "r"}"#;
+    let lacking = r#"{"id": "lacking", "property": "p", "transition": "t", "invariant": "i",
+        "job": "quint", "tests": ["unit::held"], "controls": []}"#;
+    let catalog = |records: &[&str]| {
+        json::parse(&format!(r#"{{"records": [{}]}}"#, records.join(", "))).expect("a catalog")
+    };
+    let gates = |catalog: &Value| {
+        let blocks = quint_blocks(&scratch.0, catalog, &[]).expect("the gates are read");
+        json::line(&Value::Object(blocks))
+    };
+    let held = r#"{"by-control": {"unit::held": "a gate"}}"#;
+    assert_eq!(gates(&catalog(&[lacking, by_control, r#""a text""#])), held);
+    let admitted = catalog(&[by_control]);
+    assert_eq!(gates(&admitted), held);
+    let withheld = quint_withheld(&scratch.0, &admitted).expect("the ids are read");
+    assert_eq!(
+        withheld.into_iter().collect::<Vec<_>>(),
+        [Text::from("by-control")]
+    );
 }

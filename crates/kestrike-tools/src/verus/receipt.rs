@@ -15,9 +15,7 @@ use super::inventory::{
 };
 use super::judgment::{Judged, judge_held};
 use crate::environ::{self, Environ};
-#[cfg(target_os = "linux")]
-use crate::genmc::refusal::tool_failure;
-use crate::genmc::refusal::{Code, Error, lines};
+use crate::genmc::refusal::{Code, Error, tool_failure};
 #[cfg(target_os = "linux")]
 use crate::git;
 #[cfg(target_os = "linux")]
@@ -28,6 +26,7 @@ use crate::ownership::{Opened, PathError, open_regular};
 use crate::paths::{pure_os, resolve_spelled_text};
 use crate::python::hexdigest;
 use crate::text::{Text, newlines};
+use crate::verify_receipts::pin_lines;
 
 const EVIDENCE: [&str; 9] = [
     "identity.json",
@@ -244,15 +243,9 @@ fn provenance(path: &Path) -> Result<Vec<Value>, Error> {
     file.read_to_end(&mut bytes)
         .map_err(|error| named(PathError::new(path, error)))?;
     let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());
-    Ok(lines(
-        Text::from(decoded.as_str())
-            .strip()
-            .to_str()
-            .unwrap_or_default(),
-    )
-    .into_iter()
-    .map(|line| text(&line))
-    .collect())
+    let over = |bound| tool_failure(format!("pins.txt holds {bound}"));
+    let lines = pin_lines(&decoded, true, over)?;
+    Ok(lines.into_iter().map(Value::String).collect())
 }
 
 struct Outcome {
@@ -368,7 +361,17 @@ fn derived(
         }
         Err(error) => (None, Err(error)),
     };
-    let outcome = outcome(top, &evidence, judged)?;
+    let mut outcome = outcome(top, &evidence, judged)?;
+    let provenance = match provenance(&under(&evidence, "pins.txt")) {
+        Err(Error::Refusal(over)) => {
+            if outcome.code == 0 {
+                let reason = over.reason().to_owned();
+                outcome = refused(over.code().exit(), reason, over.completion());
+            }
+            Vec::new()
+        }
+        read => read?,
+    };
     let credited = outcome.code == 0;
     let reason = outcome.reason.as_deref().map_or(Value::Null, text);
     let items = outcome.judged.as_ref().map_or(&[][..], Judged::items);
@@ -392,7 +395,6 @@ fn derived(
         ("results", results),
     ]);
     let inputs = inputs(top, &evidence, credited)?;
-    let provenance = provenance(&under(&evidence, "pins.txt"))?;
     let command = match declaration.as_ref().map(Document::value) {
         Some(Value::Object(members)) => members.get("command").cloned().unwrap_or(Value::Null),
         _ => Value::Null,

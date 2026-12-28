@@ -11,7 +11,7 @@ use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{RecordKind, Records};
 use crate::text::Text;
 
-const LSN_LIMIT: f64 = 4_294_967_294.0;
+const LSN_LIMIT: f64 = 281_474_976_710_654.0;
 const YEAR_S: u64 = 365 * 86_400;
 const DELTA_BLOCKS: u64 = 1 << 20;
 const STEP: u64 = 64;
@@ -159,9 +159,9 @@ fn checked(sheet: &Value) -> Result<Vec<Text>, Refusal> {
 }
 
 #[test]
-fn the_journal_lasts_about_73_days_at_1000_mutations_a_second_and_7_3_at_10000_with_no_tenure_change()
+fn the_journal_lasts_about_4_790_754_days_at_1000_mutations_a_second_and_479_075_at_10000_with_no_tenure_change()
  {
-    for (rate, about, within) in [(1_000_u64, 73.1, 0.05), (10_000, 7.31, 0.005)] {
+    for (rate, about, within) in [(1_000_u64, 4_790_754.1, 0.5), (10_000, 479_075.41, 0.05)] {
         let row = row(&filled(rate, 0));
         assert_eq!(status(&row), &word("conditional"), "{rate}");
         let days = life_days(&row);
@@ -171,7 +171,7 @@ fn the_journal_lasts_about_73_days_at_1000_mutations_a_second_and_7_3_at_10000_w
             "{rate}: {days}"
         );
         assert!(close(ratio(&row), 365.0 / days), "{rate}: {}", ratio(&row));
-        assert_eq!(row.get("fits"), Some(&Value::Bool(false)), "{rate}");
+        assert_eq!(row.get("fits"), Some(&Value::Bool(true)), "{rate}");
     }
 }
 
@@ -400,9 +400,9 @@ fn a_roll_at_the_suffix_bound_is_charged_its_margin_and_not_its_step() {
 
 #[test]
 fn a_plan_past_the_last_full_tenure_does_not_fit_where_the_limit_clips_the_last_bound() {
-    let (region, margin, a_second) = (1_200_000_u64, 200_000_u64, 1_000_u64);
-    let tenures = 4_294_967_294_u64 / region;
-    let left = 4_294_967_294_u64 - tenures * region;
+    let (region, margin, a_second) = (1_222_000_u64, 200_000_u64, 1_000_u64);
+    let tenures = 281_474_976_710_654_u64 / region;
+    let left = 281_474_976_710_654_u64 - tenures * region;
     assert!(
         left < margin,
         "behind {tenures} whole tenures the limit leaves {left} blocks, fewer than the margin"
@@ -458,10 +458,10 @@ fn a_roll_a_capture_refusal_sets_is_a_tenure_change_that_adds_one_step() {
 
 #[test]
 fn a_ratio_of_exactly_1_fits_with_a_life_equal_to_the_planned_life() {
-    let mut sheet = filled(0, 2_147_483_631);
+    let mut sheet = filled(0, 140_737_488_355_311);
     valued(&mut sheet, &[("suffix_step", whole(2))]);
     let row = row(&sheet);
-    assert_eq!(2.0 * 2_147_483_631.0, sized(MARGIN));
+    assert_eq!(2.0 * 140_737_488_355_311.0, sized(MARGIN));
     assert_eq!(ratio(&row), 1.0);
     assert_eq!(life_days(&row), 365.0);
     assert_eq!(row.get("fits"), Some(&Value::Bool(true)));

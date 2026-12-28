@@ -13,9 +13,9 @@ use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Recei
 use super::frame::{AUTHENTICATED_LEN, Direction, Kind};
 use super::link::{
     Draws, Faults, LinkLimits, Net, TxRelease, UNBOUNDED, network, network_drawn, network_later,
-    sites,
+    rx_drawn_stands, sites,
 };
-use super::owner_tests::{ENDPOINT, PRINCIPALS};
+use super::owner_tests::{ENDPOINT, Mux, PRINCIPALS};
 use super::packet::{PacketLease, PacketPool, test_arena, test_pool};
 use super::put_tests::scene;
 use super::rules::{
@@ -204,13 +204,14 @@ fn selectors_isolate_their_traffic_and_windows_keep_state() {
     }
     let mut other = message(Kind::Get, 1, 2);
     if let Some(header) = other.header.as_mut() {
-        header.request = 8;
+        header.request = 1 << 48 | 7;
     }
-    let cases: [(Selector, [bool; 3]); 9] = [
+    let cases: [(Selector, [bool; 3]); 10] = [
         (Selector::Any, [true, true, true]),
         (Selector::Kind(Kind::Data), [true, false, false]),
         (Selector::Toward(1), [false, true, true]),
         (Selector::Request(7), [true, true, false]),
+        (Selector::Slot(1), [false, false, true]),
         (Selector::Serial(9), [true, false, false]),
         (Selector::Session(4), [true, false, false]),
         (
@@ -759,7 +760,10 @@ fn copies_reserve_together_before_any_hold() {
 /// delivered ones keep their slots until a selected event makes one
 /// returnable, after which the sender's reclaim ends that charge and frees
 /// a slot for the next send. Unaccepted, accepted-but-undelivered and
-/// awaiting-return datagrams are each observed apart.
+/// awaiting-return datagrams are each observed apart. The link's count of
+/// returns follows each reclaim: nothing for one that returns nothing, one
+/// return out of delivery order for the second delivered while the first
+/// stays out, and one more in order for the first.
 #[test]
 fn withheld_returns_bound_acceptance_until_a_selected_return() {
     let arena = test_arena(4, 16384);
@@ -801,6 +805,11 @@ fn withheld_returns_bound_acceptance_until_a_selected_return() {
         2,
         "no reclaim returns a withheld reference"
     );
+    assert_eq!(
+        net.borrow().returned(),
+        (0, 0),
+        "a reclaim that returns nothing counts nothing"
+    );
     net.borrow_mut().return_tx(1);
     assert_eq!(net.borrow().reclaimable(0), 1);
     assert_eq!(
@@ -811,9 +820,21 @@ fn withheld_returns_bound_acceptance_until_a_selected_return() {
     near.reclaim();
     assert_eq!((net.borrow().withheld(), net.borrow().nic_held()), (1, 1));
     assert_eq!(
+        net.borrow().returned(),
+        (1, 1),
+        "the second delivered returned ahead of the first, which stays out"
+    );
+    assert_eq!(
         near.send(&[datagram]),
         Ok(1),
         "the returned slot admits the next send"
+    );
+    net.borrow_mut().return_tx(0);
+    near.reclaim();
+    assert_eq!(
+        net.borrow().returned(),
+        (2, 1),
+        "the first delivered returned in delivery order, with none before it out"
     );
 }
 
@@ -954,7 +975,8 @@ fn the_audit_partitions_outcomes_and_fails_on_harness_and_production() {
         "a one-entry queue"
     );
     assert_eq!(drain(&mut near), 1);
-    net.borrow_mut().set_tx_release(TxRelease::Premature);
+    // SAFETY: `buffer` is the one source sent under the mode. The case keeps its handle, taken under a borrow of `arena`, so its backing stays mapped, and nothing takes or writes the buffer: the case submits no command over it, calls no receive on this link behind the send, and takes no mutable view of it. The link never reads the queued entry, which is cleared unread.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
     let retained = Outgoing {
         peer: PeerId(0),
         header: b"r",
@@ -1388,14 +1410,17 @@ fn absorbing_after_every_action_outlives_the_device_log() {
 
 /// Under the premature-return control a source changed after its reference
 /// returned alters the delivered datagram, which audits as a containment
-/// control and leaves the verdict passing.
+/// control and leaves the verdict passing. A stale replay behind that
+/// delivery repeats the bytes the device read, not the bytes at send, and
+/// audits no further alteration.
 #[test]
 fn a_premature_return_alteration_is_a_containment_control() {
     let arena = test_arena(4, 16384);
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    net.borrow_mut().set_tx_release(TxRelease::Premature);
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement: one ahead of the send, one between the send and the first receive, which is the one read of the entry that names `buffer`, and one behind that receive, when no queued entry names the source. Those views are the only writes of the source, copy initialized bytes and run on the link's thread, so each is ordered before or after that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
             peer: PeerId(0),
@@ -1408,7 +1433,36 @@ fn a_premature_return_alteration_is_a_containment_control() {
         assert_eq!(near.send(&[datagram]), Ok(1));
     }
     buffer.bytes_mut()[0] = b'z';
-    assert_eq!(drain(&mut far), 1);
+    let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 1).unwrap();
+    let mut meta = [Received::default(); 1];
+    let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+    assert_eq!(far.receive(&pool, &mut leases, &mut meta), Ok(1));
+    assert_eq!(
+        leases[0].as_ref().unwrap().bytes(),
+        b"hzbcd",
+        "the device reads the source at delivery"
+    );
+    assert_eq!(net.borrow().pending(1), 0, "no second datagram waits");
+    // The source changes once more behind the delivery: a replay repeats the bytes saved at the delivery, not the source as it stands.
+    buffer.bytes_mut()[0] = b'q';
+    let stale = Faults {
+        stale: 100,
+        ..Faults::default()
+    };
+    net.borrow_mut().set_faults(1, stale);
+    assert_eq!(near.send(&[plain(b"next")]), Ok(1));
+    let mut replay_meta = [Received::default(); 2];
+    let mut replayed: [Option<PacketLease<'_>>; 2] = [None, None];
+    assert_eq!(far.receive(&pool, &mut replayed, &mut replay_meta), Ok(2));
+    let replayed: Vec<&[u8]> = replayed
+        .iter()
+        .map(|lease| lease.as_ref().unwrap().bytes())
+        .collect();
+    assert_eq!(
+        replayed,
+        [&b"next"[..], &b"hzbcd"[..]],
+        "the replay carries the bytes the device read, not the bytes at send nor the source as it stands"
+    );
     let net = net.borrow();
     let altered: Vec<_> = net
         .audit()
@@ -1420,6 +1474,84 @@ fn a_premature_return_alteration_is_a_containment_control() {
     assert_eq!(altered[0].class, Class::Containment);
     assert_eq!(net.report(1).altered, 1);
     assert_eq!(net.verdict(&[]), Verdict::Pass);
+}
+
+/// Every read of a queued entry reads a returned source in place, each time anew. Two copies of one datagram are queued under the premature return and the schedule is set back. The source is then changed ahead of each read, a different byte each time: `peek` returns the bytes of the first change, the predicate of `retain` sees those of the second for both copies, a receive delivers one copy with those of the third, and a second receive, which finds the ring's one buffer still leased, misses the other copy and logs the digest of those of the fourth.
+#[test]
+fn every_read_of_a_queued_entry_reads_a_returned_source_in_place() {
+    use sha2::{Digest, Sha256};
+    let arena = test_arena(1, 16384);
+    let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+    buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
+    let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    let duplicate = vec![Rule::new(Selector::Any, Effect::Duplicate)];
+    net.borrow_mut()
+        .set_rules(Chain::new(duplicate, &[], &MANIFEST).unwrap());
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement: one ahead of the send, and one ahead of each read of the two queued copies, the `peek`, the `retain` and the two receives, of which the first delivers a copy and the second misses the other. Those views are the only writes of the source, copy initialized bytes and run on the link's thread, so each is ordered before the read that follows it. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
+    {
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: b"h",
+            payload: [
+                Payload::Retained(buffer.source(0..4).unwrap()),
+                Payload::EMPTY,
+            ],
+        };
+        assert_eq!(near.send(&[datagram]), Ok(1));
+    }
+    net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    assert_eq!(net.borrow().pending(1), 2, "the datagram and its duplicate");
+    buffer.bytes_mut()[0] = b'z';
+    assert_eq!(
+        net.borrow().peek(1).as_deref(),
+        Some(&b"hzbcd"[..]),
+        "`peek` reads the source as it stands"
+    );
+    buffer.bytes_mut()[1] = b'y';
+    let mut seen = 0;
+    net.borrow_mut().retain(1, |bytes| {
+        seen += 1;
+        assert_eq!(bytes, b"hzycd", "`retain` reads the source as it stands");
+        true
+    });
+    assert_eq!(seen, 2, "the predicate saw both copies");
+    // One receive buffer and no reserve: while the first lease lives, the ring of one buffer stays empty.
+    far.set_ring(1);
+    let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 0).unwrap();
+    let mut meta = [Received::default(); 1];
+    let mut delivered: [Option<PacketLease<'_>>; 1] = [None];
+    buffer.bytes_mut()[2] = b'x';
+    assert_eq!(far.receive(&pool, &mut delivered, &mut meta), Ok(1));
+    assert_eq!(
+        delivered[0].as_ref().unwrap().bytes(),
+        b"hzyxd",
+        "the delivery reads the source as it stands"
+    );
+    buffer.bytes_mut()[3] = b'w';
+    let mut missed: [Option<PacketLease<'_>>; 1] = [None];
+    assert_eq!(
+        far.receive(&pool, &mut missed, &mut meta),
+        Ok(0),
+        "the ring's one buffer is leased, so the second copy is missed"
+    );
+    let net = net.borrow();
+    let (log, overflow) = net.deliveries();
+    assert!(!overflow);
+    let landed: Vec<_> = log
+        .iter()
+        .map(|delivery| (delivery.landed, delivery.digest))
+        .collect();
+    let at_delivery: [u8; 32] = Sha256::digest(b"hzyxd").into();
+    let at_miss: [u8; 32] = Sha256::digest(b"hzyxw").into();
+    assert_eq!(
+        landed,
+        [
+            (super::link::Landed::Delivered, at_delivery),
+            (super::link::Landed::Missed, at_miss),
+        ],
+        "each copy is logged as the source stood at its own read"
+    );
 }
 
 #[test]
@@ -1463,7 +1595,8 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    net.borrow_mut().set_tx_release(TxRelease::Premature);
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the change of mode and the receive, the queued entry's one read. Those views are the only writes of the source, copy initialized bytes and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receive posts from `pool`, a view of the arena's receive pool.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
             peer: PeerId(0),
@@ -1477,7 +1610,16 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     }
     net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
     buffer.bytes_mut()[0] = b'z';
-    assert_eq!(drain(&mut far), 1);
+    let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 1).unwrap();
+    let mut meta = [Received::default(); 1];
+    let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+    assert_eq!(far.receive(&pool, &mut leases, &mut meta), Ok(1));
+    assert_eq!(
+        leases[0].as_ref().unwrap().bytes(),
+        b"hzbcd",
+        "the device reads the source at delivery under the mode set since the send"
+    );
+    assert_eq!(net.borrow().pending(1), 0, "no second datagram waits");
     let net = net.borrow();
     let altered: Vec<_> = net
         .audit()
@@ -1488,6 +1630,140 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     assert_eq!(altered.len(), 1);
     assert_eq!(altered[0].class, Class::Containment);
     assert_eq!(net.verdict(&[]), Verdict::Pass);
+}
+
+/// A schedule set through the safe setter ends the premature return for the sends that follow: behind the `unsafe` setter and a change back, the link holds the reference of a fresh retained send and audits no premature return.
+#[test]
+fn a_schedule_set_behind_the_premature_return_holds_the_next_send() {
+    let arena = test_arena(4, 16384);
+    let buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+    let (mut near, _far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    // SAFETY: no datagram is sent while the premature return stands, so the link reads no returned source.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
+    net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: b"h",
+        payload: [
+            Payload::Retained(buffer.source(0..4).unwrap()),
+            Payload::EMPTY,
+        ],
+    };
+    assert_eq!(near.send(&[datagram]), Ok(1));
+    let net = net.borrow();
+    assert_eq!(
+        net.nic_held(),
+        1,
+        "the link holds the reference of a send behind the change back"
+    );
+    assert_eq!(
+        net.audit().count(Reason::PrematureReturn),
+        0,
+        "no reference returned at send"
+    );
+}
+
+/// The link joins a datagram's header and its two payload pieces in that
+/// order wherever it reads them: the frame it decodes for the rules at
+/// send, the bytes it keeps at send and the bytes the device reads at
+/// delivery. One GET frame cut into a header and two payload pieces
+/// travels whole: a tap captures it under its kind, the receive buffer
+/// holds the frame's bytes, and the link audits no alteration. The cuts
+/// are two non-empty inline pieces, an empty piece ahead of a non-empty
+/// one, a retained piece the link holds ahead of an inline one, and an
+/// inline piece ahead of a retained one whose reference returned at send
+/// and whose source stays as sent. Behind each send the link holds one
+/// reference for a held piece and none otherwise, and it audits one
+/// premature return for a returned piece and none otherwise.
+#[test]
+fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_whole() {
+    let frame = get_frame(1);
+    let arena = test_arena(4, 16384);
+    let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+    buffer.bytes_mut()[..128].copy_from_slice(&frame[64..]);
+    let retained = |range: std::ops::Range<usize>| Payload::Retained(buffer.source(range).unwrap());
+    let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 1).unwrap();
+    let cuts = [
+        (
+            "two non-empty inline pieces",
+            [
+                Payload::Inline(&frame[64..128]),
+                Payload::Inline(&frame[128..]),
+            ],
+            false,
+        ),
+        (
+            "an empty piece ahead of a non-empty one",
+            [Payload::EMPTY, Payload::Inline(&frame[64..])],
+            false,
+        ),
+        (
+            "a retained piece the link holds ahead of an inline one",
+            [retained(0..64), Payload::Inline(&frame[128..])],
+            false,
+        ),
+        (
+            "an inline piece ahead of a retained one returned at send",
+            [Payload::Inline(&frame[64..128]), retained(64..128)],
+            true,
+        ),
+    ];
+    for (cut, payload, premature) in cuts {
+        let sources = payload
+            .iter()
+            .filter(|piece| matches!(piece, Payload::Retained(_)))
+            .count();
+        let returned = if premature { sources } else { 0 };
+        let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+        if premature {
+            // SAFETY: the case's one mutable view of `buffer`, the temporary that fills it with initialized bytes, is the only write of the source and ended ahead of every send. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
+            unsafe { net.borrow_mut().set_tx_release_premature() };
+        }
+        net.borrow_mut()
+            .set_rules(Chain::new(Vec::new(), &[0], &MANIFEST).unwrap());
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: &frame[..64],
+            payload,
+        };
+        assert_eq!(near.send(&[datagram]), Ok(1), "{cut}");
+        assert_eq!(
+            net.borrow().nic_held(),
+            sources - returned,
+            "{cut}: the references the link holds behind the send"
+        );
+        assert_eq!(
+            net.borrow().audit().count(Reason::PrematureReturn),
+            returned,
+            "{cut}: the references returned at send"
+        );
+        let mut meta = [Received::default(); 1];
+        let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+        assert_eq!(far.receive(&pool, &mut leases, &mut meta), Ok(1), "{cut}");
+        assert_eq!(
+            leases[0].as_ref().unwrap().bytes(),
+            frame,
+            "{cut}: the device reads every piece in order"
+        );
+        let net = net.borrow();
+        let kinds: Vec<_> = net
+            .rules()
+            .captures()
+            .iter()
+            .map(|capture| capture.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [Some(Kind::Get)],
+            "{cut}: the rules decode every piece in order"
+        );
+        assert_eq!(
+            net.report(1).altered,
+            0,
+            "{cut}: the bytes kept at send are the bytes read at delivery"
+        );
+        assert_eq!(net.verdict(&[]), Verdict::Pass, "{cut}");
+    }
 }
 
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
@@ -1547,7 +1823,9 @@ fn retiring_keeps_the_first_failure_noted_past_the_bound_first() {
 /// `delivered` counts each lease a receive hands back toward its end and
 /// nothing else: a duplicate and a stale copy count as their own
 /// deliveries, a truncated datagram counts once, an injected datagram
-/// counts, and a lost datagram and one the ring missed count none.
+/// counts, and a lost datagram and one the ring missed count none. The
+/// end's count of drawn frames holds the missed datagram with the delivered,
+/// and under each fault it is the row's deliveries: none where both sends are lost.
 #[test]
 fn delivered_counts_each_lease_a_receive_hands_back() {
     let pool = test_pool(16, 1).unwrap();
@@ -1602,8 +1880,8 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
                 got += receive(&mut far);
             }
         }
-        let report = net.borrow().report(1);
-        assert_eq!((got, report.delivered), (expected, expected), "{faults:?}");
+        let seen = [got, net.borrow().report(1).delivered, far.rx_drawn()];
+        assert_eq!(seen, [expected; 3], "{faults:?}");
     }
     let (_, mut far, net) = network(8, 8384, 5, [Faults::default(); 2]);
     net.borrow_mut().inject(1, b"injected");
@@ -1621,6 +1899,13 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
         (1, 1),
         "a missed datagram"
     );
+    // The receive drew both: the datagram it wrote into a slot and the one that found no posted buffer.
+    rx_drawn_stands(&mut far, &pool, 2);
+    // Through a multiplexer the same end draws two more and hands back one: the multiplexer gives the four draws, not the leases its links returned.
+    let (mut mux, mut into) = (Mux::new(vec![far]), [None, None]);
+    (0..2).for_each(|_| net.borrow_mut().inject(1, b"more"));
+    let handed = mux.receive(&pool, &mut into, &mut [Received::default(); 2]);
+    assert_eq!((handed, mux.rx_drawn()), (Ok(1), 4));
 }
 
 /// Each datagram's fate in carried order toward end 1 of a link that

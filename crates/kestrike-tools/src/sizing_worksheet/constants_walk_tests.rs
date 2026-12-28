@@ -1240,19 +1240,91 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
     }
 }
 
+/// A lookup of a name through a link that leads outside the checkout is refused by the path's
+/// place ahead of the file's read and of the lister, whether or not the file declares the name.
+/// The file outside declares `B` and no `C`, holds more bytes than the blob limit of 128, and has
+/// a stand-in reply for its bytes: a lookup of `C` that read the file first would refuse its size
+/// under that limit, and one that listed it under the default limit would start the lister and
+/// answer no declaration. One `Constants` keeps the refusal behind a link retargeted to a Rust
+/// file of the checkout, where a fresh `Constants` lists that file and finds no `C`. A link that
+/// leads to itself, and whose name ends in the containment problem's last words, does not resolve:
+/// the read names its problem, and behind the link's repair the same `Constants` reads the
+/// value. An `unlisted` that told the containment problem by its ending kept the resolver's
+/// sentence for that path.
+#[test]
+fn a_lookup_through_a_link_to_a_file_outside_the_checkout_is_refused_ahead_of_the_read() {
+    let planted = checkout(&LINKED, &[]);
+    let outside = planted.cargo.with_file_name("outside.rs");
+    let link = planted.root.join("p/src/extra.rs");
+    fs::write(&outside, [LINKED[5].1, LONG].concat()).expect("the file outside is written");
+    symlink(&outside, &link).expect("the link is made");
+    let rows = planted
+        .log
+        .parent()
+        .expect("the log stands beside the rows");
+    replied(rows, &planted.root, "p/src/extra.rs", NINE);
+    let (asked, name) = (planted.path("p/src/extra.rs"), Text::from("C"));
+    let refused = format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository");
+    let (mut limited, mut constants) = (planted.sources().with_blob_limit(128), Constants::new());
+    let first = constant(&mut limited, &mut constants, &asked, &name);
+    assert_eq!(refused_source(&planted, first), refused);
+    let listed = constant(&mut planted.sources(), &mut Constants::new(), &asked, &name);
+    assert_eq!(
+        refused_source(&planted, listed),
+        refused,
+        "the default limit"
+    );
+    assert_eq!(planted.starts(), 0, "the refusals start no lister");
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &link).expect("the link is made again");
+    let second = constant(&mut limited, &mut constants, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, second),
+        refused,
+        "behind the retargeted link"
+    );
+    assert_eq!(planted.starts(), 0, "the kept refusal starts no lister");
+    let fresh = constant(&mut limited, &mut Constants::new(), &asked, &name);
+    assert_eq!(fresh, Ok(None));
+    assert!(
+        planted.starts() > 0,
+        "the Rust file of the checkout is listed"
+    );
+    let named = "p/src/x is outside the repository";
+    let looped = planted.root.join(named);
+    symlink(&looped, &looped).expect("the link leads to itself");
+    let (asked, name, mut kept) = (planted.path(named), Text::from("B"), Constants::new());
+    let unread = constant(&mut limited, &mut kept, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, unread),
+        format!(
+            "Rust source <root>/{named}: Rust source '<root>/{named}' is unreadable: Too many \
+             levels of symbolic links"
+        ),
+        "the read names the problem of a path that does not resolve"
+    );
+    fs::remove_file(&looped).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &looped).expect("the link is repaired");
+    let repaired = constant(&mut limited, &mut kept, &asked, &name);
+    assert_eq!(repaired, Ok(Some(9)), "behind the link's repair");
+}
+
 /// A direct lookup through a link whose target is no Rust file by its name is refused, and one
 /// `Constants` keeps that refusal behind a link retargeted to a Rust file: for the lookup, and for
 /// an anchor on the same path text, which gets the lookup's problem and starts no lister. A fresh
 /// `Constants` resolves the retargeted link for both. A `kept` that read the anchors' table alone
 /// would resolve the link anew, list the Rust file and pass the anchor, where the lookup of the
 /// same path is still refused; one that resolved and listed the file ahead of the kept refusal
-/// would give the anchor its problem and start the lister.
+/// would give the anchor its problem and start the lister. The target `q/src/a.txt` holds more
+/// bytes than the blob limit of the case's `Sources`, and the lister's log holds no start right
+/// behind the first lookup: a lookup that read the linked target ahead of the name's refusal
+/// would refuse the target's size, and one that listed it would start the lister.
 #[test]
 fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link() {
-    let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
+    let held: Edit = ("q/src/a.txt", LONG, None);
     let links = [("p/src/extra.rs", "q/src/a.txt")];
     let planted = checkout(&with(&LINKED, &[held]), &links);
-    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (mut sources, mut constants) = (planted.sources().with_blob_limit(128), Constants::new());
     let (asked, name) = (planted.path("p/src/extra.rs"), Text::from("B"));
     let problem =
         "source <root>/p/src/extra.rs resolves to <root>/q/src/a.txt, which is no Rust file";
@@ -1260,6 +1332,11 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
     assert_eq!(
         refused_source(&planted, first),
         format!("{LINKED_EXTRA}{problem}")
+    );
+    assert_eq!(
+        planted.starts(),
+        0,
+        "a lookup that reads the linked target ahead of the name's refusal starts the lister"
     );
     let (anchor, symbol) = (Text::from("p/src/extra.rs"), Text::from("pub const B"));
     let own = anchored(&mut sources, &mut Constants::new(), &anchor, &symbol)
@@ -1296,6 +1373,79 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
     assert_eq!(placed, Ok(None));
 }
 
+/// An anchor's refusal of a target that is no Rust file by its name is kept for the path as well as
+/// for the pair of path and symbol. The anchor on `p/src/extra.rs` and `pub const A` is refused
+/// while the link leads to `q/src/a.txt`. Behind the link's retarget to `q/src/a.rs`, which
+/// declares `A` and `B`, one `Constants` gives a second symbol of the same path text the first
+/// problem and refuses a lookup of the path with it, and neither starts the lister; a fresh
+/// `Constants` resolves both. A `kept` that files its refusal under the pair alone resolves the
+/// new target for the second symbol and passes it, and the lookup reads the new file. The same
+/// order then runs with the link leading outside the checkout first: the containment problem is
+/// kept for the path as the name refusal is.
+#[test]
+fn an_anchor_s_name_refusal_is_kept_for_its_path_behind_a_retargeted_link() {
+    let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
+    let two: Edit = ("q/src/a.rs", SECOND.1, SECOND.2);
+    let links = [("p/src/extra.rs", "q/src/a.txt")];
+    let planted = checkout(&with(&LINKED, &[held, two]), &links);
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (asked, name) = (planted.path("p/src/extra.rs"), Text::from("B"));
+    let [first, second] = ["pub const A", "pub const B"].map(Text::from);
+    let problem =
+        "source <root>/p/src/extra.rs resolves to <root>/q/src/a.txt, which is no Rust file";
+    let own = anchored(&mut sources, &mut constants, &asked, &first)
+        .expect("a target that is no Rust file is a problem")
+        .expect("the anchor has a problem");
+    assert_eq!(word(&planted.shown(&own)), problem);
+    let link = planted.root.join("p/src/extra.rs");
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &link).expect("the link is made again");
+    let again = anchored(&mut sources, &mut constants, &asked, &second);
+    assert_eq!(planted.starts(), 0, "the kept refusal starts no lister");
+    let again = again
+        .expect("a kept refusal is a problem")
+        .expect("a `kept` that files its refusal under the pair alone passes the second symbol");
+    assert_eq!(word(&planted.shown(&again)), problem);
+    let looked = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, looked),
+        format!("{LINKED_EXTRA}{problem}")
+    );
+    assert_eq!(planted.starts(), 0, "the refused lookup starts no lister");
+    let anew = anchored(&mut sources, &mut Constants::new(), &asked, &second);
+    assert_eq!(anew, Ok(None));
+    let fresh = constant(&mut sources, &mut Constants::new(), &asked, &name);
+    assert_eq!(fresh, Ok(Some(7)));
+    let outside = planted.cargo.with_file_name("outside.rs");
+    fs::write(&outside, SECOND.1).expect("the file outside is written");
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(&outside, &link).expect("the link leads outside");
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let left = "path <root>/p/src/extra.rs is outside the repository";
+    let own = anchored(&mut sources, &mut constants, &asked, &first)
+        .expect("a path outside the repository is a problem")
+        .expect("the anchor has a problem");
+    assert_eq!(word(&planted.shown(&own)), left);
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &link).expect("the link is made again");
+    let starts = planted.starts();
+    let again = anchored(&mut sources, &mut constants, &asked, &second);
+    let looked = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(
+        planted.starts(),
+        starts,
+        "the kept problem starts no lister"
+    );
+    let again = again
+        .expect("a kept problem is a problem")
+        .expect("a `kept` that files the problem under the pair alone passes the second symbol");
+    assert_eq!(word(&planted.shown(&again)), left);
+    assert_eq!(
+        refused_source(&planted, looked),
+        format!("{LINKED_EXTRA}{left}")
+    );
+}
+
 /// A direct lookup in a file whose name ends in anything other than `.rs` is refused by that name
 /// ahead of the file's read and of the lister, with the sentence a structural input's anchor on
 /// the file gets. `q/src/a.txt` holds a declaration of `B`, and the stand-in holds a reply for its
@@ -1327,6 +1477,69 @@ fn a_lookup_in_a_file_that_is_no_rust_file_by_its_name_starts_no_lister() {
     );
     assert_eq!(listed, Ok(Some(9)));
     assert!(planted.starts() > 0, "the Rust file is listed");
+}
+
+/// A file named `.rs` alone is no Rust file for a lookup, and a crate that holds an entry of that
+/// name refuses a lookup across it. A direct lookup in `q/src/.rs`, which holds a declaration of
+/// `B` and has a stand-in reply for its bytes, is refused by that name and starts no lister, beside
+/// the same bytes in `q/src/a.rs`, which give 9: a lookup that tested the name's ending alone would
+/// list the file. The scan of a crate takes each name that ends in `.rs`, a name of `.rs` alone
+/// among them. `p/src/.rs` as a link to `q/src/a.rs` is refused by the scan as a symbolic link.
+/// `p/src/.rs` as a regular file with a second declaration of `B`, beside the one in
+/// `p/src/layout.rs`, is refused by the lookup in it, by its name. A walk that left such a name
+/// out would count the declaration of `layout.rs` alone and give 7 for both trees. With the second
+/// declaration in `p/src/extra.rs`, a Rust file, `MIDDLE` has no value.
+#[test]
+fn a_file_named_rs_alone_is_refused_by_a_lookup_and_refuses_a_lookup_across_its_crate() {
+    let dotted: [Edit; 2] = [
+        ("q/src/.rs", LINKED[5].1, None),
+        ("p/src/.rs", LINKED[5].1, None),
+    ];
+    let planted = checkout(&with(&LINKED, &dotted), &[]);
+    let (mut sources, name) = (planted.sources(), Text::from("B"));
+    let named = constant(
+        &mut sources,
+        &mut Constants::new(),
+        &planted.path("q/src/.rs"),
+        &name,
+    );
+    assert_eq!(
+        refused_source(&planted, named),
+        "Rust source <root>/q/src/.rs: source <root>/q/src/.rs resolves to <root>/q/src/.rs, \
+         which is no Rust file",
+        "a name test of the suffix alone lists the file and refuses its declaration's anchor"
+    );
+    assert_eq!(planted.starts(), 0);
+    let listed = constant(
+        &mut sources,
+        &mut Constants::new(),
+        &planted.path("q/src/a.rs"),
+        &name,
+    );
+    assert_eq!(listed, Ok(Some(9)));
+    assert!(planted.starts() > 0, "the Rust file is listed");
+    let linked = checkout(&LINKED, &[("p/src/.rs", "q/src/a.rs")]);
+    let across = [
+        middle(&linked, LINKED_ASKED),
+        middle(&planted, LINKED_ASKED),
+    ];
+    assert!(
+        across.iter().all(Result::is_err),
+        "a walk that leaves the name out gives the 7 of `layout.rs`: {across:?}"
+    );
+    let [link, file] = across;
+    assert_eq!(
+        refused_source(&linked, link),
+        "Rust source <root>/p/src/.rs: the entry is a symbolic link, and the scan of a crate reads \
+         regular files alone"
+    );
+    assert_eq!(
+        refused_source(&planted, file),
+        "Rust source <root>/p/src/.rs: source <root>/p/src/.rs resolves to <root>/p/src/.rs, \
+         which is no Rust file"
+    );
+    let control = checkout(&with(&LINKED, &[EXTRA]), &[]);
+    assert_eq!(middle(&control, LINKED_ASKED), Ok(None));
 }
 
 /// The crate's scan reads `lib.rs` and `inner.rs` below `p/src`. The walk of `inner.rs` reads

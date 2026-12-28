@@ -18,6 +18,7 @@ use crate::plants::files::strerror;
 use crate::python::{self, hexdigest, repr_3_9 as repr, str_of, truthy, type_name};
 use crate::scan_barriers::{Class, End as Stop, Fault, Refusal, artifact, git_revision};
 use crate::text::{Text, newlines, text};
+use crate::verify_receipts::pin_lines;
 
 pub const LIMITS: [&str; 6] = [
     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they \
@@ -817,12 +818,12 @@ pub(super) fn receipt(
     let pins = evidence.join("pins.txt");
     let provenance = if status(&pins)?.is_some() {
         let text = read_text(&pins).map_err(|unread| refusal(unread.sentence()))?;
-        Text::from(text.as_str())
-            .strip()
-            .splitlines()
-            .into_iter()
-            .map(Value::String)
-            .collect()
+        pin_lines(&text, true, |bound| {
+            refusal(format!("pins.txt holds {bound}"))
+        })?
+        .into_iter()
+        .map(Value::String)
+        .collect()
     } else {
         Vec::new()
     };

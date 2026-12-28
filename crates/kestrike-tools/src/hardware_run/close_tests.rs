@@ -5,7 +5,9 @@
 //! named in the fixture's head. The head's `in_source` member names each expected value these
 //! cases state themselves. When replay behavior intentionally differs from a recorded script rule,
 //! maintainers remove the rows governed by that rule, identify each removed row and the reason for
-//! removal, and set `Family.rows` to the remaining row count.
+//! removal, and set `Family.rows` to the remaining row count; or they keep a row, name the
+//! difference under `in_source`, and have the case state each member that differs and compare
+//! every other member with the row.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -34,6 +36,35 @@ const ROLE: &str = "hardware_run::close::tests::child_role";
 const OUTER: &str = "KESTRIKE_CLOSE_ROWS";
 const LIMIT: Duration = Duration::from_secs(15);
 const CLOSE_NS: u64 = 1_570_000_000;
+
+/// The sentence a ready case that outlived its grace behind SIGTERM leaves in its entry as
+/// `device_stop` and behind its custody text, up to what it names of the port.
+const UNPROVEN: &str = "the stop of the case's device functions is unproven: the ready case outlived its grace behind SIGTERM; ";
+
+/// What a row of a case that outlives its grace plants as its entry's `mappings`, where it plants
+/// one, and the end of its sentence: the port by the mappings' `address` and the PCI functions by
+/// their `functions`, `unnamed` for a null address, `unreadable` for functions that are no flat
+/// array of texts, and no port for an entry whose `mappings` is null, as the lane's start writes
+/// it for a case that names no mappings path, or absent.
+fn outlives(name: &str) -> (Option<&'static str>, &'static str) {
+    match name {
+        "slow-mapped" => (
+            Some(r#"{"address":"10.0.1.5","functions":["0000:00:06.0","0000:00:1f.0"]}"#),
+            "port 10.0.1.5, PCI functions ['0000:00:06.0', '0000:00:1f.0']",
+        ),
+        "slow-unnamed" => (
+            Some(r#"{"address":null,"functions":["0000:00:1f.0"]}"#),
+            "port unnamed, PCI functions ['0000:00:1f.0']",
+        ),
+        "slow-malformed" => (
+            Some(r#"{"address":"10.0.1.5","functions":[["0000:00:06.0"],"0000:00:1f.0"]}"#),
+            "port 10.0.1.5, PCI functions unreadable",
+        ),
+        "slow-null" => (Some("null"), "no mappings file names its port"),
+        "slow" => (None, "no mappings file names its port"),
+        _ => (None, ""),
+    }
+}
 
 /// The families of the recorded document: a close row is the case's whole entry, and a controller
 /// row is the exit status and the answer.
@@ -208,7 +239,8 @@ fn child_role() {
     let handler = match name.as_str() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
-        "slow" | "brief-member" => libc::SIG_IGN,
+        "slow" | "slow-mapped" | "slow-unnamed" | "slow-malformed" | "slow-null"
+        | "brief-member" | "deadline-clean" | "deadline-failed" | "deadline-gone" => libc::SIG_IGN,
         _ => libc::SIG_DFL,
     };
     if matches!(name.as_str(), "survivor" | "natural-survivor") {
@@ -234,9 +266,14 @@ fn child_role() {
         println!("READY");
     }
     fs::write(root.join("armed"), "").unwrap();
-    if name == "brief-member" {
+    let leaves = match name.as_str() {
+        "brief-member" | "deadline-clean" | "deadline-gone" => Some(0),
+        "deadline-failed" => Some(7),
+        _ => None,
+    };
+    if let Some(code) = leaves {
         until(|| root.join("leave").exists());
-        std::process::exit(0);
+        std::process::exit(code);
     }
     if name.starts_with("natural-") {
         std::process::exit(0);
@@ -311,6 +348,8 @@ struct Clock<'a> {
     now: u64,
     pauses: Vec<Duration>,
     after_pause: Option<Box<dyn FnMut(u64) + 'a>>,
+    /// Called with the reading ahead of each answer of `monotonic_ns`.
+    before_read: Option<Box<dyn Fn(u64) + 'a>>,
     token: &'a Token,
     interrupt: &'a Interrupt,
     stop: bool,
@@ -327,6 +366,9 @@ impl Clocks for Clock<'_> {
         }
         if self.after_request.get().is_none() && self.replying.taken() {
             self.after_request.set(Some(self.now));
+        }
+        if let Some(read) = &self.before_read {
+            read(self.now);
         }
         Ok(self.now)
     }
@@ -762,6 +804,13 @@ fn close_receipts_and_group_disposition() {
         ("survivor", "survivor", true, "none"),
         ("brief-member", "survivor", true, "none"),
         ("slow", "slow", true, "wrong"),
+        ("slow-mapped", "slow", true, "wrong"),
+        ("slow-unnamed", "slow", true, "wrong"),
+        ("slow-malformed", "slow", true, "wrong"),
+        ("slow-null", "slow", true, "wrong"),
+        ("deadline-clean", "clean", true, "ack"),
+        ("deadline-failed", "failed", true, "ack"),
+        ("deadline-gone", "clean", true, "ack"),
         ("wrong", "wrong", false, "wrong"),
         ("disabled", "disabled", false, "clear"),
         ("unready", "unready", true, "clear"),
@@ -808,7 +857,8 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     let token = Token::new(KEY);
     mode(&token, name);
     let mut entry = entry();
-    let grace = if name == "slow" { 0.125 } else { 5.0 };
+    let expires = name.starts_with("slow") || name.starts_with("deadline-");
+    let grace = if expires { 0.125 } else { 5.0 };
     let mut manifest = entry.clone();
     manifest.insert("deadline", Value::Float(120.0));
     manifest.insert("closes_on_sigterm", Value::Bool(closes));
@@ -816,6 +866,9 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     manifest.insert("restoration", json::parse(r#"["repair",null]"#).unwrap());
     let case = Case::new(&manifest).unwrap();
     assert_eq!(case.grace, grace);
+    if let (Some(mappings), _) = outlives(name) {
+        entry.insert("mappings", json::parse(mappings).unwrap());
+    }
     let synthetic = matches!(
         name,
         "not-stopped" | "late-member" | "short-stat" | "brief-member"
@@ -826,6 +879,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         now: 1_000_000_000,
         pauses: Vec::new(),
         after_pause: None,
+        before_read: None,
         token: &token,
         interrupt: &interrupt,
         stop: name != "withheld" && !name.starts_with("natural-"),
@@ -959,6 +1013,26 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             }));
         }
     }
+    if name.starts_with("deadline-") {
+        // The leader runs at every sample of its grace and ends at the reading that finds the
+        // grace spent, behind the last of those samples: only an observation behind that reading
+        // sees the exit. A close that reports from the sample ahead of it writes `alive after
+        // grace` and `device_stop`, and asks the controller to contain the case that exited 0.
+        // A last observation that took any exit for a clean close would leave the case that
+        // exited 7 uncontained. In the row `deadline-gone` the leader is also reaped at that
+        // reading, so the last observation fails.
+        let leave = token.place().join("leave");
+        let reaped = name == "deadline-gone";
+        lane.clocks.before_read = Some(Box::new(move |now| {
+            if now >= CLOSE_NS + 125_000_000 && !leave.exists() {
+                fs::write(&leave, "").unwrap();
+                until(|| matches!(held(pid).unwrap(), Held::Ended(_)));
+                if reaped {
+                    reap(i32::try_from(pid).unwrap());
+                }
+            }
+        }));
+    }
     let cmd = match answer {
         "none" => None,
         "" | " " => Some(Text::from(answer)),
@@ -1017,6 +1091,18 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
                 method(&mut lane, &case, e, &handle, cmd.as_ref(), seconds)
             });
         }
+    } else if name == "deadline-gone" {
+        // The error of the last observation passes out ahead of any word on the grace. A `wait`
+        // that took a failed last observation for a timeout would write `alive after grace`.
+        let lost = lane
+            .close(&case, &mut entry, &handle, cmd.as_ref(), seconds)
+            .unwrap_err();
+        assert!(
+            matches!(&lost, Error::Process(error) if error.raw_os_error() == Some(libc::ECHILD)),
+            "{lost}"
+        );
+        assert_eq!(entry.get("grace"), None);
+        return;
     } else {
         rejects(&mut entry, &replying, "exit with survivors", |e| {
             lane.contain_or_hold(&case, e, &handle, cmd.as_ref(), seconds)
@@ -1049,7 +1135,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     if name == "not-stopped" {
         assert_eq!(elapsed, 10_000_000_000);
     }
-    if name == "slow" {
+    if expires {
         let grace = [1, 2, 4, 8, 16, 32, 50, 12].map(Duration::from_millis);
         assert!(
             lane.clocks.pauses.starts_with(&grace),
@@ -1057,6 +1143,13 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             lane.clocks.pauses
         );
         assert!((125_000_000..5_000_000_000).contains(&elapsed));
+        if name == "deadline-clean" {
+            // The close ends at the observation behind the reading that finds the grace spent.
+            // A `wait` that pauses between that reading and its last observation adds a pause
+            // and its length here.
+            assert_eq!(lane.clocks.pauses, grace);
+            assert_eq!(elapsed, 125_000_000);
+        }
     }
     assert_eq!(entry.get("stop"), stop.as_ref());
     assert_eq!(entry.get("custody"), None);
@@ -1091,6 +1184,30 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     }
     if expected.get("close_requested").is_some() {
         expected.insert("close_requested", Value::Float(1.57));
+    }
+    if name.starts_with("slow") {
+        let (mappings, port) = outlives(name);
+        let unproven = format!("{UNPROVEN}{port}");
+        let mut stated = Object::new();
+        for (key, value) in expected.iter() {
+            let key = key.to_string();
+            if key == "custody" {
+                let Value::String(recorded) = value else {
+                    unreachable!()
+                };
+                let custody = text!(recorded, "; ", unproven.as_str());
+                stated.insert("custody", Value::String(custody));
+            } else {
+                stated.insert(key.as_str(), value.clone());
+            }
+            if let (Some(mappings), "id") = (mappings, key.as_str()) {
+                stated.insert("mappings", json::parse(mappings).unwrap());
+            }
+            if key == "grace" {
+                stated.insert("device_stop", Value::String(Text::from(unproven.as_str())));
+            }
+        }
+        expected = stated;
     }
     if name == "late-member" {
         assert!(lane.clocks.pauses.iter().all(|&pause| pause <= POLL));
@@ -1192,8 +1309,8 @@ fn check_end(
     } else {
         let code = match name {
             "clean" | "withheld" | "survivor" | "brief-member" | "natural-clean"
-            | "natural-survivor" => 0,
-            "failed" => 7,
+            | "natural-survivor" | "deadline-clean" => 0,
+            "failed" | "deadline-failed" => 7,
             _ => -libc::SIGKILL,
         };
         assert_eq!(held(pid).unwrap(), Held::Ended(code));

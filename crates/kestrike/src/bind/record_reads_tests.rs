@@ -230,6 +230,19 @@ fn a_state_directory_outside_the_owner_s_alone_is_refused_ahead_of_the_record() 
 }
 
 #[test]
+fn a_state_directory_with_no_entry_is_refused_with_the_error_of_the_call_that_failed() {
+    let fixture = planted(&sample(None));
+    let dir = fixture.state_dir();
+    fs::remove_dir_all(&dir).expect("the directory is removed");
+    assert_eq!(
+        lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread),
+        [format!(
+            "record: refused: {dir:?} could not be examined: No such file or directory (os error 2)"
+        )]
+    );
+}
+
+#[test]
 fn a_device_read_past_its_bound_is_a_line_and_the_word_goes_on() {
     let mut record = sample(None);
     record.eni = Some(eni(0));
@@ -340,6 +353,41 @@ fn a_record_with_a_second_line_of_a_key_is_unread_and_gets_no_device_read() {
 }
 
 #[test]
+fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refusal() {
+    let fixture = planted(&sample(None));
+    let whole = asked(&fixture, VOLUME, BDF, None);
+    let record = fixture.state_dir().join("mappings");
+    let text = fs::read_to_string(&record).expect("the record is read");
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("premise: the writer's first line states format 4");
+    let mut seen = Vec::new();
+    for first in [
+        "format=3\n",
+        "format=6\n",
+        "",
+        "format=0\n",
+        "format=03\n",
+        "format=4294967296\n",
+    ] {
+        fs::write(&record, format!("{first}{rest}")).expect("the record is written");
+        seen.push(lines(&fixture, &whole, unread));
+    }
+    let plain = ["record: unread: Version".to_owned()];
+    assert_eq!(
+        seen,
+        [
+            vec!["record: unread: OtherVersion { record: 3, build: 4 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 6, build: 4 }".to_owned()],
+            plain.to_vec(),
+            plain.to_vec(),
+            plain.to_vec(),
+            plain.to_vec(),
+        ]
+    );
+}
+
+#[test]
 fn an_eni_given_for_a_record_that_names_none_is_a_line_of_its_own() {
     let fixture = planted(&sample(None));
     let read = lines(&fixture, &asked(&fixture, VOLUME, BDF, Some(ENI)), tree);
@@ -372,13 +420,13 @@ fn a_value_with_a_blank_or_a_control_character_prints_quoted() {
     let text = fs::read_to_string(&record).expect("the record is read");
     let odd = text.replace(
         &format!("instance={INSTANCE}\n"),
-        "instance=i-01 boot=x\r\u{1b}[2K\n",
+        "instance=i-01 boot x\r\u{1b}[2K\n",
     );
     assert_ne!(odd, text, "premise: the record holds the instance line");
     fs::write(&record, odd).expect("the record is written");
     let read = lines(&fixture, &whole, unread);
     assert!(
-        read[0].starts_with("record: instance=\"i-01 boot=x\\r\\u{1b}[2K\" boot="),
+        read[0].starts_with("record: instance=\"i-01 boot x\\r\\u{1b}[2K\" boot="),
         "{read:?}"
     );
     assert_eq!(
@@ -392,6 +440,42 @@ fn name(path: &Path) -> String {
         .expect("the path names an entry")
         .to_string_lossy()
         .into_owned()
+}
+
+#[test]
+fn a_function_s_inode_is_its_own_directory_s_behind_the_link_and_none_where_covered_or_no_directory()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = planted(&sample(None));
+    fixture.mounts(STOCK);
+    let host = &fixture.host;
+    let own = fs::symlink_metadata(host.pci(BDF)).expect("the function's directory");
+    assert!(
+        own.is_dir(),
+        "premise: the fixture's entry is the directory"
+    );
+    assert_eq!(host.function_inode(BDF), Some(own.ino()));
+    let linked = "0000:00:1d.0";
+    symlink(BDF, host.pci(linked)).expect("an entry that links the function's directory");
+    let link = fs::symlink_metadata(host.pci(linked)).expect("the link");
+    assert_ne!(
+        link.ino(),
+        own.ino(),
+        "premise: the link has an inode of its own"
+    );
+    assert_eq!(host.function_inode(linked), Some(own.ino()));
+    assert_ne!(
+        host.function_inode(ENI_BDF),
+        Some(own.ino()),
+        "two functions"
+    );
+    assert_eq!(host.function_inode("0000:00:1c.0"), None, "no entry");
+    fs::write(host.pci("0000:00:1b.0"), "").expect("a file at an address");
+    assert_eq!(host.function_inode("0000:00:1b.0"), None, "no directory");
+    fixture.mounts(&format!(
+        "{STOCK}tmpfs /sys/bus/pci/devices/{BDF} tmpfs rw 0 0\n"
+    ));
+    assert_eq!(host.function_inode(BDF), None, "a covered entry");
 }
 
 #[test]

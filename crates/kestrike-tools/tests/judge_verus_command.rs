@@ -241,7 +241,11 @@ fn committed(root: &Root) {
         ],
     ] {
         let mut git = Command::new("/usr/bin/git");
-        git.arg("-C").arg(&top).args(args).env_clear();
+        crate::git_support::unmaintained(&mut git)
+            .arg("-C")
+            .arg(&top)
+            .args(args)
+            .env_clear();
         for (name, value) in members(at(head(), "git")).iter() {
             git.env(name.to_str().expect("UTF-8"), utf8(value));
         }

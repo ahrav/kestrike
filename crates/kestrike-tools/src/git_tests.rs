@@ -1341,8 +1341,8 @@ mod starts {
                 let start = Start::of(&mut beside, PROBE);
                 let role = Start::of(&mut beside, ROLE);
                 let output = crate::restart::bounded(beside, Duration::from_secs(120));
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = crate::restart::decoded(&output.stdout);
+                let stderr = crate::restart::decoded(&output.stderr);
                 let report = crate::restart::reported(&witness, &stdout, &stderr);
                 assert_eq!(output.status.code(), Some(101), "{row}\n{report}");
                 let passed = usize::from(*witnessed);
@@ -2057,8 +2057,8 @@ mod communicate {
                     .collect();
                 let role = crate::restart::Start::of(&mut beside, ROLE);
                 let output = crate::restart::bounded(beside, Duration::from_secs(120));
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = crate::restart::decoded(&output.stdout);
+                let stderr = crate::restart::decoded(&output.stderr);
                 let report = crate::restart::reported(&witness, &stdout, &stderr);
                 assert_eq!(output.status.code(), Some(101), "{row}\n{report}");
                 let passed = usize::from(*witnessed);

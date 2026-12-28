@@ -1,0 +1,10 @@
+{
+ "kind": "a",
+ "note": "a } brace and a { brace, \"composition\": {",
+ "composition": {
+  "attach_budget_bytes": 536870912,
+  "replace_share": 0.01,
+  "invalidate_share": 0.01,
+  "retired_units": 531
+ }
+}

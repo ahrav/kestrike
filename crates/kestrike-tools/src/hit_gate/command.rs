@@ -14,7 +14,7 @@ use super::binding::object;
 use super::cell::{member, section};
 use super::documents::{obligation_ids_using, read_document_using};
 use super::judgment::judge_using;
-use super::parse::parse_command;
+use super::parse::{parse_command, parse_command_unique};
 use super::{
     Counts, Form, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, campaign_id, campaign_seed, check,
     declared_cells, read_file, render, revisions, schedule, write_receipt,
@@ -392,7 +392,7 @@ fn judged(
 ) -> Result<(String, u8), Refusal> {
     let path = argument_path(values.get("--campaign"), "campaign")?.unwrap_or_default();
     let data = read_file(&path, Form::Text, &Text::from("campaign"), None)?;
-    let campaign = parse_command(&data, &text!("campaign ", path.as_path()))?;
+    let campaign = parse_command_unique(&data, &text!("campaign ", path.as_path()))?;
     let campaign_sha256 = Text::from(python::hexdigest(&data));
     drop(data);
     let judge_sha256 = judges::digest("hit_gate").ok_or_else(|| {

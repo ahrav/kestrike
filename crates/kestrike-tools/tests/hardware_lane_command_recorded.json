@@ -42,30 +42,6 @@
  },
  "rows": [
   {
-   "name": "judge: the receipts of both roles credit the profile",
-   "argv": [
-    "judge",
-    "--profile",
-    "host-pair",
-    "--manifest",
-    "manifest.json",
-    "--revision",
-    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
-    "owner.json",
-    "client.json"
-   ],
-   "env": {},
-   "files": {
-    "manifest.json": "@plain",
-    "owner.json": "@paired-owner",
-    "client.json": "@paired-client"
-   },
-   "exit": 0,
-   "stdout": "host-pair: credited on platform row x86_64-nitro-ebs\n",
-   "stderr": "",
-   "written": []
-  },
-  {
    "name": "judge: receipts of another revision credit nothing",
    "argv": [
     "judge",

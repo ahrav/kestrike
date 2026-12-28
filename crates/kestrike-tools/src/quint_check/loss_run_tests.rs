@@ -174,6 +174,7 @@ fn replay_at(
         .cases()
         .iter()
         .filter(|case| case.fields().family == "loss")
+        .filter(|case| !crate::quint_check::names_tests::added(&case.fields().name))
         .collect();
     if lineup.len() != CASES {
         return Err(format!("expected {CASES} loss cases, got {}", lineup.len()));
@@ -184,13 +185,14 @@ fn replay_at(
         let label = text(row.get("label").unwrap());
         let recorded = Case::try_from(fields(row.get("case").unwrap()))
             .map_err(|error| format!("{label}: {error}"))?;
-        let follows =
-            |case: &Case| recorded_tests::departs(case.fields(), recorded.fields()).is_ok();
         let case = match lineup.get(index) {
-            Some(case) if !follows(case) || case.fields().name != label => {
-                return Err(format!("{label}: differs from the loss roster at {index}"));
+            Some(case) => {
+                recorded_tests::departs(case.fields(), recorded.fields())?;
+                if case.fields().name != label {
+                    return Err(format!("{label}: differs from the loss roster at {index}"));
+                }
+                case
             }
-            Some(case) => case,
             None if recorded.fields().family == "loss" => &recorded,
             None => return Err(format!("{label}: refused a case outside the loss family")),
         };
@@ -246,7 +248,7 @@ fn isolated_native(
     if string(row, "label") == Some("self-test-119-loss-replay") {
         fs::create_dir(root.0.join("_apalache-out")).unwrap();
     }
-    super::native(document, row, case, loaded, &model_source, || ())
+    super::native(document, row, case, loaded, &model_source)
 }
 
 fn isolated(name: &str) -> bool {
@@ -307,9 +309,41 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         };
         case.insert("name", Value::String("not\0a-case-leaf".into()));
     });
+    let other_case = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[0] else {
+            panic!("expected a case")
+        };
+        let Some(Value::Object(case)) = row.get_mut("case") else {
+            panic!("expected a case");
+        };
+        case.insert("extra", Value::String("changed".into()));
+    });
+    let faulted = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[0] else {
+            panic!("expected a case")
+        };
+        row.insert("fault", Value::String("planted".into()));
+    });
+    let relabelled = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[0] else {
+            panic!("expected a case")
+        };
+        row.insert("label", Value::String("different-case".into()));
+    });
     fn unstarted(_: &Case, _: &mut dyn FnMut() -> (End, Evidence)) -> Option<(End, Evidence)> {
         panic!("invalid corpus started a case");
     }
+    let refused = replay(&other_case, unstarted).unwrap_err();
+    let named = format!("loss-typecheck{}", recorded_tests::DIFFERS);
+    assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(
+        replay(&faulted, unstarted),
+        Err("loss-typecheck: the row records a fault".into())
+    );
+    assert_eq!(
+        replay(&relabelled, unstarted),
+        Err("different-case: differs from the loss roster at 0".into())
+    );
     assert_eq!(
         replay(&omitted, unstarted),
         Err("expected 196 rows, got 195".into())
@@ -338,6 +372,21 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         replay(DOCUMENT, |_, _| None),
         Err("executed 0 of 196 loss rows".into())
     );
+}
+
+#[test]
+fn a_failed_run_differs_from_a_row_of_an_incomplete_or_a_stopped_one() {
+    let compared = |class: &str| {
+        let row = r#"{"status": 1, "code": 1, "result": null, "refusal": ["CLASS", "no"]}"#;
+        let row = json::parse_unique(&row.replace("CLASS", class)).unwrap();
+        let status = Value::Integer(1u64.into());
+        compare_end(object(&row), End::Failed("no".into()), &status)
+    };
+    assert_eq!(compared("RuntimeError"), Ok(()));
+    for class in ["Incomplete", "SystemExit"] {
+        let differs = Err("failure refusal differs".into());
+        assert_eq!(compared(class), differs, "{class}");
+    }
 }
 
 #[test]
@@ -439,6 +488,26 @@ fn loss_replay_compares_the_child_status_of_a_started_row_and_of_an_unstarted_ro
         started,
         Err("typecheck-setting: a child started ahead of the recorded refusal".into())
     );
+}
+
+#[test]
+fn a_line_on_the_runner_s_standard_error_is_captured_and_refused() {
+    if !isolated("a_line_on_the_runner_s_standard_error_is_captured_and_refused") {
+        return;
+    }
+    let loud = changed(DOCUMENT, |doc, _| {
+        let quint = text(doc.get("quint").unwrap());
+        let quint = format!("{quint}echo 'a line' >> /proc/$PPID/fd/2\n");
+        doc.insert("quint", Value::String(quint.into()));
+    });
+    let mut stderr = String::new();
+    let refused = replay(&loud, |_, start| {
+        let (end, found) = start();
+        stderr.clone_from(&found.stderr);
+        Some((end, found))
+    });
+    assert_eq!(stderr, "a line\n");
+    assert_eq!(refused, Err("loss-typecheck: stderr differs".into()));
 }
 
 #[test]

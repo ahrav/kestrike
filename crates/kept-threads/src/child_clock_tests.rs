@@ -570,6 +570,46 @@ fn a_launch_whose_clock_read_fails_in_its_wait_behind_a_setup_error_kills_its_ch
     });
 }
 
+/// The listener of [`failing_wait`] answers the launch's second wait with
+/// `EPERM`, and `armed(7, true)` fails the launch's eighth clock read after
+/// the creation.
+#[test]
+fn a_launch_whose_wait_fails_ahead_of_a_clock_read_that_fails_kills_its_child() {
+    let id = "child::tests::clock::\
+              a_launch_whose_wait_fails_ahead_of_a_clock_read_that_fails_kills_its_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let (attended, script, returned) = failing_wait(id, None);
+        let began = Instant::now();
+        let (launched, clock) = refusing(armed(7, true), || {
+            Launch::of("/kept-threads/no/such/program").spawn_within(DEADLINE)
+        });
+        let took = began.elapsed();
+        let waits = script.0.load(Ordering::SeqCst);
+        drop(returned);
+        assert_eq!(
+            (clock, waits >= 2),
+            (taken(true), true),
+            "premise: the launch's second wait fails, and its eighth clock read behind its \
+             creation fails: {waits} waits"
+        );
+        let refused = launched.map(|_| ()).map_err(|error| error.raw_os_error());
+        assert_eq!(refused, Err(Some(libc::ENOENT)));
+        assert_eq!(attended.ended(), Ok(()));
+        assert!(
+            took < GRACE,
+            "the launch waited {took:?} behind a wait and a clock read that failed"
+        );
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent the child whose wait and clock read failed other than one `SIGKILL`, \
+             or kept it"
+        );
+        assert!(childless(), "the launch left the child it killed unreaped");
+    });
+}
+
 /// `left_unowned` takes the one descriptor a refused launch left open
 /// beside `before`, which names the created child of `told`, and kills and
 /// reaps that child.

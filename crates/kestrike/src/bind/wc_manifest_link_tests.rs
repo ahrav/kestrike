@@ -12,7 +12,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, StandInType};
 use super::wc::{ManifestStep, WcError, WcManifest};
 
 /// What `WcManifest::read` answered for one manifest file under each of its names, with the premises
@@ -98,6 +98,7 @@ fn refused_as_a_link() -> Result<WcManifest, WcError> {
     Err(WcError::ManifestFile {
         step: ManifestStep::Open,
         kind: std::io::Error::from_raw_os_error(libc::ELOOP).kind(),
+        os_error: Some(libc::ELOOP),
     })
 }
 
@@ -174,27 +175,6 @@ fn unread(held: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs:
     }
 }
 
-/// Dropping `StandInType` clears the calling thread's stand-in type reader.
-#[must_use]
-struct StandInType(std::marker::PhantomData<*const ()>);
-
-impl StandInType {
-    fn set(reader: super::binder::TypeReader) -> Self {
-        assert!(
-            super::binder::STAND_IN_TYPE.get().is_none(),
-            "a thread holds one stand-in type reader at a time"
-        );
-        super::binder::STAND_IN_TYPE.set(Some(reader));
-        Self(std::marker::PhantomData)
-    }
-}
-
-impl Drop for StandInType {
-    fn drop(&mut self) {
-        let _cleared = super::binder::STAND_IN_TYPE.try_with(|reader| reader.set(None));
-    }
-}
-
 #[test]
 fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_of_its_owner_and_mode()
  {
@@ -202,6 +182,7 @@ fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_o
     let unread_step = WcError::ManifestFile {
         step: ManifestStep::Fstatfs,
         kind: unread_kind,
+        os_error: Some(libc::EIO),
     };
     let readers: [(&str, super::binder::TypeReader, WcError); 2] = [
         ("a served type", served, WcError::Manifest("file system")),
@@ -288,6 +269,7 @@ fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_
         Err(WcError::ManifestFile {
             step: ManifestStep::Open,
             kind: std::io::ErrorKind::InvalidData,
+            os_error: None,
         })
     };
     assert_eq!(
@@ -300,5 +282,42 @@ fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_
         ),
         "(the answer for a FIFO with no writer within ten seconds, for a directory, for `/dev/null`, the \
          reader's thread returned within ten seconds of a writer's first open of the FIFO)"
+    );
+}
+
+#[test]
+fn a_manifest_replaced_behind_its_pin_is_judged_and_read_as_the_pinned_file() {
+    use super::held_directory::PINNED;
+    let fixture = Fixture::new(4096);
+    fixture.file(
+        "etc/wc/manifest",
+        "kernel=pinned\nconfig_sha256=c\npatch=p\n",
+    );
+    fixture.file("etc/wc/other", "kernel=other\nconfig_sha256=c\npatch=p\n");
+    let (file, other) = (
+        fixture.root.join("etc/wc/manifest"),
+        fixture.root.join("etc/wc/other"),
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("the test owns the file");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o666)).expect("the test owns the file");
+    let owner = fs::metadata(&file).expect("the file exists").uid();
+    let (from, to) = (other.clone(), file.clone());
+    PINNED.set(Some(Box::new(move || {
+        fs::rename(&from, &to).expect("a rename in the fixture's tree");
+    })));
+    let read = WcManifest::read(&file).map(|manifest| manifest.kernel);
+    let renamed = PINNED.take().is_none();
+    let named = WcManifest::read(&file).map(|manifest| manifest.kernel);
+    drop(fixture);
+    let pinned = match owner {
+        0 => Ok("pinned".to_owned()),
+        _ => Err(WcError::Manifest("owner")),
+    };
+    assert_eq!(
+        (read, renamed, named),
+        (pinned, true, Err(WcError::Manifest("mode"))),
+        "(the read under which a manifest of mode 0o666 was renamed onto the path behind the pin, the rename ran, \
+         a read of the path behind it): a read that judged the path's file a second time would answer `mode`, \
+         and under root one that read it a second time would answer the other kernel"
     );
 }

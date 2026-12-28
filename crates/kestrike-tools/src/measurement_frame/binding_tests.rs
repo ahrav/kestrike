@@ -1429,6 +1429,23 @@ fn a_refusal_or_fault_of_the_judgment_is_passed_on() {
     }
 }
 
+#[test]
+fn a_hit_gate_campaign_that_repeats_an_object_key_is_refused_ahead_of_the_judgment() {
+    let scratch = Scratch::new("binding-hosts");
+    let hosts = admitted(&hosts(&scratch.0));
+    let twice = br#"{"gate": {"cell": 1, "cell": 2}}"#;
+    let reference = file(&scratch.0, "hit-gate.json", twice);
+    let found = filled_by(&reference, &hosts, &|_, _, _, _, _, _, _| {
+        panic!("the judgment runs on a campaign with unique keys")
+    });
+    assert_eq!(
+        found,
+        Err(Refusal::refused(Text::from(
+            "hit-gate campaign repeats the object key 'cell'"
+        )))
+    );
+}
+
 const QUOTED: &str = "wrong digest, unassigned name";
 
 /// The taken reference differs from the wrong digest in its `sha256` alone and from the missing

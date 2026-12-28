@@ -273,9 +273,14 @@ fn raw_end(text: &str, at: usize) -> Option<usize> {
     body.find(&close).map(|offset| open + offset + close.len())
 }
 
+const RAW_MARKS: usize = 255;
+
 fn raw_open(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix('r')?;
     let marks = &rest[..rest.bytes().take_while(|&byte| byte == b'#').count()];
+    if marks.len() > RAW_MARKS {
+        return None;
+    }
     Some((marks, rest[marks.len()..].strip_prefix('"')?))
 }
 

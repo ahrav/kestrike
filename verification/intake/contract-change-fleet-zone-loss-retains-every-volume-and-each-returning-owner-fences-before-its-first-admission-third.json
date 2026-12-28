@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-zone-loss-retains-every-volume-and-each-returning-owner-fences-before-its-first-admission-third",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-zone-loss-retains-every-volume-and-each-returning-owner-fences-before-its-first-admission changes in one clause, the parenthesis behind the store-history clause that names the case which reaches each of the two commits the rule DOWN_ZONE_WRITE admits, and no word of its other clauses changes. The clause said that the deposed arm reaches the release, three of them: the count the case asserted while the zone loop released H3's ended attaches inside the outage. Behind the takeover fence the zone stops once H0 has recovered s3, so the loop makes those releases ahead of the stop or in its round, the outage counts the ones of that round alone, and the case asserts no count of three. The clause now states what the case asserts: the loop's ReleaseAttach steps that advance for H3 cover H3's three shards, of numbers 1, 2 and 4, none of them falls in a round behind the zone's stop, and ZoneLog::down_releases equals the number of them in the round of that stop. The record's property, transition, tests, controls and reference stand as they were, and no rule, test or code changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-zone-loss-retains-every-volume-and-each-returning-owner-fences-before-its-first-admission",
+    "reason": "Its invariant states the clause in the parenthesis that begins \"the rule DOWN_ZONE_WRITE admits both\". net::takeover_history_tests::fleet::zone_tests::a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_nothing holds it in one assertion over the zone-deposed run on root 1: the set of shards of the advanced ReleaseAttach steps for H3 equals 1, 2 and 4, each step's round is at most the round of the zone's stop, and ZoneLog::down_releases equals the count of the steps in that round. The case asserts no number of releases, so the clause states none."
+  }
+}

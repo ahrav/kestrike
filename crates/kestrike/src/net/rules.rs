@@ -32,6 +32,7 @@ use crate::storage::Crc32c;
 use super::auth::KeyRing;
 use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{AUTHENTICATED_LEN, Direction, FrameError, Header, KIND_AT, Kind, parse};
+use super::requests::RequestId;
 
 /// The bytes the rules read as `bytes`'s frame: the first frame of a packed datagram, 2 to [`MAX_PACKED_GETS`] whole
 /// 192-byte frames whose kind bytes say GET, and otherwise every byte.
@@ -89,6 +90,8 @@ pub(crate) enum Selector {
     /// Messages toward this end.
     Toward(usize),
     Request(u64),
+    /// Frames whose request field names this wire slot.
+    Slot(u16),
     /// A PUT attempt by its fill serial, or a GET by its allocation.
     Serial(u64),
     /// A session by its epoch.
@@ -112,6 +115,9 @@ impl Selector {
             Self::Kind(kind) => message.kind() == Some(*kind),
             Self::Toward(side) => message.toward == *side,
             Self::Request(request) => header.is_some_and(|h| h.request == *request),
+            Self::Slot(slot) => {
+                header.is_some_and(|h| RequestId::from_wire(h.request).slot() == *slot)
+            }
             Self::Serial(serial) => header.is_some_and(|h| h.allocation == *serial),
             Self::Session(epoch) => header.is_some_and(|h| h.epoch == *epoch),
             Self::Fragments { first, last } => {

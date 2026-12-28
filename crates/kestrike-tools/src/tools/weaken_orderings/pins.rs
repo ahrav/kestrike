@@ -59,7 +59,7 @@ static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The pins of the native install, which the command `verify-receipts row` reads beside
 /// `STABLE` and `NIGHTLY`.
-const NATIVE: [&str; 4] = ["SPDK_VERSION", "DPDK_VERSION", "SPDK_COMMIT", "DPDK_COMMIT"];
+pub(crate) const NATIVE: [&str; 4] = ["SPDK_VERSION", "DPDK_VERSION", "SPDK_COMMIT", "DPDK_COMMIT"];
 /// The variable by which rustup takes a toolchain over the one a command line names, and the
 /// one entry of it that hands a job the workflow's own `STABLE`.
 const TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fresh-first-acquisition-order-and-crash-look-before-activation",
+  "kind": "contract-change",
+  "changed": "The invariant of fresh-first-acquisition-order-and-crash in verification/obligations.json, with the fresh first acquisition of crates/kestrike/src/failover/fresh.rs and its resume in crates/kestrike/src/failover/fresh_resume.rs, the fencer's look in crates/kestrike/src/host/fencer.rs and the function first of crates/kestrike/src/storage/recovery/look.rs. The record stated the order as the fresh Report and then the activation record's write. The acquisition now reads both root slots and the signature places of the first format's guard under the Report's fence ahead of that write, and ends with no medium write, no flip and no marker where the cold bring-up of the same session over the same root slots ends with no write: a refusal of the bootstrap's decision over the root pair, and two invalid slots over which the guard holds. A failed read of a root slot ends it as Check::Read. Before this change a start that the bring-up then ended stale-session, format-mismatch or foreign-format, or held back on its first format, had written the 4,096-byte activation unit at byte 32,768.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fresh-first-acquisition-order-and-crash",
+    "reason": "The record states the look between the fresh Report and the activation write and lists its cases: the fencer's rows beside the card's, the acquisition over each of the fixture's 35 held images, over the three cold ends a shared-reach start can reach and over a failed read of a root slot and of a signature place, the resume over a held image, each with every byte of the medium compared, and the storage case that holds the look to the cold bring-up's end over the same bytes on five stand-in devices."
+  }
+}

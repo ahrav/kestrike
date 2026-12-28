@@ -62,16 +62,7 @@ const NETWORK_WAIT: Duration = Duration::from_secs(2);
 /// and SMB once [`LEASE_WAIT`] has passed.
 #[cfg(target_os = "linux")]
 pub(crate) fn write_leased(file: &fs::File, shown: &Path) -> bool {
-    write_leased_acting(file, shown, &|| {})
-}
-
-#[cfg(target_os = "linux")]
-fn write_leased_acting(file: &fs::File, shown: &Path, at_first_refusal: &dyn Fn()) -> bool {
-    let networked = |file: &fs::File| {
-        at_first_refusal();
-        on_a_network_file_system(file)
-    };
-    write_leased_within(file, shown, LEASE_WAIT, &networked)
+    write_leased_within(file, shown, LEASE_WAIT, &on_a_network_file_system)
 }
 
 #[cfg(target_os = "linux")]
@@ -85,7 +76,9 @@ fn write_leased_within(
     let began = Instant::now();
     let mut classified = None;
     loop {
-        // After `networked(file)` returns, `F_GETSIG` can report 0 (the default `SIGIO`).
+        // `F_SETLEASE` with `F_UNLCK` resets the description's lease-break signal to 0, the
+        // default `SIGIO`, whose default action ends the process. `networked` can remove a
+        // lease through `file`, so each request selects `SIGURG` again.
         // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
         let set = unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG as libc::c_ulong) };
         assert_eq!(
@@ -127,7 +120,7 @@ fn write_leased_within(
 /// Whether `file` stands on NFS or SMB, whose clients answer `F_SETLEASE` with `EAGAIN` where the
 /// server grants no delegation.
 #[cfg(target_os = "linux")]
-fn on_a_network_file_system(file: &fs::File) -> bool {
+pub(crate) fn on_a_network_file_system(file: &fs::File) -> bool {
     // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor
     // of `file`.
     let kind = unsafe {
@@ -156,9 +149,9 @@ impl Lease {
         write_leased(&file, path).then(|| Self::holding(file))
     }
 
-    /// `take_behind_refusal` requests a lease on `path` through [`write_leased_acting`], which runs
-    /// `at_first_refusal` at the request's first `EAGAIN`, and returns `None` if
-    /// [`write_leased_acting`] returns `false`.
+    /// On the first `EAGAIN`, the classifier runs `at_first_refusal` before calling
+    /// [`on_a_network_file_system`]. `take_behind_refusal` returns `None` if the lease request
+    /// fails.
     ///
     /// # Panics
     ///
@@ -168,11 +161,13 @@ impl Lease {
     fn take_behind_refusal(path: &Path, at_first_refusal: impl FnOnce()) -> Option<Self> {
         let file = fs::File::open(path).expect("the leased file opens");
         let pending = Cell::new(Some(at_first_refusal));
-        let granted = write_leased_acting(&file, path, &|| {
+        let networked = |file: &fs::File| {
             if let Some(act) = pending.take() {
                 act();
             }
-        });
+            on_a_network_file_system(file)
+        };
+        let granted = write_leased_within(&file, path, LEASE_WAIT, &networked);
         if !granted {
             return None;
         }
@@ -926,6 +921,8 @@ fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() 
 /// `write_leased_within` retries a lease request refused before the bound even when the classifier
 /// returns after the bound. The classifier closes the competing file description and waits until
 /// every inherited copy of it is closed, so the retry acquires the write lease.
+/// After the classifier's `F_UNLCK`, the kernel sends `SIGURG` on a break request for the
+/// retry's lease.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {

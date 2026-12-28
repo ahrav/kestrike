@@ -164,6 +164,12 @@ pub(crate) fn host_fault(error: &io::Error) -> bool {
     ) && !matches!(error.raw_os_error(), Some(libc::ENXIO | libc::ELOOP))
 }
 
+/// Whether `error` is the refusal of an entry that stands and is no
+/// directory: `ENOTDIR`, or the `ELOOP` of a symlink.
+pub(crate) fn not_a_directory(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotADirectory || error.raw_os_error() == Some(libc::ELOOP)
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

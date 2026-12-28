@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over-second",
+  "kind": "contract-change",
+  "changed": "In verification/obligations.json, the target-dies clause of the invariant of planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over replaces \"H0 takes the shard over unrefused and serves warm\" with \"H0's takeover, as read in the source, commits its write one attempt above the transfer's but ends with a Holder refusal on its first Report, without Register or preempt: H0's own pair still holds the device; the fleet logs each earlier period of H0 on the shard as Stopped with no command and this last period with no refusal when the next incarnation acquires the tenure; as the source shows, the tenure that same-host restart acquires through the self preempt stands two attempts above the transfer's and serves warm\". The old clause assigned warm service to an unrefused takeover. The replacement admits refusal of the last of H0's periods on the shard and assigns warm service to H0's later restart, not to the period logged without a refusal. In crates/kestrike/src/net/takeover_history_tests/fleet/planned_handoff_tests.rs, a_planned_handoff_whose_target_dies_ends_as_its_cell_states_on_roots_8_12_and_14 and a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm now assert through h0_takes_the_shard_back_one_attempt_above_the_transfer_and_serves_it_two_above that the first post-transfer record naming H0 and the last record have attempt counts equal to transfer + 1 and transfer + 2 respectively, that H0's periods on the shard before the last each read Stopped with no command, that the last period lists exactly one command, Report, and that refused_takeovers(report) contains only the Holder blocker for S3 on H0.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over"
+  }
+}

@@ -195,7 +195,7 @@ fn check(state: &State) -> Result<(), String> {
 /// `Ok(Some(state))` when the decoded `State` passes `check`.
 pub fn stored(state: &Path) -> Result<Option<State>, String> {
     let path = path(state);
-    match crate::file::read(&path, BOUND) {
+    match crate::file::read_sole(&path, BOUND) {
         Ok(None) => Ok(None),
         Ok(Some(bytes)) => {
             let loaded: State = serde_json::from_slice(&bytes)
@@ -267,6 +267,45 @@ mod tests {
     }
 
     #[test]
+    fn a_state_that_another_user_can_write_is_refused_by_its_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("state-shared");
+        let state = State {
+            format: 1,
+            ..State::default()
+        };
+        super::save(&dir, &state).expect("it saves");
+        let path = super::path(&dir);
+        for mode in [0o620, 0o602] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("the mode");
+            assert_eq!(
+                super::load(&dir),
+                Err(format!(
+                    "{0}: {0} is writable by its group or other users",
+                    path.display()
+                )),
+                "mode {mode:o}"
+            );
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("the mode");
+        assert_eq!(super::load(&dir), Ok(state));
+        let kept = dir.join("kept.json");
+        std::fs::rename(&path, &kept).expect("the record moves aside");
+        for target in [kept, dir.join("absent.json")] {
+            std::os::unix::fs::symlink(&target, &path).expect("a link");
+            let refusal = super::load(&dir)
+                .expect_err("a link at state.json is followed or read as an empty state");
+            assert!(
+                refusal.starts_with(&format!("{}: ", path.display())),
+                "{refusal}"
+            );
+            std::fs::remove_file(&path).expect("the link leaves");
+        }
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn a_root_recorded_without_a_deletion_mark_loads_unmarked() {
         let dir = scratch("state-unmarked");
         let root = root();
@@ -284,7 +323,8 @@ mod tests {
             .expect("a root")
             .remove("deleting")
             .expect("the mark");
-        std::fs::write(super::path(&dir), value.to_string()).expect("it is written");
+        crate::file::replace(&super::path(&dir), value.to_string().as_bytes())
+            .expect("it is written");
         assert_eq!(super::load(&dir), Ok(state));
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
@@ -335,7 +375,7 @@ mod tests {
             let mut state = valid();
             change(&mut state);
             let bytes = serde_json::to_vec(&state).expect("it encodes");
-            std::fs::write(super::path(&dir), bytes).expect("it is written");
+            crate::file::replace(&super::path(&dir), &bytes).expect("it is written");
             assert!(super::load(&dir).is_err(), "{state:?} is refused");
         }
         for field in ["pending", "retry", "confirmation"] {
@@ -343,19 +383,22 @@ mod tests {
             let roots = value["roots"].as_object_mut().expect("roots");
             let root = roots.values_mut().next().expect("a root");
             root.as_object_mut().expect("a root").remove(field);
-            std::fs::write(super::path(&dir), value.to_string()).expect("it is written");
+            crate::file::replace(&super::path(&dir), value.to_string().as_bytes())
+                .expect("it is written");
             assert!(super::load(&dir).is_err(), "a root without {field}");
         }
         for field in ["assignment", "current"] {
             let mut value = serde_json::to_value(valid()).expect("it encodes");
             value.as_object_mut().expect("a state").remove(field);
-            std::fs::write(super::path(&dir), value.to_string()).expect("it is written");
+            crate::file::replace(&super::path(&dir), value.to_string().as_bytes())
+                .expect("it is written");
             assert!(super::load(&dir).is_err(), "a state without {field}");
         }
         let mut empty = serde_json::to_value(valid()).expect("it encodes");
         empty["assignment"] = serde_json::Value::Null;
         empty["current"] = serde_json::Value::Null;
-        std::fs::write(super::path(&dir), empty.to_string()).expect("it is written");
+        crate::file::replace(&super::path(&dir), empty.to_string().as_bytes())
+            .expect("it is written");
         assert!(
             super::load(&dir).is_ok(),
             "null assignment and current load"
@@ -377,7 +420,7 @@ mod tests {
                 roots: [(root.campaign(), root)].into(),
             };
             let bytes = serde_json::to_vec(&state).expect("it encodes");
-            std::fs::write(super::path(&dir), bytes).expect("it is written");
+            crate::file::replace(&super::path(&dir), &bytes).expect("it is written");
             assert!(super::load(&dir).is_err(), "{state:?} is refused");
         }
         std::fs::remove_dir_all(&dir).expect("cleanup");

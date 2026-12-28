@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-twentieth",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts changes one clause with the rule of the product in crates/kestrike/src/failover/rollout/grade.rs: standby_of asks the zone loop's proof of a wait, evidence::waits, with the name test, of the standby's entry. The clause read \"the standby role with the record read as naming that host standby and a readiness other than detached, so an entry that reads the record naming another standby, that carries no such reading, or that reads its readiness detached, holds Enrolling;\" and reads \"in phase Standby with the standby role, the record read as naming that host standby and a readiness other than detached (evidence::waits with the name test), so an entry that reads the record naming another standby, that carries no such reading, that reads its readiness detached, or that reads another phase, Parked among them, holds Enrolling;\". Before, the grade read the role, the name and the readiness and no phase, so an entry in phase Parked with the standby role passed as a standby and the gate admitted a handoff and a restart over it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "Its invariant states the standby's entry in the changed clause. failover::rollout::tests::rules::a_handoff_is_refused_over_a_named_standby_whose_entry_reads_the_phase_parked admits a handoff over a standby whose entry reads phase Standby and refuses it Enrolling, with no action in flight, over the same entry in phase Parked; without the change the gate admitted the transfer, left [Admitted(Action { kind: Transfer { .. } })], right [Refused(Enrolling)], one run on an aarch64 host. The table of admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure gains the row of a parked entry, which holds a restart Held with Enrolling. No model, proof or simulation lane ran for this row."
+  }
+}

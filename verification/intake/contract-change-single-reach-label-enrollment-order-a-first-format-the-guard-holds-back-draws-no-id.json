@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-label-enrollment-order-a-first-format-the-guard-holds-back-draws-no-id",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-label-enrollment-order changes in its first clause and gains one clause at its end, and every other word of it stands. The first clause as the base holds it: \"a single-reach open that reads two invalid roots under no label or a pending one, and whose second read of each nominal slot returns bytes of the same crc32c as the slot's first read, records a newly drawn ID pending\" and as this change leaves it: \"a single-reach open that reads two invalid roots under no label or a pending one, and whose second read of each nominal slot returns bytes of the same crc32c as the slot's first read, and whose first format the guard does not hold back, records a newly drawn ID pending\". The clause added at the end: \"a start whose first format the guard holds back, over each of the 35 images of other data that storage::foreign_images states as held, ends Held at a fresh start and at each of two restarts behind it with no label written and no byte of the medium changed, and a fresh start over each of the 12 images the guard passes serves with no medium command ahead of its bring-up\". No code changes. The base's clause spoke of every open over two invalid roots, and labeled_format of crates/kestrike/src/host/serve.rs asks the volume's guard ahead of the pending label's write: an image of other data at the root slots reads as two invalid roots, and the start over it is held with nothing drawn and nothing written. No case of the tree ran the host's bring-up of a labeled volume over such an image, so no case failed under a labeled_format that asked the guard on shared reach alone. The record's transition names the starts over the 47 images, and its tests gain the case.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-enrollment-order",
+    "reason": "Its invariant states which single-reach open draws an ID: one whose first format the guard does not hold back. A start over each image the guard holds back ends Held at a fresh start and at two restarts with no byte changed, which the added case shows on the plan's harness."
+  }
+}

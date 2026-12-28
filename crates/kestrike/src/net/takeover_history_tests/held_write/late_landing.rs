@@ -45,8 +45,7 @@ fn run(point: Point, pick: Pick) -> Shown {
     let taken = taken.expect("premise: C's takeover");
     let owner = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
-        let ends = serving.owner.certified().unwrap_or_default();
-        let opened = serving.open_certifying(&world.records, &ends);
+        let opened = serving.open_suffix(&world.records);
         assert!(opened, "premise: C's suffix opens");
         for _ in 0..pick.rounds {
             serving.step();
@@ -73,7 +72,7 @@ fn run(point: Point, pick: Pick) -> Shown {
     let successor = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
         let mut tenured = loaded(serving, outcome);
-        let opened = serving.open_certifying(&world.records, &tenured.ends);
+        let opened = serving.open_suffix(&world.records);
         assert!(opened, "premise: D's suffix opens");
         read_sweep(world, serving, &mut tenured);
         let behind = point == Point::Behind && land(world, unit, &late);

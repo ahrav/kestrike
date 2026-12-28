@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-fence-alarms-at-its-bound-across-a-restart-second",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-fence-alarms-at-its-bound-across-a-restart restates the reason its LIMITS give for the bound Aheads = 0: in place of a loop that takes a wait or a return ahead of the fence at every survey holding no fence whose bound can pass, it states that a wait ahead of the fence raises Fence at the fence's bound only where its loop holds the standing fence and the survey or a listing of the tick shows an attachment of the displaced volume or reads no listing of it, and at once behind the loop's own detach, while a wait over a clean listing, a wait of a loop that holds no fence and a return behind the named spare that writes no barrier raise Fence at no bound, so the stage stands with no Fence for as long as a loop takes such a step, and with steps ahead of the fence the property fails by such a lasso. tla/README.md states the same, with the code's lines.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-fence-alarms-at-its-bound-across-a-restart",
+    "reason": "The model, its cases and its pins are unchanged, and the property is checked at the bound it was checked at, Aheads = 0: loss-fence-live passes AlarmAtBound under FairSpec at the settings LOSS_FENCE_LIVE. The restated reason is the code's (ZoneLoop::ahead_of_fence over fence_lingers and fence_detached), and the model with Aheads = 1 at the same settings shows it: an Ahead of a loop whose fence passed its bound raises Fence over the relisted owner's listing, and AlarmAtBound fails by a lasso in which a loop whose fence passed its bound returns behind the named spare at every survey with the relisted owner attached, or a loop that holds no fence waits ahead of it at every survey."
+  }
+}
