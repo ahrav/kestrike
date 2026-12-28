@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use super::ops::{Op, Outcome};
+use super::ops::{Compared, Op, Outcome};
 use super::owner::Cut;
 use super::tape::Header;
 use super::timed::Sample;
@@ -35,6 +35,8 @@ pub(crate) struct Samples {
     flushed: Vec<u64>,
     keys_lost: bool,
     spans: Vec<Spanned>,
+    compare_ns: Option<u64>,
+    mismatched: u64,
 }
 
 #[derive(Default)]
@@ -122,6 +124,8 @@ impl Samples {
             flushed: Vec::new(),
             keys_lost: false,
             spans: Vec::new(),
+            compare_ns: None,
+            mismatched: 0,
         }
     }
 
@@ -208,7 +212,12 @@ impl Samples {
         self.staged.try_reserve(1).map_err(short)?;
         self.bytes = total;
         self.staged.push(sample);
+        self.mismatched += u64::from(outcome == Outcome::Mismatched);
         Ok(())
+    }
+
+    pub(crate) fn mismatched(&self) -> u64 {
+        self.mismatched
     }
 
     #[cfg(test)]
@@ -310,6 +319,23 @@ impl Samples {
             compared_bytes,
         });
         Ok(())
+    }
+
+    pub(crate) fn end_counted(&mut self, end_us: u64, compared: Compared) -> Result<(), Cut> {
+        if self.open.is_some_and(|phase| phase != "saturation") {
+            return Err(Cut::new("samples: a counted close outside the saturation"));
+        }
+        let open = self.open.is_some();
+        self.ended(end_us, None)?;
+        if let (true, Some(span)) = (open, self.spans.last_mut()) {
+            span.compared_bytes = Some(compared.bytes);
+            self.compare_ns = compared.ns;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn compare_ns(&self) -> Option<u64> {
+        self.compare_ns
     }
 
     pub(crate) fn spanned(&self, phase: &str) -> Option<&Spanned> {

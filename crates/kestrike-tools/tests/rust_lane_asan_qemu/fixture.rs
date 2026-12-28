@@ -215,7 +215,7 @@ impl Fixture {
                 "  *' --variable=includedir libdpdk '*) echo {0} ;;\n",
                 "  *' --variable=libdir '*) echo {1} ;;\n",
                 "  *' --cflags '*) echo '{3} -include rte_config.h {4} ' ;;\n",
-                "  *' --static --libs libdpdk '*) echo '-L{1} -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive{2} -lm' ;;\n",
+                "  *' --static --libs libdpdk '*) echo '-L{1} -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive{2} -lasan2 -lm' ;;\n",
                 "  *) echo 25.03.0 ;;\nesac\n",
             ),
             shell_word(Path::new(root)),
@@ -225,6 +225,20 @@ impl Fixture {
             core,
         );
         executable(&lane.bin().join("pkg-config"), &stub);
+        // The lane takes an install as an ASan install by the words of the answer alone. This
+        // `grep` fails the lookup of `-lasan` as a whole line, with status 2, and hands every
+        // other search to the program behind its own directory, so a lane that asked a `grep`
+        // for the word would take a sanitized install for an ordinary one.
+        let grep = concat!(
+            "#!/usr/bin/env bash\n",
+            "[ \"$*\" != '-qxF -- -lasan' ] || exit 2\n",
+            "own=${0%/*}\n",
+            "rest=:$PATH:\n",
+            "rest=${rest//:$own:/:}\n",
+            "rest=${rest#:}\n",
+            "PATH=${rest%:} exec grep \"$@\"\n",
+        );
+        executable(&lane.bin().join("grep"), grep);
     }
 
     pub fn archives_digest(&self) -> String {

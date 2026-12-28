@@ -257,6 +257,15 @@ fn a_listing_of_named_cases_holds_the_whole_listing_s_rows_of_those_cases() {
 /// case, which the listing of the named case's inputs reads. A listing that words the refused
 /// reservation as its refusal exits 2 for each.
 ///
+/// A replay that binds committed traces reads its model and its traces through the trace
+/// binder's own reader, and two reads of the loss replay are held to the same status: its
+/// model, padded as the others are, for which that reader is refused its one reservation of
+/// the file's size, and its first declared trace with an array wide enough that the JSON
+/// reader is refused the room for its next eighth. A binder whose reader leaves no note ends
+/// each as the runner's refusal, exit 2. With the limit lifted the padded model is read whole
+/// and refused as a model that drifted from its traces, and the widened trace binds, since the
+/// binding reads none of a trace's other members.
+///
 /// The control is a model that is absent, which the runner refuses of its own accord by one
 /// line at exit 2. It runs on this thread behind a read outside any listing that found no
 /// room, so a listing that kept an earlier read's kind would end the refusal with status 3.
@@ -287,6 +296,52 @@ fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
     };
     assert_eq!(listed("mint.qnt"), (3, 1));
     assert_eq!(listed("joins.qnt"), (3, 1));
+
+    let replay = words(&["--case", "loss-replay"]);
+    let cases = DISPATCH
+        .cases(&top().join("quint"))
+        .expect("the cases load");
+    let case = cases
+        .iter()
+        .find(|case| case.fields().name == "loss-replay");
+    let declared = DISPATCH
+        .replay_traces(case.expect("the runner lists the loss replay"))
+        .expect("the loss replay declares its traces")
+        .expect("the loss replay binds traces");
+    let fixtures = scratch.0.join(declared.directory());
+    std::fs::create_dir_all(&fixtures).expect("the traces' directory is made");
+    for entry in std::fs::read_dir(top().join(declared.directory())).expect("the traces list") {
+        let entry = entry.expect("the traces list");
+        std::fs::copy(entry.path(), fixtures.join(entry.file_name())).expect("a trace is copied");
+    }
+    let under = || refusals(|| limited(ROOM, || run(&scratch.0, &replay)));
+    let with_room = || {
+        gathered(
+            &scratch.0,
+            RUN_TABLE,
+            &Listing::Named(vec![OsStr::new("loss-replay")]),
+        )
+    };
+    write("loss.qnt", &" ".repeat(ROOM));
+    let padded = under();
+    let drifted = "fixture model, recipe or bounds drifted";
+    assert!(
+        matches!(with_room(), Err(Unlisted::Refused(refusal)) if refusal.ends_with(drifted)),
+        "with room the padded model is read whole"
+    );
+    write("loss.qnt", "");
+    let first = fixtures.join(format!("{}.itf.json", declared.traces()[0].name()));
+    let trace = std::fs::read_to_string(&first).expect("the trace reads");
+    let wide = "0,".repeat(ROOM / size_of::<Value>());
+    let widened = trace.replacen('{', &format!("{{\"wide\": [{wide}0],"), 1);
+    std::fs::write(&first, widened).expect("the trace is written");
+    let widened = under();
+    assert_eq!(with_room().map(|listed| listed.len()), Ok(1));
+    assert_eq!(
+        [padded, widened],
+        [(3, 1); 2],
+        "the padded model, then the widened trace"
+    );
 
     write("joins.qnt", &" ".repeat(ROOM));
     let joins = models.join("joins.qnt");
@@ -327,4 +382,27 @@ fn a_line_table_that_finds_no_room_ends_the_listing_with_the_no_room_status() {
         assert_eq!(run(&scratch.0, &named), 2, "{case}: a model past the bound");
         padded(model, 0);
     }
+}
+
+/// A note that an earlier read left on its thread says nothing of a later listing, whichever
+/// entry gathers it. The fields listing of a tree that holds no model is the runner's
+/// refusal of the absent model. A read outside any listing then finds no room and leaves the
+/// note, and the same listing is that refusal still. The fields listing reaches `gathered`
+/// without `run`, as the Quint judge's roster does, so a listing that takes the note in `run`
+/// alone reads the refusal behind that read as a read that found no room.
+#[test]
+fn a_note_an_earlier_read_left_says_nothing_of_a_later_listing() {
+    use crate::heap::limited;
+    use crate::paths::tests::Scratch;
+    const CHUNK: usize = 1 << 16;
+    let scratch = Scratch::new("listing-earlier-note");
+    let refused =
+        |listed: &Result<Vec<Value>, Unlisted>| matches!(listed, Err(Unlisted::Refused(_)));
+    assert!(refused(&listed_fields(&scratch.0)), "no note stands");
+    let long = scratch.0.join("long.qnt");
+    std::fs::write(&long, " ".repeat(2 * CHUNK)).expect("the model is written");
+    let unread = limited(CHUNK, || crate::quint_check::read_model(&long));
+    assert!(unread.is_err(), "the read finds no room");
+    let listed = listed_fields(&scratch.0);
+    assert!(refused(&listed), "behind the read: {listed:?}");
 }

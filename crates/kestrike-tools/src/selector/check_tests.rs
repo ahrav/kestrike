@@ -3229,6 +3229,14 @@ fn with_net(scratch: &Top) -> PathBuf {
             fs::copy(entry.path(), net.join(entry.file_name())).expect("the file is copied");
         }
     }
+    // The catalog cites tests that this module below a directory of `net` keeps.
+    let kept = "takeover_history_tests/preserve_replay.rs";
+    fs::create_dir(net.join("takeover_history_tests")).expect("the directory is made");
+    fs::copy(
+        top().join("crates/kestrike/src/net").join(kept),
+        net.join(kept),
+    )
+    .expect("the file is copied");
     write_plants(
         scratch,
         &[
@@ -4111,6 +4119,18 @@ fn a_keeper_file_of_net_client_mounted_twice_or_by_an_unread_line_keeps_no_test(
 }
 
 #[test]
+fn a_keeper_file_that_another_file_of_net_mounts_through_a_path_keeps_no_test() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let again = "#[cfg(test)]\n#[path = \"client.rs\"]\nmod client_again;\n";
+    append_to(&net.join("ownership.rs"), again);
+    let loaded = scratch.loaded();
+    let refused = "crates/kestrike/src/net/ownership.rs declares the keeper client under another name through #[path]";
+    let cited = [vec![refused.to_owned()], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
 fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
     let unread = |keeper: &str| {
         format!(
@@ -4133,9 +4153,19 @@ fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
         );
         let loaded = scratch.loaded();
         found.push((line, net_rules(&loaded)));
+        let kept = [
+            "net::client::",
+            "net::owner::",
+            "net::takeover_history_tests::preserve_replay::",
+        ];
         let cited = [
-            vec![unread("client"), unread("owner"), LEFT_OUT.to_owned()],
-            moved(&loaded, &["net::client::", "net::owner::"], &[]),
+            vec![
+                unread("client"),
+                unread("owner"),
+                unread("takeover_history_tests"),
+                LEFT_OUT.to_owned(),
+            ],
+            moved(&loaded, &kept, &[]),
         ]
         .concat();
         expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
