@@ -222,12 +222,61 @@ entries takes longer in proportion. A unit's write and its read-back take
 unit writes. A pass on an EBS volume and on a rotating disk writes one unit
 of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
 Above 3,358,679 entries its paced writes alone pass the roll cap of 10
-seconds: above this a requested exit does not end inside its cap, so its
-fills stop for the cap and the tenure resumes. Above 20,152,197 entries the
+seconds. Above 20,152,197 entries the
 paced writes alone pass the capture ceiling of 60 seconds, and passes run
 back to back. On an NVMe device a unit comes each 40,960 nanoseconds, and
 each 20,480 while the journal presses, so the two counts are 10,009,740 and
 60,058,563.
+
+A requested exit takes the time of the passes it meets, and its cap of 10
+seconds counts from the request's receipt (`Duties::roll_start` and
+`publication_stands` in `crates/kestrike/src/host/duties_roll.rs`):
+
+- **No pass.** Asked while no pass runs, over a checkpoint of the tenure
+  whose cut lies at most half the delta region under the log's head, the
+  exit runs no pass and ends behind one certify of the store.
+- **The pass under way.** A restart asked inside a pass starts behind that
+  pass and keeps its fills open until then. Where the pass has more than
+  the cap left, the request ends `resumed-deadline` with no fill stopped.
+- **A pass of its own.** Where the log's head stands more than half the
+  region above the cut, the exit stops fills and runs a pass. A pass that
+  has not published at the cap resumes the tenure in place and runs on.
+
+So a request ends inside its cap where the units that the pass under way
+has left, and the units of one pass more behind a cut outside that reach,
+are written inside 10 seconds, beside the walk of the pool's slots. Above
+the first count a pass's paced writes alone take longer, so a request
+received at such a pass's start ends `resumed-deadline`. An operator reads
+that status in the owner's `entries.exit.status` and sends the request
+again: the second request takes the pass that the first left running, or
+its checkpoint, and a wave halts `resumed-twice` where the second resumes
+too ([RB-wave step 6](runbooks/failover/RB-wave.md#step-6-resume);
+[RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
+gives the time a request needs).
+
+Runs of a restart request on a simulated NVMe device, on an owner of single
+reach whose serve turn takes 2 microseconds, one run each. At 8,000,000
+keys a request at rest ended in 12 microseconds and one inside a lone pass
+in that pass's rest, 7.54 s at the most that ran. Under a journal that
+takes a block each 250 microseconds, which holds the log at its capacity,
+five requests a second apart ended in 3.34 to 7.34 s: four waited for the
+pass under way and ran a pass of their own, 4.18 s. At 20,000,000 keys a
+request at rest ended in 12 microseconds and one with 8.1 s of a lone pass
+left in 8.1 s. One with 18.1 s left ended `resumed-deadline` at 10 s with
+its fills open. Under the same journal a request waited 4.7 s for the pass
+under way, stopped fills for 5.3 s inside its own pass and ended
+`resumed-deadline`; the request sent again at that resume ended planned
+4.8 s later with no further pass, 14.8 s from the first. So under the
+first count each request that ran ended inside its cap, and above it a
+request ends where no pass is owed or the pass's rest fits; where it does
+not, the shard goes on and the second request ends it. The start behind
+each exit opened warm,
+and so did the start behind a kill of the owner at a resume and inside an
+exit's own pass: it read the checkpoint that the record named and at most
+the delta region's blocks. No device ran these rows, the journal's blocks
+were appended with no fill behind them in all but one run, and the plan's
+cases run a serve turn of 100 microseconds, which adds 2.4 s of walk to a
+pass at 8,000,000 keys.
 
 On an EBS volume and on a rotating disk the same pace bounds the fills
 beside a pass. A tenure holds at most 42,577
