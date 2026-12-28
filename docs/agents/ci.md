@@ -773,8 +773,10 @@ Pull requests and pushes to `main` run, in dependency order:
    steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
    `test --bins` for `-p kestrike-aws`, the one package whose
    `src/bin/` holds the owner binary, each with
-   `CARGO_ENCODED_RUSTFLAGS` unset, `RUSTFLAGS` of
-   `--cfg kestrike_lab -D warnings` and `CARGO_TARGET_DIR` and
+   `CARGO_ENCODED_RUSTFLAGS` unset, `KESTRIKE_LAB_SETTER=workspace-lane`,
+   `RUSTFLAGS` of `--cfg kestrike_lab -D warnings`,
+   `CARGO_TERM_COLOR=never`, `CARGO_TERM_PROGRESS_WHEN=never` and
+   `CARGO_TARGET_DIR` and
    `CARGO_BUILD_BUILD_DIR` set to the workspace target directory with
    `-lab` appended, so Cargo's intermediate units and its build lock
    stand in the step's directory whatever build directory the
@@ -791,12 +793,62 @@ Pull requests and pushes to `main` run, in dependency order:
    configuration, workflow, unit file or build script sets it either:
    the kernel crate's `gates_closed_tests` holds the files it reads to
    that. The lane prints one
-   line ahead of the step with those two commands' flags, their package
+   line ahead of the step with the marker, those two commands' flags,
+   their package
    and their target and build directory, writes their output to
    `lab-clippy.txt` and
    `lab-test.txt` in the evidence, and fails without the passing line
    of each case of `LAB_CASES` in `lab-test.txt`, since a run that
    selects no case exits 0.
+
+   The marker and the lane case. `KESTRIKE_LAB_SETTER` is the marker of
+   the kernel crate's lab guard, a `const` item under the cfg in
+   `crates/kestrike/src/host/gate.rs`: a build of that crate that
+   received the cfg fails there unless its environment names the cfg's
+   setter in the variable, and an empty value fails as an unset one
+   does. The step is the tree's one setter of the cfg and of the marker,
+   and the marker stands in no flags variable, so a command that only
+   inherits the step's flags carries none. Behind the step's three
+   commands the lane case of the guard runs in the step's directory.
+   `lab-owner` builds the owner binary under the step's environment, as
+   `build --locked -p kestrike-aws --bin kestrike-owner`, through `step`
+   under `noclobber` behind a removal of its log's name; that build
+   resolves the package without its dev-dependencies, so it compiles the
+   kernel library again. The four commands behind it each run as the
+   command of the tool `lane-probe`,
+   `step <name> deadline 1m bash scripts/tool.sh lane-probe [pair] STATUS PREFIX LINE COMMAND ...`,
+   under `noclobber` behind a removal of the log's name. The tool copies
+   the command's standard error into the step's log and exits 0 only
+   where the command exited with `STATUS` and the first line of its
+   standard error that starts with `PREFIX` is `LINE`, whole and by its
+   bytes, or, behind the word `pair`, is `LINE` with a pair of digests
+   behind it; it reads that line from the command's pipe, and its own
+   line stands last in the log of a probe that fails. `lab-line` has
+   Cargo start the built binary,
+   `run --quiet --locked -p kestrike-aws --bin kestrike-owner` under the
+   step's environment with the target runner `env -i nice -n 0`, which
+   empties the program's environment, and the lane requires exit status
+   2 and the lab line as the first line of its standard error, which
+   `lab-line.txt` in the evidence holds: the lane gives the tool the
+   word `pair` and the line's words to their end, `patches=`, and the
+   tool holds what stands behind them, the two digests of the native
+   patch set that the binary states, to the pair's form and to no
+   value. Three builds of `-p kestrike-aws` follow, `lab-refused-flags`,
+   `lab-refused-encoded` and `lab-refused-empty`: with the marker unset
+   and the step's flags in `RUSTFLAGS`, with the marker unset and the
+   same flags in `CARGO_ENCODED_RUSTFLAGS`, and with the marker set to
+   the empty string. The lane requires of each Cargo's status 101 and
+   the build's own error line as the first error it states: a build that
+   passes, a failure whose first error is another one and a status 125
+   of the deadline tool each fail the step, and a status 124 leaves 124
+   in `exit.txt`, as in every stopped step. The binary is built first,
+   since a refused build leaves the kernel library to build again. The
+   lab step's target directory is shared by the lanes of every checkout
+   of a host: a lane of another checkout that puts its binary at the
+   owner binary's name between Cargo's link of this lane's binary and
+   Cargo's start of it is started in its place, and one that holds
+   Cargo's lock of the directory past the minute fails `lab-line` at its
+   deadline, which is no defect of the head.
 
    The step's limits. Under the cfg clippy lints the targets of that
    one package and the library of each workspace crate it depends on,
@@ -1046,7 +1098,7 @@ not run yet is named as one, with the commands it takes.
 | `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
-| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
 | `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as three streams side by side, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the streams' output and the suite's status |
 | `rc11` | the pinned herd7, each litmus outcome of [the lane's two sets](#the-litmus-sets-of-the-rc11-lane), each set's receipt, and the credit of the RC11 set's receipt | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
@@ -7775,7 +7827,13 @@ pull request that cites a mutation report, follow
   `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
   lane's lab step is a unit test of the binary target `kestrike-owner`
   that compiles under the lab cfg alone, and `reproduce-test` sets no
-  cfg of its own: for such a case cite in the PR the command, the count
+  cfg of its own: run the case again on the host of the failure from
+  the test executable that `lab-test` built there, the file its
+  `Running` line in `lab-test.txt` names under the step's directory, as
+  `<that file> --exact <case>`; where the executable must be built
+  again, run the lane's lab step on that host, which sets the cfg and
+  the marker in its own commands. No command typed by hand sets either.
+  Cite in the PR the command, the count
   of runs, each exit status and the case's result line of each run in
   place of an `artifact.json`; a run that prints no result line for the
   case is no result.
