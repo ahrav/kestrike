@@ -73,7 +73,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 29] = [
+const WRITERS: [Writer; 30] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -914,6 +914,35 @@ const WRITERS: [Writer; 29] = [
                 "    all { Set(1).contains(turn), applyId(1) },\n    all { Set(2).contains(turn), timeoutId(1) },\n",
                 "    all { Set(4).contains(turn), applyId(2) },\n    all { Set(5).contains(turn), replyId(2) },\n",
                 "  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "preserve_fixtures",
+        style: Style::Record,
+        count: 9,
+        recipes: &[
+            "slotsExhausted",
+            "warmTakeover",
+            "chainABC",
+            "fencedCrash",
+            "tombCompleted",
+            "tombLanded",
+            "tombLost",
+            "faultLocal",
+            "faultRepaired",
+        ],
+        model: "preserve",
+        fixtures: "crates/kestrike/src/net/takeover_history_tests/preserve_replay_fixtures",
+        directed: (
+            "slotsExhausted",
+            concat!(
+                "module preserveCase {\n  import preserve(BOUND = 5).* from \"./preserve\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), fill(0) },\n",
+                "    all { Set(1, 2, 3, 4).contains(turn), capture },\n  }\n}\n",
             ),
         ),
         seeded: None,

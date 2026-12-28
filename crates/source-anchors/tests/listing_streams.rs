@@ -10,7 +10,12 @@ const FUNCTION: &str = "fn listed() {}\n";
 const UNPARSED: &str = "fn (\n";
 
 fn listed(source: &str, stdout: Stdio, stderr: Stdio) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_source-anchors"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_source-anchors"));
+    fed(&mut command, source, stdout, stderr)
+}
+
+fn fed(command: &mut Command, source: &str, stdout: Stdio, stderr: Stdio) -> Output {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(stderr)
@@ -20,6 +25,53 @@ fn listed(source: &str, stdout: Stdio, stderr: Stdio) -> Output {
     input.write_all(source.as_bytes()).unwrap();
     drop(input);
     child.wait_with_output().unwrap()
+}
+
+/// The child starts with `SIGXFSZ` unblocked at its default action, a soft file size limit of zero and a soft
+/// core limit of zero.
+fn at_the_file_size_limit(source: &str, stdout: Stdio, stderr: Stdio) -> Output {
+    use std::os::unix::process::CommandExt;
+    let limited = || {
+        let done = |done: bool| match done {
+            true => Ok(()),
+            false => Err(std::io::Error::last_os_error()),
+        };
+        // SAFETY: `signal` is a zeroed set that `sigemptyset` and `sigaddset` fill before `sigprocmask` reads
+        // it, and a null old mask is valid. `held` is writable storage for one `rlimit`, which each
+        // `getrlimit` fills before `setrlimit` reads the changed copy.
+        unsafe {
+            let mut signal: libc::sigset_t = std::mem::zeroed();
+            done(libc::sigemptyset(&mut signal) == 0)?;
+            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
+            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
+            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
+            let mut held: libc::rlimit = std::mem::zeroed();
+            for limit in [libc::RLIMIT_FSIZE, libc::RLIMIT_CORE] {
+                done(libc::getrlimit(limit, &mut held) == 0)?;
+                held.rlim_cur = 0;
+                done(libc::setrlimit(limit, &held) == 0)?;
+            }
+        }
+        Ok(())
+    };
+    let mut command = Command::new(env!("CARGO_BIN_EXE_source-anchors"));
+    // SAFETY: between `fork` and `exec` the closure makes system calls on its own stack, which change the
+    // child's signal mask, its disposition of `SIGXFSZ` and its soft limits.
+    unsafe { command.pre_exec(limited) };
+    fed(&mut command, source, stdout, stderr)
+}
+
+fn unnamed_file(name: &str) -> (File, File) {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("listing-{}-{name}", std::process::id()));
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    (file.try_clone().unwrap(), file)
 }
 
 /// `closed_pipe` returns the write end only after a probe write fails with a broken pipe. A child that another
@@ -73,6 +125,30 @@ fn a_refusal_whose_line_standard_error_refuses_exits_2_and_lists_nothing() {
     let output = listed(UNPARSED, Stdio::piped(), Stdio::from(closed_pipe()));
     let listing = String::from_utf8_lossy(&output.stdout).into_owned();
     assert_eq!((output.status.code(), listing.as_str()), (Some(2), ""));
+}
+
+#[test]
+fn a_listing_into_a_file_at_the_file_size_limit_exits_2_and_names_the_stream() {
+    let (taken, kept) = unnamed_file("out");
+    let output = at_the_file_size_limit(FUNCTION, Stdio::from(taken), Stdio::piped());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        (output.status.code(), said.as_ref()),
+        (
+            Some(2),
+            "source-anchors: standard output: File too large (os error 27)\n"
+        )
+    );
+    assert_eq!(kept.metadata().unwrap().len(), 0);
+}
+
+#[test]
+fn a_refusal_whose_line_meets_the_file_size_limit_exits_2_and_lists_nothing() {
+    let (taken, kept) = unnamed_file("err");
+    let output = at_the_file_size_limit(UNPARSED, Stdio::piped(), Stdio::from(taken));
+    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!((output.status.code(), listing.as_str()), (Some(2), ""));
+    assert_eq!(kept.metadata().unwrap().len(), 0);
 }
 
 #[test]
