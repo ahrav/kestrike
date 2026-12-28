@@ -50,7 +50,9 @@
 # under TMPDIR, among SPDK's libraries, and the crate's build reads that
 # answer in the form of native/answer.rs: build under a TMPDIR of plain ASCII
 # that holds no space and none of the characters crates/spdk-sys/src/lib.rs
-# lists for a prefix.
+# lists for a prefix. `build` itself ends ahead of its clone where that
+# directory's path, as spelled or as resolved, holds a byte outside LISTED,
+# bytes that lie inside that form.
 # `build` records its build inputs in
 # PREFIX/share/spdk-sys/build-inputs.txt, whose lines "The tool native-install"
 # of docs/agents/tools.md lists, writes

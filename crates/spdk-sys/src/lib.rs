@@ -89,7 +89,10 @@
 //! dollar sign is one the compiler's listing of the headers does not name as
 //! it stands. The same form binds the path of the tree the install was
 //! built in, which SPDK's libraries name: `install.sh build` builds in a
-//! directory that `mktemp -d` makes under `TMPDIR`.
+//! directory that `mktemp -d` makes under `TMPDIR`, and ends ahead of its
+//! clone where that directory's path, as spelled or as resolved, holds a
+//! byte outside `A-Za-z0-9/._+-`, bytes that lie inside the form; the tree
+//! of a build made by hand is bound by the form alone.
 //! `/usr/local` above is the default the build reads and the prefix three of
 //! the six install records were taken at; an install under another prefix is
 //! selected through `SPDK_PKG_CONFIG_PATH`. The installed
