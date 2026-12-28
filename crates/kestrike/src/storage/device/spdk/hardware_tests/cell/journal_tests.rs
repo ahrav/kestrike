@@ -1069,6 +1069,23 @@ fn page_commits(store: &crate::storage::store::sim::Shared, record: &ShardRecord
 /// Rejects a cell that acknowledges a removal on its record in memory, and one whose next open reads no coverage from the store: the first acknowledges with the page's write unanswered, and the second restores key 0 from the checkpoint, since the removal's block was never written.
 #[test]
 fn a_removal_is_acknowledged_behind_its_page_s_commit_and_a_cut_behind_it_finds_the_key_absent() {
+    a_cut_behind_a_removal_finds_the_key_absent(1, None);
+}
+
+/// The checkpoint names key 0 at version 2 and the removal asks for version 1. The page covers versions 1 to 2, so the next open leaves key 0 out at its checkpointed version.
+#[test]
+fn a_removal_covers_the_version_the_resident_held_above_the_one_it_asks() {
+    a_cut_behind_a_removal_finds_the_key_absent(2, None);
+}
+
+/// The checkpoint names key 0 at version 1, and the replacement at version 2 and its removal stand in the unwritten block. The page covers versions 1 to 2, so the next open leaves key 0 out at its checkpointed version.
+#[test]
+fn a_removal_covers_each_version_from_the_one_it_asks_to_the_one_the_resident_held() {
+    a_cut_behind_a_removal_finds_the_key_absent(1, Some(2));
+}
+
+/// At the cut, the checkpoint still names key 0. The committed coverage page records its acknowledged removal, so recovery skips key 0 and restores every other key.
+fn a_cut_behind_a_removal_finds_the_key_absent(loaded: u64, replaced: Option<u64>) {
     let shape = planned_shape(400);
     let scratch = Scratch::new();
     let arena = shape.cell_arena(TestPlatform::heap(4096));
@@ -1099,7 +1116,8 @@ fn a_removal_is_acknowledged_behind_its_page_s_commit_and_a_cut_behind_it_finds_
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.journal = Some(&mut journal);
     for key in 0..KEYS {
-        let acked = sent(&mut ops, key, fill(key, 1), &mut || {});
+        let version = if key == 0 { loaded } else { 1 };
+        let acked = sent(&mut ops, key, fill(key, version), &mut || {});
         assert_eq!(acked, Some(Outcome::Acked), "fill {key}");
     }
     drop(ops);
@@ -1117,6 +1135,10 @@ fn a_removal_is_acknowledged_behind_its_page_s_commit_and_a_cut_behind_it_finds_
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.journal = Some(&mut journal);
     idled(&mut ops, 8);
+    if let Some(version) = replaced {
+        let acked = sent(&mut ops, 800, fill(0, version), &mut || {});
+        assert_eq!(acked, Some(Outcome::Acked), "the replacement at {version}");
+    }
     store.schedule(Arm::Unavailable);
     assert_eq!(ops.start(900, invalidate(0, 1)), None);
     let mut ended = Vec::new();
@@ -1138,7 +1160,11 @@ fn a_removal_is_acknowledged_behind_its_page_s_commit_and_a_cut_behind_it_finds_
     clean_stop_journaled(&mut rig, tenure, &mut journal, &mut || Ok(())).unwrap();
     let cut = journal.stored();
     assert_eq!(cut.record.checkpoint, named.record.checkpoint);
-    assert!(cut.coverage().covers(&key_bytes(0), CacheVersion(1)));
+    let held = replaced.unwrap_or(loaded);
+    let covers = |version| cut.coverage().covers(&key_bytes(0), CacheVersion(version));
+    let covered: Vec<u64> = (0..=held + 1).filter(|&version| covers(version)).collect();
+    let asked_to_held: Vec<u64> = (1..=held).collect();
+    assert_eq!(covered, asked_to_held, "the versions of key 0 that the page covers");
 
     let storages = Storages::behind(Some(cut));
     let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));

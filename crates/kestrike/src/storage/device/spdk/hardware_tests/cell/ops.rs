@@ -673,7 +673,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     settling_bytes: u64,
     settling_records: u64,
     revoked: Vec<u64>,
-    covering: Vec<(u64, [u8; 32], u64, bool)>,
+    covering: Vec<(u64, [u8; 32], (u64, u64), bool)>,
     /// Under `planned` the caller's one maintenance call a turn makes the fill service, the certification and the slot service, so a fill's start and `settle` make none, and a claim that finds no free run keeps its attempt for [`Local::claim`], as the owner's does. A claim that starts while another waits queues behind it with no try of its own.
     pub(crate) planned: bool,
     /// The kept claims, in the order their waits began.
@@ -1015,11 +1015,17 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed = true;
     }
 
+    /// With a journal, an invalidation waits for a coverage-page commit before settlement. For a removal, the coverage includes the requested version, the version the resident held and every version between them.
     fn invalidate(&mut self, id: u64, key: u64, version: u64) -> Option<Outcome> {
-        let removed = match self
-            .storage
-            .invalidate(&key_bytes(key), TRIES, &mut budget())
-        {
+        let held = std::cell::Cell::new(None);
+        // Journal coverage uses the first observed version as the resident endpoint only when the invalidation removes a resident.
+        let reads = |read: CacheVersion| {
+            held.set(held.get().or(Some(read.0)));
+            false
+        };
+        let invalidated =
+            (self.storage).invalidate_sparing(&key_bytes(key), reads, TRIES, &mut budget());
+        let removed = match invalidated {
             Ok(invalidated) => invalidated.removed.is_some(),
             Err(InvalidateError::History) => return self.declined(None),
             Err(InvalidateError::BudgetExhausted | InvalidateError::Contended) => {
@@ -1033,7 +1039,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.marks.feed += 1;
         match self.storage.advance_coverage(self.marks.feed) {
             Ok(_) if self.journal.is_some() => {
-                self.covering.push((id, key_bytes(key), version, removed));
+                let held = held.get().filter(|_| removed).unwrap_or(version);
+                let versions = (version.min(held), version.max(held));
+                self.covering.push((id, key_bytes(key), versions, removed));
                 None
             }
             Ok(_) => {
@@ -1459,13 +1467,13 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         if let Some(journal) = self.journal.as_deref_mut() {
             let mut stepped = journal.certify(self.storage);
-            for (id, key, version, removed) in std::mem::take(&mut self.covering) {
-                match journal.covered(&key, version) {
+            for (id, key, versions, removed) in std::mem::take(&mut self.covering) {
+                match journal.covered(&key, versions) {
                     Ok(true) => {
                         self.settling.push(id);
                         self.settling_records += u64::from(removed);
                     }
-                    Ok(false) => self.covering.push((id, key, version, removed)),
+                    Ok(false) => self.covering.push((id, key, versions, removed)),
                     Err(cut) => {
                         ended.push((id, Outcome::Error));
                         stepped = stepped.and(Err(cut));

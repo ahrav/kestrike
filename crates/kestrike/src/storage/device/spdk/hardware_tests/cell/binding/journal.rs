@@ -341,10 +341,10 @@ impl Journal {
         }
     }
 
-    /// `Ok(true)` acknowledges a coverage-page commit; `Ok(false)` means coverage remains unresolved.
-    pub(crate) fn covered(&mut self, key: &[u8; 32], version: u64) -> Result<bool, Cut> {
-        let version = CacheVersion(version);
-        let interval = Interval::new(version, version).ok_or_else(|| Cut::new("coverage"))?;
+    /// `Ok(true)` acknowledges a coverage-page commit of `key`'s versions `low..=high`; `Ok(false)` means coverage remains unresolved.
+    pub(crate) fn covered(&mut self, key: &[u8; 32], (low, high): (u64, u64)) -> Result<bool, Cut> {
+        let interval = Interval::new(CacheVersion(low), CacheVersion(high));
+        let interval = interval.ok_or_else(|| Cut::new("coverage"))?;
         let Store {
             client, fencing, ..
         } = &mut self.store;
