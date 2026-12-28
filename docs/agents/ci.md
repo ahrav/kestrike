@@ -216,7 +216,7 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 38
+   `storage_unit`, which holds the tests of `storage` but those of the 39
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
@@ -2359,9 +2359,10 @@ when the step's test selection or the nightly pin changes.
   `CARGO_ENCODED_RUSTFLAGS`, even empty, over both, so an aarch64 `cargo fuzz`
   run needs
   `env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse"`. The
-  `fuzz` and `fuzz-smoke` lanes run on x64 runners, and their frame step runs
-  `cargo fuzz` without that prefix; a fuzz lane moved to an arm64 runner adds
-  it to the step.
+  workflow runs the `fuzz` and `fuzz-smoke` lanes on x64 runners. On an
+  aarch64 host the frame step of the two lanes starts `cargo fuzz` with that
+  prefix, and their build of the instrumented worker names the host's own
+  target and states the flag itself.
   `isa-aarch64`
   requires `atomics` on every processor. The guard checks only that a
   non-exempt aarch64 compilation of kestrike has the feature; it says

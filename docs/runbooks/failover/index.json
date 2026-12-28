@@ -321,7 +321,7 @@
     },
     {
      "path": "crates/kestrike/src/host/plan.rs",
-     "symbol": "pub const BUDGET",
+     "symbol": "const BUDGET",
      "sha256": null
     },
     {

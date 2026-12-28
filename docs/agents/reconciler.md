@@ -1478,15 +1478,21 @@ A start asks the table for more than service does. A restart, a takeover
 and a fresh activation each write every coverage page of the shard once,
 under the new session, before the owner serves (`Fencing::fenced` in
 `crates/kestrike/src/storage/cache/coverage.rs`). That is the shard's page
-count times a page's KB in write units. Behind a pass with a throttled
-write the fence waits 100 ms. Where the table throttled at least half of
-that pass's writes, the next pass carries at most as many pages as that
-one had answered, and one where it had answered none; where the table
-throttled fewer, the limit stays as it was. Behind a pass with a throttled
-write the fence starts no further pass once 30 s have passed since its
-first (`FENCE_SPAN_US`). A pass with no throttled write is followed by the
-next whatever the time, within the fence's count of store calls, the
-calls of four passes over every page. The
+count times a page's KB in write units. A pass sends its reads and then
+its writes in store calls of up to 64 pages, one request a page, with the
+requests of a call out together (`Store::at_once` in
+`crates/kestrike/src/storage/store/contract.rs`; `IDLE_CONNECTIONS` in
+`crates/kestrike-aws/src/wire.rs`). A serving owner's page job stays at
+sixteen. Behind a pass with a throttled write, or with a read that
+returned no value, the fence waits 100 ms. Where the table refused at
+least half of that pass's pages in one of those two ways, the next pass
+carries at most as many pages as that one had answered, and one where it
+had answered none; where the table refused fewer, the limit stays as it
+was. Behind such a pass the fence starts no further pass once 30 s have
+passed since its first (`FENCE_SPAN_US`). A pass with no such refusal is
+followed by the next whatever the time, within the fence's count of store
+calls, which is four passes over every page at two calls for each sixteen
+pages (`fence_calls`). The
 next start fences under its own session and writes every page again, so a
 start that ended this way leaves the next one nothing.
 
@@ -1495,10 +1501,12 @@ carries, each with a strongly consistent read, and then writes them, so a
 page whose write was throttled is read again in the next pass. DynamoDB
 counts a read unit for each 4 KB of such a read: a full page of 400 KB
 takes 100 read units a pass, one pass over 1,024 such pages 102,400 and
-one over 2,400 pages 240,000. A read the table throttles is a failed
-read. The fence writes that page in a later pass, takes no wait for it
-and spends its count of store calls on it, so a table short of read
-capacity alone ends a start the same way.
+one over 2,400 pages 240,000. A read the table throttles is a read that
+returned no value. The fence reads that page again in a later pass,
+behind the wait above, so a table short of read capacity alone slows a
+start to the reads it admits, and ends it at 30 s where those do not
+cover the shard's pages. A store that answers no read is asked every page
+once and then one page a pass until the 30 s have passed.
 
 A table therefore takes, for its largest shard, a write capacity at or
 above the page count times the KB of a page, divided by 30, with a tenth
@@ -1528,38 +1536,36 @@ table's write capacity and read capacity raised to them
 
 A model of the table gives the figures their margin. It holds one second
 of the table's write units in reserve, admits a write while the reserve
-covers its units and charges a throttled write nothing; a store call takes
-10 ms. At the page count times the KB of a page, divided by 30, with no
-tenth more, the first start fences 1,024 pages of 400 KB in 29.7 s, at
-13,654 units a second, and 2,400 pages end no start at 32,000: a start
-fences 2,351 of them. With the tenth, 15,020 units a second fence the
-1,024 pages in 27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two
-starts send 2,358 and 5,478 page writes, 2.3 a page, and read a page
-ahead of each: 235,800 and 547,800 read units, 8,727 and 19,634 a second,
-under the six tenths. At 40,000 units a second the first start fences
-1,024 pages of 400 KB in 9.9 s and 2,400 in 24.6 s. A slower store asks
-more. At 30 ms a call the 2,400 pages end no start at 35,200 units and
-take two tenths over the formula, 38,400, for 28.7 s. At 100 ms a call
-one pass over them takes the 30 s by its calls alone, so the start ends
-only where the table throttles no write of that pass, at 60,800 units a
-second in the model, and 1,024 pages take 20,481 units for 28.5 s. At
+covers its units and charges a throttled write nothing; a store call
+carries up to 64 pages and takes 10 ms. At the page count times the KB of
+a page, divided by 30, with no tenth more, the first start fences 1,024
+pages of 400 KB in 29.2 s, at 13,654 units a second, and 2,400 pages in
+29.5 s at 32,000. With the tenth, 15,020 units a second fence the
+1,024 pages in 26.5 s and 35,200 fence the 2,400 in 26.7 s. Those two
+starts send 2,721 and 5,096 page writes, 2.7 and 2.1 a page, and read a
+page ahead of each. At 40,000 units a second the first start fences
+1,024 pages of 400 KB in 9.5 s and 2,400 in 23.5 s. A slower store asks
+more of the largest shard. At 30 ms a call the two starts with the tenth
+end in 26.9 s and 27.5 s, and the 2,400 pages with no tenth end no start.
+At 100 ms a call the 1,024 pages end in 28.0 s with the tenth, and the
+2,400 pages end no start at 35,200 units, of which a start fences 2,384;
+at 60,800 units a second they end in 19.2 s. At
 4,000 units a second three shapes
-end no start: 1,024 pages of 400 KB, of which a start fences 303, 2,400
-pages of 400 KB, 294, and 1,024 pages of 205 KB, 591. At 4,000 units a
+end no start: 1,024 pages of 400 KB, of which a start fences 308, 2,400
+pages of 400 KB, 306, and 1,024 pages of 205 KB, 600. At 4,000 units a
 shard ends its first start where its pages take 102,400 units or fewer, as
-256 pages of 400 KB do in 24.8 s. With the reads limited the same way, one
+256 pages of 400 KB do in 24.7 s. With the reads limited the same way, one
 second of the read units in reserve and a throttled read charged nothing,
 the two starts with the tenth end at six tenths of their write units in
-26.9 s and 27.8 s. A small shard ends no start there, since a pass with a
-failed read takes no wait and spends the fence's count of store calls: of
-the page counts from 1 to 299 at 400 KB, none up to 203 ends a start, and
-192 pages fence 63 in 8.2 s; each from 232 ends its first. At the read
-units of 256 pages, each shard of 28 to 300 pages of 400 KB, of 205 KB and
-of 100 KB ends its first start, in 27.5 s at most. Below 28 pages the
-formula gives fewer write units a second than one page takes, and the
-model's reserve admits no write of that page; at the KB of one page in
-write units, each shard of 1 to 40 pages of 400 KB and of 205 KB ends its
-first start, in 28.6 s at most. The model is no measurement of a table.
+26.5 s and 26.8 s. A small shard ends its start there as well, since the
+fence waits behind a read that returned no value: of the page counts from
+28 to 299 at 400 KB each ends its first start but 28, 29, 30 and 32, which
+fence 25 to 30 pages. At the read units of 256 pages, with the KB of one
+page in write units at the least, each shard of 1 to 300 pages of 400 KB,
+of 205 KB and of 100 KB ends its first start, in 28.6 s at most. Below 28
+pages the formula gives fewer write units a second than one page takes,
+and the model's reserve admits no write of that page. The model is no
+measurement of a table.
 
 ## Exit codes
 
@@ -1653,7 +1659,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
-| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. |
+| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 A whole file follows, this guide's one example of it, with the paths of
