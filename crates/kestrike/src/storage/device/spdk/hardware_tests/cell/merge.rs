@@ -89,7 +89,7 @@ bodies of the word whole alone or of the word fragments beside the edges compare
 below admit, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
-units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
+units are at most 64 objects of the thirteen members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
@@ -173,6 +173,12 @@ segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
 pool_bytes beside the whole compare or none beside edges, a concurrency or a fills_in_flight of 0, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
+opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
+clock, which the measure command refuses beside it; a journal_opening whose region_blocks stand outside the
+plan's 256 to 16387 or whose share reads 0; a phase whose drain reads other than whole, whose staged fill bytes
+stand below its acknowledged ones, whose records are not the acknowledged fills of its samples or whose
+acknowledged bytes stand below those fills' body bytes; and, in a class other than characterization, a restart
+that opened other than warm;
 bodies that are neither the word whole alone nor, beside the edges compare, the word fragments with a
 buffer_bytes of 8384 or more, an arena_bytes of a buffer or more, a turn_fragments of 1 or more, a
 turn_copy_bytes of 8192 or more, and either a pace_us and a gap_ns of 0 with a begins of at the offer, every
@@ -211,8 +217,10 @@ one unit begins a phase before another unit ended the phase ahead of it; and a m
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
 The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
-cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
-shape_product (a unit's store, journal_opening and journal_phases stay in the unit's cell-record); for each
+cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run, shape_product
+and, under opens, the word cold or warm of its load's, its restart's and its refill's open, so a restart that
+came back cold reads restart cold there (a unit's store, journal_opening and journal_phases stay in the unit's
+cell-record); for each
 phase and
 unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
@@ -371,6 +379,7 @@ pub(crate) struct Part {
     pub(crate) fill_bytes: u64,
     hits: u64,
     read_gets: u64,
+    pub(crate) fills: u64,
     lines: Range<usize>,
 }
 
@@ -454,7 +463,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
         let (_, line) = lines.next().ok_or_else(unread)?;
         let (begin_us, command_us) = opening(line, phase).ok_or_else(unread)?;
         let (from, mut rows, mut hit_bytes, mut fill_bytes) = (lines.at, 0u64, 0u64, 0u64);
-        let (mut hits, mut read_gets) = (0u64, 0u64);
+        let (mut hits, mut read_gets, mut fills) = (0u64, 0u64, 0u64);
         let (until, end_us) = loop {
             let (at, line) = lines.next().ok_or_else(unread)?;
             let Some((op, outcome, bytes)) = row(line) else {
@@ -484,7 +493,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
                     read_gets += 1;
                 }
                 ("get", "error" | "mismatched") => read_gets += 1,
-                ("fill", "acked") => fill_bytes = summed(fill_bytes)?,
+                ("fill", "acked") => (fill_bytes, fills) = (summed(fill_bytes)?, fills + 1),
                 _ => {}
             }
             rows += 1;
@@ -502,6 +511,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
             fill_bytes,
             hits,
             read_gets,
+            fills,
             lines: from..until,
         });
     }
@@ -606,6 +616,7 @@ struct Figures {
     span_us: u64,
     hit_bytes: u64,
     edges_read: Option<u64>,
+    journal: Vec<(u64, u64)>,
 }
 
 struct Head {
@@ -1061,6 +1072,41 @@ struct Opening {
     pass_run_units: u32,
 }
 
+impl Opening {
+    fn planned(&self) -> bool {
+        super::binding::Journal::regions().contains(&self.region_blocks)
+            && self.share_bytes > 0
+            && self.share_interval_us > 0
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Opens {
+    load: String,
+    restart: String,
+    refill: String,
+}
+
+impl Opens {
+    fn worded(&self) -> bool {
+        let words = [&self.load, &self.restart, &self.refill];
+        words
+            .into_iter()
+            .all(|word| word == "cold" || word == "warm")
+    }
+}
+
+fn opens_of(record: &Value) -> Option<Value> {
+    let opens = record["opens"].as_array()?;
+    let [load, restart, refill] = opens.as_slice() else {
+        return None;
+    };
+    let read = json!({"load": load["open"], "restart": restart["open"], "refill": refill["open"]});
+    let worded = Opens::deserialize(&read).is_ok_and(|opens| opens.worded());
+    worded.then_some(read)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -1084,6 +1130,28 @@ struct JournalPhase {
     #[serde(deserialize_with = "stated")]
     store_step_ns: Option<u64>,
     refusals: Keyed<Refusals>,
+    drain: String,
+    #[serde(deserialize_with = "stated")]
+    drain_us: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    drain_blocks: Option<u64>,
+    drain_store_steps: u64,
+    #[serde(deserialize_with = "stated")]
+    drain_store_step_ns: Option<u64>,
+    drain_publications: u64,
+    drain_passes: u64,
+    drain_quarantined: u64,
+    drain_pass_ns: u64,
+    drain_pass_bytes_written: u64,
+    drain_pass_bytes_read: u64,
+}
+
+impl JournalPhase {
+    fn whole(&self) -> bool {
+        self.fill_bytes_staged >= self.fill_bytes_acknowledged
+            && self.drain == super::journal::DRAINS[0]
+            && self.drain_us.is_some()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1137,6 +1205,7 @@ struct MergedUnit {
     _shape_run: Option<Map<String, Value>>,
     #[serde(rename = "shape_product", deserialize_with = "stated")]
     _shape_product: Option<Map<String, Value>>,
+    opens: Keyed<Opens>,
 }
 
 #[derive(Deserialize)]
@@ -1236,7 +1305,12 @@ impl Merged {
             unit.copied(self.bound_ppm, shared && whole) && (!shared || caused(untrusted, cause))
         };
         let mut paths = HashSet::new();
+        let warm = |Keyed(unit): &Keyed<MergedUnit>| unit.opens.0.restart == "warm";
+        let restarted = self.journal.as_deref() != Some("open")
+            || self.class.as_deref() == Some("characterization")
+            || self.units.iter().all(warm);
         let units = self.units.len() <= UNITS_MAX
+            && restarted
             && self.units.iter().enumerate().all(copied)
             && (self.units.iter()).all(|Keyed(unit)| paths.insert(Path::new(&unit.state)));
         let phased = match self.phases.len() {
@@ -1442,7 +1516,9 @@ impl MergedUnit {
         let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
         let device = device_named(&self.serial, &self.namespace);
         let generated = generator.admitted(bound_ppm, whole).is_ok();
+        let Keyed(opens) = &self.opens;
         listable(&self.state)
+            && opens.worded()
             && hex(&self.samples_sha256, 64)
             && shaped
             && cpus.admitted()
@@ -1701,8 +1777,12 @@ impl Record {
         match (self.journal.as_str(), open) {
             ("open", (Some(store), Some(opening), Some(phases))) => {
                 let ran = phases.len();
+                let planned = |Keyed(opening): &Keyed<Opening>| opening.planned();
                 store == "memory"
+                    && self.clock != "scripted"
                     && (opening.is_some() || ran == 0)
+                    && opening.as_ref().is_none_or(planned)
+                    && phases.values().all(|Keyed(phase)| phase.whole())
                     && (self.phases.len()..=PHASES.len()).contains(&ran)
                     && (PHASES.iter().take(ran)).all(|phase| phases.contains_key(*phase))
             }
@@ -1753,6 +1833,24 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         return Err(other(RECORD));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
+    let opens = opens_of(&record).ok_or_else(|| other(RECORD))?;
+    if read.journal == "open" && opens["restart"] != "warm" && read.class != "characterization" {
+        return Err(format!(
+            "{RECORD} reads a restart that opened {} under an open journal, which the class characterization alone takes",
+            opens["restart"].as_str().unwrap_or_default()
+        ));
+    }
+    let tallied =
+        |Keyed(phase): &Keyed<JournalPhase>| (phase.records, phase.fill_bytes_acknowledged);
+    let journal: Vec<(u64, u64)> = (read.journal_phases.as_ref())
+        .map(|phases| {
+            PHASES
+                .iter()
+                .filter_map(|name| phases.get(*name))
+                .map(tallied)
+                .collect()
+        })
+        .unwrap_or_default();
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
     let arena = match &read.shape {
@@ -1807,6 +1905,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         span_us: generator.span_us,
         hit_bytes: generator.hit_bytes,
         edges_read: (read.compare == "edges").then_some(generator.compared_bytes),
+        journal,
     };
     let (file, len) = opened(dir)?;
     Ok(Head {
@@ -1858,6 +1957,14 @@ fn unit(head: Head) -> Result<Unit, String> {
         return Err(format!(
             "{RECORD} holds a generator of compared_bytes that the gets of its samples' saturation cannot have read"
         ));
+    }
+    for ((phase, part), &(records, bytes)) in PHASES.iter().zip(&parts).zip(&figures.journal) {
+        if records != part.fills || bytes < part.fill_bytes {
+            return Err(format!(
+                "{RECORD} holds a journal of {records} records and {bytes} acknowledged bytes under {phase}, and its samples' {phase} holds {} acknowledged fills of {} body bytes",
+                part.fills, part.fill_bytes
+            ));
+        }
     }
     Ok(Unit {
         listed,
@@ -2224,6 +2331,7 @@ pub(crate) fn record(
             "shape_selected": unit.record["shape_selected"],
             "shape_run": unit.record["shape_run"],
             "shape_product": unit.record["shape_product"],
+            "opens": opens_of(&unit.record),
         })
     });
     record.insert("units".to_owned(), Value::Array(each.collect()));
