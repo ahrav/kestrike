@@ -291,7 +291,7 @@ pub(crate) const UNSTARTED: u32 = 0;
 
 pub(crate) type HoldBarred = BTreeMap<Shard, (Request, u32)>;
 
-pub(crate) type LastBars = BTreeMap<Shard, (Version, Vec<String>, u64, u64)>;
+pub(crate) type LastBars = BTreeMap<Shard, (Version, Vec<String>, u64, u64, u64)>;
 
 /// Each shard with a volume one of its flips displaced, until that volume's retirement settles. A later flip of the
 /// shard adds its own pair and keeps the earlier ones.
@@ -2043,7 +2043,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unbroken = |at: u64, at_us: u64| {
             at.saturating_add(1) >= ticks && tick.surveyed_us.saturating_sub(at_us) < settle_us
         };
-        (self.last_bars).retain(|_, &mut (.., at, at_us)| unbroken(at, at_us));
+        (self.last_bars).retain(|_, &mut (_, _, at, at_us, _)| unbroken(at, at_us));
         let shards: Vec<Shard> = (tick.ordered.iter()).map(|view| view.shard).collect();
         for shard in shards {
             match records(tick.view, shard) {
@@ -2181,20 +2181,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// matches the recorded entries, the recorded tick is the current or previous tick, and its survey lies less
     /// than `detach_settle_us` before this one.
     fn bar_left(&self, tick: &Tick<'_>, (shard, volume): (Shard, VolumeId)) -> Option<Version> {
-        let (version, ids, at, at_us) = self.last_bars.get(&shard)?;
-        let settle_us = self.bounds.config().detach_settle_us;
+        let (version, ids, at, at_us, written_us) = self.last_bars.get(&shard)?;
+        let config = self.bounds.config();
+        let settle_us = config.detach_settle_us;
         let recent = tick.surveyed_us.saturating_sub(*at_us) < settle_us;
         let unbroken = recent && at.saturating_add(1) >= self.ticks;
-        (unbroken && *ids == listed_on(tick, volume)).then_some(*version)
+        let span_us = settle_us.saturating_sub(config.tick_us.saturating_mul(3));
+        let standing = tick.surveyed_us.saturating_sub(*written_us) < span_us;
+        (unbroken && standing && *ids == listed_on(tick, volume)).then_some(*version)
     }
 
     fn bar_kept(&mut self, tick: &Tick<'_>, (shard, volume): (Shard, VolumeId), version: Version) {
         self.listing_barred(tick, shard, volume);
+        let written = (self.last_bars.get(&shard))
+            .filter(|kept| kept.0 == version)
+            .map_or(tick.surveyed_us, |kept| kept.4);
         let kept = (
             version,
             listed_on(tick, volume),
             self.ticks,
             tick.surveyed_us,
+            written,
         );
         self.last_bars.insert(shard, kept);
     }

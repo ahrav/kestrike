@@ -4341,6 +4341,103 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
 }
 
 #[test]
+fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_listed_clean_between_two_surveys()
+ {
+    use super::super::actuate::{After, Faults, Hook};
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let mut second_turn = |cell: &mut Cell| {
+        let spare = cell.shard(1).spare.map(|(spare, _)| spare);
+        let world = &mut cell.fixture.world;
+        let stood = spare.and_then(|spare| {
+            let listed = world.volumes.iter().find(|listed| listed.volume == spare);
+            listed.map(|listed| (spare, listed.condition))
+        });
+        if let Some((spare, _)) = stood {
+            world.volume(spare, super::warning());
+        }
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        if let Some((spare, condition)) = stood {
+            world.volume(spare, condition);
+        }
+    };
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        second_turn(&mut cell);
+        turn(&mut cell);
+    }
+    kept.expect("the first loop keeps a first listing");
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let (barred_at, before) = (cell.now_us, shard_commits(&cell));
+    second_turn(&mut cell);
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the second loop's first barrier"
+    );
+    cell.fixture.world.detach(lost.active, owner);
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let mut peer = Reconciler::new(reconciler_client(cell.store()));
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer
+        .displacement(&gate, shard(1), target, named, &[], &[])
+        .expect("a witness at the version that the first barrier left");
+    let listed = cell.now_us;
+    cell.fixture.world.attach(lost.active, owner);
+    cell.now_us += TICK_US;
+    let mut written = Vec::new();
+    while cell.now_us < listed + SETTLE_US {
+        let commits = shard_commits(&cell);
+        second_turn(&mut cell);
+        if shard_commits(&cell) > commits {
+            written.push(cell.now_us - barred_at);
+        }
+        cell.now_us += TICK_US;
+    }
+    assert_eq!(
+        written,
+        [SETTLE_US - 3 * TICK_US],
+        "the second loop lists the same entries on each tick and writes one barrier more, inside the settle time \
+         of its first"
+    );
+    cell.fixture.world.detach(lost.active, owner);
+    let commits = shard_commits(&cell);
+    let listings = witness.emptied([listed, cell.now_us]);
+    assert!(cell.now_us >= listed + SETTLE_US);
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
+    assert_eq!(
+        peer.flip_to(&gate, fence),
+        Err(ReconcileError::Conflict),
+        "a flip whose two clean listings lie a settle time apart, around the time the instance stood listed"
+    );
+    assert_eq!(
+        shard_commits(&cell),
+        commits,
+        "the refused flip writes nothing"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
 fn a_held_receipt_whose_barrier_never_landed_takes_the_barrier_once_from_a_loop_that_reads_no_record_of_the_spare()
  {
     use super::super::actuate::{After, Faults, Hook};
