@@ -5957,7 +5957,9 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
 /// submits, so the start's record states no first Publish; under the session's comparison alone the record
 /// states one, with the turn of the end's reading. A pointer of another session is another tenure's. A pointer
 /// of the tenure's session with one unit reads as a Publish of the tenure leaves it, so the first pointer is
-/// refused for its units and for no session the case states wrongly.
+/// refused for its units and for no session the case states wrongly. Each start's record must hold the member
+/// `first_publish`: a record without it fails the case and does not read as one that states none. The three
+/// values are compared whole, the third with the turn its own record states, which must be a number.
 #[test]
 fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_publish() {
     use crate::failover::records::{NamedCheckpoint, Record};
@@ -6015,16 +6017,19 @@ fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_pu
             "premise: the store names the written pointer: {what}"
         );
         assert_eq!(tenured.open, Opened::Refused, "{what}: {tenured:?}");
-        stated.push(record(&setup, "cell-gated.1")["first_publish"].clone());
+        let start = record(&setup, "cell-gated.1");
+        let Some(first) = start.get("first_publish") else {
+            panic!("{what}: the record lacks the member: {start}");
+        };
+        stated.push(first.clone());
     }
-    let read = |first: &serde_json::Value| match first {
-        serde_json::Value::Null => None,
-        first => Some((first["cause"].clone(), first["turn_us"].is_u64())),
-    };
+    let turn = stated[2]["turn_us"].clone();
+    assert!(turn.is_u64(), "the turn of the end's reading: {stated:?}");
+    let object = serde_json::json!({"cause": "cold-open", "turn_us": turn});
     assert_eq!(
-        stated.iter().map(read).collect::<Vec<_>>(),
-        [None, None, Some(("cold-open".into(), true))],
-        "the first publish each start's record states, by the pointer written: {stated:?}"
+        stated,
+        [serde_json::Value::Null, serde_json::Value::Null, object],
+        "the first publish each start's record states, by the pointer written"
     );
 }
 
