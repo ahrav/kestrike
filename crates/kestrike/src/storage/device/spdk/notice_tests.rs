@@ -112,7 +112,8 @@ fn admin_answers(log: &[Call], answers: &[(usize, Answer)]) -> Vec<Answer> {
 }
 
 #[test]
-fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option() {
+fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option_and_a_retry_count_of_zero()
+ {
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
     let entries = ["qualification", "fresh", "restart"];
     let each = |kind| entries.iter().map(move |&entry| (kind, entry));
@@ -153,9 +154,9 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
             "{kind} {entry}"
         );
         assert_eq!(
-            SCRIPT.with_borrow(|script| script.connected_list_option),
-            Some(1),
-            "{kind} {entry}"
+            SCRIPT.with_borrow(|script| (script.connected_list_option, script.connected_retries)),
+            (Some(1), Some(0)),
+            "{kind} {entry}: the scripted driver's options hold a retry count of 4 ahead of the connect"
         );
         match (kind, attached) {
             (DeviceKind::Ebs, Ok(disk)) => {
