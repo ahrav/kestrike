@@ -82,7 +82,7 @@
 //! Budget. Policy selection spends only the portion of the call's allowance above
 //! [`Storage::commit_bundle`], which prepays the commit (hash, gate tries, the
 //! chain walk's bound, the fill-table scan) and the final mark try, so a
-//! chosen commit has sufficient budget. A window step reads up to [`PASS`]
+//! chosen commit has sufficient budget. A window step reads up to [`PASS`](super::window::PASS)
 //! slot records under the pool gate, outside the allowance. [`SELECT_MIN`] plus that
 //! bundle is the least allowance that makes one decision; less does nothing
 //! beyond the refusal.
@@ -107,7 +107,7 @@ use super::recovery::{epoch_of, reusable};
 use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
-use super::window::{PASS, Stepped};
+use super::window::Stepped;
 use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};
 use crate::index::HASH_CHARGE;
 
@@ -344,7 +344,7 @@ impl<P: Platform> Storage<P> {
                 let met = self.maintain.met_step.load(Ordering::Relaxed);
                 let mut window = self.maintain.window();
                 let (stepped, scanned, named) =
-                    window.step(tables, live, units, PASS, (met, &barred));
+                    window.step(tables, live, units, super::window::pass(), (met, &barred));
                 (report.scanned, report.window) = (scanned, Some(stepped));
                 let (victim, units) = named?;
                 report.units = units as usize;

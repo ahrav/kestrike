@@ -12,6 +12,22 @@ const SPAN: usize = 2 * DIRECT_UNITS as usize;
 
 pub(super) const PASS: usize = 4096;
 
+pub(super) fn pass() -> usize {
+    static SET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let set = std::env::var("OUTSIDE_PASS").ok();
+        set.and_then(|set| set.parse().ok()).unwrap_or(PASS)
+    })
+}
+
+pub(super) fn kept_runs() -> u64 {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let set = std::env::var("OUTSIDE_KEPT_RUNS").ok();
+        set.and_then(|set| set.parse().ok()).unwrap_or(1)
+    })
+}
+
 pub(super) const ROUND: u32 = 4;
 
 pub(super) const REST_PASSES: u64 = 12;
@@ -154,6 +170,15 @@ impl Window {
             return;
         }
         let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
+        if kept_runs() > 1 && run >= wide {
+            if self.rotor.saturating_add(wide) > payload {
+                self.rotor = 0;
+            }
+            let start = self.rotor;
+            self.rotor = start + wide;
+            self.span(start, units);
+            return;
+        }
         let run = run.min(wide);
         let start = (at + run).saturating_sub(wide);
         let last = at.min(payload - wide);

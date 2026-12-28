@@ -369,13 +369,29 @@ impl DomainReport {
     /// promised to builders as consumed.
     fn units_short(&self) -> bool {
         self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
-            || self.longest_run + self.in_flight_units < self.kept_run
+            || self.kept_short()
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
     /// that credit.
     fn slots_short(&self) -> bool {
         self.free_slots + self.filling_slots + self.in_flight < self.min_free_slots
+    }
+
+    fn kept_short(&self) -> bool {
+        let runs = super::window::kept_runs();
+        if runs == 1 {
+            return self.longest_run + self.in_flight_units < self.kept_run;
+        }
+        self.placeable_units + self.in_flight_units < runs * self.kept_run
+    }
+
+    fn kept_met(&self) -> bool {
+        let runs = super::window::kept_runs();
+        if runs == 1 {
+            return self.longest_run >= self.kept_run;
+        }
+        self.placeable_units >= runs * self.kept_run
     }
 
     pub(super) fn short(&self) -> bool {
@@ -1062,7 +1078,7 @@ impl<P: Platform> Storage<P> {
                 short = read.short();
                 let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
                 self.maintain.kept_limit.store(limit, Ordering::Relaxed);
-                let met = !short && read.longest_run >= read.kept_run;
+                let met = !short && read.kept_met();
                 if met {
                     tables.domain.bound_since = 0;
                 }
@@ -1071,7 +1087,7 @@ impl<P: Platform> Storage<P> {
                     let clock = self.pool.insert_step.load(Ordering::Relaxed);
                     met_step.store(clock, Ordering::Relaxed);
                 }
-                if read.kept_run != 0 && read.longest_run >= read.kept_run {
+                if read.kept_run != 0 && read.kept_met() {
                     self.maintain.window().end();
                 }
                 let admit = read.admit();
