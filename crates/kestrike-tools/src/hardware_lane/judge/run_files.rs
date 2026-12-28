@@ -45,8 +45,9 @@
 //! `KESTRIKE_MAPPINGS`. A release is the one place where events of a
 //! receipt turn a file the lane did not find into credit, and the pass reads those events from the
 //! receipt's own copy. The reads hold such a case whatever `mappings_after` its entry records: the
-//! pass takes an end digest equal to the recorded one as well as the null of a release, and both
-//! are the receipt's own word, so a receipt whose end digest alone was changed reaches the same
+//! pass takes an end digest equal to the recorded one, where no `mappings_unread` stands beside it,
+//! as well as the null of a release, and each is the receipt's own word, so a receipt whose null
+//! was changed to the recorded digest, with the word beside the null taken out, reaches the same
 //! reads. So the log must hold, among its events of kind `observed` for the receipt's
 //! episode, profile and role and for the case, exactly one of each name of [`RELEASED_RECORDS`],
 //! with the recorded `mappings.sha256` as its `detail`, and the two must stand within the case's

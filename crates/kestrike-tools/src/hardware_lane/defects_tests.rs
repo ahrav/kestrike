@@ -520,13 +520,25 @@ const ENDED: &str =
 /// the first: another digest, a null and an absent member are each the one defect. A rule that
 /// reads no `mappings_after` passes all three, and one that compares only where the member is a
 /// string passes the null and the absent member.
+///
+/// The recorded digest is the defect too beside a `mappings_unread`, the lane's word that it read
+/// no digest behind the case: beside `failed`, `refused` and `absent`, and beside a member that is
+/// no such word, null among them. A rule that takes the recorded digest without reading the
+/// member passes each of those rows.
 #[test]
 fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
     let other = "cd".repeat(32);
+    let unread = |word: &str| format!(r#"[["section", "cases", 0, "mappings_unread"], {word}]"#);
     for edit in [
         format!(r#"[["section", "cases", 0, "mappings_after"], "{other}"]"#),
         r#"[["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
         r#"[["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+        unread(r#""failed""#),
+        unread(r#""refused""#),
+        unread(r#""absent""#),
+        unread(r#""""#),
+        unread("null"),
+        unread("false"),
     ] {
         assert_eq!(
             alone("pair", &format!("[{edit}]")),
@@ -555,6 +567,8 @@ fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
 /// another case of its letters, the word with a space behind it, `true`, null and a list of the
 /// word. A rule that takes the null on the events alone credits a read the lane's reader refused
 /// or could not make, and a rule that takes any member, or a truthy one, credits each other word.
+/// The word stands for a read that gave no digest, so beside the recorded digest as the end digest
+/// each word is the defect as well, `absent` among them.
 ///
 /// Where the case names `KESTRIKE_MAPPINGS` as well, the null is the defect with the events too. The
 /// manifest's check refuses a case of both names ahead of any judgment, so that row holds the rule's
@@ -649,6 +663,14 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
             alone("pair", &alone_named(&after)),
             format!("{A} {ENDED}"),
             "{word}"
+        );
+    }
+    // The base's end digest is the recorded one, so each row holds that digest beside a word.
+    for word in [r#""absent""#, r#""failed""#, r#""refused""#, "null"] {
+        assert_eq!(
+            alone("pair", &alone_named(&unread(word))),
+            format!("{A} {ENDED}"),
+            "the recorded digest beside {word}"
         );
     }
     let both = named(

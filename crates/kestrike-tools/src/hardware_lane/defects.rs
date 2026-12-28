@@ -209,7 +209,11 @@ fn released<'e>(
 /// role's readiness between the first read and the case's start, and a release and a bind inside
 /// that wait leave another file at the same path, on which the case then runs. So a
 /// `mappings_after` other than the recorded `mappings.sha256` is the defect, and so is an absent
-/// one: a receipt with no second read shows nothing of the file at the case's end.
+/// one: a receipt with no second read shows nothing of the file at the case's end. The recorded
+/// digest beside a `mappings_unread`, of any value, is the defect as well: the lane writes that
+/// member only where it read no digest, so such an entry contradicts itself. The rule refuses
+/// that contradiction and no more: an entry whose member is taken out as its digest is set
+/// passes it.
 ///
 /// One null is no defect. A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS`
 /// is taken as one that releases the binding of that directory, and a release that succeeds has
@@ -583,8 +587,13 @@ impl Context<'_> {
         }
         if identified {
             let before = keyed(shape::object(read("mappings")).ok(), "sha256");
-            if !equal(read("mappings_after"), before) && released(self.role, case, entry)?.is_none()
-            {
+            // The lane writes its word of an unread path only where it read no digest, so the
+            // recorded digest passes only with no such member beside it.
+            let ended = match equal(read("mappings_after"), before) {
+                true => entry.get(UNREAD).is_some(),
+                false => released(self.role, case, entry)?.is_none(),
+            };
+            if ended {
                 say(text!(ENDED));
             }
         }
