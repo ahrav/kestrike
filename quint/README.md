@@ -12068,13 +12068,15 @@ check the implementation. The Rust tests of
 For a committed label, where the park dwell in true time is at least as long
 as the old window, the wait is a precaution beside the evidence of loss that
 permits the successor write. A shorter dwell can leave an old window open
-behind that write. `W` checks the wait in the model. The family claims no liveness
-property, so not that a wait ends,
-and no conformance of the model to the code. The cases pin a model
-at the revision this section read, `9b0ef14ed2`, and for `W` at the change that
-added the wait; a passing lane says nothing
-of the code behind it; a maintainer reads the mapping again when a source this
-section names changes.
+behind that write. Without a committed label that evidence asks for no dwell,
+so an old window can stand behind the write at any configured dwell and the
+wait alone keeps the two windows apart. The owner of such a window serves no
+request, since it commits its label ahead of `Live`. `W` checks the wait in
+the model. The family claims no liveness property, so not that a wait ends,
+and no conformance of the model to the code. The cases pin a model at the
+revision this section read, `9b0ef14ed2`, and for `W` at the change that added
+the wait; a passing lane says nothing of the code behind it; a maintainer
+reads the mapping again when a source this section names changes.
 
 ## Same-controller restart custody
 
@@ -12112,19 +12114,22 @@ and the device lock. It can issue one command and send one naming read.
   These steps summarize the checks in `storage/volume/fence.rs`,
   `storage/volume/authority.rs` and `host/serve.rs`.
 
-`mediumAfterCustody` and `afterCustody` read whether the old command was
-still pending at submission and serving admission. Two controls leave the
-old command pending across the reset. One reaches serving admission and
-violates `afterCustody`; the other reaches a medium submission and violates
+`mediumAfterCustody` and `afterCustody` read whether the old command was still
+pending at submission and serving admission. Two controls leave the old
+command pending across the reset. One reaches serving admission and violates
+`afterCustody`; the other reaches a medium submission and violates
 `mediumAfterCustody`. `ownWindow` checks the acknowledged bump, the naming
-reply, the current record and the deadline at each effect. A control lets
-the new process cross with an unknown bump outcome. When that bump committed,
-a naming read can open a window and permit an effect without an acknowledgment.
+reply, the current record and the deadline at each effect. A control lets the
+new process cross with an unknown bump outcome. When that bump committed, a
+naming read can open a window and permit an effect without an acknowledgment.
 The clean-stop, quiet-proof and reset witnesses each submit and admit after
 pending work ends. The reset witness starts from a crash and takes neither
-certificate. The other witnesses reach an old landing between lock acquisition
-and connect, a delayed former reply delivered during recovery before the new
-read, and both outcomes of an unacknowledged bump.
+certificate. The connect reset alone carries `safety` here: it ends whatever a
+stop or quiet proof would have left pending, so the first two witnesses show
+those routes and do not show what a proof ends. The other witnesses reach an
+old landing between lock acquisition and connect, a delayed former reply
+delivered during recovery before the new read, and both outcomes of an
+unacknowledged bump.
 
 The search uses one pending old command, one crash, one delayed old reply and
 one unknown bump outcome, with a 30-step cap. The shared clock covers ticks

@@ -18,7 +18,15 @@
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn bound("},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub(crate) fn refused("}
       ],
-      "note": "The acknowledged bump supplies the attempt. A refusal on the other device stands for a parked Refused entry with OtherDevice or, under a committed label, BlankDevice; the model collapses the open and report publication."
+      "note": "The acknowledged bump supplies the attempt and keeps the label. A refusal on the other device stands for a parked Refused entry with OtherDevice or, under a committed label, BlankDevice; the model collapses the open and report publication."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "LabelOld",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed("},
+        {"path": "crates/kestrike/src/host/serve.rs", "quote": "fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>("}
+      ],
+      "note": "The running attempt commits the label of its own tenure. The model folds a pending label into none, since the evidence reads only whether the label is committed, and requires no open window for the step."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "StopOld",
@@ -33,7 +41,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "SealReport",
       "abstraction": "One sealed observation retains a parked entry and the active volume's health class.",
-      "note": "The sample may survive an intervening bump. The model takes report authentication and the complete attached loss judgment as inputs."
+      "note": "The sample may survive an intervening bump. The model takes report authentication and the complete attached loss judgment as inputs. On Instance reach the sample holds one health class, since no rule there reads it."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "ListInstance",

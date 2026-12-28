@@ -453,7 +453,7 @@ NewDown == [phase |-> "down", label |-> "none", close |-> -1,
          sent |-> -1, until |-> -1]
 NoReceipt == [via |-> "none", mark |-> [g |-> 1, dev |-> 1, e |-> 0, committed |-> FALSE]]
 NoLossRead == [ver |-> -1, proof |-> NoReceipt]
-NoFlip == [via |-> "none", e |-> 0, exact |-> FALSE]
+NoFlip == [via |-> "none", e |-> 0, exact |-> FALSE, committed |-> FALSE]
 
 LossInit ==
     /\ r \in {[g |-> 1, dev |-> 1, e |-> e, label |-> label, ver |-> 0] :
@@ -465,7 +465,7 @@ LossInit ==
     /\ n = NewDown /\ stops = 0 /\ flip = NoFlip /\ acked = FALSE /\ reopened = FALSE
 
 LossTypeOK ==
-    /\ r \in [g : 1..2, dev : Devices, e : 0..MaxE, label : Labels, ver : 0..(2 * MaxE + 3)]
+    /\ r \in [g : 1..2, dev : Devices, e : 0..MaxE, label : Labels, ver : 0..(2 * MaxE + 4)]
     /\ mounted \in Devices /\ power \in Powers /\ clock \in 0..Horizon
     /\ former \in [e : 0..MaxE, until : Times, pre : BOOLEAN, withdraw : BOOLEAN,
                 sent : Times, named : BOOLEAN, preSend : BOOLEAN]
@@ -473,12 +473,13 @@ LossTypeOK ==
     /\ report \in [parked : [e : 0..MaxE, at : Times], health : Health \cup {"absent"}]
     /\ listing \in Powers \cup {NoListing, "unread"}
     /\ receipt \in [via : {"none", "opened", "instance"}, mark : Mark]
-    /\ reads \in [Deciders -> [ver : -1..(2 * MaxE + 3),
+    /\ reads \in [Deciders -> [ver : -1..(2 * MaxE + 4),
                               proof : [via : {"none", "opened", "instance"}, mark : Mark]]]
     /\ n \in [phase : {"down", "bound", "gate"}, label : Labels,
               close : Times, sent : Times, until : Times]
     /\ stops \in 0..MaxStops /\ acked \in BOOLEAN /\ reopened \in BOOLEAN
-    /\ flip \in [via : {"none", "opened", "instance"}, e : 0..MaxE, exact : BOOLEAN]
+    /\ flip \in [via : {"none", "opened", "instance"}, e : 0..MaxE,
+                 exact : BOOLEAN, committed : BOOLEAN]
 
 OldOpen == former.e > 0 /\ ~former.withdraw /\ clock < former.until
 NewOpen == n.phase = "gate" /\ clock < n.until
@@ -496,11 +497,20 @@ StartOld ==
     /\ LossRun
     /\ r.g = 1 /\ power = "live" /\ r.e < MaxE
     /\ mounted = r.dev => former.e = 0
-    /\ r' = [r EXCEPT !.e = @ + 1, !.ver = @ + 1,
-                      !.label = IF mounted = r.dev THEN "committed" ELSE @]
+    /\ r' = [r EXCEPT !.e = @ + 1, !.ver = @ + 1]
     /\ former' = IF mounted = r.dev THEN [NoOld EXCEPT !.e = r'.e] ELSE former
     /\ park' = IF mounted # r.dev THEN [e |-> r'.e, at |-> clock] ELSE park
     /\ UNCHANGED <<mounted, power, report, listing, receipt, reads,
+                  n, stops, clock, flip, acked, reopened>>
+
+(* The running attempt commits its label in a step of its own, so a later
+   attempt can be refused under a label that is not committed. Evidence
+   reads only whether the label is committed: "none" covers pending here. *)
+LabelOld ==
+    /\ LossRun
+    /\ former.e > 0 /\ NamesOld /\ r.label = "none"
+    /\ r' = [r EXCEPT !.label = "committed", !.ver = @ + 1]
+    /\ UNCHANGED <<mounted, power, former, park, report, listing, receipt, reads,
                   n, stops, clock, flip, acked, reopened>>
 
 StopOld ==
@@ -521,7 +531,7 @@ PowerChange ==
 SealReport ==
     /\ LossRun
     /\ r.g = 1 /\ report = NoReport
-    /\ report' \in [parked : {park}, health : Health]
+    /\ report' \in [parked : {park}, health : IF Reach = "instance" THEN {"clear"} ELSE Health]
     /\ UNCHANGED <<r, mounted, power, former, park, listing, receipt, reads,
                   n, stops, clock, flip, acked, reopened>>
 
@@ -577,7 +587,8 @@ CommitSuccessor(k) ==
     /\ r.g = 1 /\ reads[k] # NoLossRead
     /\ reads[k].ver = r.ver
     /\ r' = [g |-> r.g + 1, dev |-> 2, e |-> 0, label |-> "none", ver |-> r.ver + 1]
-    /\ flip' = [via |-> proof.via, e |-> r.e, exact |-> proof.mark = MarkOf(r)]
+    /\ flip' = [via |-> proof.via, e |-> r.e, exact |-> proof.mark = MarkOf(r),
+                committed |-> r.label = "committed"]
     /\ reads' = [reads EXCEPT ![k] = NoLossRead]
     /\ report' = NoReport /\ listing' = NoListing /\ park' = NoPark /\ receipt' = NoReceipt
     /\ UNCHANGED <<mounted, power, former, n, stops, clock, acked, reopened>>
@@ -699,6 +710,7 @@ AckAfterOldWindows == (LossMode /\ acked) => ~OldOpen
 NoOpenedCommit == flip.via # "opened"
 NoInstanceCommit == flip.via # "instance"
 NoOldWindowBehindCommit == ~(r.g = 2 /\ OldOpen)
+NoOldWindowBehindLabeledCommit == ~(flip.committed /\ OldOpen)
 NoOldReopen == ~reopened
 NoCompetingRead == ~(r.g = 2 /\ r.e = 0 /\ \E k \in Deciders :
                      reads[k].ver = r.ver - 1 /\ reads[k].proof.mark.e = flip.e)
@@ -718,7 +730,7 @@ Next ==
     \/ Substitute \/ Return
     \/ \E k \in Deciders : Decide(k) \/ Succeed(k) \/ Lose(k)
     \/ Done
-    \/ Swap \/ StartOld \/ StopOld \/ PowerChange
+    \/ Swap \/ StartOld \/ LabelOld \/ StopOld \/ PowerChange
     \/ SealReport \/ ListInstance \/ DiscardObservations \/ ClaimOpened \/ ClaimInstance
     \/ \E k \in Deciders : ReadSuccessor(k) \/ CommitSuccessor(k) \/ DropSuccessor(k)
     \/ OldSend \/ OldName \/ OldOther \/ OldUnread

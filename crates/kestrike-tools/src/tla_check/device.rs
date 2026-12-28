@@ -81,6 +81,7 @@ pub(super) fn cases() -> Vec<Case> {
 const LOSS_ACTIONS: &[&str] = &[
     "Swap",
     "StartOld",
+    "LabelOld",
     "StopOld",
     "PowerChange",
     "SealReport",
@@ -119,16 +120,37 @@ pub(super) fn loss_cases() -> Vec<Case> {
         settings: pairs(&[("LossMode", "TRUE"), ("Reach", "\"instance\"")]),
         ..device_loss(name, coverage)
     };
+    let dwelled = |name, coverage| Case {
+        settings: pairs(&[
+            ("LossMode", "TRUE"),
+            ("Reach", "\"instance\""),
+            ("Dwell", "2"),
+        ]),
+        ..device_loss(name, coverage)
+    };
+    let no_wait = mutation(
+        "!.close = IF n.label = \"none\" THEN clock + Hold ELSE -1",
+        "!.close = -1",
+    );
     let mut all = vec![
         instance("device-loss-instance", LOSS_ACTIONS),
         Case {
-            settings: pairs(&[
-                ("LossMode", "TRUE"),
-                ("Reach", "\"instance\""),
-                ("Dwell", "2"),
-            ]),
-            extra: "INVARIANTS NoOldWindowBehindCommit NoOldReopen\n".into(),
-            ..device_loss("device-loss-dwelled", LOSS_ACTIONS)
+            extra: "INVARIANT NoOldWindowBehindLabeledCommit\n".into(),
+            ..dwelled("device-loss-dwelled", LOSS_ACTIONS)
+        },
+        Case {
+            invariant: Some("NoConcurrentWindows".to_owned()),
+            mutation: no_wait.clone(),
+            expected: violation("NoConcurrentWindows"),
+            ends: owned(&["NewName"]),
+            ..dwelled("loss-crosses-without-wait-dwelled", &[])
+        },
+        Case {
+            invariant: Some("NoConcurrentWindows".to_owned()),
+            mutation: no_wait,
+            expected: violation("NoConcurrentWindows"),
+            ends: owned(&["NewName"]),
+            ..instance("loss-crosses-without-wait", &[])
         },
     ];
     for (property, last) in [
@@ -181,13 +203,6 @@ pub(super) fn loss_cases() -> Vec<Case> {
             "OldName",
             "!.named = NamesOld, !.preSend = r.g = 1",
             "!.named = r.e = former.e, !.preSend = r.g = 1",
-        ),
-        (
-            "loss-crosses-without-wait",
-            "NoConcurrentWindows",
-            "NewName",
-            "!.close = IF n.label = \"none\" THEN clock + Hold ELSE -1",
-            "!.close = -1",
         ),
         (
             "loss-writes-pending-before-wait",
