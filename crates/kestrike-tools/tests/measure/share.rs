@@ -1405,3 +1405,17 @@ fn a_settled_part_that_leaves_out_an_owner_is_unread() {
     let reasons = ["phases.2.settled is not of each owner"];
     refused("unread", &reasons, &two("hit", "saturation", short));
 }
+
+#[test]
+fn a_side_of_another_condition_than_the_series_states_is_refused_with_both_printed() {
+    let pair: Edit = |name, text| match name {
+        "raw-state-3" | "cache-state-3" => swapped(text, "fresh", "sustained"),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in condition: the series has condition: fresh",
+        "the raw side of pair 4 has",
+        "condition: sustained",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", pair));
+}

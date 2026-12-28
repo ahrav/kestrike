@@ -93,6 +93,7 @@ impl Series {
             let made =
                 settings::condition(of, &side.condition, self.workload.kind()).map_err(unread)?;
             made.alike(settings)?;
+            settings::declared(self).alike(settings)?;
             ceiling.settings.alike(settings)?;
         }
         if let [(_, raw), (_, cache)] = &sides[..] {
