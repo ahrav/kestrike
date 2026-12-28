@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 80 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -276,8 +276,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold) and take a confirmed impairment to
   [step V3](#step-v3-open-the-provider-case). Steps V1 to V3 read an EBS volume and do not apply to instance
   storage (`Reach::Instance`): escalate a suspected device there to `{escalation_provider}`.
-  Another check recurs on every rerun, or a
-  hold with no check recurs with no check, and no standby takes over: suspect the device; read the
+  `driver` recurs beside a shard record of shared reach on a host that booted since the owner last served: the
+  volume stands on the kernel's driver until its bind. Make that bind first, as
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot) states, and suspect the device only where `driver`
+  recurs behind it. Another check recurs on every rerun, or a hold with no check recurs with no check, and no
+  standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
   ([step V3](#step-v3-open-the-provider-case)). A `driver` check that step D1 read as the acceptance record's
   refusal is no entry of this deviation.
@@ -806,6 +809,11 @@ would show the new volume's controller quiet and nothing of the controller the m
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
 the removal skips every check of the proof, and the next start then sets bus mastering for a function that
 can still write the memory of an ended process.
+
+A start on a host of the no-IOMMU list keeps its memory in files of a directory under the hugepage pool, and
+it is refused, with the pool's path in its line, where the group or other users can write the pool's directory
+while its sticky bit is clear, because another user could then rename the directory that holds a killed
+owner's pages: give the pool's directory mode 0700, or set its sticky bit, and start again.
 
 On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its start gives the proof no
 mark of the instance the entry's bind bound, since a bind writes mappings format 4, which holds none, so the

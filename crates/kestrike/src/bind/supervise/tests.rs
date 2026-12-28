@@ -844,7 +844,12 @@ fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), 
         let starter = scope.spawn(|| {
             PLANT.set(plant);
             let first = Incarnation::new(1).unwrap();
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::Started(child) = launched else {
                 panic!("the stub's launch: {launched:?}");
             };
@@ -1178,7 +1183,12 @@ fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
                 .collect();
             let first = Incarnation::new(1).unwrap();
             refuse(libc::SYS_openat2, libc::EACCES);
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::None(refused) = launched else {
                 panic!("a launch under a `/proc` that refuses the checks: {launched:?}");
             };
@@ -1574,7 +1584,12 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
 fn fed(stage: &Stage, name: &str, bytes: &[u8]) -> Child {
     let words = ["-c", "exit 0"].map(OsString::from);
     let first = Incarnation::new(1).unwrap();
-    let mut child = match launch(Path::new("/bin/sh"), &|_| words.to_vec(), first, None) {
+    let mut child = match launch(
+        Path::new("/bin/sh"),
+        &|_| words.to_vec(),
+        (first, false),
+        None,
+    ) {
         Launch::Started(child) => child,
         other => panic!("the stub's launch: {other:?}"),
     };
@@ -2917,5 +2932,67 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
     assert_eq!(
         named_outside_tests(&["Withdraw", "(", "Cause", "::", "Planned", ")"]),
         rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
+    );
+}
+
+#[test]
+fn the_start_s_bit_reads_true_for_its_one_word_and_false_for_a_missing_or_another_word() {
+    use std::ffi::OsStr;
+
+    assert!(crate::host::supervise::spaced_of(Some(OsStr::new("1"))));
+    for word in [
+        None,
+        Some("0"),
+        Some(""),
+        Some("2"),
+        Some("true"),
+        Some("1 "),
+    ] {
+        assert!(
+            !crate::host::supervise::spaced_of(word.map(OsStr::new)),
+            "{word:?}"
+        );
+    }
+}
+
+/// A launch gives its child the start's bit under [`SPACED_NAME`](crate::host::supervise::SPACED_NAME), `1` for a spaced start and `0` for
+/// every other, and the same words either way: the stub prints its count of words and the name's value. A
+/// launch that carried the bit as a word would start a program that reads no such word with a command line
+/// it refuses.
+#[test]
+fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way() {
+    exact_child::run(
+        "bind::supervise::tests::a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way",
+        CHILD_DEADLINE,
+        || {
+            use std::io::Read;
+
+            let script = format!(
+                "echo \"$# ${{{}-unset}}\"",
+                crate::host::supervise::SPACED_NAME
+            );
+            let words = ["-c", script.as_str(), "stub", "a", "b"].map(OsString::from);
+            let said = |spaced: bool| {
+                let first = Incarnation::new(1).unwrap();
+                let launched = launch(
+                    Path::new("/bin/sh"),
+                    &|_| words.to_vec(),
+                    (first, spaced),
+                    None,
+                );
+                let Launch::Started(mut child) = launched else {
+                    panic!("the stub's launch: {launched:?}");
+                };
+                let ended = descriptor::wait(&child.descriptor, true).unwrap();
+                assert_eq!(ended.and_then(|status| status.code()), Some(0));
+                let mut out = String::new();
+                let mut pipe = child.out.take().expect("the stub's standard output");
+                pipe.read_to_string(&mut out).unwrap();
+                (out, child.words.clone())
+            };
+            let (spaced, close) = (said(true), said(false));
+            assert_eq!((spaced.0.as_str(), close.0.as_str()), ("2 1\n", "2 0\n"));
+            assert_eq!(spaced.1, close.1);
+        },
     );
 }

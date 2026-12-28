@@ -143,10 +143,13 @@
 //!   read, and ahead of that mark's lay and of the arena's stage,
 //!   a start reads
 //!   two things ([`Stages::observed`]): whether the kernel's IOMMU class
-//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. It
+//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. Where
+//!   they show the no-IOMMU posture it also reads whether the kernel moves a
+//!   huge page by itself, by the registration's own rule
+//!   ([`frames_held`](super::dma::frames_held)). It
 //!   asks the registration's rule whether any decided address mode would
 //!   be admitted for them under its policy ([`DmaObserved::admitted`]).
-//!   Where none would, the start returns [`StartError::Dma`] with both
+//!   Where none would, the start returns [`StartError::Dma`] with its
 //!   readings and its reservation given back, and reaches no stage:
 //!   nothing is mapped, a start that keeps the boot's mark lays none,
 //!   and the environment, whose probe maps, enables
@@ -155,7 +158,9 @@
 //!   calling thread's mount table, by which no mount covers the kernel's
 //!   IOMMU class, a directory read of that class, `/sys/class/iommu`, and
 //!   a read of one byte of VFIO's module parameter
-//!   `enable_unsafe_noiommu_mode`, which calls no native library:
+//!   `enable_unsafe_noiommu_mode`, and under the no-IOMMU posture a read of
+//!   `/proc/meminfo` and of one or two entries of `/proc/sys/vm`, each
+//!   behind that mount table, which calls no native library:
 //!   it opens no VFIO container, group or device and no PCI resource,
 //!   changes no driver binding and writes no entry of the host. It
 //!   refuses nothing the registration would admit, since both ask the one
@@ -196,11 +201,12 @@ use super::registration::{
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError, stations_charge};
-use crate::bind::{BootMark, HeldStart, Host, Mappings, OwnerLock};
+use crate::bind::{BootMark, HeldStart, Host, Mappings, NodePages, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
-    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, Platform, PoolKind,
-    ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
+    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, InitError, InitPhase,
+    OsCode, Platform, PoolKind, Region, ReleaseBlocked, Released, RetainedMapping,
+    ValidatedBufferConfig,
 };
 
 /// What one start is configured with, beside its arguments. The value is
@@ -339,13 +345,16 @@ pub enum StartError<E> {
     /// read ahead of the lay of the boot's mark and of the arena: for the two
     /// observations this holds, the
     /// registration's rule refuses VA and PA alike, whichever the
-    /// environment would choose. No stage ran: nothing was mapped, a start
+    /// environment would choose; or the posture is the no-IOMMU one and the
+    /// kernel may move a huge page by itself, whose words
+    /// [`DmaObserved::movable`] holds. No stage ran: nothing was mapped, a start
     /// that keeps the boot's mark laid none, the
     /// environment was given no address, so no device was probed, and this
     /// start gave its reservation back.
     Dma(DmaObserved),
     /// Under [`MarkKeeper::Start`], if `admit_boot` or `lay_boot_mark` refuses the start, `run` returns the reservation before reporting `BootMark`, before the arena stage. `BootMark` stores the refusal's display text to preserve `StartError`'s `Clone` and `Eq` implementations: `BootMarkRefusal::Step` contains an `io::Error`.
     BootMark(String),
+    Unheld,
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
@@ -420,7 +429,8 @@ impl<E> StartError<E> {
             | Self::Second
             | Self::Core
             | Self::Dma(_)
-            | Self::BootMark(_) => return None,
+            | Self::BootMark(_)
+            | Self::Unheld => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -782,7 +792,8 @@ pub(crate) trait Stages<P: Platform> {
     /// The host's posture as it reads ahead of the environment: whether the
     /// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs
     /// in no-IOMMU mode, each `None` where unreadable, through the readers
-    /// the registration's mode step calls. The read acquires nothing: it
+    /// the registration's mode step calls, and under the no-IOMMU posture
+    /// whether the kernel may move a huge page by itself. The read acquires nothing: it
     /// opens no VFIO container, group or device and no PCI resource,
     /// changes no driver binding and writes no entry of the host.
     fn observed(&mut self) -> DmaObserved;
@@ -1085,7 +1096,7 @@ pub(crate) struct Native {
     log: Option<KeptLog>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
-    /// When `held` is `Some`, the arena uses `held` and the native environment uses `held.path()` as its hugepage directory.
+    /// When `held` is `Some`, the arena maps its file in the start's directory and the native environment takes that directory as its hugepage directory.
     held: Option<Arc<HeldStart>>,
 }
 
@@ -1540,6 +1551,12 @@ where
     C: CallerStage<P>,
     B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
 {
+    if config.dma.allow_no_iommu && held.is_none() {
+        return Ended {
+            body: Err(StartError::Unheld),
+            release: Ok(ReleaseReport::default()),
+        };
+    }
     run(
         &mut Native {
             held,
@@ -1559,6 +1576,27 @@ where
         caller,
         body,
     )
+}
+
+pub fn short_pool<R, E>(
+    config: &DataplaneConfig<'_>,
+    ended: &Ended<R, E>,
+    held: Option<&HeldStart>,
+    free: &NodePages,
+) -> Option<String> {
+    let Err(StartError::Arena(failure)) = &ended.body else {
+        return None;
+    };
+    let short = InitError::Os {
+        phase: InitPhase::Map,
+        region: Region::Buffers,
+        code: OsCode(libc::ENOMEM),
+    };
+    let arena = config.arena.validate().ok()?;
+    let page = arena.hugepage().bytes();
+    let wanted = u64::try_from(arena.backing_len() / page).ok()?;
+    let held = held.filter(|_| failure.error == short)?;
+    Some(held.short_pool(wanted, u64::try_from(page).ok()?, free.total()))
 }
 
 /// [`bring_up`] over `stages`. The arena and the environment are this
@@ -1655,7 +1693,12 @@ where
     let observed = stages.observed();
     if !observed.admitted(config.dma) {
         reservation.give_back();
-        return unstarted(StartError::Dma(observed));
+        // Where the policy forbids the posture, no change of the kernel's two settings would admit it.
+        let movable = observed.movable.filter(|_| config.dma.allow_no_iommu);
+        return unstarted(StartError::Dma(DmaObserved {
+            movable,
+            ..observed
+        }));
     }
     let laid = mark.map(|lock| lock.lay_boot_mark(boot).map(|laid| (lock, laid)));
     let laid = match laid.transpose() {
