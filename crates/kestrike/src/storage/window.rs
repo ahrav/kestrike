@@ -16,7 +16,7 @@ pub(super) const PASS: usize = 4096;
 /// Slots whose zones one step of a pass reads: 131,072 bytes of zones, the bytes of [`PASS`] records.
 pub(super) const STRIDE: usize = 16 * PASS;
 
-/// Zones a pass tests in one stride: 128 bytes, in which a span's zones seldom stand.
+/// Zones a pass tests together: 128 bytes, in which a span's zones seldom stand.
 const GROUP: usize = 64;
 
 pub(super) const ROUND: u32 = 4;
