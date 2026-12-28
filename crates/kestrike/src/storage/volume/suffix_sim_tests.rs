@@ -7938,3 +7938,199 @@ fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the
     assert_eq!(damage, [1], "a command of one block");
     assert!(ebs.report.tails.is_empty() && !ebs.installable());
 }
+
+#[derive(Debug)]
+struct RefilledSeen {
+    outcome: MetadataOutcome,
+    damage: u32,
+    tails: u32,
+    behind: u64,
+    entry: Option<Looked>,
+    bystander: Option<Looked>,
+    refill: Option<Looked>,
+}
+
+fn refilled_behind_a_lost_block(hdd: bool) -> RefilledSeen {
+    use super::super::super::boundary_tests::free_runs;
+    use super::super::super::device::BlockWrite;
+    use super::super::super::evict::Commit;
+    use super::super::super::evict_tests::generous;
+    use super::super::super::recovery::delta::{Block, Identity, verifies};
+    use super::super::super::volume_fixture::{extent, identity_bytes};
+    const BYSTANDER: u8 = 1;
+    const ENTRY: u8 = 2;
+    const LOST: u8 = 3;
+    const REFILL: u8 = 4;
+    let body = |n: u8| vec![n; 40];
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[suffix]));
+    let holds = |medium: &[u8], lsn: u64| {
+        let at = (DELTA + lsn) as usize * IO_UNIT;
+        let block = Block {
+            shard: shard(),
+            session,
+            lsn,
+        };
+        let unit = &medium[at..at + IO_UNIT];
+        verifies(Crc32c::detect(), BlockWrite::Atomic, block, session, unit)
+    };
+
+    let mut id = None;
+    for n in [BYSTANDER, ENTRY] {
+        let lease = publish(&storage, &mut dev, &key(n), &body(n)).expect("premise: it publishes");
+        id = id.or((n == ENTRY).then(|| lease.id()));
+    }
+    let id = id.expect("the entry");
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
+
+    let (_, r, idle) = log(&storage);
+    assert!(idle && r == 2, "premise: the cut stands at LSN 2: {r}");
+    drop(publish(&storage, &mut dev, &key(LOST), &body(LOST)).expect("premise: it publishes"));
+    settle(&storage, &mut dev.volume, &dev.control);
+    {
+        let mut reader = storage.register().unwrap();
+        let held: Vec<_> = [BYSTANDER, LOST]
+            .iter()
+            .map(|n| lookup(&mut reader, &key(*n), 4).unwrap())
+            .collect();
+        let victim = (0..64).find_map(|_| {
+            let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+            match step.commit {
+                Some(Commit::Evicted { victim, .. }) => Some(victim),
+                _ => None,
+            }
+        });
+        assert_eq!(victim, Some(id), "premise: the eviction takes the entry");
+        drop(held);
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    let prefix = (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+    assert!(prefix > r + 1, "premise: the removal's block is durable");
+    serve(&storage);
+    let (first, units) = (locator.start_unit(), u64::from(locator.len_units()));
+    let returned = (free_runs(&storage).into_iter())
+        .any(|(start, len)| start <= first && first + units <= start + len);
+    assert!(returned, "premise: slot service returned the entry's units");
+    let refilled = publish(&storage, &mut dev, &key(REFILL), &body(REFILL));
+    let refilled = refilled.expect("premise: the refill publishes");
+    let theirs = Identity {
+        key: key(REFILL),
+        allocation: refilled.id().record_tag(),
+        session,
+        version: 0,
+    };
+    drop(refilled);
+    assert!(
+        extent(&storage, &dev.control, locator)
+            == identity_bytes(&storage, &theirs, &key(REFILL)[..4], &body(REFILL)),
+        "premise: the entry's unit holds the refill's record"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert!(dev.control.held().is_empty());
+    drop(dev);
+    {
+        let mut medium = media.borrow_mut();
+        let block = (DELTA + r) as usize * IO_UNIT;
+        (medium[block..block + IO_UNIT].iter_mut()).for_each(|byte| *byte = !*byte);
+        assert!(
+            !holds(&medium, r) && holds(&medium, r + 1) && holds(&medium, r + 2),
+            "premise: block 2 is lost, and the removal's block and the refill's stand whole behind it"
+        );
+    }
+    let _kind = hdd.then(of_hdd);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            let warm = volume.recovery_report().warm;
+            let mut seen = RefilledSeen {
+                outcome: volume.metadata_outcome(),
+                damage: warm.suffix_damage,
+                tails: warm.suffix_tails,
+                behind: warm.suffix_behind,
+                entry: None,
+                bystander: None,
+                refill: None,
+            };
+            if seen.outcome != MetadataOutcome::Open {
+                return seen;
+            }
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            let mut looked = |n: u8| {
+                lookup(&mut reader, &key(n), 4).map(|lease| {
+                    let delivered = read_back(volume, control, &lease);
+                    (delivered.status, delivered.bytes)
+                })
+            };
+            seen.entry = Some(looked(ENTRY));
+            seen.bystander = Some(looked(BYSTANDER));
+            seen.refill = Some(looked(REFILL));
+            seen
+        },
+    )
+}
+
+#[test]
+fn a_removed_entry_whose_unit_was_refilled_reads_no_byte_behind_a_lost_block_inside_the_window_of_hdd()
+ {
+    let hdd = refilled_behind_a_lost_block(true);
+    assert_eq!(
+        (hdd.outcome, hdd.damage, hdd.tails, hdd.behind),
+        (MetadataOutcome::Open, 0, 1, 2),
+        "the lost block is the tail, with the removal's block and the refill's behind it: {hdd:?}"
+    );
+    assert_eq!(
+        hdd.entry,
+        Some(Ok((
+            ReadStatus::HeaderMismatch(HeaderMismatch::Key),
+            Vec::new()
+        ))),
+        "the restored entry's read ends at the header's key check with no byte of the refill: {hdd:?}"
+    );
+    assert_eq!(
+        hdd.bystander,
+        Some(Ok((ReadStatus::Complete, bytes(&key(1), &[1; 40])))),
+        "{hdd:?}"
+    );
+    assert_eq!(
+        hdd.refill,
+        Some(Err(LookupError::Missing)),
+        "the refill's INSERT stood behind the hole: {hdd:?}"
+    );
+    let ebs = refilled_behind_a_lost_block(false);
+    assert_eq!((ebs.damage, ebs.tails), (1, 0), "{ebs:?}");
+    assert!(
+        ebs.outcome != MetadataOutcome::Open && ebs.entry.is_none(),
+        "{ebs:?}"
+    );
+}
