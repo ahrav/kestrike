@@ -1537,6 +1537,10 @@ impl Core {
                 // SAFETY: `memory` belongs to a pending command, so the submit's caller keeps it mapped and reached by no other path; `len <= memory.byte_len()`, and the slice ends with this call.
                 let host = unsafe { slice::from_raw_parts_mut(memory.addr().as_ptr(), len) };
                 host.copy_from_slice(store);
+                if crate::probe::device_cold() {
+                    // SAFETY: `host` is the mapped read buffer of this command.
+                    unsafe { crate::probe::flush(host.as_ptr(), len) };
+                }
                 host
             }
             (Operation::Write, Mode::Direct) => {

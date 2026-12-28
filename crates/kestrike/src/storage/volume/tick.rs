@@ -482,6 +482,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         window_crcs: &mut self.window_crcs,
                         windows: self.read_windows as usize,
                     };
+                    let _p = crate::probe::scope(crate::probe::CHECK);
                     verify(
                         record,
                         &mut tables,
@@ -526,6 +527,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     continue;
                 };
                 let place = record.place(closed);
+                let again = crate::probe::ahead()
+                    && matches!(record.stage, Stage::Verifying(_))
+                    && budget > 0;
                 if matches!(record.stage, Stage::Reading) {
                     bound = bound.min(deadline);
                 }
@@ -535,6 +539,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     Some(_) => self.waiting.unshare(slot),
                     None if behind => self.waiting.wait(slot, true),
                     None => {}
+                }
+                if again {
+                    from = slot;
+                    unvisited += 1;
                 }
                 continue;
             }
@@ -632,6 +640,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             bound
         };
         let validated = self.tick.validate_bytes - budget;
+        crate::probe::count(crate::probe::C_SERVE, 1);
+        crate::probe::count(crate::probe::C_VALIDATED, validated as u64);
+        crate::probe::peak_validated(validated as u64);
+        crate::probe::count(crate::probe::C_SUBMITTED, u64::from(submitted));
+        if budget == 0 {
+            crate::probe::count(crate::probe::C_BUDGET_SPENT, 1);
+        }
         self.report.validated_bytes += validated as u64;
         (submitted, validated)
     }
@@ -853,20 +868,29 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Submits the next command of the operation in `slot`, which holds a grant on an open volume, for the grant itself or for a tick spending a kept grant.
     /// Buffer-pool exhaustion, a full read share, `TableFull` or `QueueFull` keeps the operation waiting for room; `Closed` or `Stopped` ends it `Quiesced`, `DeviceLost` or `DeviceGone` `Lost`, and any other refusal `DeviceError`.
     pub(super) fn submit_next(&mut self, slot: u32) -> Submission {
+        let _p = crate::probe::scope(crate::probe::SUBMIT);
         if self.share_full() {
+            crate::probe::count(crate::probe::C_BUSY_SHARE, 1);
             return Submission::Busy;
         }
         let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
+            crate::probe::count(crate::probe::C_BUSY_POOL, 1);
             return Submission::Busy;
         };
         let refusal = match self.submit_read(slot, buffer) {
             Ok(()) => return Submission::Submitted,
             Err(Unsubmitted::Locator) => return Submission::Deferred,
-            Err(Unsubmitted::Behind) => return Submission::Busy,
+            Err(Unsubmitted::Behind) => {
+                crate::probe::count(crate::probe::C_BUSY_BEHIND, 1);
+                return Submission::Busy;
+            }
             Err(Unsubmitted::Refused(refusal)) => refusal,
         };
         let status = match refusal {
-            refusal if busy(refusal) => return Submission::Busy,
+            refusal if busy(refusal) => {
+                crate::probe::count(crate::probe::C_BUSY_FULL, 1);
+                return Submission::Busy;
+            }
             Refusal::Closed | Refusal::Stopped => ReadStatus::Quiesced,
             refusal if lost(refusal) => {
                 self.lose();
@@ -958,13 +982,23 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// An empty pool or a submit refused as full is `Busy`; any other refusal is `Ended`, keeps the grant for the read's next command, and `DeviceLost` or `DeviceGone` loses the volume.
     pub(super) fn submit_next_ahead(&mut self, slot: u32) -> Submission {
         let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
+            crate::probe::count(crate::probe::C_AHEAD_POOL, 1);
             return Submission::Busy;
         };
         match self.submit_ahead(slot, buffer) {
-            Ok(()) => Submission::Submitted,
+            Ok(()) => {
+                crate::probe::count(crate::probe::C_AHEAD_SUBMITTED, 1);
+                Submission::Submitted
+            }
             Err(Unsubmitted::Locator) => Submission::Deferred,
-            Err(Unsubmitted::Behind) => Submission::Busy,
-            Err(Unsubmitted::Refused(refusal)) if busy(refusal) => Submission::Busy,
+            Err(Unsubmitted::Behind) => {
+                crate::probe::count(crate::probe::C_AHEAD_BEHIND, 1);
+                Submission::Busy
+            }
+            Err(Unsubmitted::Refused(refusal)) if busy(refusal) => {
+                crate::probe::count(crate::probe::C_AHEAD_FULL, 1);
+                Submission::Busy
+            }
             Err(Unsubmitted::Refused(refusal)) if lost(refusal) => {
                 self.lose();
                 Submission::Ended

@@ -1151,11 +1151,17 @@ impl Pool {
     /// address and the hint alone receives it, so every `slot` is accepted.
     #[inline(always)]
     pub(super) fn prefetch_record_read(&self, slot: usize) {
+        if crate::probe::slot_hints_off() {
+            return;
+        }
         hint_read(self.records().as_ptr().wrapping_add(slot).cast());
     }
 
     #[inline(always)]
     pub(super) fn prefetch_columns_read(&self, slot: usize) {
+        if crate::probe::slot_hints_off() {
+            return;
+        }
         hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
         hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
     }

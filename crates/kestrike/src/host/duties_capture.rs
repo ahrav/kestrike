@@ -458,6 +458,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Option<Exit> {
         let capture = self.capture.as_mut()?;
+        let stage: u8 = match &capture.pass {
+            Pass::Idle => 0,
+            Pass::Walking { .. } => 1,
+            Pass::Walked { .. } => 2,
+            Pass::Encoding { .. } => 3,
+            Pass::Writing { unit, .. } => match unit {
+                Unit::Write(_) | Unit::Rewrite(..) => 4,
+                Unit::Written(_) | Unit::Rewritten(..) => 5,
+                Unit::Read(..) => 6,
+                Unit::Reading(..) => 7,
+            },
+            Pass::Proving { .. } => 8,
+            Pass::Publishing { .. } => 9,
+            Pass::Finishing { .. } => 10,
+        };
+        crate::probe::set_pass(stage);
+        let _p = crate::probe::scope(match stage {
+            0 => crate::probe::DUTIES,
+            1 => crate::probe::PASS_WALK,
+            4..=7 => crate::probe::PASS_UNIT,
+            _ => crate::probe::PASS_REST,
+        });
         if std::mem::take(&mut capture.landed) {
             return None;
         }
@@ -673,7 +695,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Result<bool, CaptureError> {
         #[cfg(test)]
-        if self.period_only || self.margin_only {
+        if self.period_only || self.margin_only || crate::probe::publish_ahead_off() {
             return Ok(false);
         }
         let view_us = self.periods.view_us.max(1);

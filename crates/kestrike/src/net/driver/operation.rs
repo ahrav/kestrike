@@ -717,6 +717,7 @@ impl Operation {
             Engine::Idle => None,
             Engine::Get { id, manifest } => {
                 // One copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
+                let copy_scope = crate::probe::scope(crate::probe::CL_COPY);
                 while let Some(lease) = client.take(*id) {
                     *manifest = Some(lease.manifest());
                     #[cfg(test)]
@@ -735,6 +736,7 @@ impl Operation {
                     // The engine refuses a manifest above the get's caps, and a get's buffer holds both caps, so every fragment lies inside it.
                     buffer[at..at + lease.bytes().len()].copy_from_slice(lease.bytes());
                 }
+                drop(copy_scope);
                 let decided = client.terminal(*id)?;
                 let (outcome, status) = match decided.outcome {
                     // No completion names allocation zero. The wire admits a manifest that names it on START, DATA and COMPLETE, so the driver is the first to judge it, where a fragment's lease gave the manifest: the get fails with no byte, under the endpoint whose frames carried the manifest, and the fragments it copied are cleared where it ends.
