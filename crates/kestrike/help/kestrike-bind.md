@@ -1538,9 +1538,9 @@ finds no `mappings`, it refuses with `Mappings(Io(..))` of kind
 the ID that the bind's `--volume` gave.
 
 A release with `--volume <id> --detached` states that the named volume
-was detached from the instance inside this boot. The recorded
-controller's address then fails the release's device check whatever PCI
-IDs and driver stand there. Where a row of the identity table holds the
+was detached from the instance and stays detached. Over a record of this
+boot, the recorded controller's address then fails the release's device
+check whatever PCI IDs and driver stand there. Where a row of the identity table holds the
 recorded kind and PCI IDs and the kernel's listing of PCI functions holds
 no entry of that address, each as stated above, the release
 skips the address, restores the record's ENI where it names one, removes
@@ -1569,7 +1569,8 @@ clear. That look reads the serial of each controller of the host's
 controller listing under a whole `/sys` and answers `not-found` only
 behind all of them. Where a controller carries the recorded serial, the
 release refuses with `Mappings(Boot)` and keeps the record, and its
-cause line names that controller's address: the volume then stands on
+cause line names that controller's address, or, where that controller
+fails a later check of the look, the look's end: the volume then stands on
 the host, and a bind with `--earlier-boot` binds it there. Where the
 look ends otherwise, as under a mount over the controller listing or
 beside a controller whose serial does not read, the release refuses the
