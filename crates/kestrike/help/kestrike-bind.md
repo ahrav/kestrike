@@ -735,14 +735,19 @@ of its link-local address and the local table's `multicast ff00::/8`,
 which an ENI whose link is up and ready with IPv6 enabled holds with no
 IPv6 address as well, also
 refuses with `routes`, and with `tables` where the IPv6 listing is
-that of a table named `all` and leaves it out; an IPv4 or IPv6 rule
-naming the ENI, one of its altnames or one of its addresses refuses with
-`rules`. Behind the first line of `Eni(Management)`, `routes` and `rules`
+that of a table named `all` and leaves it out; an IPv4 rule of which a
+word behind its priority is the ENI's name, a word of one of its
+altnames or one of its addresses, a table's or a protocol's name among
+those words, refuses with `rules`, and so does an IPv6 rule whose `iif`
+or `oif` is, whole, the ENI's name or one of its altnames, or whose
+`src` or `dst` is its link-local address, and an IPv6 rule outside its
+row of the form. Behind the first line of `Eni(Management)`, `routes` and `rules`
 a bind prints three classes of the ENI's entries as the `ip` listings of
 that run read them: its default routes of the main table; its routes
 of another table, without the kernel's own entries of its
-addresses; and the rules that name it by its name, one of its
-altnames or one of its addresses. An IPv4 entry prints as the words of
+addresses; and the rules that name it, an IPv4 rule by a word behind
+its priority and an IPv6 rule by its `iif`, `oif`, `src` or `dst`, as
+stated above. An IPv4 entry prints as the words of
 its line; an IPv6 entry prints as compact words of the members of its
 object in the JSON listing, in their order, each name followed by its
 value where the words hold one, as

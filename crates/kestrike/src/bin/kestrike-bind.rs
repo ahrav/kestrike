@@ -1000,9 +1000,12 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
         ),
         EniError::Unverifiable("rules") => classes_slip(
             &format!(
-                "a rule that the capture read, of IPv4 or IPv6, names the interface of --eni \
-                 {eni}, one of its altnames or one of its addresses, or a rule of the IPv6 \
-                 listing stands outside the form the tool takes"
+                "a word behind the priority of an IPv4 rule that the capture read is the name of \
+                 the interface of --eni {eni}, a word of one of its altnames or one of its \
+                 addresses, as a table's or a protocol's name can be, or the iif or oif of an \
+                 IPv6 rule is, whole, that name or one of its altnames, or its src or dst the \
+                 interface's link-local address, or a rule of the IPv6 listing stands outside \
+                 the form the tool takes"
             ),
             classes,
         ),
@@ -5276,9 +5279,12 @@ mod tests {
             (
                 EniError::Unverifiable("rules"),
                 "kestrike-bind: Eni(Unverifiable(\"rules\"))",
-                "a rule that the capture read, of IPv4 or IPv6, names the interface of --eni \
-                 eni-0123456789abcdef0, one of its altnames or one of its addresses, or a rule \
-                 of the IPv6 listing stands outside the form the tool takes; of that interface",
+                "a word behind the priority of an IPv4 rule that the capture read is the name of \
+                 the interface of --eni eni-0123456789abcdef0, a word of one of its altnames or \
+                 one of its addresses, as a table's or a protocol's name can be, or the iif or \
+                 oif of an IPv6 rule is, whole, that name or one of its altnames, or its src or \
+                 dst the interface's link-local address, or a rule of the IPv6 listing stands \
+                 outside the form the tool takes; of that interface",
             ),
         ];
         let empty = EniClasses {
