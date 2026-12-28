@@ -89,13 +89,16 @@ format out.
 
 The checkpoint unit's write range holds every version a build's captures give a slot, as the shard record's
 does (the same table). A slot of version 2 is one whose unit 0 states the index key pair of its writer. A slot of
-version 3 is one whose unit 0 also states the eviction hand, and the first row of each of its members holds that
-member's read mark. A build
+version 3 is one whose unit 0 also states the eviction hand and the age classes, and the first row of each of its
+members holds that member's read mark and its age class, one of 128 by the member's insertion step between the
+oldest member of the eviction list and the capture's cut. A build
 of this revision declares reads of checkpoint unit versions 0 to 3 and writes of version 3: each capture states
 the index key pair of its storage, the pair the storage opened warm from or the pair it drew
 (`Storage::capture_key_pair` of the cache storage), and the eviction hand that its start read
-(`CaptureStarted::hand`). It loads a slot of version 2 warm, with every read mark clear and its eviction list
-started at the slot that its writer session draws. The gate refuses an artifact that reads checkpoint unit
+(`CaptureStarted::hand`). It loads a slot of version 3 with its eviction list linked by age class, in slot order
+inside a class, and the eviction hand on the stated slot where a selection of its capturing session set that
+hand, and a slot of version 2 warm, with every read mark clear, its eviction list in slot order and the hand on the
+slot that its writer session draws. The gate refuses an artifact that reads checkpoint unit
 versions 0 to 2 while a present build declares writes of version 3, a build of this revision among them, as
 the target and as the present build
 (`failover::rollout::tests::gate::the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_2_alone`),

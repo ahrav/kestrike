@@ -2591,7 +2591,7 @@ While the remedy is open, the operator does not:
   below the one that the build that last served the volume writes, as an earlier artifact's does: through
   version 1 behind a build that declares writes of version 2, or through version 2 behind one that declares
   writes of version 3.
-  Such a build refuses every slot that states a part its row leaves out, the pair or the hand, a whole one among them, so its entry says nothing of
+  Such a build refuses every slot that states a part its row leaves out, the pair or the hand with its age classes, a whole one among them, so its entry says nothing of
   the device either way, and an `unloadable` entry shows that the record still names the checkpoint:
   [RB-rollback](RB-rollback.md#what-the-code-does) states the floor and what a start below it leaves. Compare
   the two builds' declared rows for the checkpoint unit (`kestrike-inspect format-set`), under the marks
