@@ -266,8 +266,10 @@ const IP_SHOW6: [&str; 6] = ["-6", "-json", "-details", "-N", "-batch", "-"];
 /// asked alone: whose route a route is rests on its `dev` and on each next
 /// hop's, and no listing by device is taken as the whole of a device's
 /// routes. The three hold no word of a host, so the input is this text
-/// as it stands.
-const SHOWS6: &str = "link show\nroute show table all\nrule show\n";
+/// as it stands. A settled listing run's compare (`compared` in
+/// `host.rs`) tells the kind of each array by the first two words of the
+/// line that asked for it.
+pub(super) const SHOWS6: &str = "link show\nroute show table all\nrule show\n";
 /// The numbers `-N` prints for what the kernel's own IPv6 entries of a
 /// device hold: the route types unicast, local and multicast, the local
 /// table and the protocol of a route the kernel wrote.

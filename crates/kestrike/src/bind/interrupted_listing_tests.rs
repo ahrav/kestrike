@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
-use super::eni::EniError;
+use super::eni::{EniError, SHOWS6};
 use super::fake_links::{self, Link};
 use super::fake_routes::{self, Route, Rule};
 use super::fixture::{
@@ -1927,15 +1927,11 @@ fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_b
     });
 }
 
-/// The commands a capture feeds its IPv6 program, one on a line: the
-/// host's links, every IPv6 route of the host and the host's IPv6 rules.
-const SHOWN6: &str = "link show\nroute show table all\nrule show\n";
-
 /// The fixture's two devices, as a capture's IPv6 program lists them.
 fn links6() -> Vec<Link> {
     vec![
         Link::ether(5, "ens5", "0a:00:00:00:00:05"),
-        Link::ether(6, "ens6", "0a:11:22:33:44:55"),
+        fake_links::ens6(),
     ]
 }
 
@@ -1981,7 +1977,7 @@ fn settled_through(runs: &[&str]) -> (Ended, usize) {
     let args = ["-c", SCRIPTED, "ip", &noted_at, &printed_at];
     let answer = (RUNNER.start_settled_listing("sh", &args))
         .expect("premise: the stand-in starts")
-        .feed(SHOWN6)
+        .feed(SHOWS6)
         .finish();
     let ran = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
     (Ended::of(&answer, last), ran)
@@ -2063,8 +2059,8 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
     for (one, other) in &alike {
         assert_ne!(one, other, "premise: the two outputs differ");
         assert_eq!(
-            compared(one, SHOWN6),
-            compared(other, SHOWN6),
+            compared(one, SHOWS6),
+            compared(other, SHOWS6),
             "{one:?} and {other:?}"
         );
     }
@@ -2102,8 +2098,8 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
     ];
     for (one, other) in &apart {
         assert_ne!(
-            compared(one, SHOWN6),
-            compared(other, SHOWN6),
+            compared(one, SHOWS6),
+            compared(other, SHOWS6),
             "{one:?} and {other:?}"
         );
     }
@@ -2130,12 +2126,12 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
         format!("{route} expires 1796sec pref medium\n"),
     );
     assert_eq!(
-        compared(&one, SHOWN6),
-        compared(&other, SHOWN6),
+        compared(&one, SHOWS6),
+        compared(&other, SHOWS6),
         "printed lines under the commands of the IPv6 program"
     );
     assert_eq!(
-        compared(&one, SHOWN6),
+        compared(&one, SHOWS6),
         compared(&one, ROUTES_SHOWN),
         "printed lines are the same units under whatever commands"
     );
@@ -2148,8 +2144,8 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
     };
     let (whole, later) = (expiring(1797), expiring(1796));
     assert_eq!(
-        compared(&whole, SHOWN6),
-        compared(&later, SHOWN6),
+        compared(&whole, SHOWS6),
+        compared(&later, SHOWS6),
         "premise: the three arrays whole differ in nothing the compare counts"
     );
     // Each change takes the output out of the closed form for the three commands.
@@ -2180,12 +2176,12 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
         let (one, other) = (change(&whole), change(&later));
         assert_ne!(one, whole, "premise: {name} changes the output");
         assert_ne!(
-            compared(&one, SHOWN6),
-            compared(&other, SHOWN6),
+            compared(&one, SHOWS6),
+            compared(&other, SHOWS6),
             "{name}: {one:?} and {other:?}"
         );
         assert!(
-            (compared(&one, SHOWN6).iter()).all(|unit| matches!(unit, Unit::Line(_))),
+            (compared(&one, SHOWS6).iter()).all(|unit| matches!(unit, Unit::Line(_))),
             "{name}: each unit is a line"
         );
     }
@@ -2203,7 +2199,7 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
 fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
     // The units of three arrays whose link, route and rule elements are the texts given.
     let units = |link: &str, route: &str, rule: &str| {
-        let units = compared(&format!("[{link}]\n[{route}]\n[{rule}]\n"), SHOWN6);
+        let units = compared(&format!("[{link}]\n[{route}]\n[{rule}]\n"), SHOWS6);
         assert_eq!(units.len(), 3, "premise: three arrays of one element each");
         units
     };
