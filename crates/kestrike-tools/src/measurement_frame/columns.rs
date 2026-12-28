@@ -1,5 +1,6 @@
 //! The four evidence columns of a receipt, filled from its judged cells, and the gaps a frame and a
-//! campaign header leave open.
+//! campaign header leave open. The module owns the reading of the frame's `comparison.row_classes`,
+//! [`admits_class`], which the columns ask for their rows and [`cited`](super::cited) for a target.
 
 use super::cell::{contains, key_of, keys_of, label, member, object, platform_problem};
 use super::vocabulary::{CLASSES, COLD, EVIDENCE, IDENTITY, WARM_ONLY, string};
@@ -121,14 +122,16 @@ fn terms(frame: &Value) -> Result<(&Object, &Object), Refusal> {
     Ok((section("fields")?, section("stages")?))
 }
 
-/// `admits_class` tells whether the frame measures the term `name` under `class`. `only` is the
-/// frame's `comparison.row_classes`, which maps a term to the classes it has rows under: a term
-/// with no member there is measured under every class, and a term with one under the classes its
-/// member holds alone.
+/// `admits_class` tells whether `only` admits `class` for the field or stage `name`. `only` is the
+/// frame's `comparison.row_classes`, which maps a name to the classes it has rows under: a name
+/// with no member there is admitted under every class, and a name with one under the classes its
+/// member holds alone. The answer states what the frame excludes. It does not show that the frame
+/// defines a field or a stage of that name, has a row for it or holds a bound on it.
 ///
-/// It has two uses, and `for_target` tells them apart. [`columns`] asks with `false` which rows a
-/// column lists, and the list alone decides. [`cited`](super::cited) asks with `true` whether a
-/// target may name the term under the class, and then the cold class [`COLD`] also admits no field
+/// It has two uses, and `for_target` tells them apart. [`columns`] asks with `false` for the class
+/// restriction of a column's rows, which the list alone decides. [`cited`](super::cited) asks with
+/// `true` whether the frame excludes the class for a target's field or stage, and then the cold
+/// class [`COLD`] also admits no field
 /// of [`WARM_ONLY`], on which no stratum of that class holds a bound
 /// ([`member_keys`](super::member_keys)), whatever the list states.
 ///

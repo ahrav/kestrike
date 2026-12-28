@@ -1574,8 +1574,8 @@ fn citing(records: &Records, cell: &str) -> Comparison {
 /// any text, a kind test that replaces the verdict's and a test that takes `inconclusive` alone.
 /// Under the first two keys, an entry of a listed verdict and kind resolves as well, which rejects
 /// a test of the key's field against the frame's fields and stages, or of the key's kind against
-/// the kinds its term admits, that stands beside the entry's. These rows exercise the tests of the
-/// entry's verdict and kind.
+/// the kinds that field admits, that stands beside the entry's. These rows exercise the tests of
+/// the entry's verdict and kind.
 #[test]
 fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     let (records, log) = scored(None, &[&warm_idle()]);
@@ -1685,11 +1685,13 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     assert_eq!(found, expected);
 }
 
-/// `ticket_citing` cites `cell` of `receipt` in `campaign`, reports the campaign under `records`
-/// and `log` and returns what its ticket holds: whether the target is the citation of `cell`, with
-/// `None` for a null target, then the bound verdict and the reasons. It requires the `rto` member of
-/// the campaign's blocks to regress and the receipt to hold no reason on the campaign's id, and
-/// names `row` where either fails.
+/// `ticket_citing` cites `cell` of `receipt` in `campaign`, as [`Comparison::cite`] takes a
+/// receipt, reports the campaign and returns what the ticket of that report holds: whether the
+/// `cell` text of the ticket's target is `cell`, with `None` for a null target, then the bound
+/// verdict and the reasons. The campaign is judged under the records it was built from; `records`
+/// are those records, for the held reads, and `log` their log. It requires the `rto` member of
+/// the campaign's blocks to regress and the campaign's report to hold no reason that opens with
+/// the words of an id mismatch, [`ID_MISMATCH`], and names `row` where either fails.
 fn ticket_citing(
     campaign: &mut Comparison,
     receipt: &Value,
@@ -1719,16 +1721,17 @@ fn ticket_citing(
 }
 
 /// Under a policy pin above [`LAST_TARGETLESS`], a target whose key, entry and campaign pass the
-/// other checks resolves only where the citing frame measures the key's field under the key's
-/// class.
+/// other checks resolves only where the citing frame does not exclude the key's class for the
+/// key's field: the frame's row classes do not name the field without the class, and the field is
+/// no warm-only one under the cold class.
 ///
 /// One report writes the cells, each with hardware evidence at the stratum `recovery`, and every
 /// entry holds the kind `hardware` and the verdict `inconclusive`. A campaign built for each key
 /// over regressing blocks then cites that key in the whole receipt. The rows exercise the frame's
 /// `comparison.row_classes` for the field it lists under each class and for a field and a stage it
 /// does not list, and the warm-only fields under the cold class. A refused target is null: the
-/// ticket is undecided and names the key as no cell identity. A resolved target is the citation of
-/// the key the campaign named, and the ticket reads the regression of the blocks.
+/// ticket is undecided and names the key as no cell identity. A resolved target names the cell
+/// the campaign cited, and the ticket reads the regression of the blocks.
 ///
 /// Each refused key is cited twice more. In a copy of the receipt that names another campaign the
 /// ticket reads the sentence of the campaign's comparison and not the identity's, so the class's
@@ -2322,9 +2325,9 @@ fn policy_at(version: u64) -> (Records, Value) {
     build(None, None, Some(&edit), true)
 }
 
-/// The id takes the target, and a citation the conditions on the entry's kind and on the key's
-/// campaign, under every policy pin above
-/// [`LAST_TARGETLESS`] and under none at or below it. A campaign whose own pin is 5 derives the
+/// The id takes the target under every policy pin above [`LAST_TARGETLESS`] and under none at or
+/// below it, and so does a citation take two conditions: that the entry hold a listed evidence
+/// kind, and that the key name a campaign as a nonempty text. A campaign whose own pin is 5 derives the
 /// seven-part id though it cites a target, and one whose own pin is 8 the ten-part id: each is
 /// judged under its own records, resolves its target and holds no reason on its id. That rejects a
 /// derivation that takes the target at version 7 alone, and one that leaves it out at version 6

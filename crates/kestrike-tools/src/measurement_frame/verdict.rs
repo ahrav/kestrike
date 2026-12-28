@@ -174,13 +174,16 @@ pub(super) struct Term {
 ///
 /// `term` is the test of the form of a key's class, field and stratum, and it carries the key's
 /// `campaign` as the key holds it. A report applies `term` to the cell of the campaign's own
-/// target, with no file read, for the three words that [`campaign_id`](super::campaign_id) takes
-/// from the target: a key that names a term gives the id its words whether or not the target
-/// resolves. [`cited`] applies it to the cell its target names in the receipt it read and gives a
-/// citation problem for a key with no term. A citation asks more of a key than a term: [`cited`]
-/// tests the entry and the campaign of a key with one itself, and for a campaign whose own policy
-/// pin stands above `LAST_TARGETLESS` it refuses a term whose class the citing frame does not
-/// measure its field under, a warm-only field under the cold class among them. Dropping the parsed
+/// target, with no file read, for what [`campaign_id`](super::campaign_id) takes from a target. An
+/// id that takes its target, that of a campaign whose own policy pin stands above
+/// `LAST_TARGETLESS`, uses the class, the field and the projected stratum of a key that names a
+/// term, whether or not the citation resolves; a campaign at or below that version takes no word
+/// of its target into its id. [`cited`] applies `term` to the cell its target names in the receipt
+/// it read and gives a citation problem for a key with no term. A citation asks more of a key than
+/// a term: [`cited`] tests the entry and the campaign of a key with one itself, and for a campaign
+/// above that version it refuses a key whose class the citing frame excludes for its field, where
+/// the row classes name the field without the class or the field is warm-only and the class the
+/// cold one. Dropping the parsed
 /// key recurses through its levels, as [`identity_values`] states.
 pub(super) fn term(cell: &Text) -> Option<Term> {
     let named = identity_values(cell);
@@ -221,8 +224,10 @@ pub(super) fn term(cell: &Text) -> Option<Term> {
 /// is no [`text()`], or whose class is none of [`CLASSES`]; an entry that is no object, whose `verdict`
 /// is none of [`VERDICT_NAMES`] or, with `Some`, whose `evidence` is none of [`EVIDENCE`]; with
 /// `Some`, a key whose `campaign` is no [`text()`]; a key's `campaign` unequal to the
-/// receipt's, null where the receipt holds none; and last, with `Some`, a key whose class the list
-/// does not admit for its field. A target reads the sentence of the first check it fails.
+/// receipt's, null where the receipt holds none; and last, with `Some`, a key whose class the
+/// citing frame excludes for its field: the list names the field without the class, or the field
+/// is warm-only and the class is the cold one, whether or not the list names the field. A target
+/// reads the sentence of the first check it fails.
 /// [`parse()`] refuses a receipt nested past
 /// [`crate::json::MAX_DEPTH`] levels or holding an integer of more than 4,300 digits
 /// (`json::MAX_INTEGER_DIGITS`).
@@ -241,28 +246,31 @@ pub(super) fn term(cell: &Text) -> Option<Term> {
 /// The last test is `admits_class` of `columns.rs` for a target, on the key's field and class and
 /// on the list.
 /// It refuses a field that the list names without the key's class, and a warm-only field under the
-/// cold class. An entry holds a kind under any class of the frame, since
-/// [`judge_cell`](super::judge_cell) writes the kind from the cell's class, field and kind alone,
-/// so the list is held here. The test reads the list and the key's two words alone: a field or a
-/// stage outside the list passes under every class but that cold pairing, also where the frame
-/// names no such term. The refused key reads as no cell
+/// cold class whether or not the list names it. A report marks with a kind each entry it returns
+/// for a recognized cell whose field admits the cell's kind, whatever the row classes say, so the
+/// list is held here. The test reads the list and the key's two words alone: a field or a
+/// stage outside the list passes it under every class but that cold pairing, also where the frame
+/// defines no field or stage of that name. Passing it shows that the citing frame does not
+/// exclude the key's class for the key's field. It does not show that the frame defines the
+/// field, has a row for it or holds a bound on it. The refused key
+/// reads as no cell
 /// identity, the sentence of a key with no term. The list is the citing campaign's, whatever frame
 /// the cited receipt was written under: the receipt is the one file `cited` opens.
 ///
 /// The test of the form of the key's class, field and stratum is `term`, which a report applies to
-/// the same text: a key that names a term is a key whose class, field and stratum
+/// the same text: a key that names a term is a key whose class, field and projected stratum
 /// [`campaign_id`](super::campaign_id) takes for a campaign whose id holds its target, and those
-/// three words are all that the id takes from the target. A citation asks more than a term. The
+/// three parts are all that the id takes from the target. A citation asks more than a term. The
 /// tests of the entry, of the key's campaign and of the class stand in `cited`, in that order, so a
-/// key can give the id its words and still draw a citation problem.
+/// key can give the id those parts and still draw a citation problem.
 ///
 /// # Errors
 ///
 /// `cited` returns a fault when a non-null `target` is not an object, a lookup of `receipt` or `cell`
 /// finds the key missing, or the `cell` lookup yields a list or an object. `cited` propagates faults
 /// from [`evidence_problem`] and [`parse()`], and the fault of `admits_class` for a list that is
-/// no object or that holds a number, a boolean or null for the key's field, which is reached only
-/// behind every problem above.
+/// no object or that holds a number, a boolean or null for the key's field. That fault stands
+/// behind the comparison of the campaigns and ahead of the cold class's refusal.
 pub fn cited(target: &Value, row_classes: Option<&Value>) -> Result<Result<Object, Text>, Refusal> {
     if matches!(target, Value::Null) {
         return Ok(Err(Text::from(NO_TARGET)));
