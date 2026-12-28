@@ -1126,7 +1126,7 @@ impl<'a> UploadCore<'a> {
                 upload.handed = true;
             }
             // The READY, ACK and RESULT arms below require the shape fixed by PREPARE. Canonical frames bound their receipt index and grant by their fragment count, so matching shapes bound both by the prepared count.
-            (Kind::PutReady, Phase::Ready) if upload.fits(header) => {
+            (Kind::PutReady, Phase::Ready | Phase::Received) if upload.fits(header) => {
                 upload.sends = 0;
                 upload.grant = upload.grant.max(header.grant);
             }

@@ -1229,7 +1229,7 @@ impl<'b> Frame<'b> {
             .expect("a bootstrap kind's body holds its caps")
     }
 
-    /// The MAC input for `endpoint` and `direction`, with the frame's whole body as the covered body. `None` for DATA, whose covered body is the universal hash of its body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
+    /// The MAC input for `endpoint` and `direction`, with the frame's whole body as the covered body. `None` for DATA and PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
     pub fn mac_input(&self, endpoint: u32, direction: Direction) -> Option<MacInput<'b>> {
         if digest_direction(self.kind as u8).is_some() {
             return None;
@@ -1278,7 +1278,7 @@ pub struct MacInput<'b> {
     pub endpoint: u32,
     pub direction: Direction,
     pub header: &'b [u8; AUTHENTICATED_LEN],
-    /// The covered body in at most two borrowed slices: the whole body of a frame other than DATA, and a DATA frame's 16-byte body digest.
+    /// The covered body in at most two borrowed slices: the whole body of a frame other than DATA and PUT DATA, and the 16-byte body digest of either of those.
     pub body: [&'b [u8]; MAX_PAYLOAD_SLICES],
 }
 
@@ -1324,7 +1324,7 @@ impl<'b> MacInput<'b> {
 /// The MAC input bytes after header bytes `[0, 112)`.
 #[derive(Clone, Copy)]
 pub(super) enum Suffix {
-    /// For a non-DATA kind byte, when both body slices are empty, the suffix contains header bytes `[112, 160)`, then the body CRC `[164, 168)`.
+    /// For a kind byte other than DATA's and PUT DATA's, when both body slices are empty, the suffix contains header bytes `[112, 160)`, then the body CRC `[164, 168)`.
     Header,
     Digest([u8; DATA_DIGEST_LEN]),
     /// For every other input, the suffix contains header bytes `[112, 176)`, then both body slices.
@@ -1619,7 +1619,7 @@ fn encode_header(
 
 /// The MAC input for the encoded header uses the `payload` slices passed to [`encode`] as its covered body.
 ///
-/// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA, whose covered body is the universal hash of its body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
+/// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA or PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
 #[inline]
 pub fn mac_input_for<'b>(
     encoded: &'b [u8; HEADER_LEN],

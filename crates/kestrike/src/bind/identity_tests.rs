@@ -232,7 +232,9 @@ fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s
     let unnamed = Err(IdentityError::Attribute("namespace"));
     renamed("nvme1/nvme1n1", "nvme1/nvme1n01");
     assert_eq!(resolved(), unnamed);
-    renamed("nvme1/nvme1n01", "nvme1/nvme1n10");
+    renamed("nvme1/nvme1n01", "nvme1/nvme1n0");
+    assert_eq!(resolved(), unnamed);
+    renamed("nvme1/nvme1n0", "nvme1/nvme1n10");
     assert_eq!(resolved().as_deref(), Ok("nvme1n10"));
     renamed("nvme1/nvme1n10", "nvme1/nvme01n1");
     renamed("nvme1", "nvme01");
@@ -265,6 +267,7 @@ fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node()
         ("nvme090", "nvme090n1"),
         ("nvme90", "nvme90n01"),
         ("nvme90", "nvme90n00"),
+        ("nvme90", "nvme90n0"),
         ("nvme90", "nvme90n"),
         ("nvme90", "nvme90n1x"),
     ] {
@@ -285,6 +288,20 @@ fn an_unreadable_serial_on_any_controller_refuses_resolution() {
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Attribute("serial"))
     );
+    // Space padding keeps the serial text fixed while the test varies the file length across the 64 KiB boundary.
+    fs::remove_dir(&serial).unwrap();
+    for (bytes, resolves) in [(65_536, true), (65_537, false)] {
+        let name = "vol0aaaaaaaaaaaaaaaaa";
+        let text = format!("{name}{}\n", " ".repeat(bytes - name.len() - 1));
+        assert_eq!(text.len(), bytes, "premise");
+        fs::write(&serial, text).unwrap();
+        let resolved = fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).map(drop);
+        let expected = match resolves {
+            true => Ok(()),
+            false => Err(IdentityError::Attribute("serial")),
+        };
+        assert_eq!(resolved, expected, "a serial file of {bytes} bytes");
+    }
 }
 
 #[test]
@@ -10814,29 +10831,6 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
     );
 }
 
-/// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
-/// the thread opens yields a failed read. The filter lasts for the thread's life.
-fn fail_directory_reads() {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: code as u16,
-        jt,
-        jf: 0,
-        k,
-    };
-    // The system call's number is the first word of `seccomp_data`.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(
-            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-            1,
-            libc::SYS_getdents64 as u32,
-        ),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
-    ];
-    crate::seccomp::install(&filter, 0);
-}
-
 /// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its
 /// first read fails. A fresh child runs this case alone, so a host that refuses the filter ends that child.
 #[test]
@@ -10858,7 +10852,7 @@ fn a_listing_read_under_the_filter_is_unverifiable() {
     let listing = fixture.host.sys.join("class/nvme");
     let (first, resolved) = thread::scope(|scope| {
         let filtered = scope.spawn(|| {
-            fail_directory_reads();
+            super::tool_tests::refuse(libc::SYS_getdents64, libc::EIO);
             let first = fs::read_dir(&listing).map(|mut entries| {
                 let first = entries.next().map(|entry| entry.map(|entry| entry.path()));
                 first.map(|entry| entry.map_err(|error| error.raw_os_error()))

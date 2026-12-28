@@ -3,8 +3,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::storage::EngineBudget;
 use crate::storage::owner_fixture::{arena, storage};
+use crate::storage::{CacheVersion, EngineBudget};
 
 use super::datagram::PeerId;
 use super::fetch::Outcome;
@@ -12,7 +12,7 @@ use super::frame::{Header, Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::owner::{OwnerConfig, OwnerError};
-use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload, pool};
+use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, key, payload, pool};
 use super::put::PutConfig;
 use super::put_tests::{Scene, error, request, scene_with, send_all, start_owner, upload_at};
 use super::requests::GENERATION_LIMIT;
@@ -532,7 +532,11 @@ fn a_get_that_ended_keeps_its_place_until_the_link_returns_its_buffers() {
             "a third GET finds both GET places held"
         );
         assert_eq!(scene.owner.serve_report().refused_pressure.peer, 1);
-        scene.begin(1, request(5, 1), 5);
+        let now = scene.turn * 100;
+        let begun = scene.clients[1].put(key(5), CacheVersion(0), now, 30_000_000);
+        begun.expect("the client starts a PUT beside its ended GETs");
+        let _ = scene.clients[1].poll(now);
+        scene.turns(2);
         let put = scene.owner.put_report();
         assert_eq!(
             (

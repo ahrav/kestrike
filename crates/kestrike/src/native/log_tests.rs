@@ -325,6 +325,13 @@ const COUNTED: &str = "native::log_tests::lines_past_the_queue_s_bound_are_dropp
 /// place of each run of missing ones, and returns how many lines it
 /// accounts for and how many of those were dropped. Every line received
 /// stands at the number that the lines and the counts ahead of it sum to.
+/// The cases of a burst ask for this sum, and neither for one count of
+/// every dropped line nor for a count behind the last line. Where the
+/// queue's thread takes the burst's first line only with the burst under
+/// way, a slot frees, and a line of the burst rides in with the count of
+/// the lines dropped so far; that line can be the burst's last. Under
+/// this walk and the sum, a count stands last exactly where the burst's
+/// last line was dropped.
 fn accounted(text: &str) -> (usize, usize) {
     let (mut at, mut dropped) = (0, 0);
     for line in text.lines() {
@@ -344,27 +351,21 @@ fn accounted(text: &str) -> (usize, usize) {
     (at, dropped)
 }
 
-/// Whether the last line of `text` is a whole count line. The cases of a
-/// burst ask for this and for the sum of [`accounted`], not for one count
-/// of every dropped line: where the queue's thread takes its first line
-/// only with the burst under way, a slot frees, a line of the burst rides
-/// in with the count of the lines dropped so far, and the last count names
-/// the rest.
-fn ends_with_a_count(text: &str) -> bool {
-    let last = text.strip_suffix('\n').and_then(|text| text.lines().last());
-    last.is_some_and(|line| {
-        line.starts_with("kestrike: dropped ") && line.ends_with(" native log lines")
-    })
-}
-
 /// Runs the wait for the queue on a thread and reads the error stream,
 /// from `unread` into the wait, for as long as that thread runs: the
 /// wait's return, and not a quiet stream, tells that the queue's thread
-/// has written what the queue took, a count among it. The wait returned
-/// ahead of its bound, a premise, so no thread writes a further byte, and
-/// the reader then takes what the pipe still holds. Returns the text
-/// behind the first `full` bytes.
-fn read_through_the_wait(error: &mut Unread, full: usize, unread: Duration) -> String {
+/// has written what the queue took, a count among it. The reader then
+/// takes what the pipe still holds. Returns the text behind the first
+/// `full` bytes and how long the wait took. A wait that ran out its bound
+/// left a count standing or a line unwritten, and the queue's thread may
+/// still write behind the reader's last read. The cases put the time into
+/// the message of their first assertion, so a failure there shows whether
+/// the wait ran out its bound. Behind the sum each case asserts that the
+/// wait returned ahead of its bound, which rejects a wait that never
+/// reads the queue as settled. That assertion has a limit: a host that
+/// starves the queue's thread past the bound fails the case there on
+/// right code.
+fn read_through_the_wait(error: &mut Unread, full: usize, unread: Duration) -> (String, Duration) {
     let wait = std::thread::spawn(|| {
         let began = Instant::now();
         super::log::written();
@@ -373,11 +374,7 @@ fn read_through_the_wait(error: &mut Unread, full: usize, unread: Duration) -> S
     std::thread::sleep(unread);
     error.read_behind(full, |_| wait.is_finished());
     let took = wait.join().expect("the wait returns");
-    assert!(
-        took < LAST_LINES,
-        "premise: the wait returned ahead of its bound, not in {took:?}"
-    );
-    error.read_until_quiet(full)
+    (error.read_until_quiet(full), took)
 }
 
 /// One echo offers more lines than any queue in front of the unread error
@@ -431,15 +428,19 @@ const AT_THE_WAIT: &str = "native::log_tests::a_burst_s_count_goes_out_at_the_ne
 /// the queue and arrive through the wait. The wait is called with nothing
 /// offered behind the burst, and the reader reads through it
 /// ([`read_through_the_wait`]). Either way the text then accounts for
-/// every line offered, its lines in order, and ends with a count line.
+/// every line offered, its lines in order.
 ///
 /// The case rejects two wrong forms, each at its first assertion, since
 /// the text then accounts for the taken lines alone. One is a count that
 /// waits for a later line to carry it, as a wait that offers none leaves
-/// it. The other is a wait that returns on a settled tally ahead of its
-/// offer of the count. The case rejects that one where the queue is
-/// drained as the wait begins, which a pause of the host can prevent, and
-/// no other case of this file rejects it.
+/// it; such a wait runs out its bound where it still tests for a standing
+/// count, and the assertion's message shows the time. The other is a wait
+/// that returns on a settled tally ahead of its offer of the count. The
+/// case rejects that one where the queue is drained as the wait begins,
+/// which a pause of the host can prevent, and no other case of this file
+/// rejects it. A third wrong form fails at the last assertion: a wait that
+/// never reads the queue as settled writes every line and the count, and
+/// returns only at its bound.
 #[test]
 fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_it() {
     crate::exact_child::run(AT_THE_WAIT, CHILD, || {
@@ -450,11 +451,17 @@ fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_i
         super::env::echo(&burst);
         error.restored();
         error.read_until_quiet(full);
-        let text = read_through_the_wait(&mut error, full, Duration::ZERO);
+        let (text, took) = read_through_the_wait(&mut error, full, Duration::ZERO);
         let (at, dropped) = accounted(&text);
-        assert_eq!(at, OFFERED, "every line offered is written or counted");
+        assert_eq!(
+            at, OFFERED,
+            "every line offered is written or counted; the wait took {took:?}"
+        );
         assert!(dropped > 0, "premise: the burst passed the queue's bound");
-        assert!(ends_with_a_count(&text), "a count stands last");
+        assert!(
+            took < LAST_LINES,
+            "the wait returned at its bound, in {took:?}"
+        );
     });
 }
 
@@ -467,11 +474,15 @@ const FULL_AT_THE_WAIT: &str = "native::log_tests::a_count_the_full_queue_refuse
 /// through it ([`read_through_the_wait`]). A reader that stops at a pause
 /// of the stream while the wait runs leaves the queue's thread on a full
 /// pipe and the count unwritten. The text then accounts for every line
-/// offered, its lines in order, and ends with a count line.
+/// offered, its lines in order.
 ///
 /// The case rejects a wait that offers the count once, as it begins: the
 /// reader then gets the taken lines and no count, and the first assertion
-/// fails, since the text accounts for the taken lines alone.
+/// fails, since the text accounts for the taken lines alone. Such a wait
+/// runs out its bound where it still tests for a standing count, and the
+/// assertion's message shows the time. A wait that never reads the queue
+/// as settled fails at the last assertion: it writes every line and the
+/// count, and returns only at its bound.
 #[test]
 fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_frees_a_slot() {
     crate::exact_child::run(FULL_AT_THE_WAIT, CHILD, || {
@@ -481,11 +492,17 @@ fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_fr
         let burst: String = (0..OFFERED).map(|line| format!("line {line}\n")).collect();
         super::env::echo(&burst);
         error.restored();
-        let text = read_through_the_wait(&mut error, full, UNREAD);
+        let (text, took) = read_through_the_wait(&mut error, full, UNREAD);
         let (at, dropped) = accounted(&text);
-        assert_eq!(at, OFFERED, "every line offered is written or counted");
+        assert_eq!(
+            at, OFFERED,
+            "every line offered is written or counted; the wait took {took:?}"
+        );
         assert!(dropped > 0, "premise: the burst passed the queue's bound");
-        assert!(ends_with_a_count(&text), "a count stands last");
+        assert!(
+            took < LAST_LINES,
+            "the wait returned at its bound, in {took:?}"
+        );
     });
 }
 

@@ -99,7 +99,9 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it, as where the volume is not attached, where the serial looked up is another than the one its controller reports, or where its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
         "a record of another format than this build writes (`Mappings(Version)`, and `Mappings(OtherVersion { record: <n>, build: <m> })` where the record's one `format` line names the format `<n>` and this build reads and writes the format `<m>`), at a release, at a bind with `--earlier-boot` and, for the record of an `--other-state-dir`, at every bind; a record of another instance or of another boot at a release and at a bind with `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`); `EarlierRecord(..)`;",
         "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, and a bind without `--earlier-boot` in that directory refuses with `AlreadyBound`.",
-        "A release of such a directory clears the record. Where the record names this instance and a boot ID of the kernel's form other than this boot's, and each device it names stands at its recorded address with PCI IDs the record admits, on its kernel driver, `nvme` for a controller and `ena` for an ENI, which the record names as its original driver, the release removes the record and moves no device: it writes no driver, no override and no network state, leaves the directory's `bind.lock` and `soak-store` in place, prints `cleared the record of the earlier boot <boot>` on standard output and exits 0.",
+        "A release of a state directory whose record names a bind of an earlier boot clears the record. Where the record names this instance and a boot ID of the kernel's form other than this boot's, and each device it names stands at its recorded address with PCI IDs the record admits, on its kernel driver, `nvme` for a controller and `ena` for an ENI, which the record names as its original driver, the release removes the record and moves no device: it writes no driver, no override and no network state, leaves the directory's `bind.lock` and `soak-store` in place, prints `cleared the record of the earlier boot <boot>` on standard output and exits 0.",
+        "Make a release or a bind only where no hosted client ran on this boot of the host, whatever state directory it used and also where it has exited, as the Entry conditions of RB-bind-volume state. The rule is the operator's to hold: the tool reads no hosted client's history. Where one ran, or where that cannot be shown, release and bind nothing, start nothing on the host, leave a client that runs running and the record in place, and escalate to the owner of the host's bindings.",
+        "The network configuration is the ENI's MTU, its link state, its addresses in listed order and its routes in any order: a release assigns the addresses in the recorded order, and the kernel takes each prefix's primary and a route's source from that order. So an address that changes its place among the ENI's addresses between the two checks, with every address and route kept, refuses the bind with `Changed` and no driver write for the ENI. A bind that names a volume as well has moved the controller by then and returns it to `nvme`, and answers `Unrestored` with the record kept where that return fails, as stated above for the route-step lock. Such a change of place costs one refused bind and one more run of the same command, which reads the new order in both checks unless the refused bind's record stayed; under RB-bind-volume, follow its step 3, which escalates that line.",
         "The release takes the state directory's lock, whose taking removes a whole or empty staging file of the directory's records as for every bind and release, and the lock of each recorded device, and refuses a device that the record of an `--other-state-dir` names, as every release does: on a host with other owners, give it their directories as the bind gives them.",
         "A release decides by the record it reads under the state directory's lock: where a bind of this boot has put its record there since the read that showed the record of the earlier boot, the same command restores that record's devices and prints `released`. So keep every other bind, release and client start off the directory from that read until the release has returned.",
         "The state directory's lock refuses ahead of every condition, and a device's lock and another owner's record ahead of the conditions of the devices, each with its own line and with the record kept.",
@@ -114,7 +116,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
         "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
         "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
-        "a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator, opened with a device, an inode or a mount ID that the tool could not read, denied permission at its open, file system type read, `fstat` or read,",
+        "a manifest that is absent, a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator, opened with a device, an inode or a mount ID that the tool could not read, denied permission at its open, file system type read, `fstat` or read,",
         "`write-combining manifest <file>: Manifest(\"<what>\")`: the manifest could not be opened or read (`file`), stands on a file system type outside the list above (`file system`), grants its group or other users write permission (`mode`), has another owner than root (`owner`), holds a line with no `=` (`line`) or a key other than the four (`key`), holds a `kernel`, `config_sha256` or `patch` line that is absent, repeated, empty or holds a `=`, or holds a `module=` line the parser refuses (`module`).",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
@@ -124,10 +126,18 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "while another error of its open, file system type read, `fstat` or read prints the failed call and its error as the cause and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
         "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
-        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, a manifest whose open, file system type read, `fstat` or read fails, and one that holds more than 1,048,576 bytes.",
+        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a socket, a directory or a device, a manifest whose open, file system type read, `fstat` or read fails, and one that holds more than 1,048,576 bytes.",
         "The state directory's file system must take an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one, and refuses at its `mappings` step, before any driver write, where the file system refuses that open.",
         "A volume owner gives `--state-dir` a 0700 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a state directory on tmpfs and one in `/run` or `/var/run`, the default `/run/kestrike` among them, so a bind there moves the device and the attach then refuses.",
         "`--kind` and `--serial` each need `--volume`.",
+        "A bind refuses a route whose destination holds a bit below its prefix length, one whose prefix length, `metric`, numeric `scope`, `realm`, side of `realms` or numeric metric stands in another form than decimal digits with no leading zero, one at scope `nowhere` or 255, one whose `realm` is above 65535, and one whose `hoplimit` is above 255, `mtu` above 65520 or `advmss` above 65495: a release would write another route for it, or none.",
+        "`scope` as `host`, `link`, `global`, `site` or a number below 255, `src`, `metric`, `tos`, `onlink`, a numeric `realm` of at most 65535, a numeric `realms` pair with each side at most 255,",
+        "a route with `onlink` needs neither, and its IPv4 gateway must be no address of the ENI and no broadcast address of one, which the kernel refuses at the release;",
+        "On a link that is up, an IPv4 address of the ENI that is the broadcast address of another of its addresses, that address's `brd` or the last address of its prefix, refuses the bind with `broadcast`.",
+        "The refusal comes at the bind's first check, ahead of the record and of every driver write, and the cause names `ip -4 addr show dev <device>`.",
+        "Where the address arrives between the bind's two checks, the second check refuses the same way, with no driver write for the ENI, and a bind that names a volume as well returns its controller as stated for `Changed` below.",
+        "To bind such an ENI, the owner of its addresses takes off the interface the address whose `brd`, or whose prefix's last address, is the other address, and assigns it again with the `brd` and the prefix length it is meant to have; under RB-bind-volume the line goes to step 3's item on `Eni(Unverifiable(\"<what>\"))` with any other word, which sets no address and escalates.",
+        "The removal of an address can remove the other addresses of its prefix and the routes through it, and an address that stood under a broadcast entry has no route of its prefix, so the owner compares the interface's addresses and routes with those it is meant to have ahead of the bind.",
         "A bind refuses an ENI that is a port of a bond, bridge or VRF with `master`, and one that another device is stacked on with `upper`.",
         "An IPv4 address of the ENI refuses the bind with `label` under a label other than the ENI's name, as `ens6:1` is, with `scope` at a scope other than `global` or inside 127.0.0.0/8, with `peer` where it names a peer, and with `deprecated` where it is deprecated; an IPv6 address of the ENI other than one link-local address refuses it with `ipv6`.",
         "the release holds the device at that index to the recorded MAC",
@@ -195,6 +205,13 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
             for rule in rules {
                 assert!(prose.contains(rule), "{args:?}: {rule}");
             }
+            let barred =
+                prose.find("Make a release or a bind only where no hosted client ran on this boot");
+            assert!(
+                barred.is_some()
+                    && barred < prose.find("A release of a state directory whose record names a bind of an earlier boot clears the record."),
+                "{args:?}: the rule on a hosted client stands ahead of the release of an earlier boot's record"
+            );
             assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");
             assert!(
                 !prose.contains("Remove those routes and rules before binding"),
@@ -1515,7 +1532,7 @@ fn move_kept_prints_each_name_escaped_on_one_line_for_a_directory_named_with_a_l
     let cases: [(&[u8], &str); 3] = [
         (b"sta\nte", r#"/sta\nte""#),
         (b"-state", r#""-state""#),
-        (b"st\xffate", r#"/st\xFFate""#),
+        (b"st\xffate", r#"/st\xffate""#),
     ];
     for (name, shown) in cases {
         let name = OsString::from_vec(name.to_vec());
@@ -1657,7 +1674,7 @@ fn move_kept_beside_a_process_that_holds_the_lock_exits_1_with_the_lock_s_code_a
         let (freed, _, _) = move_kept(&dir, state.as_os_str());
         let _ = fs::remove_dir_all(&dir);
         let held = format!(
-            "kestrike-bind: Lock(Kind(WouldBlock))\nkestrike-bind: a bind, a release, a client, a soak or an owner holds the lock of {state:?}; run the command again once that process has ended\nkestrike-bind: move-kept: refused, nothing moved\n"
+            "kestrike-bind: Lock(Kind(WouldBlock)): operation would block\nkestrike-bind: a bind, a release, a client, a soak or an owner holds the lock of {state:?}; run the command again once that process has ended\nkestrike-bind: move-kept: refused, nothing moved\n"
         );
         assert_eq!(
             (status, out.as_str(), err),
@@ -1882,7 +1899,7 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     let refused = bind(&words(None));
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert!(!kept.contains(&1), "{kept:?}");
+    assert!(kept.contains(&1), "{kept:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
