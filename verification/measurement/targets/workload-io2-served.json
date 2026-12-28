@@ -111,7 +111,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/command.rs",
-   "sha256": "d934b1437eca6388bc78f1c65e038c2fd3b62d6854a692fcfb00a3f5941c0f74"
+   "sha256": "d9c1f34eff88a4aecd67c6ba2c84013b4c220f75ca6d644477ec88cb8dc96231"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/content.rs",
@@ -155,7 +155,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/command.rs",
-   "sha256": "4d9755257dd10488291d86bdffe7acf32b29942b103f7fc02328e4db7b497c55"
+   "sha256": "8bb2c0b556fd2328bd00e469a6191e22bb0f6613da8358c883933b2789dda353"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/driven.rs",
@@ -203,7 +203,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/command.rs",
-   "sha256": "acf6486f433e520d5db3094c30e3c5583e6744d2a847431ca0999735c57e4637"
+   "sha256": "1aa11391f6aedfabb5968306e44e913367dde04b5fd16691e3801cb2967dbbc9"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/derive.rs",
@@ -215,7 +215,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/plan.rs",
-   "sha256": "454f853ef42d79a5af5781e49a4cb380e4d7c8fd47937c667f25c1dde72afe64"
+   "sha256": "49c7723cca9144c09790133901828c0fa0033532fada07bd469892b2a65b0d89"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs",
@@ -236,6 +236,10 @@
   {
    "path": "crates/kestrike-tools/src/verify_receipts/mod.rs",
    "sha256": "fdfa9abd1640a56d269be79ef762744b038ab8be0bac078dde5cda7d24d7c5cb"
+  },
+  {
+   "path": "crates/kestrike-tools/src/verify_receipts/register.rs",
+   "sha256": "6418934d0f941282f2689a0d8835bac663fb5ab6484479bb8053130f6c603967"
   },
   {
    "path": "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
