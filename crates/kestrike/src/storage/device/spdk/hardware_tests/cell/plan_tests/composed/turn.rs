@@ -3,8 +3,10 @@
 //! [`Shipped`] applies the planned owner's turn rules:
 //!
 //! - REST: after a maintenance call reports no more work, the next call waits until a turn's reading reaches `rest_us` past that call's turn. [`Shipped::changed`] ends the rest.
-//! - WAIT: a fill whose claim finds no free run keeps its attempt and claims again each turn, ahead of later claims. It ends refused in the first turn whose reading reaches `run_wait_us` past the turn its wait began in.
-//! - PUTS: at most `puts` fills are in flight, counting waiting fills.
+//! - WAIT: a fill whose claim finds no free run keeps its attempt and claims again each turn, ahead of later claims. It ends refused in the first turn whose own reading, the one that started the turn, reaches `run_wait_us` past the reading of the turn its wait began in.
+//! - PUTS: at most `puts` fills are in flight, counting waiting fills and fills that wait for a fill record.
+//! - RECORD: a fill whose start finds every fill record held stays in flight and starts again behind the next turn's maintenance stage. An ended fill's record returns at a maintenance call, so the loop can offer its place again a turn ahead of the record.
+//! - ONE-EXTENT: the workload's largest object takes one extent. The owner places an object of several extents one extent at a time and the cell's claim waits for the whole object, so [`marked`] refuses such a workload.
 
 use std::ffi::OsString;
 
@@ -20,6 +22,7 @@ use crate::storage::{Storage, WorkBudget};
 pub(super) const VARIABLE: &str = "TURN";
 const RULE: &str = "cell or plan";
 const UNPLANNED: &str = "the host plans no owner over a volume of the workload's kind";
+const SEVERAL: &str = "cell for a workload whose largest object takes more than one extent: under plan a fill waits for one run of its whole object, and the owner places such an object extent by extent";
 const SEALED: &str = "cell beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the cell's turn";
 /// The record's `full.marks` of a run under the planned turn.
 pub(super) const MARKS: &str = "the host plan's watermarks for the tenure's keys, its PUTs and its request slots, as the record states them under turn: one free slot and the spare slots of a phase of fills stay free";
@@ -27,6 +30,8 @@ pub(super) const MARKS: &str = "the host plan's watermarks for the tenure's keys
 pub(super) const RUN_WAIT: &str = "run wait";
 /// A fill refused unstarted while `puts` fills are in flight counts under this cause.
 pub(super) const PUTS: &str = "puts";
+/// The phase line's member of the starts that found every fill record held (RECORD).
+pub(super) const RECORD_WAITS: &str = "record_waits";
 
 /// `named` returns `None` for `cell` or an unset variable and the planned turn for `plan`.
 ///
@@ -56,14 +61,17 @@ pub(super) fn named(
 ///
 /// # Errors
 ///
-/// `marked` names `KESTRIKE_CELL_TURN` with the plan's refusal of the watermarks.
+/// `marked` names `KESTRIKE_CELL_TURN` with the plan's refusal of the watermarks, and refuses a shape whose largest object takes more than one extent (ONE-EXTENT).
 pub(super) fn marked(
     plan: &Plan,
     turn: OwnerTurn,
     spare_slots: usize,
 ) -> Result<(OwnerTurn, Value), String> {
-    let (_, watermarks) = planned(&plan.shape, false, &turn, spare_slots)
+    let (held, watermarks) = planned(&plan.shape, false, &turn, spare_slots)
         .map_err(|refused| Reader::refused(VARIABLE, "plan", &refused))?;
+    if held.config.largest_geometry().extents() > 1 {
+        return Err(Reader::refused(VARIABLE, "plan", SEVERAL));
+    }
     let stated = json!({
         "word": "plan",
         "maintain": turn.maintain,
@@ -118,6 +126,11 @@ impl Shipped {
                 true
             }
         }
+    }
+
+    /// The reading that started the current turn, which the end of a wait is judged against (WAIT).
+    pub(super) fn now_us(&self) -> u64 {
+        self.now_us
     }
 
     pub(super) fn work(&self) -> WorkBudget {

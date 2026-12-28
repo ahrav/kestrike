@@ -46,6 +46,8 @@ enum Play {
     Now(Outcome),
     Later(u32, Outcome),
     Kept,
+    /// The start finds every fill record held.
+    Recordless,
 }
 
 /// `Played` answers each start of a key from the key's script, in order, and a start past the script stays in flight for one settle and ends acknowledged. A kept claim waits until its key's script gives `Later`, and then begins.
@@ -86,6 +88,10 @@ impl Ops for Played {
             Play::Kept => {
                 self.kept.push((id, request.key));
                 self.unbegun = Some(Unbegun::Kept(FillReserveError::PayloadFull));
+                Some(Outcome::Refused)
+            }
+            Play::Recordless => {
+                self.unbegun = Some(Unbegun::Begin(BeginError::FillSlotsFull));
                 Some(Outcome::Refused)
             }
         }
@@ -179,9 +185,23 @@ impl Driven<'_, '_> {
 }
 
 fn driven(turn: Option<OwnerTurn>, plays: &[(u64, &[Play])], history: impl FnOnce(&mut Driven)) {
+    driven_lagging(turn, plays, 0, history);
+}
+
+/// [`driven`] under a clock whose first reading of a turn is the turn's time and whose later readings of that turn stand `lag_us` behind it.
+fn driven_lagging(
+    turn: Option<OwnerTurn>,
+    plays: &[(u64, &[Play])],
+    lag_us: u64,
+    history: impl FnOnce(&mut Driven),
+) {
     let storage = idle(turn.as_ref());
     let now = Cell::new(0u64);
-    let mut clock = || Some(now.get());
+    let read = Cell::new(None);
+    let mut clock = || {
+        let first = read.replace(Some(now.get())) != Some(now.get());
+        Some(now.get() + if first { 0 } else { lag_us })
+    };
     let ended = Ended::default();
     let of = (storage, CLASSES.as_slice(), u64::MAX);
     let ops = Counted::over(Played::over(plays), of, &mut clock, &ended, false).unwrap();
@@ -287,6 +307,88 @@ fn a_wait_ends_refused_under_its_own_cause_at_the_plan_s_run_wait_and_a_fill_pas
         assert_eq!(driven.turn(5_600, &[request(Op::Fill, 6)]), [None]);
         assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
     });
+}
+
+/// The wait begins in the turn of 300 and ends at 5,300. The stage rests 1,000 us behind a call that found no more work, so its calls fall at 400, 1,400 and on to 4,400, and the reading behind each call stands 900 us past the one that started its turn: 5,300 in the turn of 4,400. The owner judges a wait by the reading that started the turn, so the fill claims again at 4,400 and ends refused in the turn of 5,300. A loop that judges by the reading behind the call ends the fill in the turn of 4,400.
+#[test]
+fn a_wait_s_end_is_judged_by_the_reading_that_started_its_turn_and_not_by_the_one_behind_the_call()
+{
+    let waits: [Play; 60] = [Play::Kept; 60];
+    let plays: [(u64, &[Play]); 1] = [(1, &waits)];
+    driven_lagging(Some(TURN), &plays, 900, |driven| {
+        driven.turn(200, &[]);
+        driven.turn(300, &[request(Op::Fill, 1)]);
+        for at_us in (400..5_300).step_by(100) {
+            driven.turn(at_us, &[]);
+            assert_eq!(driven.ended, [], "{at_us}");
+        }
+        assert_eq!(driven.calls, [300, 400, 1_400, 2_400, 3_400, 4_400]);
+        driven.turn(5_300, &[]);
+        assert_eq!(driven.ended, [(1, Outcome::Refused)]);
+        assert_eq!(driven.ops.tally.refused.get("run wait"), Some(&1));
+    });
+}
+
+/// A fill's record returns at a maintenance call, and the loop offers an ended fill's place again ahead of that call, so a start can find every fill record held. Under the planned turn such a fill stays in flight, starts again behind the next turn's stage and is acknowledged, with one record wait and no refusal. A loop that hands the storage's answer on ends the fill refused in the turn of its start, as the cell's turn does.
+#[test]
+fn a_fill_whose_start_finds_every_fill_record_held_starts_again_in_the_next_turn_and_counts_one_record_wait()
+ {
+    let plays: [(u64, &[Play]); 1] = [(1, &[Play::Recordless])];
+    driven(Some(TURN), &plays, |driven| {
+        driven.turn(200, &[]);
+        assert_eq!(driven.turn(300, &[request(Op::Fill, 1)]), [None]);
+        let tally = &driven.ops.tally;
+        assert_eq!((tally.record_waits, tally.waits), (Some(1), Some(0)));
+        assert_eq!(driven.ended, [], "no outcome in the turn of the start");
+        driven.turn(400, &[]);
+        assert_eq!(driven.ops.ops.log, ["start 1", "start 1"]);
+        driven.turn(500, &[]);
+        assert_eq!(driven.ended, [(1, Outcome::Acked)]);
+        let tally = &driven.ops.tally;
+        assert_eq!((tally.record_waits, tally.refused.len()), (Some(1), 0));
+        assert_eq!(tally.issued[1], 1, "one fill issued, started twice");
+        assert_eq!(tally.ended[1], [0, 0, 1, 0, 0, 0], "one fill, acknowledged");
+    });
+    driven(None, &plays, |driven| {
+        driven.turn(200, &[]);
+        let started = driven.turn(300, &[request(Op::Fill, 1)]);
+        assert_eq!(started, [Some(Outcome::Refused)], "the cell's turn");
+        assert_eq!(driven.ops.tally.record_waits, None);
+    });
+}
+
+/// While a fill waits for a fill record it holds one of the plan's PUTs: with two PUTs, one such fill and one fill in flight, a third fill is not started. A bound that left the waiting fill out starts key 3.
+#[test]
+fn a_fill_that_waits_for_a_fill_record_counts_among_the_plan_s_puts() {
+    let held: [Play; 3] = [Play::Recordless; 3];
+    let later: [Play; 1] = [Play::Later(5, Outcome::Acked)];
+    let plays: [(u64, &[Play]); 2] = [(1, &held), (2, &later)];
+    driven(Some(TURN), &plays, |driven| {
+        driven.turn(200, &[]);
+        let fills = [1, 2, 3].map(|key| request(Op::Fill, key));
+        let started = driven.turn(300, &fills);
+        assert_eq!(started, [None, None, Some(Outcome::Refused)]);
+        assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
+        assert_eq!(driven.ops.ops.log, ["start 1", "start 2"]);
+    });
+}
+
+/// The owner places an object of several extents one extent at a time, and the cell's claim waits for one run of the whole object, so the planned turn takes a workload whose largest object is of one extent and refuses another by name. The full workload's largest body, 241,011 bytes, lies under one extent's 262,144; a body of 300,000 takes two. A check that left the rule out takes both.
+#[test]
+fn the_planned_turn_refuses_by_name_a_workload_whose_largest_object_takes_more_than_one_extent() {
+    let (_, mut plan) = full_plan(600, 531, 8);
+    let turn = OwnerTurn {
+        puts: 4,
+        run_waiters: 4,
+        requests: 12,
+        ..TURN
+    };
+    assert!(super::turn::marked(&plan, turn, 0).is_ok());
+    let largest = plan.shape.classes.iter_mut().max_by_key(|class| class.body);
+    largest.expect("a class").body = 300_000;
+    let refused = super::turn::marked(&plan, turn, 0).unwrap_err();
+    let named = "KESTRIKE_CELL_TURN: plan: cell for a workload whose largest object takes more than one extent";
+    assert!(refused.starts_with(named), "{refused}");
 }
 
 fn largest_units() -> u64 {
@@ -492,6 +594,7 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
     let (_, cell) = run_under(None, 3_000);
     let load = phased(&cell, "load");
     assert!(load.get("waits").is_none(), "{load}");
+    assert!(load.get("record_waits").is_none(), "{load}");
     let (_, plan) = run_under(Some(turn), 3_000);
     assert_eq!(plan.cell.cut, None);
     for phase in ["load", "refill"] {
@@ -500,6 +603,7 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
         assert_eq!(line["refused"], json!({}), "{line}");
         assert!(count(&line["evicted"]) > 1_000, "{line}");
         assert!(line["waits"].is_u64(), "{line}");
+        assert!(line["record_waits"].is_u64(), "{line}");
     }
     for phase in ["steady", "saturation", "restart"] {
         let line = phased(&plan, phase);
@@ -530,7 +634,6 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
     assert_eq!(most.max(), Some(4), "the load's fills in flight");
 }
 
-/// A tape of the full workload whose `steady` rows are gets of the population's keys alone, from the first key up, and whose `saturation` rows name each key once, from the last key down.
 super::cell::binding::head_form! {
     /// The fills in flight at the start of each fill of `phase`, at most.
     fn most_in_flight(ran: &Ran, phase: &str) -> usize {
@@ -630,6 +733,7 @@ super::cell::binding::head_form! {
     }
 }
 
+/// A tape of the full workload whose `steady` rows are gets of the population's keys alone, from the first key up, and whose `saturation` rows name each key once, from the last key down.
 fn hit_tape(workload: &str, population: u64) -> String {
     let class = |key: u64| SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
     let digest = sha256_of(workload.as_bytes());

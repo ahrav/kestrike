@@ -128,15 +128,22 @@ for a kind that the host plans no owner over:
 - a fill or a replace of one extent whose claim finds no free run, refused PayloadFull or CleanReserve, keeps
   its attempt and claims again behind each turn's maintenance stage, ahead of each fill that began to wait
   behind it, and a fill that starts while another waits takes its place behind it with no claim of its own. A
-  fill ends refused under the cause run wait in the first turn whose reading stands the plan's run_wait_us past
-  the reading of the turn its wait began in. An object of several extents does not wait;
-- at most the plan's PUTs of fills and replaces stand in flight, a waiting one among them. A phase of fills
+  fill ends refused under the cause run wait in the first turn whose own reading, the one ahead of its
+  maintenance call, stands the plan's run_wait_us past that reading of the turn its wait began in. The owner
+  places an object of several extents one extent at a time and this claim waits for the whole object, so the
+  input check refuses plan for a workload whose largest object takes more than one extent;
+- a fill or a replace whose start finds every fill record held, the storage's FillSlotsFull, stays in flight
+  and starts again behind the next turn's maintenance stage: an ended fill's record returns at a maintenance
+  call, and the loop can offer its place again a turn ahead of it;
+- at most the plan's PUTs of fills and replaces stand in flight, among them one that waits for a run or for a
+  fill record. A phase of fills
   alone, the load, the refill and a phase of KESTRIKE_CELL_FILLS, holds no more rows in flight. In the other
   phases a fill or a replace past them is not started and ends refused under the cause puts;
 - a refused fill or replace counts under the cause its own start met: staged, admission, or begin or reserve
   with the error. The storage is not asked a second time;
-- a phase's line holds waits beside its other members: the claims that found no free run, one where a wait
-  begins and one for each later turn's claim that leaves its fill waiting.
+- a phase's line holds waits and record_waits beside its other members: waits counts the claims that found no
+  free run, one where a wait begins and one for each later turn's claim that leaves its fill waiting, and
+  record_waits the starts that found every fill record held.
 RECORD states under turn an object: word, and under plan also maintain (the multiple), rest_us, puts,
 run_waiters, run_wait_us, requests (the request slots), watermarks, the six members of the plan's
 watermarks, and shape_selected, the record's shape_selected: a run under plan whose attach did not hold the
