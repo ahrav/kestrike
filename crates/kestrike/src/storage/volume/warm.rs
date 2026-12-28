@@ -2440,6 +2440,9 @@ pub(crate) mod cycle_tests;
 #[path = "warm_read_tests.rs"]
 mod read_tests;
 #[cfg(test)]
+#[path = "second_fault_tests.rs"]
+mod second_fault_tests;
+#[cfg(test)]
 #[path = "warm_sim_tests.rs"]
 pub(crate) mod sim_tests;
 #[cfg(test)]
