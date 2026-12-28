@@ -20,6 +20,17 @@ impl Stored {
     pub(crate) fn coverage(&self) -> Coverage {
         Coverage::of_pages(self.record.pages, &self.pages)
     }
+
+    /// The most checkpoint entries that these pages exclude: one for each stored interval, and every entry where a page is saturated.
+    pub(crate) fn excluded(&self) -> u64 {
+        use crate::storage::cache::coverage::ENTRY_LEN;
+        let saturated = self.pages.iter().any(|page| page.saturated);
+        let intervals = self.pages.iter().map(|page| page.entries.len() / ENTRY_LEN);
+        match saturated {
+            true => u64::MAX,
+            false => intervals.sum::<usize>() as u64,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

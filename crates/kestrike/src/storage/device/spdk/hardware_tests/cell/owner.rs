@@ -1270,11 +1270,12 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 
 /// On a refused load, `warm` returns the load's label in the inner `Err` once `shut` succeeds; a failed `shut` is the outer `Refused`.
 /// The wait asks `hooks.attach.turn()` before each attempt. On `Turn::Cut`, `warm` records the cut in `hooks.cut`, calls `shut`, and returns the `warm-wait` refusal in the outer `Err`.
+/// `entries` is the owner file's count of members at the stop. The load leaves out the entries that the coverage pages exclude, at most `excluded`; a member filled behind its removal is counted and left out, and an entry removed since the last pass is left out alone.
 fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-    entries: usize,
+    (entries, excluded): (usize, u64),
     hooks: &mut Hooks<'_>,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
@@ -1286,8 +1287,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             Some(label(&outcome))
         } else if warm.first_damage.is_some() {
             Some("Damage".to_owned())
-        // The load leaves out each entry whose version the coverage pages of the store hold. The owner file counts such an entry where its fill came behind the removal.
-        } else if !(warm.installed..=warm.installed + warm.omitted).contains(&(entries as u64)) {
+        } else if !(warm.installed..=warm.installed + warm.omitted.min(excluded))
+            .contains(&(entries as u64))
+        {
             Some("Installed".to_owned())
         } else {
             None
@@ -1562,7 +1564,9 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 Ok(source) => {
                     let loading = warmed(authority, source);
                     hooks.attach.observe();
-                    match warm(rig, storage, loading, file.captured.entries, &mut hooks)? {
+                    let excluded = storages.journal.as_ref().map_or(0, Stored::excluded);
+                    let counted = (file.captured.entries, excluded);
+                    match warm(rig, storage, loading, counted, &mut hooks)? {
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
