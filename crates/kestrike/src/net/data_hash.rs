@@ -1271,10 +1271,9 @@ mod pmull {
         let (head, steps) = whole.split_at(count % STEP * BLOCK);
         let (to_head, to_rest) = to.split_at_mut(head.len());
         let (to_steps, to_tail) = to_rest.split_at_mut(steps.len());
-        to_head.copy_from_slice(head);
-        to_tail.copy_from_slice(tail);
         let mut crc = *register;
         if !head.is_empty() {
+            to_head.copy_from_slice(head);
             crc = fold_and_crc(&powers.entries, &mut absorbed.sum, crc, None, head);
         }
         if count >= STEP {
@@ -1292,9 +1291,13 @@ mod pmull {
                 )
             };
         }
-        absorbed.pending = short(tail).to_le_bytes();
-        absorbed.held = tail.len();
-        *register = RunningCrc::through_instructions(crc, tail);
+        if !tail.is_empty() {
+            to_tail.copy_from_slice(tail);
+            absorbed.pending = short(tail).to_le_bytes();
+            absorbed.held = tail.len();
+            crc = RunningCrc::through_instructions(crc, tail);
+        }
+        *register = crc;
     }
 
     /// The accumulator's bytes after `run` then `more`, as [`absorb`] defines them, or `sum`'s when both are empty, for a run of at most a step. The run is one step of `n` blocks, the last one zero-padded when partial: the accumulator joins the first block, block `k` takes H^(n - k), and the products reduce once. The blocks go pair by pair from the table entry that holds the first block's power; when that power is its entry's second, which an odd `n` makes it, the first block goes alone through [`Sums::lone`].
