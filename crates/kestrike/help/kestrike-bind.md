@@ -1354,6 +1354,7 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   behind the release's unbind, to `vfio-pci` or to any driver but its
   recorded one; or a recorded device's address names another function
   than the one the release opened ahead of its checks of that device,
+  or none,
   behind those checks or ahead of a driver write, and the release makes
   no further driver write for that device.
 - `Posture` and `Group`: stated above.
@@ -1554,7 +1555,10 @@ stands at the recorded address, the record stays, a release with
 `AlreadyBound`. The record goes by the same command once that function
 has left the host, or behind a reboot by the clear of a record of an
 earlier boot, which removes the record with no driver write where a
-controller of the recorded PCI IDs stands at the address on `nvme`. The
+controller of the recorded PCI IDs stands at the address on `nvme`. So
+once the function has left, run the same command ahead of any reboot:
+behind a reboot with the address empty, the clear refuses and the record
+stays. The
 option changes nothing in that clear and nothing in the check of a
 recorded ENI. `--detached` stands beside `--release` and `--volume`
 alone: a release with no `--volume`, a bind and a `--move-kept` that name

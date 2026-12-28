@@ -1200,6 +1200,9 @@ later record that closed either. With no such record, or where one of the reads 
   directory under `/run`, and behind which a release over a record that outlasted it clears the record of
   the earlier boot, with no driver write, only where a controller of the recorded PCI pair stands at the
   address on `nvme`, as the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) states.
+  For a record that outlasts it, a reboot behind which the address stands empty closes both: the clear refuses
+  there, and the skip serves a record of the running boot alone, so once the function has left, the same command
+  comes ahead of any reboot.
   `released` is no end of this step's command: a release with `--detached` restores no controller, so
   that line shows a release that was run without the option and goes to the Deviation. No run of this release on a host
   stands behind this step: the cases of `bind/attachment_change_tests.rs` run it on the bind module's
