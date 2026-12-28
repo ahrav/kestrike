@@ -4433,7 +4433,7 @@ skips the pass policy.
 
 From a run's first damage, repeated landing or loss on, the store and the
 media stand in the world of the takeover histories. Building it adds two inputs
-that no step of the first tenure made: its fence on coverage page 0, and a
+that no step of the first tenure made: a fence on coverage page 0, and a
 reservation table in which the record's owner holds and its standby is
 registered. `corrupt` flips each
 byte of a payload unit. `landId` of a fill lands the tenure's own write of
@@ -4468,7 +4468,7 @@ one; the possibly named slots and the count of pending Publishes; the free
 and the quarantined row slots; the free and the quarantined payload units as
 one set, by the units their fills took; the allocator's free set and free
 bytes against the units no slot holds; and each removal record as durable or
-pending: in the first tenure by its block's LSN against the log's durable
+pending (at recovery, durable or absent): in the first tenure by its block's LSN against the log's durable
 prefix, with the journal's next position, which is the
 log's head, plus one while its open block holds a record, and behind the
 `recover` by the blocks that stand on the media, which reads nothing of the
@@ -4516,7 +4516,7 @@ The steps take `fill` 17 times, `capture` 12, `takeover` 10, `lose` and
 and `corrupt` 2 each and `tombDone` once. The five steps ahead of a first
 removal, damage or loss are the same ones in every trace but
 `slotsExhausted`, and counted by the recipe up to each step 45 of the 89 steps
-are distinct. The last successor of `tombLost` and that of `faultRepaired` load
+are distinct. In the model, the last successor of `tombLost` and that of `faultRepaired` load
 the same stored record and media as that of `warmTakeover`, and that of
 `tombCompleted` the same as that of `tombLanded`. Not reached are a Publish that
 loses its version race, an
@@ -4553,7 +4553,7 @@ of the set fails `slotsExhausted` at state 2, and one of the delta replay that
 applies no removal record and one of the warm load that holds no restored
 extent each fail `tombLanded` at state 11. A registration of the middle
 successor of `chainABC` that ends by no step fails at state 8, and a run fails
-at its end where a state was compared nowhere. Each of 82 edits to a recorded
+on reaching its end with unequal comparison and state counts. Each of 82 edits to a recorded
 state, one or more for each compared variable, fails its trace at that state.
 The `preserve-replay` case makes the traces again with
 `preserve_fixtures`, requires each to equal its committed fixture byte
