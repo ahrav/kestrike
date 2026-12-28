@@ -139,6 +139,9 @@ impl Lines {
         if let Some(waits) = tally.waits {
             line["waits"] = waits.into();
         }
+        if let Some(waits) = tally.record_waits {
+            line[super::turn::RECORD_WAITS] = waits.into();
+        }
         if let Some(bytes) = phased.fill_bytes {
             line["fill_bytes"] = bytes.into();
         }
