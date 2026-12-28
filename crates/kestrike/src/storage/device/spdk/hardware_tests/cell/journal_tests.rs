@@ -1396,8 +1396,7 @@ fn a_resumed_tenure_s_stop_whose_pass_fails_is_cut_and_writes_no_owner_file() {
     *failing.borrow_mut() = None;
     let cut = ended.expect_err("the stop's pass published nothing").what;
     assert!(
-        cut.starts_with("journal-stop: the store names an earlier tenure's checkpoint: ")
-            && cut.contains("Quarantined"),
+        cut.starts_with("journal-stop: the last pass ended Some(Quarantined("),
         "{cut}"
     );
     assert_eq!(journal.record().checkpoint, stored.record.checkpoint);
@@ -1411,7 +1410,7 @@ fn a_resumed_tenure_s_stop_whose_pass_fails_is_cut_and_writes_no_owner_file() {
 }
 
 #[test]
-fn a_stop_whose_pass_fails_over_a_full_region_is_cut_by_the_suffix_it_leaves_no_room_for() {
+fn a_stop_whose_pass_fails_over_a_full_region_is_cut_by_the_pass_s_outcome() {
     let scratch = Scratch::new();
     let arena = shape().cell_arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &shape());
@@ -1439,8 +1438,7 @@ fn a_stop_whose_pass_fails_over_a_full_region_is_cut_by_the_suffix_it_leaves_no_
     let ended = super::owner::clean_stop_journaled(&mut rig, tenure, &mut journal, &mut || Ok(()));
     let cut = ended.expect_err("the stop's pass published nothing").what;
     assert!(
-        cut.starts_with("journal-stop: the record leaves the next tenure no suffix: ")
-            && cut.contains("Quarantined"),
+        cut.starts_with("journal-stop: the last pass ended Some(Quarantined("),
         "{cut}"
     );
 }
@@ -1621,5 +1619,53 @@ fn the_clean_stop_ends_a_pass_in_flight_publishes_its_last_and_the_restart_hits_
     let (open, stopped, hits) = loaded.restarted.expect("the load restarted");
     assert_eq!((stopped.passes, stopped.publications, stopped.quarantined), (3, 3, 0));
     assert_eq!((open, hits), (super::owner::Opened::Warm, LOAD.keys));
+}
+
+#[test]
+fn a_removal_acknowledged_ahead_of_a_clean_stop_misses_behind_the_warm_restart() {
+    let shape = planned_shape(400);
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    zero(&mut sim, scratch.path(), &shape).unwrap();
+    let (_, clocks) = clocks();
+    clocks.draw(2).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let layout = shape.admitted().unwrap();
+    let removed = [3, KEYS - 1];
+
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let (volume, _) = tenure.parts();
+    let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in 0..KEYS {
+        assert_eq!(sent(&mut ops, key, fill(key, 1), &mut || {}), Some(Outcome::Acked));
+    }
+    for key in removed {
+        let acked = sent(&mut ops, KEYS + key, invalidate(key, 1), &mut || {});
+        assert_eq!(acked, Some(Outcome::Acked), "the removal of key {key}");
+    }
+    drop(ops);
+    super::owner::clean_stop_journaled(&mut rig, tenure, &mut journal, &mut || Ok(())).unwrap();
+    let stored = journal.stored();
+    drop(storages);
+
+    let storages = Storages::behind(Some(stored));
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    assert_eq!(record.open, super::owner::Opened::Warm, "{record:?}");
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    for key in 0..KEYS {
+        let held = match removed.contains(&key) {
+            true => Outcome::Miss,
+            false => Outcome::Hit,
+        };
+        assert_eq!(sent(&mut ops, key, get(key), &mut || {}), Some(held), "key {key}");
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
 }
 }

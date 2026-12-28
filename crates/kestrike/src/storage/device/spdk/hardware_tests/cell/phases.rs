@@ -1080,6 +1080,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             until_us: None,
         };
         let tenure = self.timed(rig, tenure, rows, open, Span::of("steady"))?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
 
         let tenure = self.stepped(rig, tenure, "saturation")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "saturation")?;
@@ -1092,6 +1093,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             cycle,
             Span::of("saturation"),
         )?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
         let stored = (self.journals).stopped(rig, tenure, (plan, &mut self.clock))?;
         drop(storages);
         if self.end == End::Saturation {
@@ -1126,6 +1128,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             until_us: Some(until),
         };
         let tenure = self.timed(rig, tenure, tape.open(), replay, Span::of("restart"))?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
         self.journals.open = None;
         stop(rig, tenure)
     }
@@ -1145,6 +1148,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, span)?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
         self.journals.open = None;
         stop(rig, tenure)?;
         self.now().map(|_| ())

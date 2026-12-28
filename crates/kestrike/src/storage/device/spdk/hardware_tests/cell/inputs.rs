@@ -436,8 +436,7 @@ Under closed the measured owner acknowledges a fill with no suffix log open. A s
 its journal for its fills, so no fill figure and no mixed figure of a closed run is a shipped owner's.
 Under plan the volume's layout holds the plan's four checkpoint slots and its journal region, four blocks a key
 between 256 and 16384, and the volume's recovery I/O share is the plan's. A record holds at most 253952 bytes,
-one extent, since a warm load installs no object of more. One tenure's journal holds 4087460 record bytes,
-which is 42577 fills of new keys at 96 bytes a record: a load of more ends with the cut journal-full. A
+one extent, since a warm load installs no object of more. A
 workload's durations.restart_span_s is at least twice the time that the plan's share takes to read a checkpoint
 of the population, 41 objects a unit of 4096 bytes, rounded up to a second. Each cold tenure opens its journal
 behind its open and ahead of its first request: one capture pass over its membership, its checkpoint published
@@ -461,20 +460,26 @@ its cut. On ebs a tenure writes each block of the region once.
 A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
 certificate, capacity, or full where the journal's region is spent. A capacity that a pass can free counts as
 capacity, and the fill waits for that pass. In the load and the refill a refused fill is offered again at each
-later turn; in the other phases it is a refused row. A full journal that no pass can free ends the run with the
-cut journal-full and the word region, capacity or room. The room is the word where the log refuses below every
-other bound and the product's own reading says that the tenure's handoff is due. The load's blocks are written
-out ahead of the steady phase, and a pass in flight ends there. The clean stop writes the journal's blocks, publishes a last checkpoint where a
-slot is free, and the restart loads the checkpoint that the store's record names, replays the blocks above its
-cut and opens its journal again.
+later turn; in the other phases it is a refused row. An invalidation ends its key's refused fill as an error. A
+full journal that no pass can free ends the run with the cut journal-full and the word region, capacity or room.
+The room is the word where the log refuses below every other bound and the product's own reading says that the
+tenure's handoff is due. Each phase's blocks are written out ahead of its reading in RECORD, and a pass in
+flight ends there. The clean stop writes the journal's blocks and publishes a last checkpoint; a stop whose last
+pass publishes none ends the run with the cut journal-stop and the pass's outcome. The restart loads the
+checkpoint that the store's record names, replays the blocks above its cut and opens its journal again.
 RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
 slower store lowers a journal's pace; under journal_opening the region's blocks, the recovery share's bytes
-and interval, the pass's pace in nanoseconds a unit and its run in units a command, of the run's last opening; and under journal_phases, for each phase of a tenure that held a
-journal, the blocks written, the records, the publications, the passes, the time of the passes that ended
-beside the requests in nanoseconds, the bytes that passes wrote and read back, the quarantined slots, the store
-steps with their time on the owner's thread in nanoseconds, which holds the steps of the pass, the coverage page commits, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
-acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
-drive is formed from the second.
+and interval, the pass's pace in nanoseconds a unit and its run in units a command, of the run's last opening;
+and under journal_phases, for each phase of a tenure that held a journal, the blocks written, the records, the
+publications, the passes, the time of the passes that ended beside the requests in nanoseconds, the bytes that
+passes wrote and read back, the quarantined slots, the store steps with their time on the owner's thread in
+nanoseconds, which holds the steps of the pass, the coverage page commits, the refusals by cause, and the bytes
+of the fills that reserved storage (fill_bytes_staged) beside the bytes of those it acknowledged
+(fill_bytes_acknowledged), each fill by its metadata and body, where a samples row counts the body alone. A
+fill that the journal refuses has reserved and written its bytes, and each later offer of it counts again, so
+the first figure passes the second by the refused offers, and a share of the raw drive is formed from the
+second. The records of a phase over its blocks are the records a block of 4096 bytes carried; in a phase of
+fills alone those are the fills a block.
 Optional: KESTRIKE_CELL_BODIES, the form in which a fill's body reaches the owner: whole or fragments, and whole
 where the variable is unset. Another word, an empty one included, is refused at the input check. RECORD states
 the word under bodies. Under whole a fill hands the storage its body when it starts, as the lines above state.

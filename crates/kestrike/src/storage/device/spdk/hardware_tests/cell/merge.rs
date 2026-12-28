@@ -83,9 +83,10 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
 segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
-above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of closed or open, bodies of the
-word whole alone or of the word fragments beside the edges compare with the members the rules below admit, and
-a shape that is
+above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of closed or open, beside open a
+store of memory, a journal_opening and journal_phases for the phases that ran, beside closed none of the three,
+bodies of the word whole alone or of the word fragments beside the edges compare with the members the rules
+below admit, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
@@ -196,7 +197,7 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes, concurrency, fills_in_flight, journal or bodies,
+in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening or bodies,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -211,7 +212,8 @@ The merged cell-samples holds the units' common header, each phase once with the
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
 The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
 cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
-shape_product; for each phase and
+shape_product (a unit's store, journal_opening and journal_phases stay in the unit's cell-record); for each
+phase and
 unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
@@ -641,6 +643,22 @@ fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D:
     u32::deserialize(source).map(Some)
 }
 
+fn present<'de, D, T>(source: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(source).map(Some)
+}
+
+fn keyed<'de, D, T>(source: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Keyed::deserialize(source).map(|Keyed(value)| Some(value))
+}
+
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
 struct Keyed<T>(T);
 
@@ -1023,10 +1041,64 @@ struct Record {
     serving: Option<Keyed<Served>>,
     #[serde(default, deserialize_with = "marked")]
     store: Option<String>,
-    #[serde(default)]
-    journal_opening: Option<Map<String, Value>>,
-    #[serde(default)]
-    journal_phases: Option<Map<String, Value>>,
+    #[serde(default, deserialize_with = "present")]
+    journal_opening: Option<Option<Keyed<Opening>>>,
+    #[serde(default, deserialize_with = "keyed")]
+    journal_phases: Option<HashMap<String, Keyed<JournalPhase>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Opening {
+    region_blocks: u64,
+    share_bytes: u64,
+    share_interval_us: u64,
+    pass_unit_ns: u64,
+    pass_run_units: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct JournalPhase {
+    #[serde(deserialize_with = "stated")]
+    blocks: Option<u64>,
+    records: u64,
+    fill_bytes_staged: u64,
+    fill_bytes_acknowledged: u64,
+    publications: u64,
+    passes: u64,
+    quarantined: u64,
+    store_steps: u64,
+    page_commits: u64,
+    pass_ns: u64,
+    pass_bytes_written: u64,
+    pass_bytes_read: u64,
+    #[serde(deserialize_with = "stated")]
+    store_step_ns: Option<u64>,
+    refusals: Keyed<Refusals>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Refusals {
+    queue: u64,
+    certificate: u64,
+    capacity: u64,
+    full: u64,
+    closed: u64,
+    unread: u64,
 }
 
 #[derive(Deserialize)]
@@ -1618,9 +1690,27 @@ impl Record {
                 self.clock_cause.as_deref(),
             )
             && journaled(&self.journal)
+            && self.stored()
             && self.bodies.held(&self.compare)
             && self.bodies.fragments() == self.fragments.is_some();
         held.then(|| header_line(&header, &self.run))
+    }
+
+    fn stored(&self) -> bool {
+        let open = (&self.store, &self.journal_opening, &self.journal_phases);
+        match (self.journal.as_str(), open) {
+            ("open", (Some(store), Some(opening), Some(phases))) => {
+                let ran = phases.len();
+                store == "memory"
+                    && (opening.is_some() || ran == 0)
+                    && (self.phases.len()..=PHASES.len()).contains(&ran)
+                    && (PHASES.iter().take(ran)).all(|phase| phases.contains_key(*phase))
+            }
+            ("open", _) => false,
+            (_, (store, opening, phases)) => {
+                store.is_none() && opening.is_none() && phases.is_none()
+            }
+        }
     }
 }
 
@@ -1972,6 +2062,10 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
         }
         if unit.bytes != first.bytes {
             return Err(named(k, &unit.listed.dir)(unlike("bytes")));
+        }
+        let opening = "journal_opening";
+        if unit.listed.record[opening] != first.listed.record[opening] {
+            return Err(named(k, &unit.listed.dir)(unlike("journal_opening")));
         }
         let load = |unit: &Unit| (unit.parts[LOAD].rows, unit.parts[LOAD].fill_bytes);
         let ((rows, bytes), (first_rows, first_bytes)) = (load(unit), load(first));

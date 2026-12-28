@@ -203,7 +203,7 @@ calls inside the visibility step. A poll, `poll_storage` of `storage/volume/tick
 volume ends a segment or a run ahead of its submit for a closed volume or storage, a withheld or closed
 readiness, metadata that is not open or a refused authority, and `let lost = self.flush_reads_loss();` of
 `flush_runs`, where the table refuses a run's submit. The cell's settle, `settle` of
-`cell/ops.rs`: `!journaled && !self.volume.is_lost()`, in a turn whose `journaled` reads `false`. An open,
+`cell/ops.rs`: `!self.volume.is_lost()`, in a turn that read whether the suffix log is open. An open,
 which the intervals of the `restart` span and of the `refill` span each hold, reaches the query on its own
 lines where its path runs them:
 `self.observe_loss_between_ticks()`, which calls `is_lost`, in `format_from` (`storage/volume/metadata.rs`)
