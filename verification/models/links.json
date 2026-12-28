@@ -150,10 +150,10 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "d39a54da9d11371a221acbf70c801a8bb065c78c591da7d4ecdd0353d4847f99"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "46742c1a2c699e713bf1e7da6fac019964a4087935d4e1fb6c972011bf3b5387"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a42dc41ca76ed37607eba6f98b693b516be4bb61fbe0d10b95e5c7b06742778d"}
       ],
-      "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY."
+      "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY. A PUT whose claim of one extent finds no free run or free units short of the clean reserve, a PUT of one extent whose PREPARE arrives while another PUT waits for a run below the waiter cap, and a PUT whose placement finds no free run stay in the model's `authority` stage: `claim` or `place` completes the reservation on a progress turn, and `prime` answers then."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OData",
@@ -196,7 +196,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn refuse_with<C, P: Platform>(", "digest": "0a1252df2eff2995ff7e3fce57a5260b5ebcd28d2caa89a22c6d4488a40946ab"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "92a3452052f057189eae278fe34e2ea62b277c8b8fdcd8f85c08ecdacae18441"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "7bc45cda303c38113bef693a4fcd4cf89dfb5b2ceeb4f7f2c966eebd9e47e801"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn live_frame<'s, 'a, C, P: Platform, D: Disk>(", "digest": "9476a53cee25aa1c76883b8c90589303d96601290f89714e9116e6f731fddcc4"}
       ],
       "note": "`refuse_with` sends PUT ERROR and `end` retains the terminal row and moves a priming or ready fill to `Draining`, the model's `Fail`. The causes reach it from PUT CANCEL (`live_frame`), a differing copy (`data`), a failed write (`progress`, and `fail_refused` for a ready fill whose write set holds a refusal that a flush saved), a revocation (`ReceiveError::Revoked` or `Contended` from `publish`) and a lost volume (`receive_status`). The code fails in the step that observes the cause; the model lets `OFail` wait."
@@ -204,10 +204,10 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OTimeout",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "5c6c171f9e63368202b6e78b3afd5106a868515a607172730658c00b382b74f9"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "63e03a93379b0a5240ce766415e1c6a65fe8d61c2aa6a14ba28e5ba1b4cdad4a"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn ending(&self, status: Status) -> Status", "digest": "2d234f207a822f3f1883998b6a0b7a292aff4456f8fa035b75d3c6c5778944f9"}
       ],
-      "note": "`tick` fails each PUT whose deadline passed and that is not draining, `TimedOut` unless a placement wait names its own status. `Put::ending` answers `UnknownOutcome` instead when the PUT holds no stage, as after an unwind of its stage; Lifecycle has no unwind, and its `OTimeout` always fails `TimedOut`."
+      "note": "`tick` fails each PUT whose deadline passed and that is not draining, `TimedOut` unless a wait for a free run names its own status, which for a waiting claim is the status of the refusal its last claim met; such a waiter's deadline is the earlier of its own and `run_wait_us` behind the turn its wait began. `Put::ending` answers `UnknownOutcome` instead when the PUT holds no stage, as after an unwind of its stage; Lifecycle has no unwind, and its `OTimeout` always fails `TimedOut`."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "ODrain",
@@ -384,7 +384,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "92a3452052f057189eae278fe34e2ea62b277c8b8fdcd8f85c08ecdacae18441"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "7bc45cda303c38113bef693a4fcd4cf89dfb5b2ceeb4f7f2c966eebd9e47e801"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn retain(", "digest": "2f323488602bcaacd1fac4d13c59840a13844b5d254c1a81e42b5601d23e7fc6"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn finish<C: Chunk, F>(", "digest": "28c4e1ab57db596a09106d5dd61255fdac9a8028215ff1b283d7fd523b89a7de"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn end_silently<C: Chunk, F>(", "digest": "8d25c9736f8365655f381a1c6bd10c72aff4af9a083edf46e24dcbe4519a7c82"},
@@ -795,7 +795,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Reuse => \"reuse\","},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn hold(&mut self)", "digest": "b27464b30a6a973b5cc2979c0c995d2f968555423f366805aa72cc882abde8c4"},
-        {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "4101728633af7189efb802d4eed3cbae5e4ef6b2ce59857d6b23f7a11d5d15eb"}
+        {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "207bba649c764e5230719d7a6af78ff7ce5d0f9eef3245a8293e0c528228b9d7"}
       ],
       "note": "`hold` rebuilds the allocator with exactly the restored extents held, so every other unit is free, and a later fill's `claim` reserves an extent. The model's `Free` reads the old process's queue; the code rests on the stop proof the restart takes before the fencing boundary."
     },
