@@ -158,6 +158,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    /// The checksum mechanism and the block-write verdict a stage of this volume seals its units with.
+    pub(crate) fn unit_seal(&self) -> (Crc32c, BlockWrite) {
+        (self.crc, self.metadata.area.block_write())
+    }
+
     /// `pass_run` returns the most units one checkpoint-unit command carries.
     pub(crate) fn pass_run(&self) -> u32 {
         self.pass_run
@@ -232,10 +237,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(UnitRefused::Range);
         }
         let end = unit.checked_add(count).ok_or(UnitRefused::Range)?;
-        let bytes = staged
-            .units()
-            .get(unit as usize..end as usize)
-            .ok_or(UnitRefused::Range)?;
+        let bytes = staged.run(unit, count).ok_or(UnitRefused::Range)?;
         self.stage_unit(
             possible.layout(),
             (staged.slot(), unit),

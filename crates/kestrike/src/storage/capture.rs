@@ -530,17 +530,22 @@ impl<P: Platform> Storage<P> {
             return Err(CaptureError::NoFreeCheckpointSlot);
         }
         let t0 = pool.insert_step.load(Ordering::Relaxed);
+        let entries = pool.eligible.load(Ordering::Relaxed);
         let counter = capture.start(
             (t0, epoch),
             pool.records().len(),
-            pool.eligible.load(Ordering::Relaxed),
+            entries,
             n_max,
             checkpoint_slot_free,
             cap,
         )?;
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
-        Ok(super::recovery::CaptureStarted { counter, t0 })
+        Ok(super::recovery::CaptureStarted {
+            counter,
+            t0,
+            entries,
+        })
     }
     #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {

@@ -442,12 +442,12 @@ const FIELDS: usize = 9;
 /// One member as the encode reads it: its rows' leading words and its extent words.
 #[derive(Clone, Copy)]
 pub(crate) struct Member<'a> {
-    fields: &'a [u64; FIELDS],
-    extents: &'a [u64],
+    pub(crate) fields: &'a [u64; FIELDS],
+    pub(crate) extents: &'a [u64],
 }
 
 /// The leading words of `entry`'s rows.
-fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
+pub(crate) fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
     let key = |at: usize| {
         let mut word = [0; 8];
         word.copy_from_slice(&entry.key[8 * at..8 * at + 8]);
@@ -695,6 +695,183 @@ impl Members for Cut {
 /// The unit buffers of an encode: unit 0 first, each [`UNIT_LEN`] bytes.
 pub type Units = Vec<Box<[u8; UNIT_LEN]>>;
 
+/// Where a [`Fill`] writes its units: the unit it fills, and the place of the unit behind it.
+pub(crate) trait FillInto {
+    /// The buffer of unit `at`, the last one [`next`](Self::next) made or unit 0.
+    fn unit(&mut self, at: usize) -> &mut [u8; UNIT_LEN];
+
+    /// Makes the buffer of unit `at`, one past the last.
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeRefusal::Memory`] when no buffer can be had.
+    fn next(&mut self, at: usize) -> Result<(), EncodeRefusal>;
+}
+
+/// One encode of a slot's units in capture order: the rows and entries placed, and the data unit being filled. Each
+/// data unit is sealed as the row behind its last one arrives, and unit 0 and the last unit at
+/// [`close`](Self::close), so every unit but those two is whole once a later unit exists.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fill {
+    seal: (Crc32c, BlockWrite),
+    checkpoint: Checkpoint,
+    layout: RecordLayout,
+    /// The rows the slot's data units hold.
+    room: u64,
+    rows: u64,
+    entries: u64,
+    /// The rows of the last data unit; `ROWS` ahead of the first.
+    filled: usize,
+    /// The units begun, unit 0 included.
+    count: usize,
+}
+
+impl Fill {
+    /// # Errors
+    ///
+    /// [`EncodeRefusal::EmptySlot`] when `slot_units` is zero, and the refusal of `into` for unit 0.
+    pub(crate) fn begin(
+        seal: (Crc32c, BlockWrite),
+        checkpoint: Checkpoint,
+        slot_units: u32,
+        into: &mut impl FillInto,
+    ) -> Result<Self, EncodeRefusal> {
+        let data_units = slot_units.checked_sub(1).ok_or(EncodeRefusal::EmptySlot)?;
+        into.next(0)?;
+        Ok(Self {
+            seal,
+            checkpoint,
+            layout: layout().1,
+            room: u64::from(data_units) * UNIT_ENTRIES,
+            rows: 0,
+            entries: 0,
+            filled: ROWS,
+            count: 1,
+        })
+    }
+
+    /// The units begun, unit 0 included.
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Zeroes unit `at`'s payload from byte `written` on, past what the fill wrote, and seals the unit.
+    fn seal(&self, at: usize, unit: &mut [u8; UNIT_LEN], written: usize) {
+        let (crc, write) = self.seal;
+        let start = self.layout.header_bytes();
+        #[cfg(test)]
+        let written = match STALE_TAIL.with(std::cell::Cell::get) {
+            true => UNIT_LEN - start,
+            false => written,
+        };
+        unit[start + written..].fill(0);
+        if write == BlockWrite::Sealed {
+            sector::spread(unit);
+            sector::stamp(unit, self.checkpoint.write(at as u32));
+        }
+        encode_header(
+            crc,
+            &self.layout,
+            &self.checkpoint.identity_under(write, at as u32),
+            ExtentPosition::FIRST,
+            &mut unit[..],
+        )
+        .expect("a unit holds its record");
+    }
+
+    /// The payload bytes a data unit of `filled` rows holds: its count, four zero bytes, then its rows.
+    fn rows_end(&self, filled: usize) -> usize {
+        ROWS_AT + filled * row_stride(self.seal.1)
+    }
+
+    /// Places `member`'s rows, or none of them when the slot has no room for them all.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `into` for a unit the rows need.
+    #[inline]
+    pub(crate) fn member(
+        &mut self,
+        member: &Member<'_>,
+        into: &mut impl FillInto,
+    ) -> Result<(), EncodeRefusal> {
+        let extents = member.extents.len() as u64;
+        if extents > self.room - self.rows {
+            return Ok(());
+        }
+        self.rows += extents;
+        self.entries += 1;
+        let (start, stride) = (self.layout.header_bytes(), row_stride(self.seal.1));
+        for (index, extent) in member.extents.iter().enumerate() {
+            if self.filled == ROWS {
+                let full = self.count - 1;
+                if full > 0 {
+                    self.seal(full, into.unit(full), self.rows_end(ROWS));
+                }
+                into.next(self.count)?;
+                let unit = into.unit(self.count);
+                unit[start + 4..start + ROWS_AT].fill(0);
+                (self.count, self.filled) = (self.count + 1, 0);
+            }
+            let unit = into.unit(self.count - 1);
+            let at = start + ROWS_AT + self.filled * stride;
+            if self.seal.1 == BlockWrite::Atomic {
+                put_row(&mut unit[at..at + ROW_LEN], member, index as u16, *extent);
+            } else {
+                let mut row = [0; ROW_LEN];
+                put_row(&mut row, member, index as u16, *extent);
+                debug_assert!(row[stride..].iter().all(|&byte| byte == 0));
+                unit[at..at + stride].copy_from_slice(&row[..stride]);
+            }
+            self.filled += 1;
+            unit[start..start + 4].copy_from_slice(&(self.filled as u32).to_le_bytes());
+        }
+        Ok(())
+    }
+
+    /// Writes unit 0's counts and `pair`, and seals unit 0 and the last unit. Returns the slot's units.
+    pub(crate) fn close(self, pair: Option<KeyPair>, into: &mut impl FillInto) -> u32 {
+        let start = self.layout.header_bytes();
+        let count = self.count as u32;
+        let first = into.unit(0);
+        first[start..start + 8].copy_from_slice(&self.rows.to_le_bytes());
+        first[start + 8..start + 16].copy_from_slice(&self.entries.to_le_bytes());
+        first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
+        let mut written = FORM_AT;
+        if let Some([k0, k1]) = pair.map(KeyPair::words) {
+            first[start + FORM_AT..start + KEYED_AT].fill(0);
+            first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&1u64.to_le_bytes());
+            first[start + PAIR_AT..start + PAIR_AT + 8].copy_from_slice(&k0.to_le_bytes());
+            first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
+            written = PAIR_END;
+        }
+        self.seal(0, first, written);
+        let last = self.count - 1;
+        if last > 0 {
+            self.seal(last, into.unit(last), self.rows_end(self.filled));
+        }
+        count
+    }
+}
+
+/// The buffers of a whole encode: the kept ones in their order, then fresh zeroed ones. The encode's units are the
+/// first `used`.
+struct Whole {
+    out: Units,
+    used: usize,
+}
+
+impl FillInto for Whole {
+    #[inline]
+    fn unit(&mut self, at: usize) -> &mut [u8; UNIT_LEN] {
+        &mut self.out[at]
+    }
+
+    fn next(&mut self, _: usize) -> Result<(), EncodeRefusal> {
+        next_unit(&mut self.out, &mut self.used)
+    }
+}
+
 /// [`encode`] of `members` whose rows and first invalid entry `counted` holds, into the buffers of `kept` first and
 /// fresh zeroed buffers after them. Each data unit's header is encoded as the unit fills, while its bytes are still
 /// cached; unit 0's and the last unit's once every row is placed. On success `kept` holds the buffers the encode did
@@ -715,94 +892,19 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     }
     let data_units = slot_units.checked_sub(1).ok_or(EncodeRefusal::EmptySlot)?;
     let room = u64::from(data_units) * UNIT_ENTRIES;
-    let (_, layout) = layout();
-    let start = layout.header_bytes();
-    // Zeroes unit `at`'s payload from byte `written` on, past what the fill wrote, and seals the unit.
-    let seal = |at: usize, unit: &mut [u8; UNIT_LEN], written: usize| {
-        #[cfg(test)]
-        let written = match STALE_TAIL.with(std::cell::Cell::get) {
-            true => UNIT_LEN - start,
-            false => written,
-        };
-        unit[start + written..].fill(0);
-        if write == BlockWrite::Sealed {
-            sector::spread(unit);
-            sector::stamp(unit, checkpoint.write(at as u32));
-        }
-        encode_header(
-            crc,
-            &layout,
-            &checkpoint.identity_under(write, at as u32),
-            ExtentPosition::FIRST,
-            &mut unit[..],
-        )
-        .expect("a unit holds its record");
+    let mut into = Whole {
+        out: std::mem::take(kept),
+        used: 0,
     };
-    // The payload bytes a data unit of `filled` rows holds: its count, four zero bytes, then its rows.
-    let stride = row_stride(write);
-    let rows_end = |filled: usize| ROWS_AT + filled * stride;
-    let mut out = std::mem::take(kept);
     let wanted = units(counted.rows.min(room)) as usize;
-    out.try_reserve_exact(wanted.saturating_sub(out.len()))
+    (into.out)
+        .try_reserve_exact(wanted.saturating_sub(into.out.len()))
         .map_err(|_| EncodeRefusal::Memory)?;
-    // The encode's units are the first `used` of `out`; the buffers behind them are kept ones it has not reached.
-    let mut used = 0;
-    next_unit(&mut out, &mut used)?;
-    let (mut rows, mut entries) = (0u64, 0u64);
-    let mut filled = ROWS;
-    members.members(|member| {
-        let extents = member.extents.len() as u64;
-        if extents > room - rows {
-            return Ok(());
-        }
-        rows += extents;
-        entries += 1;
-        for (index, extent) in member.extents.iter().enumerate() {
-            if filled == ROWS {
-                let full = used - 1;
-                if full > 0 {
-                    seal(full, &mut out[full], rows_end(ROWS));
-                }
-                next_unit(&mut out, &mut used)?;
-                let unit = &mut out[used - 1];
-                unit[start + 4..start + ROWS_AT].fill(0);
-                filled = 0;
-            }
-            let unit = &mut out[used - 1];
-            let at = start + ROWS_AT + filled * stride;
-            if write == BlockWrite::Atomic {
-                put_row(&mut unit[at..at + ROW_LEN], &member, index as u16, *extent);
-            } else {
-                let mut row = [0; ROW_LEN];
-                put_row(&mut row, &member, index as u16, *extent);
-                debug_assert!(row[stride..].iter().all(|&byte| byte == 0));
-                unit[at..at + stride].copy_from_slice(&row[..stride]);
-            }
-            filled += 1;
-            unit[start..start + 4].copy_from_slice(&(filled as u32).to_le_bytes());
-        }
-        Ok(())
-    })?;
-    kept.extend(out.drain(used..));
-    let count = out.len() as u32;
-    let first = &mut out[0];
-    first[start..start + 8].copy_from_slice(&rows.to_le_bytes());
-    first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
-    first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
-    let mut written = FORM_AT;
-    if let Some([k0, k1]) = members.pair().map(KeyPair::words) {
-        first[start + FORM_AT..start + KEYED_AT].fill(0);
-        first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&1u64.to_le_bytes());
-        first[start + PAIR_AT..start + PAIR_AT + 8].copy_from_slice(&k0.to_le_bytes());
-        first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
-        written = PAIR_END;
-    }
-    seal(0, &mut out[0], written);
-    let last = out.len() - 1;
-    if last > 0 {
-        seal(last, &mut out[last], rows_end(filled));
-    }
-    Ok(out)
+    let mut fill = Fill::begin((crc, write), checkpoint, slot_units, &mut into)?;
+    members.members(|member| fill.member(&member, &mut into))?;
+    kept.extend(into.out.drain(into.used..));
+    fill.close(members.pair(), &mut into);
+    Ok(into.out)
 }
 
 /// Makes the buffer behind the first `used` of `out` the encode's next unit: the kept buffer there, or a fresh zeroed
@@ -823,7 +925,7 @@ thread_local! {
     pub(crate) static ROW_TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn zeroed() -> Result<Box<[u8; UNIT_LEN]>, EncodeRefusal> {
+pub(crate) fn zeroed() -> Result<Box<[u8; UNIT_LEN]>, EncodeRefusal> {
     let unit = zeros::<u8>(UNIT_LEN).ok_or(EncodeRefusal::Memory)?;
     Ok(unit
         .into_boxed_slice()

@@ -21,7 +21,9 @@
 //! - `UniqueCapture`: a reservation names a `(session, capture)` above every one the set reserved or found named, and
 //!   a stage encodes its entries once, so each unit identity `(session, capture, unit)` has one encoding and every
 //!   write attempt of a unit carries the bytes the stage retains. The caller reserves under its tenure's session,
-//!   `g·2^32 + a`, which a later tenure never reissues, so the identities stay unique across tenures.
+//!   `g·2^32 + a`, which a later tenure never reissues, so the identities stay unique across tenures. A stage
+//!   written while its cut is walked ([`StagedCheckpoint::stream`]) fills each unit once and retains its bytes until
+//!   the unit's run read back equal, so each write attempt of a unit carries the same bytes there as well.
 //! - Publication (`VerifiedBeforePublish`): [`publish`] compare-and-swaps the stage's checkpoint only after every unit
 //!   read back equal to the staged bytes, only under its own pass's proof that every member of its cut still owned
 //!   its units or left through a removal the tenure's suffix recorded at or above the cut, a proof naming the
@@ -57,7 +59,7 @@
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
-use crate::index::KeyHasher;
+use crate::index::{KeyHasher, KeyPair};
 use crate::net::ownership::{Shard, session_of};
 
 use super::IO_UNIT;
@@ -69,7 +71,9 @@ pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, Reread, SlotDecode,
     SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
-use super::recovery::checkpoint::{Counted, Members, encode_counted};
+use super::recovery::checkpoint::{
+    Counted, Fill, FillInto, Member, Members, encode_counted, fields, zeroed,
+};
 use super::recovery::delta::blocks as delta_blocks;
 pub use super::recovery::delta::removes_a_block;
 use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
@@ -312,7 +316,19 @@ impl PossiblyNamed {
         ck: Checkpoint,
         cut: &Cut,
     ) -> Result<Reservation, ReserveRefusal> {
-        let rows = cut.counted().rows;
+        self.reserve_rows(ck, cut.counted().rows)
+    }
+
+    /// [`reserve_stage`](Self::reserve_stage) for a cut of `rows` extent rows that a walk has yet to copy.
+    ///
+    /// # Errors
+    ///
+    /// As `placement`; each leaves the set unchanged.
+    pub(crate) fn reserve_rows(
+        &mut self,
+        ck: Checkpoint,
+        rows: u64,
+    ) -> Result<Reservation, ReserveRefusal> {
         let slot = self.placement(ck, rows)?;
         self.commit(slot, ck);
         Ok(Reservation {
@@ -466,6 +482,98 @@ pub struct StagedCheckpoint {
     out: bool,
     /// A Publish of the stage was submitted, which consumed the reservation.
     published: bool,
+    /// The fill of a stage written while its cut is walked, until its last unit read back equal.
+    stream: Option<Box<Stream>>,
+}
+
+/// A run of a streamed stage behind unit 0's: consecutive units from `first` on.
+#[derive(Debug)]
+struct Run {
+    first: u32,
+    units: Units,
+}
+
+/// What a streamed stage holds beside unit 0's run, which stands in the stage's `units` and is written last: the
+/// runs behind it that the fill began and no read-back released, the oldest first, and the buffers the released
+/// runs left. Every run begins at a multiple of `run` units.
+#[derive(Debug)]
+struct Stream {
+    fill: Fill,
+    closed: bool,
+    run: u32,
+    behind: std::collections::VecDeque<Run>,
+    spare: Units,
+    /// The unit buffers the stage holds, the spare ones included.
+    held: usize,
+    budget: EngineBudget,
+}
+
+/// The step of a streamed or a whole stage behind a run that read back equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landed {
+    /// The run from this unit on is whole and unwritten.
+    Write(u32),
+    /// The next run waits for the walk.
+    Fill,
+    /// Every unit of the stage read back equal.
+    Done,
+}
+
+/// The buffers of a streamed stage as its fill writes them.
+struct Streaming<'s> {
+    units: &'s mut Units,
+    verified: &'s mut Vec<bool>,
+    run: u32,
+    behind: &'s mut std::collections::VecDeque<Run>,
+    spare: &'s mut Units,
+    held: &'s mut usize,
+    budget: EngineBudget,
+}
+
+impl FillInto for Streaming<'_> {
+    #[inline]
+    fn unit(&mut self, at: usize) -> &mut [u8; UNIT_LEN] {
+        let run = self.run as usize;
+        if at < run {
+            return &mut self.units[at];
+        }
+        let last = self.behind.back_mut().expect("the fill began the run");
+        &mut last.units[at - last.first as usize]
+    }
+
+    fn next(&mut self, at: usize) -> Result<(), EncodeRefusal> {
+        let run = self.run as usize;
+        let unit = match self.spare.pop() {
+            Some(unit) => unit,
+            None => {
+                let (bytes, mut scratch) = ((*self.held + 1).checked_mul(PER_UNIT), self.budget);
+                let fits = bytes.is_some_and(|bytes| scratch.charge(bytes).is_ok());
+                let unit = fits.then(zeroed).ok_or(EncodeRefusal::Memory)??;
+                *self.held += 1;
+                unit
+            }
+        };
+        (self.verified.try_reserve(1)).map_err(|_| EncodeRefusal::Memory)?;
+        self.verified.push(false);
+        if at < run {
+            self.units.push(unit);
+            return Ok(());
+        }
+        if at.is_multiple_of(run) {
+            let mut units = Vec::new();
+            (units.try_reserve_exact(run)).map_err(|_| EncodeRefusal::Memory)?;
+            self.behind.push_back(Run {
+                first: at as u32,
+                units,
+            });
+        }
+        let last = self
+            .behind
+            .back_mut()
+            .expect("the run began at its first unit");
+        last.units.push(unit);
+        Ok(())
+    }
 }
 
 /// The slot a possibly-named set reserved for one stage ([`PossiblyNamed::reserve_stage`]), from the reservation
@@ -552,6 +660,7 @@ impl StagedCheckpoint {
                 exposed: false,
                 out: false,
                 published: false,
+                stream: None,
             }),
             Err(refusal) => Err((refusal, reservation)),
         }
@@ -622,6 +731,7 @@ impl StagedCheckpoint {
             exposed: false,
             out: false,
             published: false,
+            stream: None,
         })
     }
 
@@ -659,7 +769,194 @@ impl StagedCheckpoint {
             exposed: false,
             out: false,
             published: false,
+            stream: None,
         }
+    }
+
+    /// Begins the stage `reservation` holds a slot for, to be filled by [`push`](Self::push) while its runs of `run`
+    /// units are written. `spare` holds the unit buffers it writes before it allocates any.
+    ///
+    /// The stage keeps unit 0's run until the end, since unit 0 states the counts of the whole cut, and each other
+    /// run from its first row until it read back equal. A caller that pushes a turn's members only while
+    /// [`fills`](Self::fills) holds keeps three runs and the units of one turn at the most.
+    ///
+    /// # Errors
+    ///
+    /// `Encode` for a slot of no unit and `Memory` where `budget` or the allocator refuses unit 0's buffer, each
+    /// with the reservation.
+    pub(crate) fn stream(
+        seal: (Crc32c, BlockWrite),
+        reservation: Reservation,
+        run: u32,
+        spare: Units,
+        budget: &EngineBudget,
+    ) -> Result<Self, (StageRefusal, Reservation)> {
+        let (mut units, mut verified) = (Vec::new(), Vec::new());
+        let (mut behind, mut spare) = (std::collections::VecDeque::new(), spare);
+        let (run, mut held) = (run.max(1), spare.len());
+        let mut into = Streaming {
+            units: &mut units,
+            verified: &mut verified,
+            run,
+            behind: &mut behind,
+            spare: &mut spare,
+            held: &mut held,
+            budget: *budget,
+        };
+        let begun = Fill::begin(
+            seal,
+            reservation.checkpoint,
+            reservation.slot_units,
+            &mut into,
+        );
+        let fill = match begun {
+            Ok(fill) => fill,
+            Err(EncodeRefusal::Memory) => return Err((StageRefusal::Memory, reservation)),
+            Err(refusal) => return Err((StageRefusal::Encode(refusal), reservation)),
+        };
+        Ok(Self {
+            checkpoint: reservation.checkpoint,
+            slot: reservation.slot,
+            units,
+            write: seal.1,
+            verified,
+            exposed: false,
+            out: false,
+            published: false,
+            stream: Some(Box::new(Stream {
+                fill,
+                closed: false,
+                run,
+                behind,
+                spare,
+                held,
+                budget: *budget,
+            })),
+        })
+    }
+
+    /// Calls `with` with the fill of an open stream and its buffers.
+    fn filling<T>(&mut self, with: impl FnOnce(&mut Fill, &mut Streaming<'_>) -> T) -> T {
+        let stream = self.stream.as_deref_mut().expect("the stage streams");
+        assert!(!stream.closed, "a closed stage takes no member");
+        let mut into = Streaming {
+            units: &mut self.units,
+            verified: &mut self.verified,
+            run: stream.run,
+            behind: &mut stream.behind,
+            spare: &mut stream.spare,
+            held: &mut stream.held,
+            budget: stream.budget,
+        };
+        with(&mut stream.fill, &mut into)
+    }
+
+    /// Places `entry`'s rows behind those of the members pushed before it.
+    ///
+    /// # Errors
+    ///
+    /// `Extents` for an entry with no extent or more than `u16::MAX`, and `Memory` where the budget or the allocator
+    /// refuses a unit.
+    #[inline]
+    pub(crate) fn push(&mut self, entry: &CaptureEntry) -> Result<(), EncodeRefusal> {
+        let count = entry.extents.len();
+        if count == 0 || count > usize::from(u16::MAX) {
+            let allocation = entry.allocation;
+            return Err(EncodeRefusal::Extents { allocation });
+        }
+        let member = Member {
+            fields: &fields(entry),
+            extents: &entry.extents,
+        };
+        self.filling(|fill, into| fill.member(&member, into))
+    }
+
+    /// Ends the fill: unit 0 takes the counts and `pair`, and every unit is whole from here on.
+    pub(crate) fn close(&mut self, pair: Option<KeyPair>) {
+        self.filling(|fill, into| fill.close(pair, into));
+        self.stream.as_mut().expect("the stage streams").closed = true;
+    }
+
+    /// Whether the stage takes members and no whole run waits behind the oldest one it holds, so a turn's members
+    /// may be pushed.
+    pub(crate) fn fills(&self) -> bool {
+        (self.stream.as_ref()).is_some_and(|stream| {
+            let begun = stream.fill.count() as u32;
+            let oldest = (stream.behind.front()).map_or(stream.run, |run| run.first);
+            !stream.closed && begun <= oldest + 2 * stream.run
+        })
+    }
+
+    /// The units `unit..unit + count`, where the stage holds them all in one run and each is sealed.
+    pub(crate) fn run(&self, unit: u32, count: u32) -> Option<&[Box<[u8; UNIT_LEN]>]> {
+        let end = unit.checked_add(count)?;
+        let Some(stream) = &self.stream else {
+            return self.units.get(unit as usize..end as usize);
+        };
+        let begun = stream.fill.count() as u32;
+        if !stream.closed && (unit == 0 || end >= begun) {
+            return None;
+        }
+        if unit < stream.run {
+            return self.units.get(unit as usize..end as usize);
+        }
+        let run = stream.behind.iter().rfind(|run| run.first <= unit)?;
+        run.units
+            .get((unit - run.first) as usize..(end - run.first) as usize)
+    }
+
+    /// The units of the run that starts at `unit`, at most `most`.
+    pub(crate) fn run_from(&self, unit: u32, most: u32) -> u32 {
+        let begun = self.verified.len() as u32;
+        let left = begun.saturating_sub(unit);
+        let run = self.stream.as_ref().map_or(most, |stream| stream.run);
+        left.min(most).min(run)
+    }
+
+    /// The next step behind the read-back of the run that ends at `end`, whose units all read back equal. A streamed
+    /// stage gives the run's buffers to the fill; its runs are written in the order of their units, unit 0's last.
+    pub(crate) fn landed(&mut self, end: u32) -> Landed {
+        let begun = self.verified.len() as u32;
+        let Some(stream) = self.stream.as_deref_mut() else {
+            return match end >= begun {
+                true => Landed::Done,
+                false => Landed::Write(end),
+            };
+        };
+        if end <= stream.run {
+            self.units.append(&mut stream.spare);
+            self.stream = None;
+            return Landed::Done;
+        }
+        let run = stream.behind.pop_front().expect("the run that landed");
+        assert_eq!(
+            run.first + run.units.len() as u32,
+            end,
+            "the oldest run lands"
+        );
+        stream.spare.extend(run.units);
+        self.waits()
+    }
+
+    /// The step of a streamed stage with no unit command: the oldest run where it is whole, unit 0's run behind the
+    /// last other one, and the fill otherwise.
+    pub(crate) fn waits(&self) -> Landed {
+        let stream = self.stream.as_ref().expect("the stage streams");
+        let begun = stream.fill.count() as u32;
+        match stream.behind.front() {
+            Some(run) if stream.closed || begun > run.first + stream.run => {
+                Landed::Write(run.first)
+            }
+            None if stream.closed => Landed::Write(0),
+            _ => Landed::Fill,
+        }
+    }
+
+    /// The unit buffers the stage holds.
+    #[cfg(test)]
+    pub(crate) fn buffers(&self) -> usize {
+        let stream = self.stream.as_ref();
+        stream.map_or(self.units.len(), |stream| stream.held)
     }
 
     pub fn slot(&self) -> u32 {
@@ -704,7 +1001,7 @@ impl StagedCheckpoint {
     /// verified when `read` equals its staged bytes and unverified otherwise.
     pub(crate) fn read_back(&mut self, (slot, unit): (u32, u32), read: &[u8; UNIT_LEN]) {
         if slot == self.slot
-            && let Some(staged) = self.units.get(unit as usize)
+            && let Some([staged]) = self.run(unit, 1)
         {
             self.verified[unit as usize] = **staged == *read;
         }
@@ -712,7 +1009,7 @@ impl StagedCheckpoint {
 
     /// Whether every unit read back equal since its last write.
     pub fn verified(&self) -> bool {
-        self.verified.iter().all(|&verified| verified)
+        self.stream.is_none() && self.verified.iter().all(|&verified| verified)
     }
 
     /// Whether unit `unit` read back equal since its last write; `false` for a unit the stage does not hold.
@@ -723,7 +1020,12 @@ impl StagedCheckpoint {
     /// Takes the stage's units, which leaves it none to write, so the caller keeps their buffers for a later encode
     /// or frees them where it chooses.
     pub fn take_units(&mut self) -> Vec<Box<[u8; UNIT_LEN]>> {
-        std::mem::take(&mut self.units)
+        let mut units = std::mem::take(&mut self.units);
+        if let Some(stream) = self.stream.take() {
+            units.extend(stream.behind.into_iter().flat_map(|run| run.units));
+            units.extend(stream.spare);
+        }
+        units
     }
 
     /// Ends the stage. An unpublished stage releases its reservation: the slot is quarantined once a unit write was

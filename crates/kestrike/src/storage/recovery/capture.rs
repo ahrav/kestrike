@@ -232,6 +232,8 @@ pub struct CaptureEpoch(pub(crate) u64);
 pub struct CaptureStarted {
     pub counter: u32,
     pub t0: u64,
+    /// The members of the snapshot.
+    pub entries: usize,
 }
 // One in-flight pass. `saved` is the side list of removed, unvisited snapshot members and holds at most `cap` entries.
 #[derive(Debug)]

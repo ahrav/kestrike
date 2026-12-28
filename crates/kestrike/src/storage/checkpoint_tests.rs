@@ -6957,6 +6957,93 @@ fn a_stage_takes_its_units_from_the_kept_buffers_under_the_budget_with_them() {
     );
 }
 
+/// A stage written while its cut is walked holds the units of [`encode`] over the same members, the reference
+/// here: each run is read when the stage gives it out for its write, the runs behind unit 0's in the order of
+/// their units and unit 0's last, and a run that read back equal leaves the stage. The device of the case takes one
+/// run each `every` rounds, and a round pushes a turn's members only while [`StagedCheckpoint::fills`] holds. So
+/// the stage holds at most three runs and the units that turn began, whatever the cut's length and however far the
+/// walk could lead the device. Each wrong form fails the comparison or the count: a run given out ahead of its
+/// last unit's seal, a run written twice or never, unit 0 sealed ahead of the counts, a stage that keeps the runs
+/// it wrote, and a stage that fills with no bound.
+#[test]
+fn a_streamed_stage_writes_the_units_of_the_whole_encode_and_holds_three_runs() {
+    let seal = (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 2,
+    };
+    for (members, run, turn, every) in [
+        (0, 4, 3, 1),
+        (1, 4, 3, 1),
+        (700, 4, 3, 1),
+        (700, 1, 41, 1),
+        (41 * 7, 8, 5, 1),
+        (700, 4, 41, 9),
+        (700, 2, 82, 5),
+    ] {
+        let entries = crate::storage::recovery::checkpoint_tests::entries(members);
+        let slot_units = units(rows(&entries)) as u32;
+        let whole = encode(seal.0, checkpoint, &entries, slot_units).unwrap();
+        let mut possible =
+            PossiblyNamed::new((shard(), SESSION), layout(slot_units), Some(named(0, 1)));
+        let reservation = possible.reserve_rows(checkpoint, rows(&entries)).unwrap();
+        let budget = EngineBudget::unlimited();
+        let mut staged =
+            StagedCheckpoint::stream(seal, reservation, run, Vec::new(), &budget).unwrap();
+        let mut written: Vec<Option<Box<[u8; UNIT_LEN]>>> = vec![None; whole.len()];
+        let (mut left, mut most, mut order) = (&entries[..], 0, Vec::new());
+        // One round: a turn's members where the stage fills, then one run where the device takes one.
+        for round in 1_usize.. {
+            if staged.fills() {
+                let (now, later) = left.split_at(turn.min(left.len()));
+                now.iter().for_each(|entry| staged.push(entry).unwrap());
+                left = later;
+                if left.is_empty() {
+                    staged.close(None);
+                }
+            }
+            most = most.max(staged.buffers());
+            let mut step = Landed::Fill;
+            if round.is_multiple_of(every)
+                && let Landed::Write(at) = staged.waits()
+            {
+                let count = staged.run_from(at, run);
+                let units = staged.run(at, count).map(<[_]>::to_vec);
+                let units = units.expect("a run the stage gives out is whole");
+                for (unit, bytes) in (at..).zip(&units) {
+                    let earlier = written[unit as usize].replace(bytes.clone());
+                    assert!(earlier.is_none(), "unit {unit} is written once");
+                    staged.wrote(unit);
+                    staged.read_back((staged.slot(), unit), bytes);
+                }
+                staged.returned();
+                order.push(at);
+                step = staged.landed(at + count);
+            }
+            if step == Landed::Done {
+                break;
+            }
+        }
+        let written: Vec<_> = written.into_iter().map(Option::unwrap).collect();
+        assert!(
+            written == whole,
+            "{members} members in runs of {run}, a run each {every} rounds"
+        );
+        assert!(staged.verified(), "every unit read back equal");
+        assert_eq!(staged.named().units as usize, whole.len());
+        let behind: Vec<u32> = (run..whole.len() as u32).step_by(run as usize).collect();
+        assert_eq!(order, [&behind[..], &[0]].concat(), "unit 0's run is last");
+        let turn_units = (3 * turn).div_ceil(crate::failover::records::UNIT_ENTRIES as usize) + 1;
+        assert!(
+            most <= 3 * run as usize + turn_units && most <= whole.len().max(1),
+            "{members} members in runs of {run}, a run each {every} rounds: {most} buffers of {} units",
+            whole.len()
+        );
+        assert_eq!(staged.take_units().len(), most, "the stage frees no buffer");
+    }
+}
+
 /// `LATER` identifies the session for attempt 2 of generation 3.
 const LATER: u64 = (3 << 32) | 4;
 

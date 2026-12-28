@@ -2120,6 +2120,8 @@ fn cause(trigger: &Trigger) -> Cause {
 
 #[path = "duties_capture.rs"]
 mod capture;
+#[cfg(test)]
+pub(in crate::host) use capture::STREAMS;
 pub use capture::{CaptureRefusal, Uncaptured};
 #[path = "duties_status.rs"]
 mod status;

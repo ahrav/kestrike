@@ -351,14 +351,19 @@ fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
         Some(Unit::Reading(at, end)) => (3, at, end),
         Some(Unit::Rewrite(at, end)) => (4, at, end),
         Some(Unit::Rewritten(at, end)) => (5, at, end),
+        Some(Unit::Fill) => (6, 0, 0),
         None => (0, 0, 0),
     };
     match (from, to) {
         _ if from == to => true,
         ((4, a), (4, b)) => {
             let ((a, at, end), (b, bt, _)) = (unit(a), unit(b));
-            (b == a + 1 && at == bt) || (a == 3 && b == 0 && bt == end)
+            (b == a + 1 && at == bt)
+                || (a == 3 && b == 0 && (bt == end || bt == 0))
+                || (a == 3 && b == 6)
+                || (a == 6 && b < 2)
         }
+        ((0, _), (4, Some(Unit::Fill))) => true,
         ((4, _), (5, _)) | ((5, _), (6, _)) | ((6, _), (7, _)) => true,
         ((7, _), (0, _)) | ((0, _), (1, _)) | ((1, _), (2, _)) | ((2, _), (3, _)) => true,
         ((3, _), (4, Some(Unit::Write(0)))) => true,

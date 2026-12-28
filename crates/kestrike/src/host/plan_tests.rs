@@ -7690,6 +7690,140 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     assert_eq!(passes, units, "the checkpoints");
 }
 
+/// A pass that writes its stage while it walks: a tenure of the plan's owner takes 1,641 objects, and the pass a
+/// time ceiling behind its open names them in 42 units, written in runs of 8. The device takes the five runs
+/// behind unit 0's in the order of their units, each with its read-back, and unit 0's run last. The newest object
+/// is invalidated at the pass's first unit write, ahead of the cursor, so the side list holds it and its row is the
+/// one row of unit 41: a pass that left the side list out would name 41 units. A restart behind a power cut then
+/// installs the checkpoint and serves each other object's bytes and no byte of the invalidated one. A pass that
+/// named a slot ahead of a run's write, left a run out or wrote a unit's rows to another unit's place would leave
+/// a key missing or a unit that fails its check at the load.
+#[test]
+fn a_pass_that_writes_its_runs_as_its_walk_fills_them_names_every_member_and_a_restart_serves_each()
+{
+    use crate::host::duties::STREAMS;
+    const MEMBERS: u64 = 40 * 41 + 1;
+    const RUN: u32 = 8;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 5_400,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let layout = plan.layout();
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let key = |n: u64| {
+        let mut key = [0x4B_u8; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        key
+    };
+    let object = |n: u64| {
+        let mut bytes = vec![0x5A_u8; 700];
+        bytes[..8].copy_from_slice(&n.to_le_bytes());
+        bytes
+    };
+    let first = layout.prefix_unit(1, 0).expect("slot 1's first unit");
+    let slot = first..first + u64::from(layout.slot_units);
+    let (mut upload, mut published, mut cut) = (None, 0_u64, None::<Volume>);
+    let (mut writes, mut reads) = (Vec::new(), Vec::new());
+    let (mut sent, mut acked, mut saved) = (false, false, 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if cut.is_some() {
+            return;
+        }
+        for event in &round.control.capture().events {
+            let Captured::Submitted {
+                operation, device, ..
+            } = *event
+            else {
+                continue;
+            };
+            let unit = device.start() / IO_UNIT as u64;
+            if slot.contains(&unit) {
+                let run = ((unit - first) as u32, device.byte_len() / IO_UNIT as u32);
+                match operation {
+                    Operation::Write => writes.push(run),
+                    Operation::Read => reads.push(run),
+                }
+            }
+        }
+        round.control.clear_capture();
+        let record = volume.shard();
+        let client = &mut round.clients[0];
+        if published < MEMBERS {
+            if record.checkpoint.is_none() {
+                return;
+            }
+            let named = (key(published), 0);
+            let object = object(published);
+            match put_for(client, &mut upload, named, (&object, 3_600_000), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => published += 1,
+                Some(other) => panic!("PUT {published} ended {other:?}"),
+            }
+            return;
+        }
+        if !sent {
+            sent = !writes.is_empty() && client.invalidate(key(MEMBERS - 1), 0, 0).is_ok();
+            return;
+        }
+        saved = saved.max(round.storage.capture_side_len(2).unwrap_or(0));
+        while let Some(done) = client.take_invalidated() {
+            acked |= done.key == key(MEMBERS - 1);
+        }
+        let named = record.checkpoint.filter(|named| named.capture == 2);
+        if let Some(named) = named
+            && acked
+            && journal_at_rest(round)
+        {
+            assert_eq!((named.slot, named.units), (1, 42), "premise");
+            round.control.cut(7);
+            cut = Some(volume.copied());
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        pass_run: Some(RUN),
+        ..LAB
+    };
+    STREAMS.set(true);
+    let fresh = (Role::Fresh, &volume);
+    let served = (1, Some(stepping));
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, served, script);
+    assert_eq!(published, MEMBERS, "the tenure ended {exit:?}");
+    assert_eq!(saved, 1, "premise: the removal reached the side list");
+    let runs: Vec<(u32, u32)> = [8, 16, 24, 32, 40, 0]
+        .map(|unit| (unit, RUN.min(42 - unit)))
+        .to_vec();
+    assert_eq!((&writes, &reads), (&runs, &runs));
+    let volume = cut.expect("the power was cut behind the pass");
+    let (mut fetch, mut read, mut installed) = (None, 0_u64, 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        if read == MEMBERS {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        if let Some(got) = get(&mut round.clients[0], &mut fetch, key(read), round.now) {
+            let expected = match read == MEMBERS - 1 {
+                true => (Fetched::Missing, Vec::new()),
+                false => (Fetched::Complete, object(read)),
+            };
+            assert!(got == expected, "object {read}: {:?}", got.0);
+            read += 1;
+        }
+    };
+    let restart = (Role::Restart, &volume);
+    let (exit, warm) = tenure_under(&plan, config.volume_bytes, restart, served, script);
+    STREAMS.set(false);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    assert!(
+        installed >= MEMBERS - 1,
+        "the restart loads warm: {installed}"
+    );
+}
+
 fn four_suffixes(blocks: u64) -> [Suffix; 4] {
     let quarter = blocks / 4;
     [1_u64, 2, 3, 4].map(|session| {

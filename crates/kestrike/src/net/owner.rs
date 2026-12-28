@@ -5119,6 +5119,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.pass_run()
     }
 
+    pub(crate) fn unit_seal(&self) -> (crate::storage::Crc32c, crate::storage::device::BlockWrite) {
+        self.volume.unit_seal()
+    }
+
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         self.volume.unit_share_holds(units)
     }
