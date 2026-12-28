@@ -18,10 +18,11 @@ const SLOTS: u32 = 4;
 const WINDOWS: usize = 4;
 const BATCH: u32 = 128;
 
-/// Each row holds one checksum per window and a 64-bit validity mask. When `windows < 64`, the mask covers all `windows + 1` fragments a chunk can touch, so the row also holds one digest per fragment.
+/// Each row holds one checksum per window and a 64-bit validity mask. When `windows < 64`, the mask covers all `windows + 1` fragments a chunk can touch, so the row also holds one digest and one body checksum per fragment. Each row holds one count byte for its body checksums.
 fn row_bytes(windows: usize) -> usize {
     let fragments = if windows < 64 { windows + 1 } else { 0 };
-    windows * size_of::<u32>() + fragments * DATA_DIGEST_LEN + size_of::<u64>()
+    let fragment = DATA_DIGEST_LEN + size_of::<u32>();
+    windows * size_of::<u32>() + fragments * fragment + size_of::<u64>() + size_of::<u8>()
 }
 
 /// A request at depth `ahead` holds at most `BUFFERS_PER_READ + ahead` buffers, and each takes one row.
@@ -58,9 +59,17 @@ fn a_core_holds_and_charges_a_row_for_each_buffer_its_depth_allows() {
                 core.serve.window_crcs.len(),
                 core.serve.digests.len(),
                 core.serve.digest_valid.len(),
+                core.serve.body_crcs.len(),
+                core.serve.body_crcs_held.len(),
             ),
-            (held * WINDOWS, held * (WINDOWS + 1), held),
-            "{ahead} ahead: checksum entries, digest entries and validity words"
+            (
+                held * WINDOWS,
+                held * (WINDOWS + 1),
+                held,
+                held * (WINDOWS + 1),
+                held
+            ),
+            "{ahead} ahead: checksum entries, digest entries, validity words, body checksums and their counts"
         );
         assert_eq!(
             Some(charged),

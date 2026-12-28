@@ -579,8 +579,8 @@ const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
-const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
-const UPLOAD_ATTEMPTS: u32 = 20;
+pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
+pub(crate) const UPLOAD_ATTEMPTS: u32 = 20;
 const BOOTSTRAP_RETRY_US: u64 = 5_000;
 /// The bootstrap resends of the program's client: the engine's CONFIRM
 /// repeats and two more, so an opening sends a fresh HELLO behind them.
@@ -1998,7 +1998,7 @@ fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream, maker: &Thread
         std::thread::park();
     };
     if blocked && let Some(log) = kept.take() {
-        // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+        // Each line is a part of the kept log with its line feed: the slot's fill gives the environment's last line its feed, and a noted line brings its own, so no line is copied here.
         for line in log.split_inclusive('\n') {
             if Instant::now() > until {
                 break;
