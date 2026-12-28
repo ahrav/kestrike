@@ -4696,3 +4696,110 @@ fn a_takeover_behind_a_cut_at_every_round_of_a_shared_tenure_that_turns_serves_a
     );
     unmarked("a takeover over a turned region", &taken);
 }
+
+#[test]
+fn unit_0_of_an_earlier_publication_planted_in_the_named_slot_changes_nothing_that_a_load_of_each_kind_installs()
+ {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::checkpoint_unit_payload as logical;
+    let shape = Shape {
+        cover: true,
+        replace: true,
+        ahead: true,
+        least: 30,
+        ..PLAIN
+    };
+    for over in [Base::Warm, Base::Single(INSTANCE), Base::Single(ATTACHED)] {
+        crate::host::serve::tests::inline(|| {
+            let _facts = over.facts();
+            let write = over.kind().map_or(BlockWrite::Atomic, |kind| kind.1);
+            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (base, held, acquire) = match over {
+                Base::Warm => (warm_volume_certified(0), warm_objects(), Start::Owner),
+                _ => sealed_base(over, 1, shape, &mut choices, &mut fills)
+                    .unwrap_or_else(|failure| panic!("{over:?}: {failure}")),
+            };
+            let run = |cut: Option<(u64, u64)>| {
+                let volume = (copied_store(&base.0), copied_media(&base.1));
+                let (mut choices, mut fills) = (Choices(choices.0), fills);
+                tenure(
+                    volume,
+                    &held,
+                    &mut choices,
+                    &mut fills,
+                    shape,
+                    &acquire,
+                    cut,
+                )
+            };
+            let whole = run(None).unwrap_or_else(|failure| panic!("{over:?}: {failure}"));
+            let named = whole.record.checkpoint.expect("the tenure published");
+            let slot = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout().slot_units);
+            let place = slot as usize * IO_UNIT..(slot as usize + 1) * IO_UNIT;
+            let unit_0 = |media: &Media| -> [u8; IO_UNIT] {
+                media.borrow()[place.clone()].try_into().expect("one unit")
+            };
+            let counts = |unit: &[u8; IO_UNIT]| {
+                let payload = logical(write, unit);
+                let word = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
+                (word(0), word(8))
+            };
+            let later = counts(&unit_0(&whole.media));
+            let earlier = (1..whole.rounds - whole.first)
+                .filter_map(|round| run(Some((round, 0))).ok())
+                .filter(|cut| {
+                    (cut.record.checkpoint).is_some_and(|earlier| {
+                        (earlier.session, earlier.slot) == (named.session, named.slot)
+                            && earlier.capture < named.capture
+                    })
+                })
+                .map(|cut| unit_0(&cut.media))
+                .find(|earlier| counts(earlier) != later)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{over:?} premise: an earlier publication of the tenure in the named slot that states \
+                         other counts than {later:?}"
+                    )
+                });
+            let loaded = |planted: Option<&[u8; IO_UNIT]>| {
+                let media = copied_media(&whole.media);
+                if let Some(unit) = planted {
+                    media.borrow_mut()[place.clone()].copy_from_slice(unit);
+                }
+                let store = copied_store(&whole.store);
+                let opened = match over {
+                    Base::Warm => taken_over(&store, &media),
+                    _ => restart_over(&store, &media, shape.wide(), &acquire),
+                };
+                match opened {
+                    Opened::Live {
+                        warm,
+                        installed,
+                        served,
+                        ..
+                    } => (warm, installed, served),
+                    Opened::Short { exit, outcome } => {
+                        panic!("{over:?}: the load ended {exit} with {outcome}")
+                    }
+                    Opened::Panicked(ended) => panic!("{over:?}: {ended}"),
+                }
+            };
+            let clean = loaded(None);
+            assert!(
+                clean.0 && hits(&clean.2) > 0,
+                "{over:?} premise: the clean load is warm and serves objects"
+            );
+            let planted = loaded(Some(&earlier));
+            assert!(
+                planted == clean,
+                "{over:?}: over unit 0 of an earlier publication that states {:?} for {later:?}, the load \
+                 installed {} entries warm {} where the clean load installed {} warm {}",
+                counts(&earlier),
+                planted.1,
+                planted.0,
+                clean.1,
+                clean.0
+            );
+        });
+    }
+}
