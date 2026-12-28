@@ -922,6 +922,37 @@ fn a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status
     drop(blocked);
 }
 
+/// The control of the refusal of a second owner. A copy of a claim, dropped beside a live guard, gives that
+/// guard's hold back, as a guard that keeps no hold would leave it: the next install takes SIGTERM and clears
+/// the request the live guard had taken, where the install ahead of that drop is refused and leaves it.
+#[test]
+fn negative_control_a_hold_given_back_beside_a_live_guard_admits_a_second_owner_that_clears_its_request()
+ {
+    child(
+        "negative_control_a_hold_given_back_beside_a_live_guard_admits_a_second_owner_that_clears_its_request",
+        || {
+            use crate::net::serving::Serving;
+            let claim = Serving::claimed().unwrap();
+            // SAFETY: a claim holds no data, and its drop stores the free word alone, so the copy's drop repeats
+            // that store and frees nothing twice.
+            let copy = unsafe { std::ptr::read(&claim) };
+            drop(claim);
+            let _live = Serving::try_installed().unwrap();
+            terminate();
+            assert!(
+                Serving::try_installed().is_err() && Serving::requested(),
+                "the premise: the live guard's hold refuses a second owner and keeps the request"
+            );
+            drop(copy);
+            let second = Serving::try_installed();
+            assert!(
+                second.is_ok() && !Serving::requested(),
+                "a second owner installed beside a live guard and cleared its request"
+            );
+        },
+    );
+}
+
 #[test]
 fn a_sigterm_during_a_refused_attach_s_rollback_prints_nothing_and_ends_with_status_2() {
     child(
