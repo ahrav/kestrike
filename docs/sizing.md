@@ -386,7 +386,10 @@ make a roll due:
   percent at 47,500 and 30 percent at 95,000, and the NVMe plan's bounds
   refused none at any of the four. At an age of 100 microseconds the bounds
   of 64 blocks refused 65 to 67 percent at 25,000 fills a second and more,
-  and the NVMe plan's bounds 3 percent at 47,500 and at 95,000. With the
+  and the NVMe plan's bounds 3 percent at 47,500 and at 95,000. With store
+  steps asked 32 blocks ahead of each bound, in place of the plan's 128,
+  one run of that store offered 32,400 records at a block each third round
+  and had 535 refused. With the
   store holding each request 20 milliseconds the NVMe plan's bounds refused
   28 to 39 percent at the four paces and the bounds of 64 blocks 70 to 79
   percent. Where the device answers a block's write in 500 microseconds the

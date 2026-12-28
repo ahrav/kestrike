@@ -260,6 +260,20 @@ impl AttachShape {
         }
     }
 
+    /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
+    pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Hdd => 64,
+            DeviceKind::Nvme | DeviceKind::Ebs => 1,
+        }
+    }
+
+    /// The suffix-log writer emits run form 0.
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
+
+    /// The replay reads run forms 0 to 1.
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 1);
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match (kind, Self::select(Self::expected_grant(kind), chunk)) {
             (DeviceKind::Hdd, Ok(_)) => Self::HDD,
