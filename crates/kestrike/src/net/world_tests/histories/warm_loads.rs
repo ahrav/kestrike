@@ -232,6 +232,7 @@ use crate::storage::{
     LoadRefusal, LookupError, MetadataOutcome, Session, Storage, UnitDone, finish_test_capture,
 };
 
+use super::super::super::observe::UNCHECKED_RECORD;
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
@@ -1412,6 +1413,18 @@ fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// GET, or a GET that ends other than `Complete` or `Missing` ends the run
 /// Unsuccessful under `LOOKED_UP`.
 pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    looked_up(world, now, issuable)
+}
+
+fn look_up_emptied(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    looked_up(world, now, emptied)
+}
+
+fn looked_up(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    ready: fn(&Mixed<'_, '_, '_>) -> bool,
+) -> u64 {
     if warm_state(world).probed.is_some() {
         return 1;
     }
@@ -1466,7 +1479,7 @@ pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return premised(world, false, LOOKED_UP);
     }
     world.history.wake = Some(waited + BOUND_US + 1);
-    if !issuable(world) {
+    if !ready(world) {
         return STAY;
     }
     let issued = world.scene.clients[0].get(key(n), 0, 1 << 20, now, super::super::WAIT_US);
@@ -1483,12 +1496,20 @@ pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    looks_ready(world, now, issuable)
+}
+
+fn look_ready_emptied(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    looks_ready(world, now, emptied)
+}
+
+fn looks_ready(world: &Mixed<'_, '_, '_>, now: u64, ready: fn(&Mixed<'_, '_, '_>) -> bool) -> bool {
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     match warm.looking {
         (_, Some(id)) => world.scene.clients[0].outcome(id).is_some(),
         (at, None) => {
             let expired = warm.waiting.is_none_or(|waited| now > waited + BOUND_US);
-            at >= warm.published.len() || issuable(world) || expired
+            at >= warm.published.len() || ready(world) || expired
         }
     }
 }
@@ -1496,6 +1517,11 @@ pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 fn issuable(world: &Mixed<'_, '_, '_>) -> bool {
     let census = world.scene.owner.peer_census(PeerId(0));
     world.active(0) && census.draining == 0 && census.active <= 1
+}
+
+fn emptied(world: &Mixed<'_, '_, '_>) -> bool {
+    let census = world.scene.owner.peer_census(PeerId(0));
+    world.active(0) && census.active + census.draining == 0
 }
 
 /// The client's end of a link, as a link capture's `toward` names it.
@@ -2377,6 +2403,12 @@ const WL4_PAST: [Step; 10] = replaced(
     step("judge-rewritten", always, judge_rewritten),
 );
 
+const WL4_PAST_WAITED: [Step; 10] = replaced(
+    WL4_PAST,
+    "look-up",
+    step("look-up-emptied", look_ready_emptied, look_up_emptied),
+);
+
 const WL5_IN_ORDER: [Step; 15] = joined(
     [
         step("arm", always, arm_warm),
@@ -2705,6 +2737,16 @@ const REWRITTEN_PREMISE: &[&str] = &[
     READ_REWRITTEN,
 ];
 
+const RESTORED_PREMISE_WAITED: &[&str] = &[
+    FIRST_OPEN,
+    FILL_REFUSED,
+    UNIT_REWRITTEN,
+    LOADED_OPEN,
+    RESTORED_OVER,
+];
+
+const BYTES: &[Obligation] = &[Obligation::Bytes];
+
 /// The marks the planted tenure's run holds before its judgment: the tenure
 /// acknowledged the fill past the cap and the probe's load refused
 /// `Entries`.
@@ -2743,7 +2785,7 @@ const fn warm_load(
     ))
 }
 
-pub(super) const WARM_LOADS: [History; 19] = [
+pub(super) const WARM_LOADS: [History; 20] = [
     warm_load(
         "wl1-closed-pass-lost",
         &WL1_ATTEMPTED,
@@ -2834,6 +2876,19 @@ pub(super) const WARM_LOADS: [History; 19] = [
         ),
         REWRITTEN_PREMISE,
     ),
+    control(
+        warm(relaunching(
+            history(
+                "wl4-clock-stepped-back-look-up-waited",
+                &WL4_PAST_WAITED,
+                RESTORED_PREMISE_WAITED,
+                BYTES,
+                Expect::Violation(Obligation::Bytes, UNCHECKED_RECORD),
+            ),
+            1,
+        )),
+        RESTORED_PREMISE_WAITED,
+    ),
     warm_load(
         "wl5-burst-held-in-order-served",
         &WL5_IN_ORDER,
@@ -2914,8 +2969,8 @@ pub(crate) mod tests {
     use super::super::tests::{ends_as_it_declares, first_failure, manifest, refuse_next};
     use super::super::{Failure, History, JUDGE, Mixed, Step, always, fill_written, named, step};
     use super::{
-        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK, UNNAMED,
-        WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
+        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK,
+        UNCHECKED_RECORD, UNNAMED, WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
     };
 
     thread_local! {
@@ -3407,6 +3462,10 @@ pub(crate) mod tests {
             (
                 "wl4-clock-stepped-back-unserved",
                 Expect::Violation(Obligation::Restart, NEVER_SERVED),
+            ),
+            (
+                "wl4-clock-stepped-back-look-up-waited",
+                Expect::Violation(Obligation::Bytes, UNCHECKED_RECORD),
             ),
             (
                 "wl6-next-generation-judged-restored",
