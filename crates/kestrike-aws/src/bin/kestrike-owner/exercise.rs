@@ -123,7 +123,8 @@ start and stop take FILE as /etc/kestrike-owner/<i>.conf and act on the unit kes
 start runs BIND-PROGRAM, an absolute path, with its WORDs, once, with this command's environment, working \
 directory and standard error, as the bind runbook runs the bind from its operator's shell. It prints \
 `bind status=N line=<the program's first output line>`, with `status=signal:N` for a program a signal \
-ended, and asks for the unit only behind status 0. It then prints \
+ended and `status=wait:0x<raw>` for a wait status that is neither an exit nor a signal, and asks for the \
+unit only behind status 0. It then prints \
 `start volume=V incarnation=N serving_us=T` once the supervisor's record shows its newest child at the \
 phase Serving and the process that child's start line names runs. A start that ends short, or that its \
 caller ends, can leave the volume bound and the unit started.
