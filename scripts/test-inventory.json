@@ -4837,7 +4837,7 @@
             "host::plan::tests::roll::a_tenure_that_opens_half_the_region_under_its_bound_runs_a_pass_at_its_open_and_one_ahead_of_its_bound",
             "host::plan::tests::roll::a_warm_tenure_whose_pass_lets_in_more_than_the_region_starts_none_ahead_and_its_roll_publishes",
             "host::plan::tests::roll::the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_changes_behind_it",
-            "host::plan::tests::roll::the_plan_s_owner_on_a_disk_of_one_host_rolls_at_its_journals_end_and_takes_changes_behind_it",
+            "host::plan::tests::roll::the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_roll_and_restarts_warm",
             "host::plan::tests::roll::a_next_start_whose_budget_is_short_holds_the_plan_s_roll_and_the_duties_name_the_refusal",
             "host::plan::tests::roll::a_file_that_the_next_start_refuses_holds_the_plan_s_roll_in_the_start_s_words_until_it_loads",
             "host::plan::tests::roll::a_valid_file_other_than_the_running_one_lets_the_plan_s_roll_go_on_behind_one_read",

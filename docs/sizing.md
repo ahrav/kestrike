@@ -411,7 +411,9 @@ out before one starts
 ## How a tenure ends
 
 A roll is a planned restart of the owner, which ends its tenure. Two things
-make a roll due:
+make a roll due on a shard of shared reach, and on a shard of single reach
+once a write of the tenure's metadata area ended without a completion that
+the device posted:
 
 - **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
   tenure publishes each checkpoint into a slot it has not named before. A
@@ -562,11 +564,10 @@ starts the next incarnation by its rule for a planned end (`POLICY`, module
 limit, which is off, counts none.
 The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`;
-behind a roll with no standby named,
-`host::plan::tests::roll::the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_changes_behind_it`
-on a volume of shared reach and
-`host::plan::tests::roll::the_plan_s_owner_on_a_disk_of_one_host_rolls_at_its_journals_end_and_takes_changes_behind_it`
-on a disk of one host).
+behind a roll with no standby named, on a volume of shared reach,
+`host::plan::tests::roll::the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_changes_behind_it`).
+On a disk of one host the journal's end starts no roll
+(`host::plan::tests::roll::the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_roll_and_restarts_warm`).
 
 The end of a tenure takes the time of one checkpoint pass or of none. A pass
 writes one unit and one more for each 41 residents and reads each back, one
@@ -625,8 +626,8 @@ So the delta blocks bound what an owner takes in the long run:
   changes at the pace of its device and its store, and each 16,355 blocks
   end a tenure in a restart, which fences every page of the shard's
   coverage again.
-- **With no standby named**, on an owner that holds a composition of its
-  next start, a tenure's blocks are all the
+- **With no standby named**, on a shard of shared reach whose owner holds a
+  composition of its next start, a tenure's blocks are all the
   owner records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
@@ -636,6 +637,25 @@ So the delta blocks bound what an owner takes in the long run:
   Past that pace the tenure reaches its last
   block, and until its roll each PUT ends failed and each removal that
   needs a record is refused.
+- **On a shard of single reach** a tenure takes each delta block and each
+  checkpoint slot again once its own settled checkpoint no longer needs it,
+  so neither the blocks nor the slots end the tenure. A checkpoint pass is
+  due ahead of the last block the settled cut allows by the blocks that a
+  pass lets in and the margin, which is 32 blocks, or 128 on an NVMe device
+  whose region holds 1,024 blocks or more, and the
+  settled publication of that pass gives the tenure the region's blocks
+  above its cut. This rests on the premise COMPLETED-LANDS-NO-LATER of
+  [the storage assumptions](storage-assumptions.md), and it ends for a
+  tenure with the first write of its metadata area that ends without a
+  completion the device posted: that tenure holds each block and each slot
+  once from there on, and its roll is due that margin ahead of its last
+  block, 50 seconds or more behind its open. Such a
+  tenure acknowledges changes at the pace of the entry above.
+  On the plan's simulated device a tenure of 64 keys, one of 256
+  and one of 1,024 took 200 changes a second, a block each, through 2,072,
+  3,081 and 6,099 blocks with no change refused and no roll
+  (`host::plan::tests::ring`). No device ran for these figures, and a pass
+  beside fills at a drive's pace is not in them.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
@@ -834,8 +854,8 @@ equal counts:
   write units a start, 37.7 GB and 37.1 million write units a day.
 
 An owner that spends its delta blocks first starts more often, above 54
-blocks a second at 4,096 keys or more: up to 1,728 times a day on single
-reach, six times these figures.
+blocks a second at 4,096 keys or more: up to 1,728 times a day with no
+standby named, six times these figures.
 
 An entry of the third row costs 13.4 write units for each day it stands.
 Its commit, alone in a page write, costs the 301 units of its page once, so

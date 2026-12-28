@@ -120,13 +120,11 @@
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins, and for every sizing three blocks more, by which the root's unit
-//! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
-//! tenure publishes. With a one-nanosecond flush interval, the first poll after a block's first record seals the
+//! rounds the prefix up. With a one-nanosecond flush interval, the first poll after a block's first record seals the
 //! block: the records that one poll gathers, or that wait behind a journal write in flight, share a block, and
 //! one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
 //! eviction and an expiry are each a change, and each is recorded only behind the suffix's opening: the changes
-//! of a fresh tenure ahead of its first publication take no block. So the region bounds the blocks a tenure
-//! records and, for one client's changes behind the opening, their count. At the bound a PUT ends as failed for
+//! of a fresh tenure ahead of its first publication take no block. At the bound a PUT ends as failed for
 //! object pressure, and maintenance's removals are refused, until the tenure ends: by a roll, which is due 32
 //! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
 //! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
@@ -241,8 +239,7 @@ const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
 /// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
 /// where one step fits the region.
 const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
-/// The changes of one tenure that the delta region is sized for, for each key of the configuration. A tenure's
-/// suffix holds at most the region's blocks from its own start, whatever it publishes, and under [`SUFFIX`] a
+/// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
@@ -282,8 +279,7 @@ const ONE_LINK: usize = 14_336;
 /// The fewest buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it
 /// that the view keeps from data use. [`receive`] gives the pool's count.
 const RECEIVE: (u32, u32) = (1024, 600);
-/// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
-/// not named before, so the count bounds a tenure's publications.
+/// Checkpoint slots of the volume's layout, one above the format's least.
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
@@ -879,6 +875,8 @@ pub struct Plan {
     headroom: usize,
     budgets: u64,
     suffix: SuffixBounds,
+    /// The slots one walk turn of a capture pass visits.
+    walk_slots: u32,
 }
 
 impl Plan {
@@ -956,6 +954,7 @@ impl Plan {
             .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
         let shape = shaped.shape;
         let requests = Requests::of(&shaped, config.clients.len());
+        let walk_slots = AttachShape::walk_slots(kind);
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -1117,6 +1116,7 @@ impl Plan {
             headroom,
             budgets,
             suffix,
+            walk_slots,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1238,12 +1238,15 @@ impl Plan {
     }
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
-        let run_units = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
+        let pass = (
+            self.shaped.shape.buffer_bytes / IO_UNIT as u32,
+            self.walk_slots,
+        );
         Serving {
             plane: Some(plane),
             bounds: self.suffix,
             periods,
-            capture: Some((self.capture, EngineBudget::new(self.headroom), run_units)),
+            capture: Some((self.capture, EngineBudget::new(self.headroom), pass)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,

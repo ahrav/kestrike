@@ -2286,3 +2286,112 @@ fn a_settled_floor_releases_the_bytes_below_each_cut_it_reaches_and_no_others() 
         "the second cut's 40,000"
     );
 }
+
+/// Appends one INSERT to `log` as block `lsn`, seals it and writes every sealed block.
+fn one_block(log: &mut SuffixLog, lsn: u64) -> Result<u64, SuffixRefusal> {
+    let appended = log.append(0, &insert(lsn as usize, 8 * lsn));
+    log.seal();
+    while let Some((lsn, _)) = take(log) {
+        log.written(lsn);
+    }
+    appended
+}
+
+#[test]
+fn a_log_that_turns_takes_the_region_s_blocks_above_each_settled_floor_and_one_that_does_not_ends_at_its_start_plus_j()
+ {
+    for turns in [false, true] {
+        let mut log = opened((LIMITS, 8), (2, 10), 2);
+        if turns {
+            log.turns();
+        }
+        assert_eq!(log.turning(), turns.then_some(2), "the floor at the open");
+        for lsn in 2..10 {
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        let full = match turns {
+            true => SuffixRefusal::Capacity,
+            false => SuffixRefusal::Exhausted,
+        };
+        refused(&mut log, 0, &insert(10, 80), full);
+        assert_eq!(
+            (log.publication_due(1), log.handoff_due(1)),
+            (turns, !turns),
+            "a full region asks a publication of a log that turns and a handoff of one that does not"
+        );
+        log.covered(7);
+        log.extend(20);
+        let end = if turns { 7 + 8 } else { 2 + 8 };
+        assert_eq!((log.capacity(), log.reserved()), (end, end));
+        assert_eq!(
+            log.turning(),
+            turns.then_some(7),
+            "the floor the capacity counts"
+        );
+        if !turns {
+            refused(&mut log, 0, &insert(10, 80), SuffixRefusal::Exhausted);
+            continue;
+        }
+        for lsn in 10..15 {
+            assert_eq!(log.unit(lsn), log.unit(lsn - 8), "block {lsn}");
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        refused(&mut log, 0, &insert(15, 120), SuffixRefusal::Capacity);
+        assert!(log.publication_due(1) && !log.handoff_due(1));
+        log.covered(6);
+        assert_eq!(log.capacity(), 15, "a lower floor leaves the capacity");
+    }
+}
+
+#[test]
+fn a_block_s_failed_write_and_a_stray_of_the_metadata_area_each_end_the_ring_at_the_tenure_s_first_region()
+ {
+    for failed in [true, false] {
+        let mut log = opened((LIMITS, 8), (2, 10), 2);
+        log.turns();
+        for lsn in 2..10 {
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        log.covered(9);
+        log.extend(20);
+        assert_eq!(log.capacity(), 17);
+        for lsn in [10, 11] {
+            let record = insert(lsn as usize, 8 * lsn);
+            assert_eq!(log.append(0, &record), Ok(position(lsn, 0)));
+            log.seal();
+        }
+        let (lsn, first) = take(&mut log).unwrap();
+        assert_eq!(lsn, 10);
+        match failed {
+            true => {
+                log.failed(lsn);
+                assert_eq!(take(&mut log), Some((lsn, first)), "the retry's bytes");
+                log.written(lsn);
+            }
+            false => {
+                log.written(lsn);
+                log.strayed();
+            }
+        }
+        let (queued, _) = take(&mut log).expect("the block sealed ahead of the stray");
+        assert_eq!(queued, 11);
+        log.written(queued);
+        refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
+        assert!(log.handoff_due(1) && !log.publication_due(1));
+        assert_eq!(log.turning(), None);
+        log.turns();
+        log.covered(11);
+        refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
+    }
+}
+
+#[test]
+fn a_log_whose_queue_holds_more_blocks_than_its_region_does_not_turn() {
+    let mut log = opened((LIMITS, 3), (2, 5), 2);
+    log.turns();
+    for lsn in 2..5 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.covered(5);
+    refused(&mut log, 0, &insert(5, 40), SuffixRefusal::Exhausted);
+}

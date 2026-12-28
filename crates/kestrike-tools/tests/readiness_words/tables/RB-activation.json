@@ -443,7 +443,7 @@
              "terms.map(|terms| terms.max(BUDGET)),": 1,
              "passes.map(|pass| pass.max(BUDGET)),": 1,
              ".and_then(|sum| sum.checked_add(config.engine_bytes))": 1,
-             "capture: Some((self.capture, EngineBudget::new(self.headroom), run_units)),": 1}},
+             "capture: Some((self.capture, EngineBudget::new(self.headroom), pass)),": 1}},
   {"case": "a_committed_activation_holds_the_owners_heap_budgets_to_each_host_s_memory",
    "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/start.rs",
    "region": [{"after": "pub(crate) fn run(mut self, words: &[OsString]) -> u8 {"}],

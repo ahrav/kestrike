@@ -263,6 +263,7 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
     crate::storage::warm_sim::MARKS.with(|cell| cell.set(Some((22, 4, 16))));
     let storage = storage(1);
     crate::storage::warm_sim::MARKS.with(|cell| cell.set(None));
+    storage.stray();
     let wire = Wire::new();
     let receive = wire.pool();
     let client_wire = Wire::new();

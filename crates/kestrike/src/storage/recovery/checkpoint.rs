@@ -500,8 +500,8 @@ impl Members for [CaptureEntry] {
 /// The words a [`Cut`] packs of one member before its extent words: its rows' leading words and its extent count.
 const HEAD: usize = FIELDS + 1;
 
-/// The words of one [`Cut`] chunk: 64 KiB, which holds the 451 words of one walk turn's one-extent members many
-/// times over. A member larger than a chunk gets a chunk of its own size.
+/// The words of one [`Cut`] chunk: 64 KiB, which holds the 4,510 words of the one-extent members of a walk turn of
+/// 410 slots. A member larger than a chunk gets a chunk of its own size.
 const CHUNK: usize = 8192;
 
 /// A capture's cut as its walk copies it: each walked member's fields and extent words packed into word chunks of a
