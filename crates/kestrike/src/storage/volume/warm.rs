@@ -120,7 +120,7 @@ use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
 use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
-use super::super::device::{AttachShape, Disk, PoolKind};
+use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
 use super::super::layout::record_len;
@@ -147,7 +147,7 @@ use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
 /// What a tenure's acknowledged shard record names for its warm bootstrap. Its expiry pairs convert under the shard's
-/// configured clock contract, which the writer must have shared: no record carries the writer's scale, and attach
+/// configured clock contract. A RESET root carries its writer's clock contract. For a checkpoint, attach
 /// checks the clock against the local configuration alone (ONE-CONTRACT). The source names the checkpoint, its cut and the ancestry's
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
@@ -1724,11 +1724,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
-        let mut reader = reader;
-        let kind = self.table.attach_facts().map(|facts| facts.kind);
-        reader
-            .decode()
-            .runs(kind.map_or(1, AttachShape::suffix_run));
         let reader = match source.captures_until {
             Some(until) => reader.reading_units(self.metadata.retries, until),
             None => reader,
