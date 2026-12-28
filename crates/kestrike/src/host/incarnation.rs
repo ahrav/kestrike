@@ -1137,15 +1137,14 @@ where
             let mut closed = None;
             let drained = contain(|| {
                 let closed_at = now_us();
-                let mut now = closed_at;
                 loop {
-                    let progress = volume.close_at(now);
+                    let progress = volume.close_for_terminals();
                     let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
                     closed = Some(progress);
                     if quiesced {
                         break true;
                     }
-                    now = now_us();
+                    let now = now_us();
                     if now.saturating_sub(closed_at) > patience_us {
                         break false;
                     }

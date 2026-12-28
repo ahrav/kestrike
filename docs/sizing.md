@@ -517,8 +517,10 @@ retired, where the plan of 32 puts may hold 4,033, and its low-unit mark is
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. A volume's layout is the same under every rate
-and every queue, so a volume laid out before a rate was stated opens under
-one, and the other way.
+and every queue. So a volume laid out before a rate was stated opens under
+one, and the other way, wherever the plan with the rate admits the volume's
+sizing: the two keys change no layout, and a volume under the least size
+above still plans with no rate and is refused with one.
 
 ## On a local NVMe device
 

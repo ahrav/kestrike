@@ -99,6 +99,7 @@ use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
+use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
 use kestrike::host::duties::STATUS_US;
@@ -186,6 +187,8 @@ pub(crate) enum Outcome {
         /// The refusal of the connect's install, of either kind. The fencer keeps an install's attach error for
         /// the open's cause and nothing of a readiness sample that failed.
         install: Option<String>,
+        /// The cause of a refused open whose fencer timed a command out at its step's deadline, as it prints.
+        late: Option<String>,
     },
 }
 
@@ -418,6 +421,7 @@ where
         plan.vet(volume, shard)
     };
     let install = Cell::new(None::<String>);
+    let late = Cell::new(None::<String>);
     let connect = || {
         let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
         // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
@@ -578,8 +582,13 @@ where
             };
             lane_behind(&cycle, client, start)
         };
-        // The library writes the open's line; the binary reports nothing of an open itself.
-        let opened = |_: &Opening| {};
+        // The library writes the open's line. The binary keeps the cause of a refused open whose command
+        // passed its deadline for the run's last line.
+        let opened = |opening: &Opening| {
+            if let Opening::Refused(cause @ Cause::Late(_)) = opening {
+                late.set(Some(cause.to_string()));
+            }
+        };
         incarnate(
             (gate, standby),
             composition,
@@ -633,7 +642,7 @@ where
             |bound_us: u64| park(&parking, stop, &parked, bound_us, std::thread::sleep),
         )
     });
-    let install = install.take();
+    let (install, late) = (install.take(), late.take());
     // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
     let last_frames = |unpublished: Option<&Status>| {
@@ -674,6 +683,7 @@ where
             exit,
             left,
             install,
+            late,
         },
     };
     let returned = match (returned, stopped_port.take()) {

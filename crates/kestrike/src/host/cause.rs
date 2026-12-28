@@ -20,6 +20,10 @@
 //!   connect's own attach error is: a Host Identifier command that did not end in the driver's admin timeout
 //!   reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout`. The ends an incarnation adds around these steps
 //!   are listed where it states this rule (`incarnation`'s CAUSE-KEPT).
+//! - DEADLINE-NAMED: a refusal whose fencer timed a command out at its step's deadline is [`Cause::Late`] over
+//!   the refusal's own cause, and prints ` deadline=passed` behind that cause's text. A self Preempt-and-Abort
+//!   that passed its deadline reads `restart::Check::Preempt failed=Failed(None) deadline=passed`, and the same
+//!   check behind a refused submit reads `restart::Check::Preempt failed=Failed(None)`.
 
 use std::fmt;
 
@@ -46,6 +50,8 @@ pub enum Cause {
     TimeNamespace(Refused),
     /// An end that carries no check and no open reason: the exit, or the fault, that ended the open stands for it.
     Exit(Exit),
+    /// The cause of a refusal whose fencer timed a command out at its step's deadline (DEADLINE-NAMED).
+    Late(Box<Cause>),
 }
 
 impl fmt::Display for Cause {
@@ -64,6 +70,7 @@ impl fmt::Display for Cause {
             Self::Exit(Exit::Retire(target)) => write!(f, "Exit::Retire target={target:?}"),
             Self::Exit(Exit::Refused(refusal)) => write!(f, "Exit::Refused refusal={refusal:?}"),
             Self::Exit(Exit::Fault(text)) => write!(f, "Exit::Fault {text}"),
+            Self::Late(cause) => write!(f, "{cause} deadline=passed"),
         }
     }
 }

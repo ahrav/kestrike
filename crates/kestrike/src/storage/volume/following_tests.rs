@@ -1877,24 +1877,34 @@ fn writes_out<'s, 'a>(
     (scene, reservation)
 }
 
-/// CLOSE-TAKES-TERMINALS: a close that states its clock's reading leaves the driver running for the terminal of
+/// A close for the terminals of `scene`'s volume, with the platform's clock at `us` microseconds.
+fn close_at(
+    storage: &Storage<TestPlatform>,
+    scene: &mut Scene<'_, '_>,
+    us: u64,
+) -> QuiesceProgress {
+    storage.platform.ticks(&[Some(us * 1_000)]);
+    scene.volume.close_for_terminals()
+}
+
+/// CLOSE-TAKES-TERMINALS: a close for the terminals leaves the driver running for the terminal of
 /// a write the device still holds. The device ends the write behind the first close; the second close takes its
 /// terminal, finds the table empty and answers `AllReturned`, and the driver was asked no stop. A close that
 /// asked the driver's stop at once would stop the device with the write open and answer `DeviceStopped`.
 #[test]
-fn a_close_at_a_reading_takes_the_terminal_of_an_open_write_and_asks_no_driver_stop() {
+fn a_close_for_terminals_takes_the_terminal_of_an_open_write_and_asks_no_driver_stop() {
     let storage = storage(4, 4);
     let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let (mut scene, reservation) = writes_out(&storage, &arena, 1);
     scene.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(
-        scene.volume.close_at(1_000),
+        close_at(&storage, &mut scene, 1_000),
         QuiesceProgress::Draining { outstanding: 1 }
     );
     assert!(!scene.control.stopped(), "the first close asks no stop");
     scene.control.tick(64);
     assert_eq!(
-        scene.volume.close_at(2_000),
+        close_at(&storage, &mut scene, 2_000),
         QuiesceProgress::Quiesced(Quiesced::AllReturned),
         "the write's terminal is taken 1 ms behind the first close"
     );
@@ -1913,7 +1923,7 @@ fn a_close_at_a_reading_takes_the_terminal_of_an_open_write_and_asks_no_driver_s
 /// driver's stop with the second write open. A wait counted anew from the terminal taken at 200 ms would still
 /// wait there.
 #[test]
-fn a_write_that_never_ends_meets_the_driver_s_stop_500_ms_behind_the_first_close_at() {
+fn a_write_that_never_ends_meets_the_driver_s_stop_500_ms_behind_the_first_close() {
     const FIRST: u64 = 9_000_000;
     let storage = storage(4, 4);
     let arena = arena_sized(BUFFERS, FOLLOWING, 4);
@@ -1926,7 +1936,7 @@ fn a_write_that_never_ends_meets_the_driver_s_stop_500_ms_behind_the_first_close
             scene.control.tick(64);
         }
         assert_eq!(
-            scene.volume.close_at(FIRST + behind),
+            close_at(&storage, &mut scene, FIRST + behind),
             QuiesceProgress::Draining { outstanding },
             "{behind} microseconds behind the first close"
         );
@@ -1934,7 +1944,7 @@ fn a_write_that_never_ends_meets_the_driver_s_stop_500_ms_behind_the_first_close
         scene.volume.poll_storage(FIRST + behind, &mut scene.events);
     }
     assert_eq!(
-        scene.volume.close_at(FIRST + 500_000),
+        close_at(&storage, &mut scene, FIRST + 500_000),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
         "500,000 microseconds behind the first close"
     );
@@ -1949,7 +1959,7 @@ fn a_write_that_never_ends_meets_the_driver_s_stop_500_ms_behind_the_first_close
 /// A lost volume skips the wait of CLOSE-TAKES-TERMINALS: its device ends no command, so the first close asks
 /// the driver's stop at once.
 #[test]
-fn a_close_at_a_reading_of_a_lost_volume_asks_the_driver_s_stop_at_once() {
+fn a_close_for_terminals_of_a_lost_volume_asks_the_driver_s_stop_at_once() {
     let storage = storage(4, 4);
     let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let (mut scene, reservation) = writes_out(&storage, &arena, 1);
@@ -1962,7 +1972,7 @@ fn a_close_at_a_reading_of_a_lost_volume_asks_the_driver_s_stop_at_once() {
     assert_eq!(scene.control.outstanding(), 1, "premise: the write is out");
     scene.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(
-        scene.volume.close_at(1_000),
+        close_at(&storage, &mut scene, 1_000),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
     );
     scene.volume.poll_storage(1_000, &mut scene.events);
@@ -1970,17 +1980,17 @@ fn a_close_at_a_reading_of_a_lost_volume_asks_the_driver_s_stop_at_once() {
     drop(reservation);
 }
 
-/// A volume that no caller armed asks the driver's stop at its first close, with a reading as with none: the
+/// A volume that no caller armed asks the driver's stop at its first close, for the terminals as plainly: the
 /// stop of a harness's own driver keeps its act.
 #[test]
-fn a_close_at_a_reading_of_a_volume_no_caller_armed_asks_the_driver_s_stop_at_once() {
+fn a_close_for_terminals_of_a_volume_no_caller_armed_asks_the_driver_s_stop_at_once() {
     let storage = storage(4, 4);
     let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let (mut scene, reservation) = writes_out(&storage, &arena, 1);
     scene.volume.take_terminals_at_close(0);
     scene.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(
-        scene.volume.close_at(1_000),
+        close_at(&storage, &mut scene, 1_000),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
     );
     assert!(scene.control.stopped());
@@ -2002,7 +2012,7 @@ fn a_deposed_tenure_s_close_asks_the_driver_s_stop_in_its_first_call() {
         let (mut scene, reservation) = writes_out(&storage, &arena, 1);
         let _ = scene.volume.authority_event(Event::Withdraw(cause));
         scene.control.set_quiesce(QuiesceMode::Reset);
-        let first = scene.volume.close_at(1_000);
+        let first = close_at(&storage, &mut scene, 1_000);
         let expected = match waits {
             true => QuiesceProgress::Draining { outstanding: 1 },
             false => QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
@@ -2013,11 +2023,11 @@ fn a_deposed_tenure_s_close_asks_the_driver_s_stop_in_its_first_call() {
     }
 }
 
-/// A close with no reading asks the driver's stop, and a close at a reading behind it does not wait: the
+/// A plain close asks the driver's stop, and a close for the terminals behind it does not wait: the
 /// driver's stop was asked once and every later close goes on with it. A volume that kept no mark of the asked
 /// stop would answer `Draining` again and leave the stop unasked.
 #[test]
-fn a_close_at_a_reading_behind_a_close_that_asked_the_stop_does_not_wait() {
+fn a_close_for_terminals_behind_a_close_that_asked_the_stop_does_not_wait() {
     let storage = storage(4, 4);
     let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let (mut scene, reservation) = writes_out(&storage, &arena, 1);
@@ -2036,13 +2046,13 @@ fn a_close_at_a_reading_behind_a_close_that_asked_the_stop_does_not_wait() {
         "the plain close asks the stop"
     );
     assert_eq!(
-        scene.volume.close_at(1_000),
+        close_at(&storage, &mut scene, 1_000),
         unproven,
-        "the close at a reading asks it again and does not wait"
+        "the close for the terminals asks it again and does not wait"
     );
     scene.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(
-        scene.volume.close_at(2_000),
+        close_at(&storage, &mut scene, 2_000),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
     );
     scene.volume.poll_storage(2_000, &mut scene.events);
@@ -2052,11 +2062,10 @@ fn a_close_at_a_reading_behind_a_close_that_asked_the_stop_does_not_wait() {
 
 /// On an armed volume the wait behind following reads and the wait for the open commands' terminals run side
 /// by side, counted from the first close: a following read that never returns meets the driver's stop 500 ms
-/// behind that close. The platform's clock and the caller's advance together. Two waits one behind the other
-/// would ask the stop 750 ms behind the first close.
+/// behind that close, by the platform's clock. Two waits one behind the other would ask the stop 750 ms behind
+/// the first close.
 #[test]
 fn an_armed_volume_s_two_waits_run_from_its_first_close_and_end_500_ms_behind_it() {
-    const FIRST: u64 = 3_000_000;
     let storage = storage(4, 4);
     let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let (mut scene, _stream) = one_out_under(&storage, &arena, true);
@@ -2068,7 +2077,7 @@ fn an_armed_volume_s_two_waits_run_from_its_first_close_and_end_500_ms_behind_it
     for behind_us in [0, 249_999, 250_000, 499_999] {
         storage.platform.ticks(&[Some(SAMPLE + behind_us * 1_000)]);
         assert_eq!(
-            scene.volume.close_at(FIRST + behind_us),
+            scene.volume.close_for_terminals(),
             waiting,
             "{behind_us} microseconds behind the first close"
         );
@@ -2077,7 +2086,7 @@ fn an_armed_volume_s_two_waits_run_from_its_first_close_and_end_500_ms_behind_it
     }
     storage.platform.ticks(&[Some(SAMPLE + 500_000_000)]);
     assert_eq!(
-        scene.volume.close_at(FIRST + 500_000),
+        scene.volume.close_for_terminals(),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
         "500,000 microseconds behind the first close"
     );
@@ -2103,7 +2112,7 @@ fn a_deposed_tenure_s_close_behind_a_following_read_alone_asks_the_driver_s_stop
         let _ = scene.volume.authority_event(Event::Withdraw(cause));
         scene.control.set_quiesce(QuiesceMode::Reset);
         storage.platform.ticks(&[Some(SAMPLE)]);
-        let first = scene.volume.close_at(1_000);
+        let first = scene.volume.close_for_terminals();
         let expected = match waits {
             true => QuiesceProgress::Draining { outstanding: 1 },
             false => QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
@@ -2113,43 +2122,82 @@ fn a_deposed_tenure_s_close_behind_a_following_read_alone_asks_the_driver_s_stop
     }
 }
 
-/// The armed bound counts the time a close with no reading has waited behind following reads: behind such a
-/// close, a close that states its first reading 249 ms later by the platform's clock waits, and the close 500 ms
-/// behind the first asks the driver's stop. A bound counted from the first reading alone would wait until
-/// 749 ms behind the first close.
+/// ONE-DEADLINE: the armed bound counts from the volume's first close that waited, whichever kind it was and
+/// wherever the platform's clock stands. Behind a plain close that waited behind a following read, a close
+/// for the terminals 249 ms later waits, and the close 500 ms behind the first asks the driver's stop. The
+/// case runs with the platform's clock at 7 s and at 0 at the first close. A bound counted from the first
+/// close for the terminals would wait until 749 ms behind the first close.
 #[test]
-fn an_armed_volume_s_bound_counts_from_a_close_with_no_reading_that_waited_behind_a_following_read()
-{
-    const READING: u64 = 9_000_000;
-    let storage = storage(4, 4);
-    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
-    let (mut scene, _stream) = one_out_under(&storage, &arena, true);
-    scene.volume.take_terminals_at_close(500_000);
-    let held = scene.control.held();
-    scene.control.hold(held[0].token);
-    scene.control.set_quiesce(QuiesceMode::Reset);
-    let waiting = QuiesceProgress::Draining { outstanding: 1 };
-    storage.platform.ticks(&[Some(SAMPLE)]);
-    assert_eq!(scene.volume.close(), waiting, "the close with no reading");
-    scene.volume.poll_storage(0, &mut scene.events);
-    // The caller's first reading stands 249 ms behind the first close, and its later ones advance with the
-    // platform's clock.
-    for behind_us in [249_000, 250_000, 499_999] {
-        storage.platform.ticks(&[Some(SAMPLE + behind_us * 1_000)]);
-        assert_eq!(
-            scene.volume.close_at(READING + behind_us - 249_000),
-            waiting,
-            "{behind_us} microseconds behind the first close"
-        );
-        assert!(!scene.control.stopped(), "{behind_us}");
+fn an_armed_volume_s_bound_counts_from_a_plain_close_that_waited_behind_a_following_read() {
+    for epoch in [SAMPLE, 0] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let (mut scene, _stream) = one_out_under(&storage, &arena, true);
+        scene.volume.take_terminals_at_close(500_000);
+        let held = scene.control.held();
+        scene.control.hold(held[0].token);
+        scene.control.set_quiesce(QuiesceMode::Reset);
+        let waiting = QuiesceProgress::Draining { outstanding: 1 };
+        storage.platform.ticks(&[Some(epoch)]);
+        assert_eq!(scene.volume.close(), waiting, "the plain close at {epoch}");
         scene.volume.poll_storage(0, &mut scene.events);
+        for behind_us in [249_000, 250_000, 499_999] {
+            storage.platform.ticks(&[Some(epoch + behind_us * 1_000)]);
+            assert_eq!(
+                scene.volume.close_for_terminals(),
+                waiting,
+                "{behind_us} microseconds behind the first close at {epoch}"
+            );
+            assert!(!scene.control.stopped(), "{behind_us} at {epoch}");
+            scene.volume.poll_storage(0, &mut scene.events);
+        }
+        storage.platform.ticks(&[Some(epoch + 500_000_000)]);
+        assert_eq!(
+            scene.volume.close_for_terminals(),
+            QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+            "500,000 microseconds behind the first close at {epoch}"
+        );
+        scene.volume.poll_storage(0, &mut scene.events);
+        assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
     }
-    storage.platform.ticks(&[Some(SAMPLE + 500_000_000)]);
-    assert_eq!(
-        scene.volume.close_at(READING + 251_000),
-        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
-        "500,000 microseconds behind the first close"
-    );
-    scene.volume.poll_storage(0, &mut scene.events);
-    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+}
+
+/// ONE-DEADLINE asks the successor at every close of an armed volume. A close for the terminals waits behind a
+/// following read that never returns. The tenure's withdrawal then names a successor, and the next close asks
+/// the driver's stop in its call, a plain close as a close for the terminals. A plain close that read no
+/// successor would answer `Draining` for the 250 ms of its own wait.
+#[test]
+fn a_successor_named_between_two_closes_ends_the_wait_at_the_next_close_of_either_kind() {
+    use crate::failover::serving::{Cause, Event};
+    for plain in [true, false] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let (mut scene, _stream) = one_out_under(&storage, &arena, true);
+        scene.volume.take_terminals_at_close(500_000);
+        let held = scene.control.held();
+        scene.control.hold(held[0].token);
+        scene.control.set_quiesce(QuiesceMode::Reset);
+        storage.platform.ticks(&[Some(SAMPLE)]);
+        assert_eq!(
+            scene.volume.close_for_terminals(),
+            QuiesceProgress::Draining { outstanding: 1 },
+            "the first close waits"
+        );
+        assert!(!scene.control.stopped(), "plain {plain}");
+        scene.volume.poll_storage(0, &mut scene.events);
+        let _ = scene
+            .volume
+            .authority_event(Event::Withdraw(Cause::LaterTenure));
+        storage.platform.ticks(&[Some(SAMPLE + 1_000_000)]);
+        let second = match plain {
+            true => scene.volume.close(),
+            false => scene.volume.close_for_terminals(),
+        };
+        assert_eq!(
+            second,
+            QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+            "plain {plain}"
+        );
+        assert!(scene.control.stopped(), "plain {plain}");
+    }
 }

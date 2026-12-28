@@ -855,10 +855,11 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 /// at its host's limit is 289 milliseconds; the bound stands above both. A volume that answers nothing for the
 /// whole bound is stopped with its commands open.
 ///
-/// The wait is counted on the clock of the teardown's patience and stands inside it, so the drain's bound holds
-/// as it did. The settings of the waits behind a stop, the unit's stop timeout and the supervisor's wait behind
-/// an incarnation's last status, are unchanged. A stop takes at most this much longer than one that disabled
-/// the controller at once.
+/// The bound is on the ask of the driver's stop: a close asks it at most this long behind the volume's first
+/// close that waited, on the platform's monotonic clock (`Volume::close_for_terminals`). The teardown behind
+/// that ask, the driver's quiesce and the delivery of the terminals it leaves, takes its own time inside the
+/// drain's bound, which holds as it did. The settings of the waits behind a stop, the unit's stop timeout and
+/// the supervisor's wait behind an incarnation's last status, are unchanged.
 pub const STOP_WAIT_US: u64 = 500_000;
 
 pub const SINGLE_REACH_FOREIGN: &str =
