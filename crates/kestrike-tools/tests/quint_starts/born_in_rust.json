@@ -3,6 +3,7 @@
     {"family": "starting", "cases": 34, "models": ["starting.qnt"]},
     {"family": "endbind", "cases": 69, "models": ["endbind.qnt"]},
     {"family": "reopen", "cases": 12, "models": ["reopen.qnt"]},
-    {"family": "payload", "cases": 100, "models": ["payload.qnt"]}
+    {"family": "payload", "cases": 100, "models": ["payload.qnt"]},
+    {"family": "displaced", "cases": 80, "models": ["displaced.qnt"]}
   ]
 }

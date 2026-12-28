@@ -1,0 +1,99 @@
+use std::collections::BTreeSet;
+
+use super::super::extent::tests::source;
+use super::*;
+
+fn model() -> String {
+    crate::quint_check::sweep_tests::source_text(&source(), "displaced.qnt")
+}
+
+fn conjuncts(model: &str, rule: &str) -> Vec<String> {
+    let opening = format!("  val {rule} = ");
+    let from = model.find(&opening).expect("the model declares the rule") + opening.len();
+    let text = &model[from..];
+    let ends = ["\n  val ", "\n\n", "\n}"].into_iter();
+    let end = ends.filter_map(|end| text.find(end)).min();
+    let text = &text[..end.expect("a definition, a blank line or the module's end follows")];
+    let words = text
+        .split(" and ")
+        .flat_map(|part| part.split("\n    and "));
+    words.map(|word| word.trim().to_owned()).collect()
+}
+
+#[test]
+fn each_rule_of_the_model_s_safety_has_a_case_that_breaks_it() {
+    let model = model();
+    assert_eq!(conjuncts(&model, "safety"), ["writesEnd", "checksHold"]);
+    let ended: BTreeSet<String> = conjuncts(&model, "writesEnd").into_iter().collect();
+    let checked: BTreeSet<String> = conjuncts(&model, "checksHold").into_iter().collect();
+    let on_a_road: BTreeSet<String> = FALLEN.iter().map(|row| row.1.to_owned()).collect();
+    assert_eq!(on_a_road, ended);
+    let whole = WRITES_END.iter().map(|&rule| rule.to_owned()).collect();
+    assert_eq!(ended, whole);
+    assert!(OPEN_ROADS.iter().any(|road| road.3 == WRITES_END));
+    let later = BROKEN.iter().filter(|row| row.2 == LANDS_LATER);
+    let later: BTreeSet<String> = later.map(|row| row.1.to_owned()).collect();
+    assert_eq!(later, ended);
+    let broken: BTreeSet<String> = MUTANTS.iter().map(|row| row.1.to_owned()).collect();
+    assert_eq!(&broken - &ended, checked);
+}
+
+#[test]
+fn each_mutant_changes_one_place_and_each_other_case_runs_the_model_as_it_stands() {
+    let model = model();
+    let any = forms::safety(FAMILY_NAME).unwrap();
+    let cases = crate::quint_check::DISPATCH
+        .family_cases(&any, None)
+        .unwrap();
+    for case in &cases {
+        let name = &case.fields().name;
+        let texts = (FAMILY.inputs)(case, &source()).unwrap();
+        let mutant = name.starts_with("displaced-mutant-");
+        assert_eq!(texts[0].1 != model, mutant, "{name}");
+    }
+}
+
+#[test]
+fn a_case_binds_each_switch_and_bound_that_its_row_states() {
+    let any = forms::safety(FAMILY_NAME).unwrap();
+    let cases = crate::quint_check::DISPATCH
+        .family_cases(&any, None)
+        .unwrap();
+    let import = |name: &str| {
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let texts = (FAMILY.inputs)(case.expect(name), &source()).unwrap();
+        let line = texts[1].1.lines().find(|line| line.contains("import "));
+        line.expect("the case imports the model").trim().to_owned()
+    };
+    let roads = r#"ROADS = Set("restart", "takeover", "attached")"#;
+    for (name, ends, bounds) in [
+        (
+            "displaced-slot-across",
+            "END_FOREIGN = true, DETACH = true, DISABLE = true, STAYS_LANDED = true",
+            "TENURES = 3, BLOCKS = 1, FILLS = 1, STAGES = 3, INVALIDATES = 0, BAD_ENDS = 0, HIDDEN = 0, QUEUE = 1, \
+             RETRIES = 0, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = false, COUNTED = false",
+        ),
+        (
+            "displaced-payload-no-end",
+            "END_FOREIGN = false, DETACH = false, DISABLE = false, STAYS_LANDED = false",
+            "TENURES = 2, BLOCKS = 1, FILLS = 2, STAGES = 1, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 1, QUEUE = 1, \
+             RETRIES = 0, SPLIT = true, HOLDS_GRANTED = false, EARLY_CUTS = false, COUNTED = false",
+        ),
+        (
+            "displaced-reach-bound-and-roll",
+            "END_FOREIGN = true, DETACH = true, DISABLE = true, STAYS_LANDED = true",
+            "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 2, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, \
+             RETRIES = 1, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = false, COUNTED = true",
+        ),
+        (
+            "displaced-attached-ends-nothing-slot",
+            "END_FOREIGN = false, DETACH = true, DISABLE = true, STAYS_LANDED = true",
+            "TENURES = 9, BLOCKS = 9, FILLS = 9, STAGES = 9, INVALIDATES = 9, BAD_ENDS = 9, HIDDEN = 9, QUEUE = 2, \
+             RETRIES = 2, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = true, COUNTED = true",
+        ),
+    ] {
+        let bound = format!("END_SELF = false, {ends}, {roads}, {bounds}");
+        let wanted = format!("import displaced({bound}).* from \"./displaced\"");
+        assert_eq!(import(name), wanted, "{name}");
+    }
+}

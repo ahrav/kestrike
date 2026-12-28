@@ -2380,6 +2380,10 @@ when the step's test selection or the nightly pin changes.
   distinct states, the two searches that share `closedSafety` 467 and 460 for
   20,173,323 each, `suffix-attempt-safety` 302 for 8,587,070 and the two
   searches behind a lost tenure 283 and 207,
+  the 80 cases of the family `displaced`, which took 834 case-seconds at eight
+  workers one case at a time on eight CPUs of that host under the same
+  versions, `displaced-damaged-slot-no-end` 67 seconds for 2,147,563 distinct
+  states and `displaced-cleared-no-end` 65 for 1,844,499,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,
