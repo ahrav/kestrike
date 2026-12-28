@@ -21,11 +21,11 @@ side() {
 group() {
   [ -z "$options" ] && return
   local flight=$((held[iodepth] * held[numjobs])) reads=0 writes=0 trims=0
-  unit=${held[bs]:-8192} whole= span=$((${held[runtime]:-1} * 1000))
+  unit=${held[bs]:-8192} whole= span=$((${held[runtime]:-${pass_s:-1}} * 1000))
   latency=$((unit + flight))
   [ "$flight" -gt "${cap:-4}" ] && flight=${cap:-4}
   local all=$((flight * span))
-  [ -z "${held[runtime]}" ] && whole=$((held[size] / unit * unit)) all=1
+  [ -z "${held[runtime]}" ] && whole=$((held[size] / unit * unit * held[numjobs])) all=1
   case ${held[rw]} in
     randread) reads=$all ;;
     randrw) reads=$((all * 95 / 100)) writes=$((all * 5 / 100)) ;;
@@ -689,4 +689,126 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
         .expect_err("a queue under one a second");
     assert!(refusal.contains("under one request a second"), "{refusal}");
     assert_eq!(cell.starts(), 1);
+}
+
+#[test]
+fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
+    let cell = Cell::new("measure-raw-side");
+    cell.write("behavior", "echo \"$*\" > \"$dir/words\"\n");
+    let drives = format!("{} {}", cell.drive(0), cell.drive(1));
+    let at = now_us().expect("the clock") + 300_000;
+    let side = format!("--start-at-us {at} --seconds 30 --burst-s 20");
+    let line = format!(
+        "{drives} {COMMON} --workload {} --load random-read --depth 2 --queues 1 {side}",
+        workload()
+    );
+    cell.run(Word::Point, &line).expect("the side runs");
+    let words = fs::read_to_string(cell.at("words")).expect("the stand-in's words");
+    assert_eq!(
+        words.matches("--ramp_time=20 --runtime=10").count(),
+        2,
+        "{words}"
+    );
+    let record = cell.record();
+    let started = match of(&record, "fio_start_us") {
+        Value::Integer(started) => *started,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        (at..at + 5_000_000).contains(&started),
+        "{started} for {at}"
+    );
+    for (path, value) in [
+        ("length.seconds", Value::Integer(30)),
+        ("length.bytes", Value::Null),
+        ("settled.burst_s", Value::Integer(20)),
+        ("settled.burst_bytes", Value::Null),
+        ("settled.requests_per_s", Value::Integer(4_000)),
+        ("settled.bytes_per_s", Value::Integer(4_000 * 8192)),
+    ] {
+        assert_eq!(*of(&record, path), value, "{path}");
+    }
+    let payload = |path: &str| match of(&record, path) {
+        Value::Integer(payload) => *payload,
+        other => panic!("{path}: {other:?}"),
+    };
+    let rungs = [0, 1].map(|at| payload(&format!("rungs.{at}.payload_bytes_per_s")));
+    assert_eq!(payload("settled.payload_bytes_per_s"), rungs[0] + rungs[1]);
+    fs::remove_file(cell.at("record")).expect("the record goes");
+    let short = line.replace("--burst-s 20", "--burst-s 26");
+    cell.run(Word::Point, &short).expect("the side runs");
+    assert_eq!(*of(&cell.record(), "settled"), Value::Null);
+}
+
+#[test]
+fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ended() {
+    let cell = Cell::new("measure-raw-bytes");
+    cell.write("behavior", "pass_s=7\necho \"$*\" > \"$dir/words\"\n");
+    let shape =
+        "--load sequential-write --depth 2 --queues 2 --bytes 400000000 --burst-bytes 100000000";
+    let line = format!(
+        "{} {COMMON} --workload {} {shape}",
+        cell.drive(0),
+        workload()
+    );
+    cell.run(Word::Point, &line).expect("the side runs");
+    assert_eq!(cell.starts(), 1);
+    let words = fs::read_to_string(cell.at("words")).expect("the stand-in's words");
+    let given = |key: &str| {
+        let given = words.split_whitespace();
+        let given = given.filter_map(|word| word.strip_prefix(key)?.parse::<u64>().ok());
+        given.collect::<Vec<_>>()
+    };
+    let (ahead, whole) = (48 << 20, 192 << 20);
+    assert_eq!(given("--size="), [ahead, whole - ahead]);
+    assert_eq!(given("--offset="), [0, ahead]);
+    assert_eq!(given("--offset_increment="), [whole; 2]);
+    let stone = words
+        .find("--stonewall=1")
+        .expect("the count waits for the burst");
+    assert!(
+        stone > words.find("-count").expect("the counted job"),
+        "{words}"
+    );
+    let record = cell.record();
+    assert_eq!(*of(&record, "length.bytes"), Value::Integer(400_000_000));
+    assert_eq!(
+        *of(&record, "settled.burst_bytes"),
+        Value::Integer(100_000_000)
+    );
+    let counted = 2 * (whole - ahead) / 7;
+    assert_eq!(*of(&record, "settled.bytes_per_s"), Value::Integer(counted));
+    let rungs = items(of(&record, "rungs"));
+    assert_eq!(rungs.len(), 1);
+    fs::remove_file(cell.at("record")).expect("the record goes");
+    let past = line.replace("--bytes 400000000", "--bytes 1100000000");
+    let refusal = cell.run(Word::Point, &past).expect_err("past the span");
+    assert!(refusal.contains("in a span of 1073741824"), "{refusal}");
+}
+
+#[test]
+fn a_condition_again_makes_its_last_step_alone_and_states_its_end() {
+    let steps = |condition: &str| {
+        let cell = Cell::new("measure-raw-again");
+        let line = format!(
+            "{} --condition {condition} --again --span 2097152 {COMMON}",
+            cell.drive(0)
+        );
+        let before = now_us().expect("the clock");
+        cell.run(Word::Condition, &line)
+            .expect("the condition is made");
+        let record = cell.record();
+        let end = of(&record, "conditioned_us").clone();
+        assert!(
+            matches!(end, Value::Integer(end) if end >= before),
+            "{end:?}"
+        );
+        assert_eq!(*of(&record, "condition.name"), text(condition));
+        let steps = items(of(&record, "condition.steps")).iter();
+        steps
+            .map(|step| of(step, "step").clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(steps("fresh"), ["discard", "fill"].map(text));
+    assert_eq!(steps("preconditioned"), [text("fill")]);
 }

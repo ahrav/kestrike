@@ -49,6 +49,8 @@ fn a_point_reads_whole_and_states_no_condition_as_found() {
         depth: 16,
         queues: 2,
         rate: Some(900),
+        length: None,
+        start_at_us: None,
     };
     assert_eq!((asked.point, asked.cpus), (Some(point), vec![4, 5, 6, 7]));
 }
@@ -163,5 +165,62 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
     for (word, line, cause) in cases {
         let refusal = refused(word, &line);
         assert!(refusal.contains(cause), "{line}: {refusal}");
+    }
+}
+
+#[test]
+fn a_length_and_what_it_leaves_out_stand_together_or_are_refused() {
+    let base = "--drive /dev/a=A --cpus 0-3 --limit-s 9 --fio /f --record r --depth 2 --queues 2";
+    let point = |rest: &str| {
+        let line = format!("{base} {rest}");
+        let args: Vec<_> = line.split(' ').map(OsString::from).collect();
+        read(Word::Point, &args).map(|asked| asked.point.expect("a point").length)
+    };
+    let (reads, writes) = ("--load random-read", "--load sequential-write --workload w");
+    let seconds = |all, burst| Ok(Some(Length::Seconds { all, burst }));
+    assert_eq!(
+        point(&format!("{reads} --size 4096 --seconds 30 --burst-s 20")),
+        seconds(30, 20)
+    );
+    assert_eq!(point(&format!("{writes} --seconds 30")), seconds(30, 0));
+    let bytes = Ok(Some(Length::Bytes { all: 90, burst: 40 }));
+    assert_eq!(
+        point(&format!("{writes} --bytes 90 --burst-bytes 40")),
+        bytes
+    );
+    for (rest, reason) in [
+        (
+            format!("{writes} --seconds 30 --burst-s 30"),
+            "outside 1 to 29",
+        ),
+        (
+            format!("{writes} --bytes 90 --burst-bytes 90"),
+            "outside 1 to 89",
+        ),
+        (
+            format!("{writes} --bytes 90 --seconds 30"),
+            "takes no --seconds",
+        ),
+        (
+            format!("{reads} --workload w --bytes 90"),
+            "of sequential writes",
+        ),
+        (
+            format!("{writes} --bytes 90 --burst-s 5"),
+            "--burst-s does not stand",
+        ),
+        (
+            format!("{writes} --bytes 90 --rate 5"),
+            "--rate does not stand",
+        ),
+        (
+            format!("{writes} --seconds 30 --burst-bytes 5"),
+            "--burst-bytes does not stand",
+        ),
+        (format!("{writes} --burst-s 5"), "--burst-s does not stand"),
+        (format!("{writes} --again"), "--again"),
+    ] {
+        let refused = point(&rest).expect_err(&rest);
+        assert!(refused.contains(reason), "{rest}: {refused}");
     }
 }

@@ -15,7 +15,7 @@ pub(super) const SIZE_LEAST: u64 = 4096;
 pub(super) const DEPTH_MAX: u64 = 256;
 const CPUS_MAX: u32 = 4096;
 const RATE_MAX: u64 = 1_000_000_000;
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 17] = [
     "--condition",
     "--cpus",
     "--limit-s",
@@ -28,6 +28,11 @@ const FLAGS: [&str; 12] = [
     "--depth",
     "--queues",
     "--rate",
+    "--seconds",
+    "--bytes",
+    "--burst-s",
+    "--burst-bytes",
+    "--start-at-us",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +95,14 @@ pub(super) struct Point {
     pub(super) depth: u64,
     pub(super) queues: u64,
     pub(super) rate: Option<u64>,
+    pub(super) length: Option<Length>,
+    pub(super) start_at_us: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Length {
+    Seconds { all: u64, burst: u64 },
+    Bytes { all: u64, burst: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +116,7 @@ pub(super) struct Asked {
     pub(super) span: Option<u64>,
     pub(super) workload: Option<PathBuf>,
     pub(super) point: Option<Point>,
+    pub(super) again: bool,
 }
 
 /// `processors` parses a CPU list such as `0-3,8`. It returns `None` for a malformed list and for a
@@ -132,12 +146,13 @@ fn drive(word: Option<&OsString>) -> Result<(String, String), String> {
 }
 
 pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
-    let (mut drives, mut rest) = (Vec::new(), Vec::new());
+    let (mut drives, mut rest, mut again) = (Vec::new(), Vec::new(), false);
     let mut words = args.iter();
     while let Some(arg) = words.next() {
-        match arg == "--drive" {
-            true => drives.push(drive(words.next())?),
-            false => rest.push(arg.clone()),
+        match arg.to_str() {
+            Some("--drive") => drives.push(drive(words.next())?),
+            Some("--again") if word == Word::Condition && !again => again = true,
+            _ => rest.push(arg.clone()),
         }
     }
     let name = word.name();
@@ -193,7 +208,41 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
             if size.is_some() == workload.is_some() {
                 return Err("point takes one of --size and --workload".to_owned());
             }
+            let burst = |flag: &str, all: u64| match of(flag).map(|_| counted(flag, all - 1)) {
+                Some(burst) => burst,
+                None => Ok(0),
+            };
+            let length = match (of("--seconds"), of("--bytes")) {
+                (None, None) => None,
+                (Some(_), None) => {
+                    let all = counted("--seconds", LIMIT_MAX_S)?;
+                    let burst = burst("--burst-s", all)?;
+                    Some(Length::Seconds { all, burst })
+                }
+                (None, Some(_)) if load == Load::Write && size.is_none() => {
+                    let all = counted("--bytes", u64::MAX)?;
+                    let burst = burst("--burst-bytes", all.saturating_mul(drives.len() as u64))?;
+                    Some(Length::Bytes { all, burst })
+                }
+                _ => {
+                    let why =
+                        "--bytes takes no --seconds and is of sequential writes of --workload";
+                    return Err(why.to_owned());
+                }
+            };
+            let lone = match length {
+                Some(Length::Seconds { .. }) => ["--burst-bytes"].as_slice(),
+                Some(Length::Bytes { .. }) => &["--burst-s", "--rate"],
+                None => &["--burst-s", "--burst-bytes"],
+            };
+            if let Some(flag) = lone.iter().find(|flag| of(flag).is_some()) {
+                return Err(format!("{flag} does not stand beside this length"));
+            }
             Some(Point {
+                length,
+                start_at_us: of("--start-at-us")
+                    .map(|_| counted("--start-at-us", u64::MAX))
+                    .transpose()?,
                 load,
                 size,
                 depth: counted("--depth", DEPTH_MAX)?,
@@ -213,6 +262,7 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
         span: sized("--span", MIB, u64::MAX)?,
         workload,
         point,
+        again,
     })
 }
 
@@ -315,8 +365,16 @@ depth times queues within 2 percent of the ceiling, or of the best rung where th
                          --load random-read|sequential-write|mixed-95-5
                          --size BYTES|--workload FILE --depth N --queues N [--rate N]
                          [--condition fresh|preconditioned|sustained] --cpus LIST --limit-s N
-                         --fio PATH --record FILE [--span BYTES]",
+                         --fio PATH --record FILE [--span BYTES] [--start-at-us N]
+                         [--seconds N [--burst-s N]|--bytes N [--burst-bytes N]]",
             "Measures one raw point for 10 s behind 2 s of warm-up, on each named drive at the same time.
+--seconds gives the whole length in place of those two, with no warm-up, and --burst-s the first of them
+that no figure counts. --bytes gives sequential writes of --workload the objects' own bytes that each drive
+takes, and --burst-bytes the first of all drives' bytes that no figure counts. Those run ahead as a job
+of their own, and the rest starts at its end. settled in the record sums the counted rates over the drives and
+is null where a drive counted for under five seconds; length repeats what was asked.
+--start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio does not start, and
+fio_start_us in the record is fio's start.
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts. The
 loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
 sequential writes. --size is a multiple of 4 KiB up to 1 MiB, and --workload takes the object sizes
@@ -337,8 +395,10 @@ burst above the rate it holds, and the 2 s of warm-up need not spend it.
             "condition",
             " --drive PATH=SERIAL [--drive PATH=SERIAL ...]
                              --condition fresh|preconditioned|sustained --cpus LIST --limit-s N
-                             --fio PATH --record FILE [--span BYTES]",
-            "Makes a condition on each named drive at the same time and measures no load.",
+                             --fio PATH --record FILE [--span BYTES] [--again]",
+            "Makes a condition on each named drive at the same time and measures no load. --again makes the last
+step alone on a drive whose condition stands: one sequential write of the span, for fresh behind a new
+discard. conditioned_us in the record is the end of the last step in microseconds of CLOCK_MONOTONIC.",
             "  sustained       as measure-raw sweep --help states it.
 "
         ),

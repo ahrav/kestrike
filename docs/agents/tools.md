@@ -4952,6 +4952,12 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
+- `--seconds` or `--bytes` gives a point the length of another run that it is compared with, with no warm-up, and
+  `--burst-s` or `--burst-bytes` the part ahead that no figure counts. Read `settled` then: it sums the counted
+  rates over the drives, and it is null where a drive counted for under five seconds. A point of bytes writes the
+  part ahead as a job of its own, and the counted job starts at that one's end, so the queues empty once between.
+- `--start-at-us` holds a point until an instant of `CLOCK_MONOTONIC`, and `condition --again` makes the last step
+  of a standing condition alone. `conditioned_us` and `fio_start_us` in the record give the rest between the two.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
 - The command refuses a run of fio during which another program moved sectors of the drive. fio's own

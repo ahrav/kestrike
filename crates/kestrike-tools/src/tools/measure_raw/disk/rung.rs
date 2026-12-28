@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::super::run::RELEASE;
+use super::asked::MIB;
 use crate::measure::reader::{self, Value};
 
 /// Each requested second requires at least `SPAN_LEAST_MS` measured milliseconds.
@@ -80,9 +81,17 @@ pub(super) struct Job {
     pub(super) depth: u64,
     pub(super) queues: u64,
     pub(super) region: u64,
+    pub(super) behind: Option<Behind>,
     pub(super) timed: Option<(u64, u64)>,
     pub(super) rates: Option<[u64; 3]>,
     pub(super) cpus: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Behind {
+    pub(super) offset: u64,
+    pub(super) stride: u64,
+    pub(super) waits: bool,
 }
 
 impl Job {
@@ -100,9 +109,20 @@ impl Job {
             ("iodepth", self.depth.to_string()),
             ("numjobs", self.queues.to_string()),
             ("cpus_allowed", cpus.join(",")),
-            ("offset_increment", self.region.to_string()),
+            (
+                "offset_increment",
+                self.behind
+                    .map_or(self.region, |behind| behind.stride)
+                    .to_string(),
+            ),
             ("size", self.region.to_string()),
         ]);
+        if let Some(behind) = self.behind {
+            options.push(("offset", behind.offset.to_string()));
+            if behind.waits {
+                options.push(("stonewall", "1".to_owned()));
+            }
+        }
         if let Some((warm, seconds)) = self.timed {
             options.push(("time_based", "1".to_owned()));
             options.push(("ramp_time", warm.to_string()));
@@ -121,10 +141,16 @@ impl Job {
         options.map(|(key, value)| format!("--{key}={value}"))
     }
 
-    fn whole(&self) -> Option<u64> {
-        let block = self.blocks.iter().find(|(key, _)| *key == "bs")?;
-        let block: u64 = block.1.parse().ok()?;
-        Some(self.region / block * block)
+    fn whole(&self, bytes: u64) -> bool {
+        let block = self.blocks.iter().find(|(key, _)| *key == "bs");
+        let block = block.and_then(|(_, block)| block.parse::<u64>().ok());
+        match block {
+            Some(block) => bytes == self.region / block * block,
+            None => {
+                let most = self.queues * self.region;
+                bytes <= most && most - bytes < self.queues * MIB
+            }
+        }
     }
 }
 
@@ -172,6 +198,7 @@ pub(super) struct Group {
     pub(super) sides: [Side; 3],
     pub(super) processor_percent: f64,
     pub(super) depth_levels: Vec<(String, String)>,
+    pub(super) ran_ms: u64,
 }
 
 fn child<'v>(value: &'v Value, key: &str) -> Result<&'v Value, String> {
@@ -279,6 +306,7 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
         sides,
         processor_percent: percent(entry, "usr_cpu")? + percent(entry, "sys_cpu")?,
         depth_levels: levels.collect::<Result<_, _>>()?,
+        ran_ms,
     })
 }
 
@@ -302,7 +330,7 @@ fn side(
         Some((_, seconds)) if spent < seconds * SPAN_LEAST_MS => {
             return Err(format!("ran {spent} ms of the {seconds} s asked"));
         }
-        None if job.whole() != Some(bytes) => {
+        None if !job.whole(bytes) => {
             return Err(format!("moved {bytes} bytes and not its whole region"));
         }
         _ => {}

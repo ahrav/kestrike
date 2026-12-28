@@ -53,6 +53,10 @@ impl Split {
         })
     }
 
+    pub(super) fn moved(&self, payload: u64) -> u64 {
+        (payload as f64 / self.payload).ceil() as u64
+    }
+
     pub(super) fn payload(&self, bytes_per_s: u64) -> u64 {
         (bytes_per_s as f64 * self.payload).round() as u64
     }
