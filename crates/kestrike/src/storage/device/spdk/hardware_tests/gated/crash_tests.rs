@@ -6800,6 +6800,21 @@ fn reuse_meeting(exercise: &Exercise, other: Option<u64>) -> i32 {
     reusing(exercise, own_euid(), changing, &mut clock_us)
 }
 
+/// `reuse_missing` runs `reuse` over a connection that answers the read of `miss`, where one is named, with a
+/// miss, and returns its exit.
+pub(super) fn reuse_missing(exercise: &Exercise, miss: Option<u64>) -> i32 {
+    let changing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Changing {
+            call,
+            miss,
+            other: None,
+            sent: None,
+        })
+    };
+    reusing(exercise, own_euid(), changing, &mut clock_us)
+}
+
 /// The first filled key of the cycle's ledger, in ledger order: the key a `reuse` reads first.
 fn first_filled(exercise: &Exercise) -> u64 {
     let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
