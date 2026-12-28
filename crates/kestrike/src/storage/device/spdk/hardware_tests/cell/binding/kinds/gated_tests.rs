@@ -582,11 +582,11 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     assert_eq!(source.matches("libc::kill").count(), 0);
     let (_, prepare) = source.split_once("\npub(super) fn prepare_by(").unwrap();
     let (prepare, _) = prepare.split_once("\n}\n").unwrap();
-    let first = "    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {";
+    let first = "    let var: Var<'_> = &once(var, Reader::name(KIND));\n    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {";
     assert_eq!(prepare.matches(first).count(), 1, "{prepare}");
     let (_, start) = source.split_once("\npub(super) fn started(").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
-    let first = ") -> Result<Box<dyn Owner>, String> {\n    kind_stated(var)?;\n";
+    let first = ") -> Result<Box<dyn Owner>, String> {\n    let var: Var<'_> = &once(var, Reader::name(KIND));\n    kind_stated(var)?;\n";
     assert_eq!(start.matches(first).count(), 1, "{start}");
     let command =
         "pub(super) fn start_command(var: Var<'_>) -> i32 {\n    start_with(var, &started)\n}";
@@ -749,6 +749,11 @@ fn a_start_builds_its_owner_for_a_stated_kind_alone() {
     let given = |words: &[(&str, &str)]| Given::read(&var(words)).expect("a crash's word");
     let owner = started(&var(&stated), binder(), Some("nvme"), given(&stated));
     assert_eq!(owner.map(|owner| owner.case()), Ok(OWNER_CASE));
+    let mut state = stated;
+    state[3] = ("INSTANT", "segment-write");
+    let refused = started(&var(&state), binder(), Some("nvme"), Given::default());
+    let refused = refused.map(|owner| owner.case()).unwrap_err();
+    assert!(refused.contains("the network-disk kind alone"), "{refused}");
     let unstated = [NVME[0], NVME[1], crash, ("RUN", "run-1"), ("CYCLE", "7")];
     let refused = started(&var(&unstated), binder(), Some("nvme"), given(&unstated));
     let Err(refused) = refused else {
@@ -758,4 +763,34 @@ fn a_start_builds_its_owner_for_a_stated_kind_alone() {
         refused.starts_with("KESTRIKE_CELL_KIND: nvme or hdd"),
         "{refused}"
     );
+}
+
+/// `started` and `prepare_by` each use the same `KESTRIKE_CELL_KIND` reading to check its presence and bind
+/// the device kind.
+#[test]
+fn a_start_and_a_prepare_take_one_reading_of_the_kind_s_word() {
+    let scratch = Scratch::new();
+    let binder = Binder::new(Host::system(), scratch.path().to_owned());
+    let crash = ("INSTANT", "payload-write-outstanding");
+    let given = var(&[NVME[0], NVME[1], crash, ("RUN", "run-1"), ("CYCLE", "7")]);
+    let (kind, asked) = (Reader::name(KIND), std::cell::Cell::new(0_u32));
+    let changing = |name: &str| match name == kind {
+        true => {
+            asked.set(asked.get() + 1);
+            (asked.get() == 1).then(|| OsString::from("hdd"))
+        }
+        false => given(name),
+    };
+    let crash = Given::read(&given).expect("a crash's word");
+    let owner = started(&changing, binder, Some("nvme"), crash);
+    assert_eq!(
+        owner.map(|owner| owner.case()),
+        Err("kind nvme: KESTRIKE_CELL_KIND states hdd".to_owned()),
+        "the start holds the workload's kind to the word it read"
+    );
+    assert_eq!(asked.get(), 1, "the start's lookups of the kind's word");
+    asked.set(0);
+    let unlaid = |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid for kind nvme") };
+    assert_eq!(prepare_by(&changing, &Host::system(), unlaid), 2);
+    assert_eq!(asked.get(), 1, "the prepare's lookups of the kind's word");
 }

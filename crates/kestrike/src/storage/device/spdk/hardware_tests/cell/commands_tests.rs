@@ -200,7 +200,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
 fn a_peer_ledger_of_another_run_than_its_open_record_is_refused() {
     let scratch = Scratch::new();
     let matched = successor(&scratch, "peer-run", "peer-run");
-    let (opening, ledger) = peer(&matched).unwrap().unwrap();
+    let ((opening, ledger), _) = peer(&matched).unwrap().unwrap();
     assert_eq!(
         (opening.open, ledger.header.run.as_str()),
         (Opened::Warm, "peer-run")
@@ -9979,6 +9979,20 @@ impl Cell {
         self._scratch.held_at(self.dir())
     }
 
+    fn second_start(&self, open: &OpenRecord) {
+        let (base, held) = (&self.exercise.base, self.held());
+        let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
+        state::publish(&held, &record_name("start", 2), start.as_bytes()).unwrap();
+        let open = open_record(base, 2, open);
+        state::publish(&held, &record_name("open", 2), open.as_bytes()).unwrap();
+        tenured(&held, base, 2);
+        let ready = super::inputs::Base {
+            state: held,
+            ..base.clone()
+        };
+        readied(&ready, 2, &loaded_digest()).unwrap();
+    }
+
     fn held_at(&self, path: &Path) -> std::path::PathBuf {
         self._scratch.held_at(path)
     }
@@ -13549,14 +13563,8 @@ fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_requ
 #[test]
 fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     let cell = Cell::new(Opened::Warm);
-    let (base, dir) = (&cell.exercise.base, cell.dir());
-    let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
-    state::publish(&cell.held(), &record_name("start", 2), start.as_bytes()).unwrap();
-    let open = open_record(base, 2, &opened(Opened::Cold));
-    state::publish(&cell.held(), &record_name("open", 2), open.as_bytes()).unwrap();
-    let entry = super::exercise::tenure_record(base, 2);
-    state::publish(&cell.held(), &record_name("tenure", 2), entry.as_bytes()).unwrap();
-    readied(base, 2, &loaded_digest()).unwrap();
+    let dir = cell.dir();
+    cell.second_start(&opened(Opened::Cold));
     let first = dir.join(record_name("start", 1));
     let whole = std::fs::read(&first).unwrap();
     std::fs::write(&first, b"{").unwrap();
@@ -14142,7 +14150,7 @@ fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledg
     assert!(text.len() > state::TEXT_LIMIT);
     let (_, ledger_path) = cell.exercise.peer.clone().unwrap();
     std::fs::write(&ledger_path, &text).unwrap();
-    let (opening, ledger) = peer(&cell.exercise).unwrap().unwrap();
+    let ((opening, ledger), _) = peer(&cell.exercise).unwrap().unwrap();
     assert_eq!(
         (opening.cycle, ledger.header, ledger.lines.len()),
         (9, header, rows as usize)
@@ -22448,6 +22456,37 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
     }
 }
 
+#[test]
+fn a_control_check_behind_an_event_check_of_one_replace_start_exits_2_and_the_first_report_stands()
+{
+    use super::rules::Arm;
+    let mut cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    cell.exercise.event = Event::Replace;
+    // The fill uses session `OWN`; the judged open and the check's replies use `OWN + 2`.
+    let session = OWN + 2;
+    let planted = OpenRecord {
+        generation: Some(session >> 32),
+        session: Some(session),
+        ..opened(Opened::Warm)
+    };
+    cell.second_start(&planted);
+    mem.session = session;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "the event arm's check: {out}");
+    let name = record_name("check", 2);
+    let first = state::read(cell.dir(), &name).unwrap();
+    let report: Value = serde_json::from_str(first.as_deref().unwrap().trim_end()).unwrap();
+    assert_eq!(report["arm"], "event", "{report}");
+    let before = (mem.asked, cell.connects.get());
+    cell.exercise.arm = Arm::Control;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str()), (2, ""), "the control arm's check");
+    assert_eq!((mem.asked, cell.connects.get()), before, "no connect");
+    assert_eq!(state::read(cell.dir(), &name).unwrap(), first);
+}
+
 /// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm,
 /// and in the event arm under `cut`, whose report states the replacement member.
 /// The check hands it the state directory, the record's name and the bytes it would have written, as a replacing
@@ -23748,8 +23787,13 @@ fn a_cell_whose_root_names_another_directory_writes_its_records_into_the_state_d
     let held = super::device_tests::beside_a_substitute(&root, Path::new("state"), || {
         state::publish(&cell.held(), "cell-pattern", b"made\n").unwrap();
         std::fs::write(cell.held_at(&cell.dir().join("aside")), b"made").unwrap();
+        cell.second_start(&opened(Opened::Cold));
     });
-    for name in ["cell-pattern", "aside"] {
+    let second = ["start", "open", "tenure", "ready"].map(|kind| format!("cell-{kind}.2"));
+    for name in ["cell-pattern", "aside"]
+        .into_iter()
+        .chain(second.iter().map(String::as_str))
+    {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
 }
@@ -23767,7 +23811,7 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
     let peered = cell.exercise.peer.clone();
     mem.held.insert(0, 1);
 
-    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let ((theirs, acknowledged), _) = peer(&cell.exercise).unwrap().unwrap();
     assert_eq!(
         (theirs.composition, theirs.open, theirs.session),
         (
@@ -23980,7 +24024,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
     gated_former(&mut cell);
     mem.held.insert(0, 1);
     let (base, header) = (cell.exercise.base.clone(), cell.exercise.header());
-    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let ((theirs, acknowledged), _) = peer(&cell.exercise).unwrap().unwrap();
     let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
     let unread = parsed.clone();
     assert!(unread.unread(), "{unread:?}");
