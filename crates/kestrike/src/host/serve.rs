@@ -504,8 +504,8 @@ where
         // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
-    // The two final statuses below take the hand-over's shard and volume as the caller gave them: neither is held
-    // to the owner's session.
+    // Each final status of the chain below takes the hand-over's shard and volume as the caller gave them: none is
+    // held to the owner's session.
     let key = (&held.holder, held.shard, held.run);
     let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
         // Where no held load's status is built, the owner in custody of a hold states its authority and its

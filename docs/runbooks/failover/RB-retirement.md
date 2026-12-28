@@ -711,7 +711,9 @@ later record that closed either. With no such record, or where one of the reads 
     may reach no report (step 1). The cause is the host's watermark
     alarm, which no exit of this runbook removes. Route the case on the parked entry's `entries.recovery.check`
     `bump` beside `entries.recovery.store` `log` or `regression`: the entry's `entries.watermark` reads
-    `unavailable`, since the park builds the entry from no reading of the client's alarm. Where a report of the
+    `unavailable`, since the incarnation's `begin` builds the entry from the recovery part (`fresh_request_status`
+    in `host/recover.rs`), with no reading of the client's watermark alarm; `Status::parked` keeps the entry, and
+    the park publishes it. Where a report of the
     host carries an entry of the host's client that reads `entries.watermark` `log`, follow
     [RB-store-degraded step L1](RB-store-degraded.md#step-l1-read-the-withdrawal), a host owner's
     withdrawn client: `log` is the host's failed watermark log, which that step reads, and its Deviation
