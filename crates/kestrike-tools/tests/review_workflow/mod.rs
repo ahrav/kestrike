@@ -30,7 +30,7 @@ use crate::scratch_support::{judged, scratch_root};
 pub(crate) use children::LIMIT;
 use kestrike_tools::ownership;
 use references::{
-    LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
+    LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, miscited, unresolved,
 };
 use workflow::{
     ACTION, BASE_REF_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
@@ -2785,6 +2785,89 @@ fn runbook_references_resolve_but_for_the_readmes_placeholders() {
             PathBuf::from("docs/runbooks/failover/README.md"),
             Ok(placeholders.map(Text::from).to_vec())
         )]
+    );
+}
+
+/// A citation that quotes the words a decision opens with reaches one decision: the guides, the
+/// runbooks and the record itself name the decision's date and place as the record holds them.
+#[test]
+fn a_decision_cited_by_its_opening_words_stands_once_at_the_cited_date_and_place() {
+    let root = root();
+    let record = root.join("docs/DECISIONS.md");
+    let runbooks = listed(&root.join("docs/runbooks/failover")).expect("the runbooks are listed");
+    let pages = runbooks
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"));
+    let missing: Vec<(PathBuf, Vec<String>)> = guidance(&root)
+        .into_iter()
+        .chain(pages)
+        .chain([record.clone()])
+        .map(|doc| {
+            let missing = miscited(&doc, &record);
+            (doc, missing)
+        })
+        .filter(|(_, missing)| !missing.is_empty())
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// The record of this case holds three decisions of 2026-01-02, two under "First" and one under
+/// "Second", and one of 2026-01-03 under "First" that was amended.
+#[test]
+fn the_citation_check_counts_the_decisions_of_the_cited_date_and_place_that_open_with_the_words() {
+    let scratch = Tree::new();
+    let root = scratch.path();
+    directory(&root.join("docs"));
+    let record = root.join("docs/DECISIONS.md");
+    write(
+        &record,
+        "# Decisions\n\n## First\n\n\
+         - **2026-01-02. A rule stands.** Reason: one.\n\
+         - **2026-01-02. A rule stands here too.** This narrows the entry of 2026-01-02 that opens \
+         \"A rule stands\" and the entry of 2026-01-02 above that opens \"A\".\n\
+         - **2026-01-03, amended 2026-01-05. Another rule.** It keeps the sentence of the entry of \
+         2026-01-02 above that opens \"Reason\".\n\n\
+         ## Second\n\n\
+         - **2026-01-02. A third rule.** This changes the entry of 2026-01-02 that opens \"A rule \
+         stands\", keeps the entry of 2026-01-02 above that opens \"A rule stands here\" and names \
+         the entry of 2026-01-02 below that opens \"A rule stands here\".\n",
+    );
+    // The second decision opens with the words it cites and counts the first alone, since no decision
+    // counts on its own line; above it the first alone opens with "A", which the fourth below it does
+    // too. The third cites a sentence. The fourth cites words that open the first two, then the second
+    // as one above it, which it is, and as one below it.
+    assert_eq!(
+        miscited(&record, &record),
+        [
+            "2026-01-02: \"A rule stands\" opens 2 decisions",
+            "2026-01-02 below: \"A rule stands here\" opens 0 decisions",
+        ]
+    );
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\n\
+         The entry of 2026-01-02 under \"First\" in\n   `docs/DECISIONS.md` that opens\n\
+         \"A rule stands.\" holds, and so does the entry of 2026-01-03 in `docs/DECISIONS.md` that \
+         opens \"Another rule\". The entries of 2026-01-02 and 2026-01-03 under \"First\" that \
+         open \"A rule stands here\" and \"Another rule\" hold, and the entry of 2026-01-02 above \
+         that opens \"A third rule\" holds.\n\n\
+         The entry of 2026-01-02 under \"Second\" in `docs/DECISIONS.md` that opens \"A rule \
+         stands here\" names another heading than the record. The entry of 2026-01-04 under \
+         \"First\" that opens \"Another rule\" names another date. The entry of 2026-01-02 under \
+         \"Third\" that opens \"A rule stands.\" names a heading the record lacks. The entry of \
+         2026-01-02 that opens \"A\" names no heading, and three decisions of the date open so.\n\n\
+         ```text\nThe entry of 2026-01-09 that opens \"Fenced\" is no prose.\n```\n",
+    );
+    assert_eq!(
+        miscited(&doc, &record),
+        [
+            "2026-01-02 under \"Second\" in `docs/DECISIONS.md`: \"A rule stands here\" opens 0 decisions",
+            "2026-01-04 under \"First\": \"Another rule\" opens 0 decisions",
+            "2026-01-02 under \"Third\": \"A rule stands.\" opens 0 decisions",
+            "2026-01-02: \"A\" opens 3 decisions",
+        ]
     );
 }
 

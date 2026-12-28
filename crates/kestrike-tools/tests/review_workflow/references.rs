@@ -1,6 +1,8 @@
 //! The reference check of the agent guides. [`unresolved`] reads a Markdown document's lines outside fenced
 //! blocks and returns each link, reference definition and backticked repository path that a clean clone of
 //! the root cannot follow. [`heading_anchors`] returns the anchors GitHub gives a document's ATX headings.
+//! [`miscited`] returns each decision that a document cites by the words the decision opens with and that
+//! the decision record does not hold once at the cited date and place.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -69,6 +71,35 @@ static DROPPED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"[^{WORD}\
 static CASED_APART: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"[^\p{Age=V13_0}]|[\x{295}\x{1734}\x{1171e}]"));
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[^\p{Age=V13_0}]"));
+/// A date as the decision record writes one.
+const DATE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}";
+/// The head of a citation of decisions: the word and one date or several.
+static CITING: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\b(?:entry|entries|decision|decisions) of ({DATE}(?:(?:,| and|, and| and of) {DATE})*)"
+    ))
+});
+/// What stands behind a citation's head where the citation quotes the words its decisions open with:
+/// the place, which holds no period, colon or semicolon outside a code span and no quotation but a
+/// heading's behind `under`, then `that opens` and one quotation, or `that open` and several.
+static OPENING: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r#"\A((?:[^".;:`]|`[^`]*`|\bunder "[^"]*")*?) that (?:opens ("[^"]+")|open ("[^"]+"(?:, "[^"]+")* and "[^"]+"))"#,
+    )
+});
+/// The words ahead of a citation's head, and a word of its place, that make the citation one of a
+/// sentence or a clause of the decision: the quoted words then open that part and not the decision.
+static PART_AHEAD: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\b(?:sentences?|clauses?) of (?:the|that|each) \z"));
+static PART_NAMED: LazyLock<Regex> = LazyLock::new(|| compiled(r"\b(?:sentences?|clauses?)\b"));
+/// A decision's line in the record: the date, the dates of its amendments, and the text that opens
+/// with its statement.
+static DECISION: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\A- \*\*({DATE})(?:, amended [^.]*)?\. (.*)\z")));
+static DATED: LazyLock<Regex> = LazyLock::new(|| compiled(DATE));
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r#""([^"]+)""#));
+static UNDER: LazyLock<Regex> = LazyLock::new(|| compiled(r#"\bunder "([^"]+)""#));
+static SIDE: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A,? (above|below)\b"));
 
 fn destination() -> String {
     format!(r"(?:<([^>]*)>|([^)>{SPACE}]+))")
@@ -290,4 +321,110 @@ pub fn heading_anchors(path: &Path) -> HashSet<String> {
         seen.insert(anchor, 0);
     }
     seen.into_keys().collect()
+}
+
+/// One decision of the record: the place of its line among the record's prose lines, the heading it
+/// stands under, its date and the text behind the date, which opens with its statement.
+struct Decision {
+    at: usize,
+    heading: String,
+    date: String,
+    opening: String,
+}
+
+/// `miscited` returns one line for each quotation of a citation in `doc` that reads
+/// `entry of <date> <place> that opens "<words>"` and that the decision record `record` does not hold
+/// once: the line names the dates, the place and the words and counts the decisions that open with the
+/// words. A decision counts where its date is one of the cited dates, its statement opens with the quoted
+/// words, and it stands under the heading that the place names as `under "<heading>"`, or under any
+/// heading where the place names none. A citation of several decisions,
+/// `entries of <date> and <date> <place> that open "<words>" and "<words>"`, is held quotation by
+/// quotation against all its dates. The place ends at the next citation's head, so the quoted words
+/// belong to the head nearest ahead of them. A citation of a sentence or a clause of a decision,
+/// `the sentence of the entry of <date> that opens` or a place that names one, is passed over.
+///
+/// The record is read line by line: a decision never counts for a citation on its own line, and a place
+/// that opens with `above` or `below` counts the decisions on the lines ahead of the citing line or
+/// behind it. The prose of another document is read as one text with each run of white space as one
+/// space, since such a document breaks its lines inside a citation, and `above` and `below` bound
+/// nothing there.
+///
+/// # Panics
+///
+/// `miscited` panics if reading `doc` or `record` as UTF-8 or resolving either path fails.
+pub fn miscited(doc: &Path, record: &Path) -> Vec<String> {
+    let recorded = prose_lines(&read(record));
+    let mut heading = String::new();
+    let mut decisions = Vec::new();
+    for (at, line) in recorded.iter().enumerate() {
+        if let Some(title) = line.strip_prefix("## ") {
+            title.clone_into(&mut heading);
+        } else if let Some(dated) = DECISION.captures(line) {
+            decisions.push(Decision {
+                at,
+                heading: heading.clone(),
+                date: dated[1].to_owned(),
+                opening: dated[2].to_owned(),
+            });
+        }
+    }
+    let texts: Vec<(Option<usize>, String)> = if resolved(doc) == resolved(record) {
+        recorded
+            .into_iter()
+            .enumerate()
+            .map(|(at, line)| (Some(at), line))
+            .collect()
+    } else {
+        let prose = prose_lines(&read(doc)).join(" ");
+        vec![(None, prose.split_whitespace().collect::<Vec<_>>().join(" "))]
+    };
+    let mut missing = Vec::new();
+    for (at, text) in &texts {
+        let heads: Vec<_> = CITING.captures_iter(text).collect();
+        for (index, head) in heads.iter().enumerate() {
+            let whole = head.get(0).expect("a match holds its whole text");
+            let end = heads.get(index + 1).map_or(text.len(), |next| {
+                next.get(0).expect("a match holds its whole text").start()
+            });
+            let Some(cited) = OPENING.captures(&text[whole.end()..end]) else {
+                continue;
+            };
+            let place = &cited[1];
+            if PART_AHEAD.is_match(&text[..whole.start()]) || PART_NAMED.is_match(place) {
+                continue;
+            }
+            let dates: Vec<&str> = DATED
+                .find_iter(&head[1])
+                .map(|date| date.as_str())
+                .collect();
+            let under = UNDER.captures(place);
+            let side = SIDE.captures(place);
+            let quotations = cited.get(2).or(cited.get(3)).expect("one form matched");
+            for quoted in QUOTED.captures_iter(quotations.as_str()) {
+                let words = &quoted[1];
+                let count = decisions
+                    .iter()
+                    .filter(|decision| {
+                        dates.contains(&decision.date.as_str())
+                            && decision.opening.starts_with(words)
+                            && under
+                                .as_ref()
+                                .is_none_or(|under| under[1] == decision.heading)
+                            && at.is_none_or(|at| match side.as_ref().map(|side| &side[1]) {
+                                Some("above") => decision.at < at,
+                                Some("below") => decision.at > at,
+                                _ => decision.at != at,
+                            })
+                    })
+                    .count();
+                if count != 1 {
+                    missing.push(format!(
+                        "{}{place}: \"{words}\" opens {count} decisions",
+                        &head[1]
+                    ));
+                }
+            }
+        }
+    }
+    missing
 }
