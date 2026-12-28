@@ -272,7 +272,9 @@ const OPTIONS: [Opt; 5] = [
 /// both ahead of that exit event, or transcripts of the case that do not print the line of each
 /// of the two observations once with the recorded digest; and, behind a receipt's recorded cases,
 /// a log that holds no event of kind `end` of the receipt's episode, profile and role, on a line
-/// that a line feed ends, behind the exit event its last case records, one that does not hold
+/// that a line feed ends, alone or behind a carriage return, where a lone carriage return ends
+/// a line and completes no such event, behind the exit event its last case records, one that
+/// does not hold
 /// the recorded exit events in the receipt's order with no such `end` event between two of them
 /// and no start event of the role there for another case than the second of the two,
 /// one that holds such an `end` event, or another start event of a case, between the start event

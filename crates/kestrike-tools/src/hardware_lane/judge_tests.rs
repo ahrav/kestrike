@@ -4096,7 +4096,11 @@ fn each_recorded_case_needs_files_of_its_own() {
 /// `end` event keeps the credit, which a judge that takes any start event for the role's loses.
 /// And the earlier run with no `end` event is refused alike where the start event behind it names
 /// the receipt's first case, as the lane writes one: a judge that skips a start event that names
-/// a case credits it.
+/// a case credits it. The `end` event counts on a line that a line feed ends, alone or behind a
+/// carriage return, and not on a line that a lone carriage return ends or that nothing ends,
+/// while lone carriage returns behind the two exit events keep the credit: a judge that reads a
+/// lone carriage return as a line feed credits the event behind one, and one that ends no line
+/// at a lone carriage return cannot read that last log.
 #[test]
 fn the_first_end_event_behind_a_role_s_last_case_decides_and_holds_the_status_0() {
     let mut written = Written::new();
@@ -4168,10 +4172,24 @@ fn the_first_end_event_behind_a_role_s_last_case_decides_and_holds_the_status_0(
         format!("{end}\n{five}"),
         credited.clone(),
     ));
+    for (what, behind, expected) in [
+        ("a line feed behind the end event", "\n", credited.clone()),
+        (
+            "a carriage return and a line feed",
+            "\r\n",
+            credited.clone(),
+        ),
+        ("a lone carriage return behind it", "\r", none()),
+        ("nothing behind it", "", none()),
+    ] {
+        rows.push((what, format!("{end}{behind}"), expected));
+    }
     for (what, ends, expected) in rows {
         fs::write(&log, format!("{first}\n{last}\n{ends}")).expect("the log is written");
         assert_eq!(judged(&args), expected, "{what}");
     }
+    fs::write(&log, format!("{first}\r{last}\r{end}\n")).expect("the log is written");
+    assert_eq!(judged(&args), credited, "lone carriage returns elsewhere");
     let again = format!("{first}\n{last}\n{five}{last}\n{end}\n");
     fs::write(&log, again).expect("the log is written");
     let repeated = "the last exit line once more between a 5 and a 0";

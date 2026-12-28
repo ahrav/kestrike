@@ -73,7 +73,9 @@
 //! start event that equals the recorded one is no other, and a case whose start event the log
 //! does not hold, as in a log with no start events, has no such bound. An `end` event counts
 //! only on a line that a
-//! line feed ends, so an append that failed within its line leaves none. Each receipt's role is
+//! line feed ends, so an append that failed within its line leaves none; a lone carriage return
+//! ends a line of the log, as it does for every other event, and completes no `end` event. Each
+//! receipt's role is
 //! held to the `end` event in its own log, and a peer's copy of that event is not compared. The
 //! receipt's `credited` and `first_failure` are its writer's word, and this event is the lane's:
 //! the reads credit no role whose `end` event the lane appended with another status than 0, or
@@ -309,8 +311,9 @@ struct Events {
 ///    the receipt records. They set no bound on a transcript's size.
 /// 4. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
 ///    name by [`is_episode_name`]. It must open as a regular file of UTF-8 text whose nonblank lines
-///    are each one JSON document that repeats no member of an object, with `\r\n` and `\r` read as
-///    `\n`. A line of another role's event that repeats a member leaves this receipt with the defect
+///    are each one JSON document that repeats no member of an object, where `\n`, `\r\n` and a
+///    lone `\r` each end a line. A line of another role's event that repeats a member leaves this
+///    receipt with the defect
 ///    too.
 /// 5. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
 ///    the case's `id`. One must stand, and the `status` of each must equal the case's `exit`, an
@@ -343,7 +346,9 @@ struct Events {
 ///    declared inputs where it is not. A fault of [`releases`], which the pass returns ahead of
 ///    these reads, is a defect here.
 /// 8. Behind every recorded case, the role's own end: the log's events of kind `end` that carry
-///    the section's `episode`, `profile` and `role`. One must stand behind the first line that
+///    the section's `episode`, `profile` and `role`, each on a line that `\n` or `\r\n` ends: a
+///    line that a lone `\r` ends, or that nothing ends, holds no such event. One must stand
+///    behind the first line that
 ///    holds the last recorded case's `end`; the first lines that hold the recorded cases' `end`
 ///    events must stand in the receipt's order, with no such `end` event between two of them,
 ///    and with no event of kind `start` of that episode, profile and role between two of them
@@ -1155,8 +1160,10 @@ fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
 /// nonblank lines,
 /// and every event of kind `exit` and of kind `start` of another role under that episode and
 /// profile. Every nonblank line is parsed, whatever it holds. A line that is a JSON document other
-/// than an object is no event, and a line that no line feed ends, a carriage return read as one,
-/// holds no event of kind `end`: an append that failed within its line leaves such a line.
+/// than an object is no event. A line ends at a line feed, at a carriage return with a line feed
+/// behind it or at a lone carriage return, and a line that no line feed ends, one that a lone
+/// carriage return ends among them, holds no event of kind `end`: the lane's observer ends each
+/// line with a line feed, so an append that failed within its line leaves a line with none.
 ///
 /// # Errors
 ///
@@ -1191,11 +1198,14 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
     let role = named("role");
     let (mut exits, mut starts, mut observed) = (Vec::new(), Vec::new(), Vec::new());
     let (mut others, mut begun, mut ends) = (Vec::new(), Vec::new(), Vec::new());
-    let lines = newlines(lines);
-    let lines = lines.split_inclusive('\n');
+    // A line ends at a line feed, alone or behind a carriage return, or at a lone carriage
+    // return. `fed` is the line that a line feed ends, which alone can hold an `end` event.
+    let lines = lines.replace("\r\n", "\n");
+    let lines = lines.split_inclusive(['\n', '\r']);
     let lines = lines.filter(|line| !strip_str(line).is_empty());
     for (at, line) in lines.enumerate() {
-        let whole = line.strip_suffix('\n');
+        let fed = line.strip_suffix('\n');
+        let whole = fed.or(line.strip_suffix('\r'));
         let parsed = json::parse_unique(whole.unwrap_or(line));
         let event = parsed.map_err(|error| unread(error.to_string()))?;
         let Ok(members) = shape::object(&event) else {
@@ -1219,7 +1229,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
             }
         } else if own && equal(kind, &observation) {
             observed.push((at, event));
-        } else if own && whole.is_some() && equal(kind, &end) {
+        } else if own && fed.is_some() && equal(kind, &end) {
             ends.push((at, event));
         }
     }
