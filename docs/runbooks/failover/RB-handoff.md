@@ -492,8 +492,8 @@
   `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure (step 4's Action),
   an `Abandon` of the action or no `Abandon`, do not stop, start or reboot the outgoing owner's instance. One
   start is the exception: where the instance is stopped already and the shard record still names that host
-  owner, go to step 4's Deviation from here, whatever step 4's Precondition asks, and start the instance behind
-  its three reads. A stop ends that owner's reports, which carry the exit this step reads. And the target
+  owner, go to step 4's Deviation from here, whatever step 4's Precondition asks, and start the instance only as
+  that Deviation states. A stop ends that owner's reports, which carry the exit this step reads. And the target
   completes its recovery by preempting that host's registration as the reservation's holder: a boot ended that
   registration on the kernel's driver; on the cache's own driver, through which an owner attaches, a hard reboot
   left it standing, and so did a stop and a start, read on one volume alone
@@ -841,7 +841,7 @@
 
 ### Step 4: Verify the target serves
 
-- **Effect:** READ-ONLY for every read of this step. REVERSIBLE for the one act that the Deviation gives, the start of a stopped outgoing instance behind its three reads
+- **Effect:** READ-ONLY for every read of this step. REVERSIBLE for the start of a stopped outgoing instance that the Deviation gives, behind its three reads. A bind that the Deviation asks keeps the class of [RB-bind-volume](RB-bind-volume.md) step 3
 - **Precondition:** step 3 read the owner's matching exit, in `entries.exit` or in `entries.ended_exit`, as `exited` (a later tenure, not proof of the
   transfer write); or its reports stopped before one read `exited`, and the shard
   record names the target owner. In the second case the record names the target and does not show which write
@@ -1045,8 +1045,10 @@
   host's instance under `Attachments` with `State`
   `attached`. Where the three hold and no other shard holds the start, start the instance. The boot returns the
   volume's controller to the kernel's driver, so the owner's restart waits for the bind: the unit of
-  [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes it where it is enabled, and a person binds as
-  that section states where it is not. A restart ahead of the bind refuses `driver` and holds, the next one
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes it for the one state directory that it serves,
+  where it is enabled and its run exits 0; a person makes every other bind as that section states, with the
+  owner's service stopped until the bind has returned. A restart ahead of the bind refuses `driver` and holds,
+  the next one
   behind it goes on, and that hold is no fault of the device. The owner's restart then meets its own
   registration as the holder, takes the next
   tenure by its own bump and opens warm (`failover/restart.rs`, steps 5 to 9), and its entry then reads
@@ -1071,8 +1073,9 @@
   moved shard whose owner parked `unheld` holds the start no longer, since nobody holds there. Where the shard
   still waits once `{wave_progress_us}` has passed, or no zone loop runs, escalate to `{escalation_owner}` with
   the shard record, the volume record and the record of each shard that holds the start.
-  An outgoing host that was booted, planned or not: take no act on it but the bind of its volume, as above, and
-  read the record in the same two ways. Where the boot left the registration, as a hard reboot did on the cache's own driver, the target's restart, the
+  An outgoing host that was booted, planned or not: take no act on it but, where the shard record still names
+  that host owner, the bind of its volume as above, and read the record in the same two ways. Where the boot
+  left the registration, as a hard reboot did on the cache's own driver, the target's restart, the
   booted owner's own restart or, behind the loop's fence of that host, the standby's takeover goes on. Where the
   boot ended it, as on the kernel's driver, a restart that reads nobody holding parks, a takeover that reads nobody
   holding refuses `Holder(Unresolved)` behind its write of the shard record, and no code opens the shard from that
