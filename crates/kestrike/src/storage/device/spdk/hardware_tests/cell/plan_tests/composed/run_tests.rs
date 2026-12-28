@@ -21,6 +21,10 @@ use crate::storage::test_platform::TestPlatform;
 const STEP_US: u64 = 250;
 
 fn plain_run(plan: &Plan) -> (Ran, u64) {
+    plain_run_under(plan, None)
+}
+
+fn plain_run_under(plan: &Plan, clocks: Option<&Clocks>) -> (Ran, u64) {
     let (scratch, tape) = (Scratch::new(), Taped::read(WARM_TAPE, None).unwrap());
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
@@ -32,7 +36,7 @@ fn plain_run(plan: &Plan) -> (Ran, u64) {
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
-        clocks: None,
+        clocks,
     };
     let ran = five_phases(&mut rig, scratch.path(), &given, || {
         now.set(now.get() + STEP_US);
@@ -871,6 +875,9 @@ fn the_word_scripted_gives_the_golden_files_and_a_provider_s_clock_reaches_each_
         assert_eq!(ran.cell.samples.text(), GOLDEN_SAMPLES);
     }
 
+    if include_str!("../../binding.rs") == include_str!("../../binding_start.rs") {
+        return;
+    }
     let opened = std::rc::Rc::new(Cell::new(0usize));
     let open = {
         let opened = opened.clone();
@@ -1362,4 +1369,64 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     let stated =
         format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
     assert_eq!(line, stated);
+}
+
+super::cell::binding::head_form! {
+fn stepping_ticks() -> Box<dyn Fn() -> Option<u64>> {
+    let tick = Cell::new(5_000_000_000u64);
+    Box::new(move || {
+        tick.set(tick.get() + 1_000);
+        Some(tick.get())
+    })
+}
+
+#[test]
+fn a_run_with_no_member_under_a_provider_attaches_that_provider_s_clock() {
+    use crate::storage::PhysicalClock;
+    let files = Scratch::new();
+    let (segment, marker) = (files.path().join("shm0"), files.path().join("vmclock0"));
+    let open = move |stopped: &dyn Fn() -> bool| {
+        let clock = super::cell::binding::segment_at(&segment, &marker, stopped)?;
+        Ok(Box::new(clock) as Box<dyn PhysicalClock>)
+    };
+    let clocks = Clocks::over(Box::new(open), stepping_ticks());
+    let (ran, _) = plain_run_under(&planned(200_000), Some(&clocks));
+    assert_eq!(ran.cell.cut, None);
+    let read = (clocks.word(), clocks.cause());
+    assert_eq!(read, ("segment-untrusted", Some("Missing".to_owned())));
+}
+
+#[test]
+fn a_run_cut_at_the_load_s_closing_line_under_a_trusted_provider_reads_segment_untrusted() {
+    use crate::storage::PhysicalClock;
+    use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    let trusted = || {
+        let open = |_: &dyn Fn() -> bool| {
+            let (clock, script) = ScriptedClock::with_script();
+            script.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+            Ok(clock as Box<dyn PhysicalClock>)
+        };
+        Clocks::over(Box::new(open), stepping_ticks())
+    };
+    let plan = planned(200_000);
+    let whole = trusted();
+    let (ran, _) = plain_run_under(&plan, Some(&whole));
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((whole.word(), whole.cause()), ("segment", None));
+    let text = ran.cell.samples.text();
+    let steady = text.find("{\"phase\":\"steady\",\"begin_us\"").unwrap();
+    let limit = steady as u64 - 1;
+    let bounded = Plan {
+        samples_limit: limit,
+        ..plan.clone()
+    };
+    let cut = trusted();
+    let (ran, _) = plain_run_under(&bounded, Some(&cut));
+    let named = format!("samples: the file would pass {limit} bytes");
+    let ended = ran.cell.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(ended, Some(named.as_str()));
+    assert!(text.starts_with(ran.cell.samples.text()));
+    let read = (cut.word(), cut.cause());
+    assert_eq!(read, ("segment-untrusted", Some("unread".to_owned())));
+}
 }

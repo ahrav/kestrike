@@ -416,7 +416,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             return;
         }
         let again = std::mem::take(&mut self.again);
-        let waiting = match again.is_empty() {
+        let mut waiting = match again.is_empty() {
             true => None,
             false => self.waiting(to.unwrap_or(u64::MAX)),
         };
@@ -456,6 +456,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
                 .is_some_and(|(until_us, at)| at >= until_us)
             {
                 self.ended_waiting(id, word, key);
+                waiting = Some(Waiting::Over);
                 continue;
             }
             flight.invalidated = false;
