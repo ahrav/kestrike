@@ -1,9 +1,9 @@
 //! Histories of one duties-run tenure over its device, judged by the alarm catalog: a device that answers, under
-//! a tenure that serves nothing and then under INVALIDATEs; a process that stands still past the number of
-//! `owner-report-stale`, behind a tenure that recorded no cause and behind one that recorded a cause; and a
-//! device that stalls in each of two forms, one that ends no command and one that fails each Report with a
-//! status that neither aborts nor deposes, with a block that waits when the stall starts and with a read sent
-//! once the device answers again.
+//! a tenure that serves nothing, then under INVALIDATEs, and while it withholds one read; a process that stands
+//! still past the number of `owner-report-stale`, behind a tenure that recorded no cause and behind one that
+//! recorded a cause; and a device that stalls in each of two forms, one that ends no command and one that fails
+//! each Report with a status that neither aborts nor deposes, with a block that waits when the stall starts and
+//! with a read sent once the device answers again.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -200,6 +200,27 @@ impl Tenure<'_, '_> {
         let id = self.serving.send_within(object_key(n), wait_us);
         self.due = self.serving.now.get();
         GetRecord::new(id, (n, &[first(n)]), self.serving)
+    }
+
+    /// [`ask`](Self::ask), and rounds with the client until the device holds the read's command, which the
+    /// device then keeps out of every round until its release. The device goes on executing each other command
+    /// and answering each Report.
+    fn ask_withheld(&mut self, wait_us: u64) -> (GetRecord, CommandToken) {
+        let mut get = self.ask(wait_us);
+        for _ in 0..64 {
+            let held = self.serving.control.held();
+            let waiting = (held.iter())
+                .find(|command| command.operation == Operation::Read && !command.moved);
+            if let Some(command) = waiting {
+                self.serving.control.hold(command.token);
+                return (get, command.token);
+            }
+            self.serving.step();
+            self.due = self.serving.now.get();
+            let ended = self.serving.observe(self.world, &mut get);
+            assert!(ended.is_none(), "the read ended ahead of its command");
+        }
+        panic!("the read's command reached the device on no round");
     }
 
     /// Takes rounds with the client until `get` ends. Returns how it ended, who ended it, and whether the client
@@ -435,6 +456,38 @@ fn a_tenure_whose_device_answers_fires_no_row_while_it_serves_nothing_and_under_
     let ((ahead, _), (head, durable)) = journal;
     assert_eq!(head - ahead, u64::from(WRITES), "a block a removal");
     assert_eq!(durable, head, "every block is durable");
+    assert_eq!(listed(&driver.fired(&catalog())), QUIET);
+}
+
+/// A device that answers its Reports and withholds one read leaves the page silent. The tenure's client sends one
+/// read, and the device keeps that read's command, and no other, out of its rounds from then on. The read ends at
+/// the client's wait of one Report period, with no answer, while the device holds its command. For the status
+/// periods the row's number holds and [`PAST`] more, each status reads the serving state `serving`, no refusal
+/// and a Report no older than one period and its deadline: each Report renews the window whatever the tenure
+/// serves. The device still holds the command, unexecuted, behind the last of those statuses, and no row that
+/// reads these entries fires. Rejects an owner that submits its Reports only while its device holds no command of
+/// the tenure.
+#[test]
+fn a_device_that_answers_its_reports_and_withholds_one_read_fires_no_page() {
+    let periods = number() / STATUS_US + PAST;
+    let (driver, (unanswered, withheld, kept)) = tenure(4, |tenure| {
+        tenure.statuses(2);
+        let (mut get, command) = tenure.ask_withheld(PERIOD_US);
+        let unanswered = tenure.answered(&mut get);
+        let withheld = tenure.statuses(periods);
+        let held = tenure.serving.control.held();
+        let kept = (held.iter()).any(|held| held.token == command && !held.moved);
+        (unanswered, withheld, kept)
+    });
+    let timed_out = (Fetched::Failed(Status::TimedOut), Decider::Wait, false);
+    assert_eq!(unanswered, timed_out, "the withheld read");
+    for entry in &withheld {
+        let read = (entry.serving, entry.refusal);
+        assert_eq!(read, (Some(State::Serving), None), "{entry:?}");
+        let age = entry.report_age_us;
+        assert!(age.is_some_and(|age| age <= ANSWERED_US), "{age:?}");
+    }
+    assert!(kept, "the device holds the read's command, unexecuted");
     assert_eq!(listed(&driver.fired(&catalog())), QUIET);
 }
 
