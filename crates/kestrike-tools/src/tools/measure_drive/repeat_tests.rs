@@ -47,31 +47,38 @@ impl Client for Ranged {
     }
 }
 
-/// The steady requests of the cases' tape that name a new key, a key above the load's. The
-/// tape names each new key once.
-fn new_keys(case: &Case) -> usize {
-    let new = case.steady.iter().filter(|asked| asked.key >= POPULATION);
-    let new = new.count();
-    assert!(new > 0, "the tape names new keys");
+/// The new keys the steady requests of the cases' tape name, in the tape's order: each stands
+/// above the load's keys, and the tape names it once.
+fn new_keys(case: &Case) -> Vec<u64> {
+    let keys = case.steady.iter().map(|asked| asked.key);
+    let new: Vec<u64> = keys.filter(|key| *key >= POPULATION).collect();
+    assert!(!new.is_empty(), "the tape names new keys");
     new
 }
 
 /// Runs the driver on `client` over the cases' tape, in the key range of `base`, and returns
 /// the file of the run, which closes, with what the run did with the tape's new keys: the GETs
-/// of them the client was asked, the steady fills it acknowledged, and the closing line's count
-/// of read-backs.
-fn runs(case: &Case, client: &mut Ranged, base: u64) -> (File, [usize; 3]) {
+/// of them the client was asked, in the keys' order, and the counts of the steady fills the
+/// client acknowledged and of the read-backs the closing line states.
+fn runs(case: &Case, client: &mut Ranged, base: u64) -> (File, Vec<u64>, [usize; 2]) {
     (client.base, client.gets) = (base, Vec::new());
     let mut out = Vec::new();
     let ended = drive(client, &case.tape, false, None, &mut out);
     assert!(ended.is_ok(), "the run closes: {ended:?}");
     let file = File::read(&String::from_utf8(out).expect("the samples file is UTF-8"));
     assert!(file.last().starts_with("{\"closed\":"), "{}", file.last());
-    let asked = client.gets.iter().filter(|key| **key >= POPULATION);
+    let asked = client.gets.iter().copied();
+    let mut asked: Vec<u64> = asked.filter(|key| *key >= POPULATION).collect();
+    asked.sort_unstable();
     let rows = file.span("steady").rows.iter();
     let fills = rows.filter(|row| row.op == "fill" && row.outcome == "acked");
-    let counts = [asked.count(), fills.count(), file.closed()[3] as usize];
-    (file, counts)
+    let counts = [fills.count(), file.closed()[3] as usize];
+    (file, asked, counts)
+}
+
+/// Each of `keys` twice, in the keys' order.
+fn twice(keys: &[u64]) -> Vec<u64> {
+    keys.iter().flat_map(|key| [*key, *key]).collect()
 }
 
 /// On a fresh store the client is asked each new key twice, at the steady GET that misses and
@@ -85,10 +92,14 @@ fn a_second_run_on_the_store_of_a_first_fills_no_steady_key_reads_none_back_and_
     let case = Case::new();
     let new = new_keys(&case);
     let mut client = Ranged::default();
-    let (_, fresh) = runs(&case, &mut client, 0);
-    assert_eq!(fresh, [2 * new, new, new], "a fresh store");
-    let (second, retained) = runs(&case, &mut client, 0);
-    assert_eq!(retained, [new, 0, 0], "the store of the first run");
+    let (_, asked, fresh) = runs(&case, &mut client, 0);
+    assert_eq!(
+        (asked, fresh),
+        (twice(&new), [new.len(); 2]),
+        "a fresh store"
+    );
+    let (second, asked, retained) = runs(&case, &mut client, 0);
+    assert_eq!((asked, retained), (new, [0, 0]), "the first run's store");
     let steady = &second.span("steady").rows;
     assert_eq!(steady.len(), case.steady.len(), "one row for each request");
     for row in steady {
@@ -99,18 +110,22 @@ fn a_second_run_on_the_store_of_a_first_fills_no_steady_key_reads_none_back_and_
 }
 
 /// The second run stands in a key range of its own on the store the first one left: the
-/// client is asked what the first run asked, and the file is the first run's, line for line,
-/// on a sample clock that reads 0 as the run starts.
+/// client is asked what the first run asked, call for call, and the file is the first run's,
+/// line for line, on a sample clock that reads 0 as the run starts.
 #[test]
 fn a_second_run_in_a_key_range_of_its_own_fills_and_reads_back_as_the_first_did() {
     let case = Case::new();
     let new = new_keys(&case);
     let mut client = Ranged::default();
-    let (first, fresh) = runs(&case, &mut client, 0);
-    assert_eq!(fresh, [2 * new, new, new], "a fresh store");
-    let asked = std::mem::take(&mut client.gets);
+    let (first, asked, fresh) = runs(&case, &mut client, 0);
+    assert_eq!(
+        (asked, fresh),
+        (twice(&new), [new.len(); 2]),
+        "a fresh store"
+    );
+    let calls = std::mem::take(&mut client.gets);
     // A base above every key of the tape.
-    let (second, ranged) = runs(&case, &mut client, 1 << 32);
+    let (second, _, ranged) = runs(&case, &mut client, 1 << 32);
     assert_eq!(ranged, fresh, "a range of its own");
-    assert_eq!((client.gets, second.lines), (asked, first.lines));
+    assert_eq!((client.gets, second.lines), (calls, first.lines));
 }

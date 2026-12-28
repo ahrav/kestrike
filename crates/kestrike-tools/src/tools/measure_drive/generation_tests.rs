@@ -8,7 +8,7 @@
 //! case can take time on the clock the driver reads, and a PUT of the case's client can take
 //! time behind the client's record of its entry, so a case holds a fill's `attempted_us` to the
 //! clock at the entry of its first call and its `start_us` to the clock at the entry of the call
-//! the client admits, each behind the generation of its content, a fill's `end_us` to the clock
+//! the client admits, each behind the generation of its content, a request's `end_us` to the clock
 //! behind the turn that handed its decision over, a load fill's `intended_us` to its
 //! `start_us`, and a
 //! request that comes due while a

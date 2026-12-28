@@ -335,8 +335,8 @@ fn a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time
         let late = file.steady_gets()[0];
         assert_eq!(late.end_us - late.start_us, (turns + 1) * TURN_US);
         let next = file.steady_gets()[held];
-        let (_, _, flying) = rig.admissions[next.order as usize];
-        assert_eq!(flying, held + 1, "{}", next.line);
+        let admitted = rig.admissions[next.order as usize];
+        assert_eq!(admitted, (Call::Get, next.key, held + 1), "{}", next.line);
         follows_the_tape(&case, &file);
         sends_ahead_of_the_late_completion(&case, &rig, &file, 0);
     }

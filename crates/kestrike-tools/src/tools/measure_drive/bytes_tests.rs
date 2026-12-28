@@ -173,7 +173,7 @@ fn the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line() {
 }
 
 #[test]
-fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_makes_no_further_call() {
+fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_offers_and_turns_no_further() {
     let case = Case::new();
     let clean = case.closes(&mut Rig::default());
     // The second saturation turn decides the fifth and the sixth request, and the client holds
@@ -199,9 +199,9 @@ fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_makes_no_further_c
     let turns = rig.turns.iter().filter(|(at_us, _)| *at_us >= begin_us);
     assert_eq!(turns.count(), 2);
     // It offers no request behind that turn either: the turn that handed the wrong byte over
-    // is the driver's last call of the client, and the phase's GETs are the two full loops
-    // ahead of its two turns.
-    assert_eq!(rig.changed_at, Some(rig.calls), "no call behind the stop");
+    // is the driver's last offer or turn, and the phase's GETs are the two full loops ahead
+    // of its two turns.
+    assert_eq!(rig.changed_at, Some(rig.calls), "no offer behind the stop");
     let admitted = rig.gets_in(&(begin_us..u64::MAX)).len();
     assert_eq!(admitted, 2 * CONCURRENCY, "no GET behind the stop");
 }

@@ -215,7 +215,7 @@ fn each_case_file_of_the_directory_stands_on_one_mod_line_of_the_tests_root() {
     let mut declared: Vec<String> = declared.map(|name| format!("{name}.rs")).collect();
     declared.sort();
     assert_eq!(declared, files, "the root's mod lines and the case files");
-    let gated = root.lines().find(|line| line.starts_with('#'));
+    let gated = root.lines().find(|line| line.trim_start().starts_with('#'));
     assert_eq!(gated, None, "the root holds no attribute");
 }
 

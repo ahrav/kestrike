@@ -434,7 +434,7 @@ fn a_refused_and_a_failed_steady_get_and_a_saturation_miss_are_rows_and_the_file
 /// A decision that its request's operation cannot end as breaks the client's interface: a GET
 /// handed over as published, and a PUT handed over as a hit or as a miss. The run stops there
 /// on that breach, with its sentence, and the turn that handed the decision over is the
-/// driver's last call of the client: the file holds the rows of the turn's other requests,
+/// driver's last offer or turn: the file holds the rows of the turn's other requests,
 /// which ended, no row of that request, and neither a closing line of the phase nor a last
 /// line. A driver that takes such a decision as one of the operation's own ends writes a row
 /// for it and closes the file, or ends it with a failed line.
@@ -798,8 +798,8 @@ fn the_refusing_writer_takes_the_bytes_ahead_of_its_line_and_refuses_the_next_by
 /// and none behind it, so no end line of its phase and no last line, and the driver takes no turn
 /// and offers no request behind the phase's. The phase's end line is held the same way: where
 /// the writer refuses it behind every row of the phase, the run stops with that error, the file
-/// holds the phase's rows and no line behind them, and the driver makes no call of the client
-/// behind the phase's.
+/// holds the phase's rows and no line behind them, and the driver makes no offer and takes no
+/// turn behind the phase's.
 #[test]
 fn a_row_or_an_end_line_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it() {
     let case = Case::new();
