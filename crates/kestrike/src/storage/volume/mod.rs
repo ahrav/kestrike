@@ -139,6 +139,8 @@ mod helpers_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
+mod late_report_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 mod loaded_ends;
 pub use loaded_ends::LoadedEnds;
