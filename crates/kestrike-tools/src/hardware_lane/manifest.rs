@@ -592,7 +592,9 @@ const LANE_SET: [&str; 2] = ["KESTRIKE_EPISODE", "KESTRIKE_RECORD_SHA256"];
 /// judge asks an acknowledged exchange of that case. The lane gives a case the names of `env` as
 /// well, so a name of the channel there would hand a case that names no channel among its `inputs`
 /// a channel path the lane did not make, with no controller required and no exchange judged. A
-/// case whose role's `env` holds one is refused with the sentence a variable of [`LANE_SET`] gets.
+/// case whose role's `env` holds one is refused, also where the case names the channel among its
+/// `inputs`: the refusal says that the `env` gives the case the name and that a case names its
+/// channel among its `inputs` alone.
 fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     let names = keys(case);
     need(
@@ -671,7 +673,12 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     })?;
     for name in CHANNEL {
         need(!env.is_some_and(|env| env.get(name).is_some()), || {
-            text!(at, " names ", name, ", which the lane sets itself")
+            text!(
+                at,
+                " is given ",
+                name,
+                " by its role's env, and a case names its channel among its inputs alone"
+            )
         })?;
     }
     Ok(())
