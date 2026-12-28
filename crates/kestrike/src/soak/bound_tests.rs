@@ -25,10 +25,13 @@ use crate::native::{
 };
 use crate::storage::Phase;
 use crate::storage::device::connect::HELD;
-use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
+use crate::storage::device::sim::{
+    QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
+};
 use crate::storage::device::{
-    Call, ReservationLimits, SpdkAttachError, calls, cell_cpus_of, scripted_attached,
-    scripted_device_commanded, scripted_registers, scripted_silent, scripted_silent_over,
+    Call, DeviceAcceptance, Operation, ReservationLimits, SpdkAttachError, calls, cell_cpus_of,
+    scripted_attached, scripted_device_commanded, scripted_registers, scripted_silent,
+    scripted_silent_over,
 };
 use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
@@ -1234,6 +1237,20 @@ fn sim_device() -> (SimDisk, SimControl) {
     })
 }
 
+fn st1_device() -> (SimDisk, SimControl) {
+    let config = SimConfig {
+        capacity: QUICK_BOUND.raw_bytes as u64,
+        queue_depth: u32::from(EBS.table_depth),
+        max_transfer: EBS.buffer_bytes,
+        ..config_for(7)
+    };
+    let stated = facts_for(config.capacity, config.max_transfer);
+    let (kind, pci) = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let (facts, _) =
+        DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, stated, true);
+    sim_attached(config, media(config.capacity), facts)
+}
+
 fn sim_arena() -> BufferArena<TestPlatform> {
     arena_with(TestPlatform::heap(4096), Some(gate_fixture::limits()), &EBS)
         .expect("the soak's arena")
@@ -1244,7 +1261,15 @@ fn reserved_soak<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     config: SoakConfig,
 ) -> (Reserved<'s, 'a>, SimControl, gate_fixture::Control) {
-    let (disk, control) = sim_device();
+    reserved_soak_over(storage, arena, config, sim_device())
+}
+
+fn reserved_soak_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    config: SoakConfig,
+    (disk, control): (SimDisk, SimControl),
+) -> (Reserved<'s, 'a>, SimControl, gate_fixture::Control) {
     let (disk, registry) = reserving(disk);
     let volume = attach(
         storage,
@@ -1551,6 +1576,215 @@ fn a_patience_below_one_microsecond_ends_the_close_at_its_first_unproven_quiesce
         "the close ended with the held read's command still owned by the volume"
     );
     control.release(read);
+}
+
+fn held_following<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (Reserved<'s, 'a>, SimControl, CommandToken) {
+    let (mut soak, control, _) = reserved_soak_over(storage, arena, SMALL_BODIES, st1_device());
+    publish(&mut soak, 0);
+    assert_eq!(soak.read(0), Ok(()));
+    let mut following = None;
+    for _ in 0..200 {
+        if following.is_some() && soak.reads.is_empty() {
+            break;
+        }
+        soak.poll();
+        if following.is_none() {
+            let long = |held: &crate::storage::device::sim::HeldCommand| {
+                held.operation == Operation::Read && held.len >= 196_608 && !held.posted
+            };
+            following = control.held().into_iter().find(long).map(|held| held.token);
+            if let Some(token) = following {
+                control.hold(token);
+            }
+        }
+    }
+    assert_eq!(
+        (
+            soak.reads.len(),
+            soak.volume.report().following_sent,
+            soak.failure()
+        ),
+        (0, 1, None),
+        "premise: the GET ended, and one following read went out behind it"
+    );
+    let following = following.expect("premise: the device holds the following read");
+    (soak, control, following)
+}
+
+type Turns = Rc<Cell<Option<(u64, u32)>>>;
+
+#[test]
+fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_driver_s_stop() {
+    const PATIENCE: Duration = Duration::from_millis(100);
+    const STEP: u64 = 10_000;
+    const STANDS: Option<u64> = Some(1);
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, _following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
+    set_clock(&storage, &[STANDS]);
+    control.set_quiesce(QuiesceMode::Reset);
+    soak.config.patience = PATIENCE;
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).within(4_096).traced(&trace));
+    let turns: Turns = Rc::default();
+    let (counted, read) = (Rc::clone(&turns), Rc::clone(&trace));
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        let (first, turns) = counted.get().unwrap_or((read.last(), 0));
+        counted.set(Some((first, turns + 1)));
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (first, turns) = turns.get().expect("premise: the close reached its quiesce");
+    assert!(
+        turns >= 3,
+        "premise: the close waited for the following read ahead of the stop, in {turns} turns"
+    );
+    assert_eq!(ended.failure, None);
+    assert!(
+        matches!(ended.closed, Closed::Drained(_)),
+        "the held read never returns, so the close drains only behind the driver's proven stop"
+    );
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    assert!(
+        trace.last() - first <= patience + 8 * STEP,
+        "the stop is asked a few readings behind the patience: the wait began at {first} and the last reading is {}",
+        trace.last()
+    );
+    let receipt = String::from_utf8(ended.receipt).expect("the receipt is text");
+    let last = receipt.lines().last().expect("the receipt holds a line");
+    for field in [
+        "\"lifecycle\": \"drained\"",
+        "\"commands_pending\": 0, \"commands_abandoned\": 0",
+    ] {
+        assert!(last.contains(field), "{field}: {last}");
+    }
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held + 1, 0),
+        "behind the proven stop the following read's buffer is back in its pool"
+    );
+}
+
+#[test]
+fn a_close_that_ends_its_wait_for_a_following_read_gives_the_stop_a_patience_of_its_own() {
+    const PATIENCE: Duration = Duration::from_secs(1);
+    const STEP: u64 = 10_000;
+    const STANDS: Option<u64> = Some(1);
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, _following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
+    set_clock(&storage, &[STANDS]);
+    control.set_quiesce(QuiesceMode::AllReturned);
+    soak.config.patience = PATIENCE;
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).traced(&trace));
+    let turns: Turns = Rc::default();
+    let proven_at = Rc::new(Cell::new(None));
+    let (counted, read) = (Rc::clone(&turns), Rc::clone(&trace));
+    let (proves, device) = (Rc::clone(&proven_at), control.clone());
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        let (first, turns) = counted.get().unwrap_or((read.last(), 0));
+        let turns = turns + 1;
+        counted.set(Some((first, turns)));
+        if proves.get().is_none() && read.last() - first > patience {
+            proves.set(Some(turns + 3));
+        }
+        if proves.get() == Some(turns) {
+            device.set_quiesce(QuiesceMode::Reset);
+        }
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (first, turns) = turns.get().expect("premise: the close reached its quiesce");
+    assert_eq!(
+        proven_at.get(),
+        Some(turns),
+        "the stop answered Pending behind the wait's end and was asked again inside its own patience, in {turns} turns"
+    );
+    assert_eq!(ended.failure, None);
+    assert!(
+        matches!(ended.closed, Closed::Drained(_)),
+        "the stop proven at its later ask drains the close"
+    );
+    assert!(
+        trace.last() - first > patience && trace.last() - first <= patience + 16 * STEP,
+        "a patience in the wait and a few readings of the stop: the wait began at {first} and the last reading is {}",
+        trace.last()
+    );
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held + 1, 0),
+        "behind the proven stop the following read's buffer is back in its pool"
+    );
+}
+
+#[test]
+fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_read() {
+    const STEP: u64 = 10_000;
+    const WAITING: usize = 64;
+    let platform = TestPlatform::heap(4096);
+    let samples = platform.sample_counter();
+    let storage = soak_storage(&SMALL_BODIES, platform);
+    let arena = sim_arena();
+    let (mut soak, control, following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
+    let mut script = vec![Some(1); WAITING];
+    script.push(Some(1 + 250_000_000));
+    set_clock(&storage, &script);
+    let scripted = samples.load(Ordering::SeqCst);
+    control.set_quiesce(QuiesceMode::Unproven);
+    assert_eq!(soak.config.patience, Duration::from_secs(30));
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).traced(&trace));
+    let ended_at = Rc::new(Cell::new(None));
+    let (wait_end, read) = (Rc::clone(&ended_at), Rc::clone(&trace));
+    let (closes, before) = (Cell::new(0_u32), Cell::new(at));
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        closes.set(closes.get() + 1);
+        let late = samples.load(Ordering::SeqCst) - scripted > WAITING;
+        if late && wait_end.get().is_none() {
+            wait_end.set(Some((closes.get(), before.get())));
+        }
+        before.set(read.last());
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (closes, ended_at) = ended_at
+        .get()
+        .expect("premise: a close read the platform's clock 250 ms behind the first");
+    assert!(
+        closes > 2 && ended_at > at,
+        "premise: closes waited for the following read ahead of close {closes}"
+    );
+    assert!(
+        matches!(ended.closed, Closed::Retained(_)),
+        "the driver's stop stays unproven, so the close keeps the volume"
+    );
+    let patience = u64::try_from(SMALL_BODIES.patience.as_micros()).unwrap();
+    let ran = trace.last() - ended_at;
+    assert!(
+        ran > patience && ran <= patience + 16 * STEP,
+        "the stop had one patience behind the wait: the close began at {at}, the close ahead of the wait's end at {ended_at} and its last reading is {}",
+        trace.last()
+    );
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held, 0),
+        "the device can still write the following read's buffer, so the kept volume holds it out of its pool"
+    );
+    control.release(following);
 }
 
 #[test]
@@ -2959,18 +3193,16 @@ fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_s
     assert_eq!(epochs, (2, 4), "the bump is the usable binding's alone");
 }
 
-/// For each `hdd` binding, the reach check returns `unruled(reach)`.
 /// The attach check rejects crossed mappings: `nvme` on the EBS PCI pair and `ebs` on either instance-store PCI pair.
 /// Both checks preserve the soak store's presence and contents.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
-    use super::policy::tests::{mapped, unruled};
+    use super::policy::tests::{UNRULED, mapped};
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
     let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
     let unattachable = [
         (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
-        (DeviceKind::Hdd, 0x8061, Some(Reach::Attached)),
         (DeviceKind::Nvme, 0x8061, None),
         (DeviceKind::Ebs, 0xcd01, None),
         (DeviceKind::Ebs, 0xcd02, None),
@@ -2996,7 +3228,7 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
             mapped(setup, kind, (0x1d0f, device));
             let refused: Result<u32, String> = open(setup);
             let expected = match reach {
-                Some(reach) => unruled(reach).to_owned(),
+                Some(_) => UNRULED.to_owned(),
                 None => {
                     format!("the mappings record kind {kind}, which the driver does not attach")
                 }
@@ -3110,20 +3342,16 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
 }
 
 /// `receipted` must return the `hdd` refusal before the callback can truncate an existing receipt.
-fn each_hdd_row_ends_by_its_reach(
+fn the_direct_hdd_row_ends_by_its_reach(
     context: &str,
     prepare: impl Fn(&crate::bind::authority_tests::Setup) -> crate::bind::Host,
 ) {
     use super::bound::receipted;
-    use super::policy::tests::{mapped, unruled};
+    use super::policy::tests::{UNRULED, mapped};
     use crate::bind::authority_tests::Setup;
-    use crate::failover::records::Reach;
     let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
-    let rows = [
-        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
-        (DeviceKind::Hdd, 0x8061, Reach::Attached),
-    ];
-    for (kind, device, reach) in rows {
+    let rows = [(DeviceKind::Hdd, 0xcd02)];
+    for (kind, device) in rows {
         let mut setup = Setup::new();
         mapped(&setup, kind, (0x1d0f, device));
         let host = prepare(&setup);
@@ -3137,7 +3365,7 @@ fn each_hdd_row_ends_by_its_reach(
                 .map_err(|error| error.to_string())
         });
         let at = format!("{kind} on {device:04x}{context}");
-        assert_eq!(ended.map(drop), Err(unruled(reach).to_owned()), "{at}");
+        assert_eq!(ended.map(drop), Err(UNRULED.to_owned()), "{at}");
         assert!(!called.get(), "{at}: the callback is unreached");
         assert_eq!(
             fs::read(&receipt).unwrap(),
@@ -3234,12 +3462,12 @@ fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_
 }
 
 #[test]
-fn an_hdd_mapping_ends_by_its_reach_ahead_of_the_receipt_s_callback() {
-    each_hdd_row_ends_by_its_reach("", |setup| setup.host().clone());
+fn a_direct_hdd_mapping_ends_by_its_reach_ahead_of_the_receipt_s_callback() {
+    the_direct_hdd_row_ends_by_its_reach("", |setup| setup.host().clone());
 }
 
 #[test]
-fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt() {
+fn a_direct_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3252,7 +3480,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
         mappings.write(&setup.state.join("mappings")).unwrap();
     };
     for boot in [true, false] {
-        each_hdd_row_ends_by_its_reach(&format!(", boot={boot}"), |setup| {
+        the_direct_hdd_row_ends_by_its_reach(&format!(", boot={boot}"), |setup| {
             moved(setup, boot);
             setup.host().clone()
         });
@@ -3279,7 +3507,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
 }
 
 #[test]
-fn an_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_receipt() {
+fn a_direct_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3294,7 +3522,7 @@ fn an_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_re
         );
         host
     };
-    each_hdd_row_ends_by_its_reach("", unidentified);
+    the_direct_hdd_row_ends_by_its_reach("", unidentified);
     let mut setup = Setup::new();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let host = unidentified(&setup);
@@ -3562,6 +3790,7 @@ fn an_admitted_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_
     let rows = [
         (DeviceKind::Ebs, 0x8061, Reach::Shared),
         (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
     ];
     for (kind, device, expected) in rows {
         let mut setup = Setup::new();

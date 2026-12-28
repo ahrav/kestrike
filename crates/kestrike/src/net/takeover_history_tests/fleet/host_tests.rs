@@ -92,7 +92,7 @@ pub(super) fn played_racing(
 }
 
 /// [`played`] over the seeded fleet as `arm` leaves it.
-fn played_over(
+pub(super) fn played_over(
     config: &Config,
     script: Vec<Episode>,
     arm: impl FnOnce(&mut Fleet<'_>),
@@ -1057,6 +1057,7 @@ fn outage_with_a_wider_gap() -> (Report, Report, u64) {
 /// the round s0's sweep ended in, and the run passes. `relocated` moves s1's row two rounds later at its length,
 /// in the copy without the refused takeovers past the row's end (`outage_with_a_wider_gap`), and s0's row keeps
 /// its end.
+/// In `early`, moving the takeovers one round earlier preserves `Verdict::Pass`; also moving s0's row start to `first - 1` yields `missing`.
 /// Each moved row starts after its takeover and within two rounds of the
 /// takeover or the sweep before it, and lasts at most the rounds a sweep may. One clause of the row's judgment
 /// reads the round a sweep started in (`oracles::sweep_start` in `oracles::recovery_sweep`), and each copy passes
@@ -8942,7 +8943,8 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
             let boot = booted.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
             assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
-            assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+            let outside = (boot.read_bytes, boot.peak_bytes, boot.saturated);
+            assert_eq!(outside, (16_384, 0, 0), "root {root} s{at}: {boot:?}");
             assert!(
                 boot.sweep
                     .is_some_and(|(of, served)| of > 0 && of == served),
@@ -9782,6 +9784,7 @@ fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
     assert_eq!(report.zones.acknowledged, 2, "{}", report.summary());
 }
 
+/// `meets_limiter` requires each recovery load to encounter at least one refused charge.
 #[test]
 fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge() {
     let unrefused = "a recovery load met no share window whose limiter refused a charge";

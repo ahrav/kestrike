@@ -619,6 +619,26 @@ fn a_run_charges_each_attach_for_the_population_s_history_where_the_tape_s_keys_
 }
 
 #[test]
+fn a_run_s_record_states_the_count_that_its_phases_held_in_flight() {
+    use super::cell::measure_tests::{inputs, provenance, released};
+    use super::cell::record::{Attached, Unjudged, cell_ended};
+    let (plan, ran) = full_run(895, 531, 8);
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((plan.shape.concurrency, ran.cell.concurrency), (8, 8));
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let run = (&inputs, "made-composed");
+    let stated = |ran: Result<&phases::Ran, String>| {
+        let judge = || Ok::<_, Unjudged>(Vec::new());
+        let scripted = Attached::scripted();
+        let end = cell_ended(run, ran, released(), judge, provenance(), scripted);
+        end.record["concurrency"].clone()
+    };
+    assert_eq!(stated(Ok(&ran.cell)), serde_json::json!(8));
+    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
+}
+
+#[test]
 fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_stands() {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();

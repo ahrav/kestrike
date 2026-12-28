@@ -231,7 +231,11 @@ impl Log {
 
 pub(crate) enum Backing {
     Linux(LinuxPlatform),
-    Heap { page_size: usize },
+    /// `placed` sends the topology, each bind, each bound check and each page-node read to the kernel.
+    Heap {
+        page_size: usize,
+        placed: bool,
+    },
 }
 
 pub(crate) struct TestPlatform {
@@ -260,7 +264,14 @@ impl TestPlatform {
     }
 
     pub(crate) fn heap(page_size: usize) -> Self {
-        Self::new(Backing::Heap { page_size })
+        let placed = false;
+        Self::new(Backing::Heap { page_size, placed })
+    }
+
+    /// A heap whose mappings lie on the nodes their holder binds them to. `page_size` is the host's.
+    pub(crate) fn placed_heap(page_size: usize) -> Self {
+        let placed = true;
+        Self::new(Backing::Heap { page_size, placed })
     }
 
     fn new(backing: Backing) -> Self {
@@ -340,7 +351,7 @@ impl TestPlatform {
     fn backing_page_size(&self) -> Result<usize, OsCode> {
         match self.backing {
             Backing::Linux(linux) => linux.page_size(),
-            Backing::Heap { page_size } => Ok(page_size),
+            Backing::Heap { page_size, .. } => Ok(page_size),
         }
     }
 
@@ -420,7 +431,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::PageSize, None, 0, 0)?;
         match self.backing {
             Backing::Linux(linux) => linux.page_size(),
-            Backing::Heap { page_size } => Ok(page_size),
+            Backing::Heap { page_size, .. } => Ok(page_size),
         }
     }
 
@@ -430,7 +441,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::Map, None, 0, len)?;
         match self.backing {
             Backing::Linux(linux) => self.note_mapped(linux.map_inaccessible(len)?, None),
-            Backing::Heap { page_size } => self.heap_map(len, page_size, 0),
+            Backing::Heap { page_size, .. } => self.heap_map(len, page_size, 0),
         }
     }
 
@@ -438,7 +449,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::MapHuge(size), None, 0, len)?;
         match self.backing {
             Backing::Linux(linux) => self.note_mapped(linux.map_hugepages(len, size)?, None),
-            Backing::Heap { page_size } => {
+            Backing::Heap { page_size, .. } => {
                 let skew = if self.misalign_hugepages.load(Ordering::Relaxed) {
                     page_size
                 } else {
@@ -536,6 +547,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::Topology, None, 0, 0)?;
         match self.backing {
             Backing::Linux(linux) => linux.topology(),
+            Backing::Heap { placed: true, .. } => LinuxPlatform.topology(),
             Backing::Heap { .. } => Ok(heap_topology()),
         }
     }
@@ -546,6 +558,8 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.bind(base, len, nodes) },
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Heap { placed: true, .. } => unsafe { LinuxPlatform.bind(base, len, nodes) },
             Backing::Heap { .. } => Ok(()),
         }
     }
@@ -583,6 +597,10 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.check_bound(base, len, nodes) },
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Heap { placed: true, .. } => unsafe {
+                LinuxPlatform.check_bound(base, len, nodes)
+            },
             // Heap pages answer node 0 below, so a mask without it refuses.
             Backing::Heap { .. } if nodes.contains(0) => Ok(()),
             Backing::Heap { .. } => Err(OsCode(libc::EIO)),
@@ -600,6 +618,8 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.page_node(page) },
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Heap { placed: true, .. } => unsafe { LinuxPlatform.page_node(page) },
             Backing::Heap { .. } => Ok(0),
         }
     }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-sealed-block-tear-is-answered-least-capacity",
+  "kind": "contract-change",
+  "changed": "The device acceptance refuses a disk of kind nvme or hdd whose capacity is below 524,288 bytes: its S2 slot reads SupplyRefusal::BelowRootSpan with the capacity and the least size, and the attach ends SpdkAttachError::Unsupplied ahead of any root read (DeviceAcceptance::judged and DeviceAcceptance::unsupplied in storage/device/acceptance.rs). The invariant of sealed-block-tear-is-answered held that the acceptance reads Sealed on nvme and hdd for every derived unit of at least 512 and below 4096 bytes. It now holds that reading on a disk of at least 524,288 bytes, and states the refusal of a smaller disk of those kinds. The limit on a device whose usable capacity ends short of a needed root piece stands as it was: it states the bootstrap, which a volume attach over a simulated device still reaches. The verdict of ebs and every other clause stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "sealed-block-tear-is-answered",
+    "reason": "A bootstrap over an invalid first root reads slot A at the unit its block records, up to 262,144 bytes, and slot B at that offset and length, so its root reads end within 524,288 bytes. On a smaller single-reach disk a whole second root could end as unreadable. The acceptance now refuses such a disk, with one case: on each single-reach row a disk one sector below 524,288 bytes refuses S2 alone and ends the attach unsupplied, a disk of 524,288 bytes reads the row's own S2 verdict, and the ebs row reads the same four verdicts at both sizes (storage::device::acceptance_tests::a_single_reach_disk_below_524288_bytes_refuses_s2_and_ends_the_attach_unsupplied)."
+  }
+}
