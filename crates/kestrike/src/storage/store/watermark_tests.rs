@@ -1371,31 +1371,47 @@ fn a_rename_over_the_path_behind_an_in_place_raise_s_sync_refuses_the_raise() {
 
 /// An in-place raise reads its open file's length ahead of its slot write and again behind its sync, each time
 /// behind its look at the path. A file of another length ahead of the raise is refused with nothing written, and
-/// the `WRITTEN` hook changes the length behind the slot write. Both answer `InvalidData` that names no second link,
-/// and `NotFound` where the file is renamed aside as well.
+/// the `WRITTEN` hook changes the length behind the slot write. Both answer a bare `InvalidData`, and `NotFound`
+/// where the file is renamed aside as well. Each refusal drops the open file, so the log's next raise replaces the
+/// file whole.
 #[test]
 fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_refuses_the_raise() {
     use std::io::ErrorKind::{InvalidData, NotFound};
 
-    use super::watermark::{Linked, WRITTEN};
+    use super::watermark::WRITTEN;
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-raise-length", 0o700);
     let (path, aside) = (directory.join("mark"), directory.join("aside"));
     let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let resized = |version, length| {
+        let mut image = marked(key, version).encode().unwrap();
+        image.resize(length, 0);
+        image
+    };
+    let invalid = || Err((InvalidData, "invalid data".to_owned()));
+    let lost = || {
+        let text = "No such file or directory (os error 2)";
+        Err((NotFound, text.to_owned()))
+    };
     let rows = [
-        ("ahead", 4_159, Err((InvalidData, false)), true),
-        ("ahead, renamed", 4_159, Err((NotFound, false)), true),
-        ("behind", 4_159, Err((InvalidData, false)), false),
-        ("behind", 4_161, Err((InvalidData, false)), false),
-        ("behind, renamed", 4_159, Err((NotFound, false)), false),
+        ("ahead", 4_159, invalid(), Some(1)),
+        ("ahead", 4_161, invalid(), Some(1)),
+        ("ahead, renamed", 4_159, lost(), Some(1)),
+        ("behind", 4_159, invalid(), Some(2)),
+        ("behind", 4_161, invalid(), Some(2)),
+        ("behind", 4_224, invalid(), Some(2)),
+        ("behind, renamed", 4_159, lost(), Some(2)),
     ];
     let mut seen = Vec::new();
-    for (case, length, ..) in rows {
+    for &(case, length, ..) in &rows {
         let mut log = FileLog::new(path.clone()).unwrap();
         log.record(&marked(key, 1)).unwrap();
-        let mut resized = std::fs::read(&path).unwrap();
-        resized.resize(length, 0);
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert_eq!(
+            file.metadata().unwrap().len(),
+            4_160,
+            "a header and 64 slots of 64 bytes each"
+        );
         let (from, to) = (path.clone(), aside.clone());
         let change = move || {
             file.set_len(length as u64).unwrap();
@@ -1408,20 +1424,37 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
             false => WRITTEN.set(Some(Box::new(change))),
         }
         let raise = log.raise(&marked(key, 2), &[key]);
-        let raise = raise.map_err(|error| (error.kind(), Linked::of(&error)));
+        assert!(
+            WRITTEN.take().is_none(),
+            "{case}, {length}: premise: the raise reached its sync"
+        );
+        let raise = raise.map_err(|error| (error.kind(), error.to_string()));
         let left = if case.ends_with("renamed") {
             &aside
         } else {
             &path
         };
-        let kept = std::fs::read(left).unwrap() == resized;
-        std::fs::remove_file(left).unwrap();
-        seen.push((case, length, raise, kept));
+        let left = std::fs::read(left).unwrap();
+        let holds = [1, 2]
+            .into_iter()
+            .find(|&version| left == resized(version, length));
+        let next = log
+            .raise(&marked(key, 3), &[key])
+            .and_then(|()| log.load())
+            .map_err(|error| error.kind());
+        assert_eq!(
+            next,
+            Ok(marked(key, 3)),
+            "{case}, {length}: a load behind the log's next raise"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&aside).ok();
+        seen.push((case, length, raise, holds));
     }
     std::fs::remove_dir_all(&directory).unwrap();
     assert_eq!(
         seen, rows,
-        "each case and length: the raise's error and whether it names a second link, and whether the file holds \
-         the changed length's bytes with no slot written"
+        "each case and length: the raise with its error's text, and the mark's version in the file the raise left, \
+         `None` where its length or another byte differs"
     );
 }
