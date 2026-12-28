@@ -876,6 +876,8 @@ mod park_decision_tests;
 mod parked_cancel_tests;
 #[cfg(all(test, loom))]
 mod parked_model;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod parts_volume_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pending;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
