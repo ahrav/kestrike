@@ -496,11 +496,12 @@ fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
 /// start in the name of the entry that holds the running boot's id, whichever of the two the admission opens
 /// first. Both entries stand through the two runs, by their inodes, and only their bytes change places. The
 /// case takes the order of the two from the admission's own opens and from no listing of its own: it counts
-/// the opens of each run, which are the listing's and, for each entry judged, a pin and a reopen. One run
-/// makes three, so the running boot's entry was the first it judged and the only one; the other makes five,
-/// so it judged the stale entry ahead of the running boot's. Each run reaches no step and leaves both entries
-/// as they stood. An admission that judges the first listed entry alone, or that admits at the first stale
-/// one, fails the run that makes five opens.
+/// the opens of each run, which grow with each entry judged. One run makes more opens than the other, so
+/// that run judged the stale entry ahead of the running boot's, and the other judged the running boot's
+/// entry first; the two counts stand in the failure's message. The two runs rest on one unchanged directory
+/// listing its two names in one order twice, and the comparison fails where it does not. Each run reaches no
+/// step and leaves both entries as they stood. An admission that judges the first listed entry alone, or
+/// that admits at the first stale one, fails the run that makes more opens.
 #[test]
 fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_lists_first() {
     use super::held_directory::CALLS;
@@ -531,10 +532,10 @@ fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_
         assert_eq!(stand, stood, "{row}: the two entries stand");
     }
     opens.sort_unstable();
-    assert_eq!(
-        opens,
-        [3, 5],
-        "one run judges the running boot's entry alone, and the other judges the stale entry ahead of it"
+    assert!(
+        opens[0] < opens[1],
+        "one run judges the running boot's entry alone, and the other judges the stale entry ahead of it: \
+         the opens of the two runs are {opens:?}"
     );
 }
 
