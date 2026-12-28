@@ -855,7 +855,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let (endpoint, outside) = match keyed {
         None => (endpoint(&wire, &receive), None),
         Some((keys, held)) => {
-            let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+            let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
             let client = keyed_client(0, &held, &client_pool, &releases, client_end);
             let endpoint = Endpoint {
                 keys,

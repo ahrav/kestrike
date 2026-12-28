@@ -441,9 +441,9 @@ fn scene_incarnations(
             let successor = &successors[n];
             let [(end0, owner0, net0), (end1, owner1, net1)] = successor.links.map(|link| {
                 if successor.relaunched {
-                    super::link::network_later(64, 8384, clean, (drawn.draws, link))
+                    super::link::network_later(64, 8400, clean, (drawn.draws, link))
                 } else {
-                    super::link::network_drawn(64, 8384, clean, (drawn.draws, link))
+                    super::link::network_drawn(64, 8400, clean, (drawn.draws, link))
                 }
             });
             links.extend([Rc::clone(&net0), Rc::clone(&net1)]);
@@ -908,10 +908,10 @@ fn built<'s, 'm, 'a>(
     let clean = [Faults::default(); 2];
     let ((end0, owner0, net0), (end1, owner1, net1)) = match drawn {
         Some(drawn) => (
-            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[0])),
-            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[1])),
+            super::link::network_drawn(64, 8400, clean, (drawn.draws, drawn.links[0])),
+            super::link::network_drawn(64, 8400, clean, (drawn.draws, drawn.links[1])),
         ),
-        None => (network(64, 8384, 102, clean), network(64, 8384, 103, clean)),
+        None => (network(64, 8400, 102, clean), network(64, 8400, 103, clean)),
     };
     let ends = vec![owner0, owner1];
     let buffers = controls.scope(buffers);
@@ -1318,9 +1318,12 @@ impl<'s, 'm> Scene<'s, 'm> {
             .unwrap();
         let tag = self.rings[peer].tag(PeerId(0), &input).unwrap();
         seal(&mut encoded, tag);
-        let mut datagram = encoded.to_vec();
-        datagram.extend_from_slice(body);
-        datagram
+        self.rings[peer].datagram(
+            PeerId(0),
+            (OWNER.endpoint, Direction::ClientToOwner),
+            &encoded,
+            body,
+        )
     }
 
     pub(super) fn fragment(
@@ -2203,11 +2206,11 @@ fn a_configuration_over_the_put_caps_refuses_start() {
         let storage = storage(8);
         let buffers = arena(8);
         let receive = pool();
-        let (_end, owner_end, _net) = network(64, 8384, 92, [Faults::default(); 2]);
+        let (_end, owner_end, _net) = network(64, 8400, 92, [Faults::default(); 2]);
         let ends = if config.request_slots == 1 {
             vec![owner_end]
         } else {
-            let (_other, second, _net) = network(64, 8384, 93, [Faults::default(); 2]);
+            let (_other, second, _net) = network(64, 8400, 93, [Faults::default(); 2]);
             vec![owner_end, second]
         };
         let refused = start_owner(
@@ -2287,8 +2290,8 @@ pub(super) fn start_or_retry(
     let mut device = Device::new(storage, &buffers);
     publish(storage, &mut device, &key(1), 0, &payload(1000, 1));
     let domain = storage.domain_report();
-    let (_end, first, _net) = network(64, 8384, 92, [Faults::default(); 2]);
-    let (_other, second, _net2) = network(64, 8384, 93, [Faults::default(); 2]);
+    let (_end, first, _net) = network(64, 8400, 92, [Faults::default(); 2]);
+    let (_other, second, _net2) = network(64, 8400, 93, [Faults::default(); 2]);
     let ends = vec![first, second];
     let refusing = start_refusing(
         device,
@@ -4757,8 +4760,8 @@ fn a_window_over_the_receive_data_cap_refuses_start() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_end, owner_end, _net) = network(64, 8384, 94, [Faults::default(); 2]);
-    let (_other, second, _net2) = network(64, 8384, 95, [Faults::default(); 2]);
+    let (_end, owner_end, _net) = network(64, 8400, 94, [Faults::default(); 2]);
+    let (_other, second, _net2) = network(64, 8400, 95, [Faults::default(); 2]);
     let config = OwnerConfig {
         put: PutConfig {
             window: 16,
@@ -8309,7 +8312,7 @@ fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
 
 /// The planted lower threshold for copy bytes: one byte below the configured allowance fails the same check in the first turn whose copies spend the whole budget.
 #[test]
-#[should_panic(expected = "turn 8: 16768 copy bytes above 16767")]
+#[should_panic(expected = "turn 8: 16800 copy bytes above 16799")]
 fn negative_control_a_lower_copy_threshold_fails_in_the_binding_turn() {
     allowances_over_a_burst(storage(8), 1, |configured| Allowances {
         copy_bytes: configured.copy_bytes - 1,

@@ -178,6 +178,9 @@ impl Raw {
         out[176..192].copy_from_slice(&self.tag);
         let crc = bitwise_crc32c(&out[..176]);
         out[160..164].copy_from_slice(&crc.to_be_bytes());
+        if self.kind == Kind::PutData as u8 {
+            out.extend_from_slice(&[0; super::datagram::HEADER_TAG_LEN]);
+        }
         out.extend_from_slice(&self.payload);
         out
     }
@@ -1117,7 +1120,7 @@ fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     );
     let mut put_header = [0u8; HEADER_LEN];
     put_header.copy_from_slice(&put[..HEADER_LEN]);
-    let (first, second) = put[HEADER_LEN..].split_at(1000);
+    let (first, second) = put[HEADER_LEN + 16..].split_at(1000);
     assert!(
         mac_input_for(&put_header, [first, second], 7, Direction::ClientToOwner).is_none(),
         "an encoded PUT DATA header's input needs its session's data key"
@@ -1541,6 +1544,9 @@ fn put_frames_recast_from_a_get_are_canonical() {
         let mut out = [0u8; HEADER_LEN];
         encode(crc(), &header, [&body, &[]], &mut out).unwrap_or_else(|error| panic!("{error:?}"));
         let mut datagram = out.to_vec();
+        if kind == Kind::PutData {
+            datagram.extend_from_slice(&[0; 16]);
+        }
         datagram.extend_from_slice(&body);
         assert_eq!(parse(crc(), &datagram, false).unwrap().header().kind, kind);
     }

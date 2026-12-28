@@ -131,11 +131,11 @@ fn a_second_body_of_one_session_digest_and_crc_ends_the_upload_and_the_key_reads
             assert_eq!(
                 scene.sealed(PEER, &header, &second, |_| {}),
                 [
-                    &scene.sealed(PEER, &header, &first, |_| {})[..HEADER_LEN],
+                    &scene.sealed(PEER, &header, &first, |_| {})[..HEADER_LEN + 16],
                     &second[..]
                 ]
                 .concat(),
-                "one header and one tag seal the two bodies of fragment {index}"
+                "one header and its two tags seal the two bodies of fragment {index}"
             );
             let compared = comparisons();
             scene.inject_edited(PEER, &header, &second, |_| {});
@@ -176,10 +176,10 @@ fn an_equal_resend_is_acknowledged_and_a_body_changed_behind_its_seal_is_dropped
         assert_eq!(comparisons(), compared + 1, "one comparison");
         let (changed, body) = scene.fragment(at, serial, &object, 1);
         let mut datagram = scene.sealed(PEER, &changed, &body, |_| {});
-        super::auth_tests::crc_preserving_flip(&mut datagram[HEADER_LEN..], 40);
+        super::auth_tests::crc_preserving_flip(&mut datagram[HEADER_LEN + 16..], 40);
         let crc = crate::storage::Crc32c::detect();
         assert_eq!(
-            crc.checksum(&datagram[HEADER_LEN..]),
+            crc.checksum(&datagram[HEADER_LEN + 16..]),
             crc.checksum(&body),
             "premise: the changed body passes the frame's crc"
         );

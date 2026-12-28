@@ -22,7 +22,7 @@ use crate::storage::{
 };
 
 use super::data_hash::DataHash;
-use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PeerId};
 use super::frame::{
     DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, put_placed, raw_body_crc, raw_index,
 };
@@ -36,6 +36,9 @@ use super::served::{Outcome, Request, Requests};
 use super::session::Admitted;
 
 const NANOS: u64 = 1_000_000_000;
+
+/// The PUT DATA body starts at byte `BODY_AT`.
+const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
 
 /// The owner returns [`OwnerError::GetReserve`](super::owner::OwnerError::GetReserve) when `puts` exceeds `request_slots - get_reserve` or `peer_puts` exceeds `peer_requests - peer_get_reserve`, so the PUT caps keep both GET reserves free of PUT records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,7 +396,7 @@ impl<'m> Lane<'m> {
             return false;
         };
         let index = raw_index(copied.bytes()) as usize;
-        self.digests[index] = key.digest(&copied.bytes()[HEADER_LEN..]);
+        self.digests[index] = key.digest(&copied.bytes()[BODY_AT..]);
         true
     }
 }
@@ -1772,10 +1775,10 @@ impl<'m> PutCore<'m> {
             RESEND_COMPARISONS.with(|count| count.set(count.get() + 1));
             match &lane.ring[at] {
                 Some(copied) if raw_index(copied.bytes()) == header.index => {
-                    copied.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
+                    copied.bytes()[BODY_AT..] != lease.bytes()[BODY_AT..]
                 }
                 _ => {
-                    let resent = self.key.digest(&lease.bytes()[HEADER_LEN..]);
+                    let resent = self.key.digest(&lease.bytes()[BODY_AT..]);
                     !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
                 }
             }
@@ -1783,7 +1786,7 @@ impl<'m> PutCore<'m> {
             if !debit_comparison(&mut self.copy, spent, turn, header) {
                 return false;
             }
-            held.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
+            held.bytes()[BODY_AT..] != lease.bytes()[BODY_AT..]
         } else {
             lane.let_go(at, consumed, &self.key);
             if lease.retain_as_data().is_err() && !self.retained_after_release(requests, &mut lease)
@@ -2542,7 +2545,7 @@ impl<'m> PutCore<'m> {
                 }
                 break;
             };
-            let payload = &held.bytes()[HEADER_LEN..];
+            let payload = &held.bytes()[BODY_AT..];
             let room = self.copy.bytes_remaining().min(payload.len() - put.offset);
             let result = if room == 0 {
                 Ok((0, None))

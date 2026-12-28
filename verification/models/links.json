@@ -56,9 +56,9 @@
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "e7d8e57f9c95554d43a4e8c186a97f47e965cef9ca1de7c53f7a5ede58825af6"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn next_data(&mut self, upload: &mut Upload)", "digest": "4f2d7480690fc8b00f34ec3bf5f50982ab15d207d7140d1c59d637f56bc21b7f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "6ca7055f03d1a6a1bcbf77342841cf33c7f774ae372fca505fbec1713a325ff3"},
-        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_staged<'a, D: Datagrams<'a>>(", "digest": "ef4786bb466b1bfae2c24728e21a2cedda0e58f24387c7af5f73ff6ff26d3492"},
-        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_batch(&mut self, now_us: u64, report: &mut PollReport) -> Option<u64>", "digest": "5dc25e092af11d4637ae14796b870038828300eb94d56e7af2ded7ba7041152d"},
-        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_one<'a, D: Datagrams<'a>>(", "digest": "b2d05fef6b7bca82a65f27e0d901391d56b42da2ec12aec697e25c1fa47e29e4"},
+        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_staged<'a, D: Datagrams<'a>>(", "digest": "d2f7127b167da2dfb989f21e44e34228f01f9a56727d384910bec6ca86e053cc"},
+        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_batch(&mut self, now_us: u64, report: &mut PollReport) -> Option<u64>", "digest": "cafd1e476624329b3e9b9fb30a641105271b1565b46f5383da8f8322892f503a"},
+        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_one<'a, D: Datagrams<'a>>(", "digest": "caa5913b9683a403bb0e68896fbd29a95673bb70b61059cc0a1cc80b70fba7e2"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn unsent(&mut self, requests: &mut ClientRequests<'_>, slot: u16)", "digest": "0f7a0df9b08e51d27eb9261977ccac500d1704f09c5012b9043a798d978dd7ae"}
       ],
       "note": "`data` stages PUT DATA for due fragments of an upload that `takes_data`, `next_data` picks the lowest one below the grant, and `stage` encodes one frame from its source slot through the client's staging callback and marks the fragment no longer due. `send_staged` hands the sealed frames to the transport in order as datagrams, where a PUT DATA frame always leaves in a datagram of its own, with packed GETs only in the GET block its caller `send_batch` passes, which lies within the fetch frames ahead of every PUT frame; each PUT DATA datagram it takes carries the slot's retained buffer, which the NIC then reads, the model's `c.nic`. It runs until every frame went out or a call returns `Ok(0)`: a failed call loses its leading datagram, which counts as sent and lost and is not put back, and the next call offers the datagrams after it. It returns two frame counts: `done`, the frames the transport took or lost, and `reached`, the frames some call carried, from which `send_batch` sets the `handed` flag that the `CBegin` row pairs with `c.handed`: a PUT control frame that some call carried is handed whether or not the transport took it, one at or past `done` is marked due again, and one that led a failed call counts as lost and waits for its retry timer. `send_batch` builds the GET block from the GET frames it stages among the fetch frames and clips it to the sealed prefix; its anchor flags an edit to that range or to the `handed` comparisons for review. `send_batch` makes the transport call itself, through `send_one`, only for a poll whose frames are one datagram of fetch frames, so every poll with a PUT frame goes through `send_staged`, which passes a call's lone datagram to `send_one` with the frame's payload piece. `unsent` marks due again each staged PUT DATA frame at or past `done`, the first frame neither taken nor counted lost. `stage` also counts the fragment as sent once the callback took its frame and raises the upload's count of fragments sent from fragment 0 with no gap, and `unsent` takes the count of a first send back and keeps that of a send that stood; the `CAck` row's arm reads that count, which the model has no variable for, since its owner acknowledges only a fragment a `CSend` sent. The model sends a fragment only while the NIC holds none of it, where the code may send a fragment the NIC still reads again and holds one device reference per taken datagram; the model's `c.nic` is one membership bit per fragment. `CSupply`'s grant guard bounds which fragments the model sends."
@@ -158,7 +158,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OData",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "b051e3a8cb15a9769eb3b2381b4b66e052415db60dd5fbca385e092201970410"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "52620d330c0286963eb3ae708f1783ce7232b4793f5bde68ed8e5b02d5905845"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn acknowledge<C, P: Platform>(", "digest": "8056d839b00b23a325c03a8f25828f31e5f43786755cb5f54a69a82308fdefb2"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn takes(&self, session: Admitted, header: &Header) -> bool", "digest": "440e736ea463b9b792c596fc8714073a7484f435ec0481576e8fa22706632f27"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn flush_acks<C, P: Platform>(", "digest": "7fe7fd9071731cf1d4fd064de589dbc1315e991f5ecd6c88b4ecd5e485ea25fb"}
@@ -168,7 +168,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "82e7627501339747c06146bfd7deaf956f1be681788bc9e72216c0f2e7205a5b"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "61437c7bdf89b83dc32c9f03a127f03b8d214505a32f531d6a4e5c1a6c9014b3"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "c7cc491d56a4e599ae8806d3e1a982ee2049c1877d8e13d6a3b0d1ac7c34ba42"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "f57821f532fa2818ac2b60545910a8183cddd80642ab3f1662703cd51b653db2"},
@@ -476,7 +476,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "Stale",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "b051e3a8cb15a9769eb3b2381b4b66e052415db60dd5fbca385e092201970410"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "52620d330c0286963eb3ae708f1783ce7232b4793f5bde68ed8e5b02d5905845"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn lookup(&self, peer: PeerId, wire: RequestId, operation: Operation) -> Route<T>", "digest": "7220a41584024aaba427e8b88fad9eb12a7ed80a80842a01244c89bc76eb395d"}
       ],
       "note": "`PutCore::data` acts only on `Route::Same` with a live request; DATA of an older generation routes `Older` and is dropped. The model counts the drop; the code returns `false` and counts nothing here."
@@ -718,7 +718,7 @@
         {"path": "crates/kestrike/src/net/client.rs", "quote": "Kind::Invalidated => match self.admit_response(frame)", "digest": "883580fb22d07533cba39d55562d4a6a8e61ab08a589e717ffa4b50bace9150e"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn admit_response(&mut self, frame: &Authenticated<'_, '_>) -> Option<Admitted>", "digest": "07b0c67e3d593e35a4f2f5ae925923bc7370808f1c616dd4d83ed6745ab276fd"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn routed(&mut self) -> bool", "digest": "ef558b6f9e8955d462b5dc8a2cf409e2656349db2f0939168c8805b0a5d5f028"},
-        {"path": "crates/kestrike/src/net/session.rs", "quote": "pub fn admit(&mut self, frame: &Authenticated<'_, '_>) -> Result<Admitted, SessionReject>", "digest": "a4091cf43de4b04b1eec0f918acf48d200516702cf14bc82847f522fff84aac5"},
+        {"path": "crates/kestrike/src/net/session.rs", "quote": "pub fn admit(&mut self, frame: &Authenticated<'_, '_>) -> Result<Admitted, SessionReject>", "digest": "379b0dea5eddf9cca25a323d3e0936acd99846c8da8af87eb59c8d477c253ee5"},
         {"path": "crates/kestrike/src/net/session.rs", "quote": "fn record(&mut self, peer: PeerId, sequence: u64) -> Result<Admitted, SessionReject>", "digest": "bd03a125cdf8c3b9e4a7ff78157e7c92612bd1adcda2d958d1cbad92c76b85c7"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header) -> Taken", "digest": "aa00e6332539345680fde5b80afc6ad179f3a0db6a95aa388490356d63665cc2"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "pub fn take_invalidated(&mut self) -> Option<Invalidated>", "digest": "828895b592880c5c9ea3a9d2cf2483ccbebb206ca7a7a2afeb03f1a5b5fd6774"}

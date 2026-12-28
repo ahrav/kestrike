@@ -765,9 +765,9 @@ fn start(derived: &Derived) -> Result<Served, String> {
         put: &PRINCIPALS[peers - 1..peers],
     };
     let (faults, corrupt) = profile_faults(derived.profile);
-    let (client_end, first_end, net) = network(64, 8384, 1, [faults; 2]);
+    let (client_end, first_end, net) = network(64, 8400, 1, [faults; 2]);
     let mut ends = vec![first_end];
-    ends.extend((1..peers).map(|peer| network(4, 8384, peer as u64 + 1, [Faults::default(); 2]).1));
+    ends.extend((1..peers).map(|peer| network(4, 8400, peer as u64 + 1, [Faults::default(); 2]).1));
     let receive = pool();
     let config = owner_config(derived, storage.maintain_minimum());
     let bundle = Bundle {

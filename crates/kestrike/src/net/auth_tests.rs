@@ -142,9 +142,7 @@ pub(super) fn sealed(
         .unwrap();
     let tag = ring.tag(peer, &input).unwrap();
     seal(&mut out, tag);
-    let mut datagram = out.to_vec();
-    datagram.extend_from_slice(body);
-    datagram
+    ring.datagram(peer, (ENDPOINT, direction), &out, body)
 }
 
 /// For reverse-direction DATA and PUT DATA tests, `zero_digest_sealed` uses sixteen zero bytes as the body digest in `MacInput` and preserves `body` in the datagram.
@@ -164,9 +162,7 @@ fn zero_digest_sealed(
     };
     let tag = ring.tag(PeerId(0), &input).unwrap();
     seal(&mut out, tag);
-    let mut datagram = out.to_vec();
-    datagram.extend_from_slice(body);
-    datagram
+    ring.datagram(PeerId(0), (ENDPOINT, direction), &out, body)
 }
 
 /// Bootstrap step `step` from [`CLIENT`] carrying its [`bootstrap_body`](super::frame_tests::bootstrap_body), tagged
@@ -453,7 +449,7 @@ fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
         let put = put_datagram(&client_ring, len, 2, false);
         assert_eq!(
             put[176..192],
-            super::tag_reference::put_data_tag(&KEY, ENDPOINT, &put[..176], &put[192..]),
+            super::tag_reference::put_data_tag(&KEY, ENDPOINT, &put[..176], &put[208..]),
             "the PUT DATA frame of {len} bytes carries the reference tag"
         );
         let mut digest = [0; 16];
@@ -461,7 +457,7 @@ fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
             .mac_input(
                 PeerId(0),
                 put.first_chunk().unwrap(),
-                [&put[HEADER_LEN..], &[]],
+                [&put[HEADER_LEN + 16..], &[]],
                 (ENDPOINT, Direction::ClientToOwner),
                 &mut digest,
             )
@@ -489,8 +485,8 @@ fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
         let hinted = hints();
         assert_eq!(
             counted(&verifying),
-            ends,
-            "a PUT DATA frame of {len} bytes authenticated alone"
+            ends.map(|passes| 2 * passes),
+            "a PUT DATA frame of {len} bytes authenticated alone: its tag and its header tag"
         );
         assert_eq!(hints() - hinted, 0, "the digest read its body");
     }

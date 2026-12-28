@@ -252,7 +252,7 @@ pub(super) fn composed_among<'s>(
     let releases: &'static Releases = Box::leak(Box::new(
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ));
-    let (end, link, net) = network(64, 8384, 90, [Faults::default(); 2]);
+    let (end, link, net) = network(64, 8400, 90, [Faults::default(); 2]);
     let bridge_pool: &'static PacketPool<'static> = Box::leak(Box::new(super::owner_tests::pool()));
     let client = sourced_client(
         0,
