@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 108 |
+| Revision | 109 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
 | Entry conditions | The shard record names a standby on another host; the standby's pair is enrolled for its live attach of the active volume; no emergency stop of the zone waits at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4); each client process of the shard has a holder for step C1, or lists the standby in its slot, or a second client process of the same service stands ready toward the standby (step C1); that holder has read each of step C1's five needs for that standby ahead of step 2, for a client process whose slot lists the standby as for one that is started toward it: such a client took the next hop for the standby's address from its host's `mappings` file at its own start, and the standby's configuration holds the client's line at the standby's start (needs 4 and 5), since the transfer write cannot be taken back and a client line that the standby's files lack takes a restart of that process: ahead of step 2 it is a waiting standby, and behind the transfer it is the shard's one owner. |
 | Global abort | A step would name a replacement standby, create a volume, or act on an unknown transfer outcome before a record read issued after it. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{report_viewer}`; `{store_read_role}`; for step 4's Deviation on a stopped outgoing instance, `{ec2_read_role}` for the volume's row and the zone's instance control `{instance_control}` for the start. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | REVERSIBLE (by a second handoff once enrollment names the former owner standby); the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
@@ -488,9 +488,13 @@
   From this step until the shard's record names another host owner whose entry in a fresh report reads
   `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure (step 4's Action),
   an `Abandon` of the action or no `Abandon`, do not stop, start or reboot the outgoing
-  owner's instance: the target completes its recovery by preempting that host's registration as the reservation's
-  holder, and where a boot has ended that registration
-  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)) the target's restart finds nobody
+  owner's instance. A stop ends that owner's reports, which carry the exit this step reads. And the target
+  completes its recovery by preempting that host's registration as the reservation's holder: a boot ended that
+  registration on the kernel's driver and left it standing on the cache's own driver, through which an owner
+  attaches, where a stop and
+  a start were read on one volume alone
+  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)), and where a boot has ended it the
+  target's restart finds nobody
   holding, refuses `unheld` and parks (`hold-no-holder`,
   [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)). This end is the one shard's: a host that still
   owns another shard of shared reach keeps running.
@@ -1017,16 +1021,31 @@
   refusal: read the shard record and the record of its active volume, and where the volume's record names
   another shard follow [its branch](#an-active-volume-whose-record-names-another-shard). A record that cannot
   be read or decoded is unknown, and no clean pair.
-  The outgoing owner's instance was stopped ahead of the target's completed recovery: leave it stopped until the
-  shard's record names another host owner whose entry reads `entries.recovery.outcome` `completed` and
-  `entries.serving` `serving` at the record's tenure. From then on its start ends no registration that the shard
-  needs; each other shard of shared reach that the stopped host owns holds the start the same way. On the kernel's
-  driver a stopped
-  holder's registration was read to stand while its instance stayed stopped and to be gone at that host's next
-  start, and on the cache's own driver a stop and a start are unread (the row
-  REGISTRATION-END, as step 3 cites it). Read the shard record. Where it names the target, the target's restart
+  The outgoing owner's instance was stopped ahead of the target's completed recovery: read the shard record.
+  Where it names another host owner, leave the instance stopped until that owner's entry reads
+  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure. From then on its
+  start ends no registration that the shard needs; each other shard of shared reach whose record moved from the
+  stopped host to another owner holds the start the same way. Where the record names the target, the
+  target's restart
   preempts the standing registration, as this step's Action reads it; the stopped host seals no further report, so
-  an action whose exit no tick read goes by proof 1 of [RB-wave](RB-wave.md) step 7. Where the shard record still names that host owner, the shard waits for
+  an action whose exit no tick read goes by proof 1 of [RB-wave](RB-wave.md) step 7. Where the shard record still
+  names the stopped host owner, that host's start is the shard's way back, behind three reads: the shard record
+  names the stopped host owner; the record of the shard's active volume holds no ended entry of that host's attach;
+  and the volume's row of `describe-volumes` lists that host's instance under `Attachments` with `State`
+  `attached`. Where the three hold and no other shard
+  holds the start, start the instance: the owner's restart meets its own registration as the holder, takes the next
+  tenure by its own bump and opens warm (`failover/restart.rs`, steps 5 to 9), and its entry then reads
+  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at that tenure. On the cache's own
+  driver, the one that an owner's restart admits (`Driver::KernelBinding` in
+  that file), a stop and a start of the instance left the holder's row standing and holding in four runs on one
+  volume, and the owner's one start behind each opened warm; on the kernel's driver the row was gone at the start
+  (the row REGISTRATION-END, as step 3 cites it). The start needs no zone loop. The takeover needs a running one
+  and commits behind that loop's mark alone, which stands no sooner than 620 s behind its detach of the stopped
+  host at the
+  default `detach_settle_us` and `tick_us` ([the sizing page](../../sizing.md#when-a-host-or-a-volume-is-lost)).
+  An owner's restart that reads nobody holding behind the start parks: follow
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where one of the three reads fails, the shard
+  waits for
   the takeover of the standby the record names, which commits only behind the zone loop's fence of the stopped host
   and its mark ([RB-host-replacement](RB-host-replacement.md) step 4's Precondition states that rule): read the
   active volume record for the stopped host's
