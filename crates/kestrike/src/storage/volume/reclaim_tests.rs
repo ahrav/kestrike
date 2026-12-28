@@ -39,6 +39,7 @@ fn with_ended(ended: &[u32]) -> VolumeRecord {
         host: holder.host,
         pair: own(),
         attach: 0,
+        limits: None,
     }];
     for &seq in ended {
         let host = Host::new(holder.host.get() + 100 + u64::from(seq)).unwrap();
@@ -53,6 +54,7 @@ fn with_ended(ended: &[u32]) -> VolumeRecord {
             host,
             pair: ended_pair(seq),
             attach: seq,
+            limits: None,
         });
         record.next = seq + 1;
     }

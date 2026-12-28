@@ -953,6 +953,7 @@ fn register_pair(held: &VolumeRecord) -> VolumeRecord {
                 key: ReservationKey::new(Epoch::new(2).unwrap(), Incarnation::new(1).unwrap()),
             },
             attach: held.events[0].seq,
+            limits: None,
         }],
         ..held.clone()
     }
@@ -3580,6 +3581,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
             host: host(SPARE),
             pair: legacy,
             attach: u32::MAX - 1,
+            limits: None,
         });
         next
     });
@@ -3919,6 +3921,7 @@ fn the_standby_persists_before_enrollment_and_returns_the_enrolled_pair() {
             host: host(SPARE),
             pair: legacy,
             attach: held.live(host(SPARE)).unwrap(),
+            limits: None,
         });
         next
     });
@@ -4188,6 +4191,7 @@ fn a_standby_pair_pinned_under_a_retained_key_replays_under_that_key() {
             host: host(SPARE),
             pair: retained,
             attach: held.live(host(SPARE)).unwrap(),
+            limits: None,
         });
         next
     });
@@ -4391,6 +4395,87 @@ fn a_stored_volume_that_names_a_shard_keeps_it_through_this_build_s_writers() {
     assert_eq!(requests.seen(), (1, 0), "the one read and no write");
     assert_eq!(commits(&store, Key::Volume(active)), before);
     assert_eq!(stored_volume(&store, active), held);
+}
+
+#[test]
+fn a_stored_pair_that_states_its_limits_keeps_its_member_through_this_build_s_writers() {
+    use core::num::NonZeroU64;
+
+    use crate::failover::records::StatedLimits;
+    use crate::storage::device::BlockWrite;
+    let active = record().active;
+    let (store, _) = spared();
+    let limits = StatedLimits {
+        slots: NonZeroU64::new(64).unwrap(),
+        payload_units: NonZeroU64::new(4096).unwrap(),
+        reserve_units: NonZeroU64::new(1).unwrap(),
+        chunk_len: NonZeroU32::new(65536).unwrap(),
+        encoding: BlockWrite::Sealed,
+        largest_units: NonZeroU32::new(17).unwrap(),
+        admitted: true,
+    };
+    let own = crate::failover::evidence_tests::pair(1, 1, 1);
+    edit_volume(&store, active, |held| {
+        let mut next = held.enroll(host(OWNER), own, &wide()).unwrap().unwrap();
+        next.pairs[0].limits = Some(limits);
+        next
+    });
+    let member = |what: &str| {
+        let item = store.0.borrow().current(&Key::Volume(active)).cloned();
+        let value = item.unwrap().value;
+        let held = VolumeRecord::decode(&value).unwrap();
+        assert_eq!(
+            (stored_format(&store, active), held.pairs[0].limits),
+            (5, Some(limits)),
+            "{what}"
+        );
+        value[67 + 36..67 + 71].to_vec()
+    };
+    let stated = member("stated by another writer");
+    let by_hand = [
+        &[1][..],
+        &64u64.to_be_bytes(),
+        &4096u64.to_be_bytes(),
+        &1u64.to_be_bytes(),
+        &65536u32.to_be_bytes(),
+        &[2],
+        &17u32.to_be_bytes(),
+        &[1],
+    ]
+    .concat();
+    assert_eq!(stated, by_hand);
+    let second = crate::failover::evidence_tests::pair(2, 1, 2);
+    edit_volume(&store, active, |held| {
+        let mut attached = held.clone();
+        attached.push(EventKind::Attach, host(13), ERA).unwrap();
+        attached.enroll(host(13), second, &wide()).unwrap().unwrap()
+    });
+    assert_eq!(member("a second host enrolled"), stated);
+    assert_eq!(stored_volume(&store, active).pairs[1].limits, None);
+    edit_volume(&store, active, |held| ended(held, 13));
+    let mut owner = client(&store);
+    let read = owner.read::<VolumeRecord>(Key::Volume(active)).unwrap();
+    let session = (record().generation.get() << 32) | 2;
+    let dropped = read.value().dropped(&[second], session).unwrap();
+    assert_eq!(owner.replace(&read, dropped).map(drop), Ok(()));
+    assert_eq!(member("the ended pair dropped"), stated);
+    assert_eq!(stored_volume(&store, active).pairs.len(), 1);
+    edit_volume(&store, active, |held| VolumeRecord {
+        shard: None,
+        ..held.clone()
+    });
+    assert_eq!(member("naming no shard"), stated);
+    let mut reconciler = reconciler(&store);
+    let before = commits(&store, Key::Volume(active));
+    let flipped = reconciler.flip(&StandbyGate::qualified(), sid(), Target::of(&empty()));
+    assert!(matches!(flipped, Ok(Flip::Flipped(_))), "{flipped:?}");
+    assert_eq!(commits(&store, Key::Volume(active)), before + 1);
+    assert_eq!(member("displaced by a flip"), stated);
+    assert_eq!(stored_volume(&store, active).shard, Some(sid()));
+    assert_eq!(reconciler.retire(sid(), active).map(drop), Ok(()));
+    assert_eq!(commits(&store, Key::Volume(active)), before + 2);
+    assert_eq!(member("retired"), stated);
+    assert_eq!(stored_volume(&store, active).state, VolumeState::Retired);
 }
 
 /// A retry of a recorded standby attach applies STANDBY-TENURE and `serving` before it returns the witness: after a
@@ -13641,6 +13726,7 @@ fn end_attach_keeps_an_unbound_entry_and_a_pair_under_another_key() {
             host: host(SPARE),
             attach: seq,
             pair,
+            limits: None,
         });
         next
     });
@@ -13689,6 +13775,7 @@ fn end_attach_keeps_an_unbound_entry_and_a_pair_under_another_key() {
                 exhid: crate::failover::evidence_tests::exhid(SPARE as u8),
                 key: attachment_key(spent).unwrap(),
             },
+            limits: None,
         });
         next
     });
@@ -14497,6 +14584,7 @@ fn end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_
             exhid: crate::failover::evidence_tests::exhid(third as u8),
             key: attachment_key(entry + 4).unwrap(),
         },
+        limits: None,
     });
     let refusals = [
         (&base, host(99), "a host with no entry"),
@@ -14568,6 +14656,7 @@ fn the_binding_end_writes_exactly_where_end_binds_admits() {
             exhid: crate::failover::evidence_tests::exhid(third as u8),
             key: attachment_key(entry + 4).unwrap(),
         },
+        limits: None,
     });
     let cases = [
         (base.clone(), third, own, true, "a free instance"),
@@ -14888,6 +14977,7 @@ fn end_attach_keeps_an_entry_whose_pairs_key_an_attach_holds_or_can_take() {
                     exhid: crate::failover::evidence_tests::exhid(SPARE as u8),
                     key,
                 },
+                limits: None,
             });
             next
         });
