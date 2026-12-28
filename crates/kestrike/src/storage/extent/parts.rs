@@ -63,5 +63,7 @@ pub(crate) fn part_around(
     } else {
         (part + 1) * stride - shift
     };
+    // Each walk over a range's parts steps to `end`, so it advances because the part holds its unit.
+    debug_assert!(begin <= unit && unit < end, "unit {unit} in {begin}..{end}");
     (begin, end)
 }

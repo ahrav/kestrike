@@ -29,16 +29,16 @@ pub(crate) struct ExtentRoot {
     /// Word offsets of the summary levels, as [`space_base`] computes them.
     pub(super) base: [u64; LEVEL_LIMIT + 1],
     pub(super) levels: u32,
-    /// [`ExtentAllocator::place_in_parts`] sets `parts` to at least 1; [`ExtentAllocator::restore_runs`] preserves it.
+    /// The payload's part count: 1 from [`ExtentAllocator::init`], the count [`ExtentAllocator::place_in_parts`] sets, and the same count behind [`ExtentAllocator::restore_runs`].
     pub(super) parts: u32,
     pub(super) index: IndexHeads,
-    /// Runs the index has left out since initialization: each run a full index refused or evicted, and each segment but the longest of a returned extent that crossed a part's edge. While it is zero the index holds every maximal free run of a part.
+    /// Runs the index has left out since initialization: each run a full index refused or evicted, and each segment of a returned extent across a part's edge whose offer the return's work bound did not cover. While it is zero the index holds every maximal free run of a part.
     pub(super) drops: u64,
     /// The lowest chunk with fewer than [`CHUNK_WORDS`] words or an ancestor below the root with fewer than [`FANOUT`] children, as [`edge_chunk`] computes it: the chunk count when no chunk qualifies, and zero for a one-level volume; a one-chunk summary pass below it takes its visit count in closed form.
     pub(super) edge: u64,
     /// The full-extent charge `c` in units, positive, fixed by [`ExtentAllocator::init`] and kept by [`ExtentAllocator::restore_runs`].
     pub(super) charge: u64,
-    /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs, where `len` is each run's length; the sum is at most the free units.
+    /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs of the parts, where `len` is each run's length; the sum is at most the free units.
     pub(super) placeable: u64,
     pub(super) hold_count: u64,
     /// The units the first `hold_count` entries of `holds` cover.
@@ -213,8 +213,13 @@ pub(crate) fn work_bound(payload_units: u64, slot_count: usize, record_units: u6
 /// With `h` the inner levels one tree of the index reaches at most ([`index_height`]), `d` summary levels above the chunks, `w` bitmap words per chunk (at most 8) and `c` the chunks an extent of at most `record_units` units touches, `min(record_units / CHUNK + 2, volume_chunks)`:
 /// a best-fit lookup costs `3h + 1`, a descent `h + 1`, a removal `3h`, an insertion at a found position `2h + 3`, an offer to a full index the minimum's first-leaf read, a removal, a descent and an insertion, a run-end search `w + 7d`, a held check `c w` and a summary update `c (w + 8d)`.
 /// A take and a fallback each visit a fixed part plus the summary update, and a return visits its fixed part plus the update and the held check; the bound is the largest of the three.
-/// On a volume of several parts a take makes up to two run-end searches, one at each edge of its part that the run touches, where the take of one part makes one; the fallback's fixed part exceeds the take's by a first fit and one visit more than an insertion, `8d + w + 1`, which covers the second search. A fallback there makes the searches of one part's fallback, and a return those of one part's return.
+/// On a volume of several parts a take makes up to two run-end searches, one at each edge of its part that the run touches, where the take of one part makes one; the fallback's fixed part exceeds the take's by a first fit and one visit more than an insertion, `8d + w + 1`, which covers the second search. A fallback there makes the searches of one part's fallback and goes on to a further bitmap run only while its visits stay inside the share that [`bounds`] leaves the searches, and a return makes those of one part's return.
 pub(super) fn bound(payload_units: u64, capacity: usize, record_units: u64) -> usize {
+    bounds(payload_units, capacity, record_units).0
+}
+
+/// [`bound`], and the visits of it that a fallback's searches may make: the bound less an offer and the summary update, which the fallback's take makes behind them.
+fn bounds(payload_units: u64, capacity: usize, record_units: u64) -> (usize, usize) {
     let depth = levels(payload_units) as u64 - 1;
     let words = payload_units.div_ceil(64).min(CHUNK_WORDS);
     let height = index_height(capacity);
@@ -232,7 +237,8 @@ pub(super) fn bound(payload_units: u64, capacity: usize, record_units: u64) -> u
     let reserve_fixed = take.max(fallback);
     let give_fixed = 2 * run_end + descent + 2 * (descent + remove) + offer;
     let chunks = (record_units / CHUNK + 2).min(payload_units.div_ceil(CHUNK));
-    (reserve_fixed + chunks * update).max(give_fixed + chunks * (words + update)) as usize
+    let whole = (reserve_fixed + chunks * update).max(give_fixed + chunks * (words + update));
+    (whole as usize, (whole - offer - chunks * update) as usize)
 }
 
 /// What a run reservation placed: `taken >= 1` adjoining extents from
@@ -654,7 +660,7 @@ impl<'t> ExtentAllocator<'t> {
 
     /// Reserves up to `count` adjoining extents of `units` units each, with `payload` bytes of each counted as payload, from the start of the run the fit rule selects for one extent; extent `i` starts `i * units` units after the first.
     /// An indexed fit takes as many of the `count` extents as its run holds; a first-fit fallback takes one.
-    /// A `tail` of `(units, payload)` adds one extent right after them when the call takes all `count`, the selected run is the tail's own best fit in the index, and the run's remainder holds the tail.
+    /// A `tail` of `(units, payload)` adds one extent right after them when the call takes all `count`, the selected run is the run the index's fit rule gives the tail alone ahead of the take, and the run's remainder holds the tail; on several parts a record's tail therefore stays in the part of its extents.
     /// The caller passes a `limit` that covers the search, the tail's index lookup and the updates for the whole span requested.
     /// [`reserve`](Self::reserve) inlines this call with `count` fixed at one.
     ///
@@ -798,7 +804,7 @@ impl<'t> ExtentAllocator<'t> {
 
     /// The placement of `n` units, leaving the tables unchanged: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.
     /// An index miss with a root that shows a fitting run means every fitting run was dropped, so the first fit lies in an unindexed run.
-    /// An address-ordered volume places by [`next_fit`](Self::next_fit).
+    /// An address-ordered volume places by [`next_fit`](Self::next_fit), and a volume of several parts by [`part_fit`](Self::part_fit).
     #[inline(always)]
     fn search(&mut self, n: u64) -> Option<Fit> {
         if self.longest_run() < n {
@@ -838,7 +844,7 @@ impl<'t> ExtentAllocator<'t> {
     }
 
     /// The indexed fit of a multipart volume is [`index_part_fit`](Self::index_part_fit)'s run when it holds `n` units. The run's units end at its part's edges, and the bitmap's free run around it passes an edge where the unit across it is free.
-    /// When the index yields no fit and `root.drops > 0`, `part_fit` searches only the first bitmap run of at least `n` units. It returns the lowest part-local segment that holds `n` units, or `None` if every segment is shorter.
+    /// When the index yields no fit and `root.drops > 0`, `part_fit` reads the bitmap's runs of at least `n` units in address order and returns the lowest part-local segment that holds `n` units. A run whose segments are all shorter lies across a part's edge, so at most one run an edge is passed over. The search ends with `None` behind the last such run, and where its visits pass the share of the reservation's bound that [`bounds`] leaves the searches.
     #[inline(never)]
     fn part_fit(&mut self, n: u64) -> Option<Fit> {
         if let Some(found) = self.index_part_fit(n) {
@@ -871,20 +877,25 @@ impl<'t> ExtentAllocator<'t> {
         if self.root.drops == 0 {
             return None;
         }
-        let low = self.first_fit(n)?;
-        let top = low + self.free_after(low);
-        let mut start = low;
-        while start < top {
-            let high = top.min(self.part_of(start).1);
-            if high - start >= n {
-                return Some(Fit::Fallback {
-                    start,
-                    high,
-                    low,
-                    top,
-                });
+        let (payload, capacity) = (self.root.payload_units, self.root.index.capacity);
+        let allowed = bounds(payload, capacity as usize, n).1;
+        let mut low = self.first_fit(n)?;
+        while self.work <= allowed {
+            let top = low + self.free_after(low);
+            let mut start = low;
+            while start < top {
+                let high = top.min(self.part_of(start).1);
+                if high - start >= n {
+                    return (self.work <= allowed).then_some(Fit::Fallback {
+                        start,
+                        high,
+                        low,
+                        top,
+                    });
+                }
+                start = high;
             }
-            start = high;
+            low = self.fit_from(top, n)?;
         }
         None
     }
@@ -916,7 +927,7 @@ impl<'t> ExtentAllocator<'t> {
         Some(Fit::Ordered { start, high })
     }
 
-    /// The caller supplies the unindexed maximal free run `start..high` within one part and the enclosing maximal bitmap run `low..top`.
+    /// The caller supplies the unindexed maximal free run `start..high` within one part and the enclosing maximal bitmap run `low..top`. `take_low` allocates the run's lowest `n` units and offers the remainder to the index.
     #[inline(always)]
     fn take_low(&mut self, start: u64, n: u64, high: u64, (low, top): (u64, u64)) -> u64 {
         self.mark(start, n, false);
@@ -978,7 +989,7 @@ impl<'t> ExtentAllocator<'t> {
     /// Returns the extent `locator` names, whose `payload` bytes sit in `phase`, to the free set.
     ///
     /// The extent's bits join any free neighbours into one run; the neighbours' index entries leave the index and the joined run is offered to it.
-    /// On a volume of several parts the summaries take that run, and the index and the placeable count take its units inside the extent's part. An extent that crosses a part's edge returns through [`join_across`](Self::join_across).
+    /// On a volume of several parts the summaries take that run, and the index and the placeable count take its units inside the extent's part. An extent that crosses a part's edge returns through [`join_across`](Self::join_across), which offers its segment in each part.
     /// The call counts its visits in `work`, at most [`work_bound`] for the extent, and debits nothing: the caller preflights that bound where it can refuse and debits the count, and a rollback returns uncharged.
     ///
     /// Validation rejects an empty or out-of-volume extent before reading the index, because [`index_position`](Self::index_position) requires an in-volume key.
@@ -1177,12 +1188,12 @@ impl<'t> ExtentAllocator<'t> {
         self.work
     }
 
-    /// Runs a full index has left out since initialization.
+    /// Runs the index has left out since initialization, by either cause the root's `drops` counts.
     pub fn drops(&self) -> u64 {
         self.root.drops
     }
 
-    /// Free units in whole full extents: the sum over the maximal free runs of each run's largest multiple of the charge.
+    /// Free units in whole full extents: the sum over the maximal free runs of the parts of each run's largest multiple of the charge.
     pub fn placeable(&self) -> u64 {
         self.root.placeable
     }

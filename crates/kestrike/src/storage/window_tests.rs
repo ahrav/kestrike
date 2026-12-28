@@ -784,7 +784,7 @@ fn shaped_volume(units: usize, keys: usize, write_join: u32, parts: u32) -> Stor
     volume.write_join = write_join;
     volume.payload_parts = parts;
     let mut config = StorageConfig {
-        engine_budget: 1 << 28,
+        engine_budget: (1 << 28).max(keys << 8),
         body_cap: 253_888,
         metadata_cap: Some(64),
         volume,
@@ -821,13 +821,27 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
 /// fills refuse none, as on the volume of one part.
 #[test]
 fn a_full_volume_of_four_sizes_in_eight_parts_keeps_a_run_for_each_of_four_open_fills() {
-    let units = 12_582_912;
-    let storage = shaped_volume(units, 8 * FULL_KEYS, 0, 64);
+    four_sizes_fill_the_parts_twice_over(8, 1_638_384);
+}
+
+/// A payload of 384 GiB, the least that takes 64 parts: the first ends at unit 1,581,040, a share of 6 GiB and a
+/// step of 32 MiB less the prefix's 16 units. With 64 times the keys for 61 times the units, the fills refuse
+/// none.
+#[test]
+fn a_full_volume_of_four_sizes_in_64_parts_keeps_a_run_for_each_of_four_open_fills() {
+    four_sizes_fill_the_parts_twice_over(64, 1_581_040);
+}
+
+/// Fills a payload of `parts` shares of 6 GiB that asks for 64 parts twice over, with [`FULL_KEYS`] keys a part;
+/// `first_end` is the end of the part of unit 0.
+fn four_sizes_fill_the_parts_twice_over(parts: usize, first_end: u64) {
+    let units = parts * 1_572_864;
+    let storage = shaped_volume(units, parts * FULL_KEYS, 0, 64);
     let pool = storage.live_pool().unwrap();
     let mut access = pool.lock().unwrap();
     let part = access.tables().extents().part_of(0);
     access.release();
-    assert_eq!(part, (0, 1_638_384), "premise: eight parts");
+    assert_eq!(part, (0, first_end), "premise: {parts} parts");
     four_sizes_fill_a_volume_twice_over(&storage, units);
 }
 

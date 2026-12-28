@@ -9,14 +9,13 @@ use std::collections::BTreeMap;
 use super::super::budget::WorkBudget;
 use super::super::device::IO_UNIT;
 use super::super::seeded::SplitMix64;
+use super::ordered_tests::{CHARGE, METADATA_UNITS, Tables, release, reserve};
 use super::parts::{PERIOD_UNITS, part_around, part_begin, part_count};
 use super::{
     ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, HoldFloor, RunNode,
-    empty_placeable, index_capacity, index_table_nodes, space_words,
+    empty_placeable, index_capacity,
 };
 
-const METADATA_UNITS: u64 = 3;
-const CHARGE: u64 = 59;
 const GIB: u64 = (1 << 30) / IO_UNIT as u64;
 const UNITS: u64 = 48 * GIB;
 /// Units from one part's begin to the next on the payload of 48 GiB: a share of 6 GiB and one step of 256 MiB.
@@ -24,38 +23,11 @@ const STRIDE: u64 = 1_638_400;
 /// The first unit of part 1.
 const EDGE: u64 = STRIDE - 3;
 
-struct Tables {
-    units: u64,
-    slots: usize,
-    root: ExtentRoot,
-    space: Vec<u64>,
-    nodes: Vec<RunNode>,
-}
-
 impl Tables {
-    fn new(units: u64, slots: usize) -> Self {
-        Self {
-            units,
-            slots,
-            root: ExtentRoot::default(),
-            space: vec![u64::MAX; space_words(units)],
-            nodes: vec![RunNode::default(); index_table_nodes(slots)],
-        }
-    }
-
     /// A fresh volume whose configuration asks for `asked` parts.
     fn parted(&mut self, asked: u64) -> ExtentAllocator<'_> {
-        let mut allocator = ExtentAllocator::init(
-            self.units,
-            METADATA_UNITS,
-            index_capacity(self.slots),
-            CHARGE,
-            &mut self.root,
-            &mut self.space,
-            &mut self.nodes,
-        )
-        .expect("valid tables");
         let count = part_count(self.units, asked);
+        let mut allocator = self.best_fit();
         if count > 1 {
             allocator.place_in_parts(count);
         }
@@ -133,29 +105,6 @@ impl Model {
     fn placeable(&self) -> u64 {
         self.runs().iter().map(|run| run.1 / CHARGE * CHARGE).sum()
     }
-}
-
-/// The budget holds exactly the derived bound, so a placement that counted more visits fails its debit.
-fn reserve(allocator: &mut ExtentAllocator<'_>, units: u32) -> Option<u64> {
-    let limit = allocator.bound_for(u64::from(units));
-    let mut budget = WorkBudget::new(limit);
-    match allocator.reserve(units, 0, limit, &mut budget) {
-        Ok(locator) => {
-            assert!(allocator.visits() <= limit, "a placement within its bound");
-            assert_eq!(budget.counters().visits, allocator.visits());
-            Some(locator.start_unit())
-        }
-        Err(ExtentRefusal::NoFit { .. }) => None,
-        Err(refusal) => panic!("an unexpected refusal: {refusal:?}"),
-    }
-}
-
-fn release(allocator: &mut ExtentAllocator<'_>, start: u64, units: u32) {
-    let locator = ExtentLocator::new(start, units).expect("inside the limits");
-    allocator
-        .release(locator, HeldPhase::Reserved, 0)
-        .expect("held");
-    assert!(allocator.visits() <= allocator.bound_for(u64::from(units)));
 }
 
 /// A seeded history of reservations and returns that keeps 300 to 600 extents on a volume that asks for `asked`
@@ -409,6 +358,71 @@ fn an_empty_index_reads_the_longest_run_of_a_part_from_the_bitmap() {
     allocator.check(METADATA_UNITS);
 }
 
+/// The held ranges that leave exactly the runs `free`, which stand in address order, free on `units` units.
+fn held_around(units: u64, free: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let ends = free.iter().map(|&(start, len)| start + len);
+    let starts = free.iter().map(|run| run.0).chain([units]);
+    [0].into_iter().chain(ends).zip(starts).collect()
+}
+
+/// An index of one entry keeps the run of 70 units in part 2 and drops three: 40 units on each side of the edge
+/// between parts 0 and 1, one stretch of 80 in the bitmap, and 59 units further up in part 1. With the run of 70
+/// taken, a request of 59 units misses the index, reads the stretch of 80, whose two segments hold 40 units each,
+/// and goes on to the run of 59. A request of 41 units then passes the stretch and finds no further one, and
+/// each segment takes a request of 40.
+#[test]
+fn an_index_miss_passes_a_stretch_across_an_edge_whose_segments_are_short() {
+    let long = 2 * STRIDE - 3 + 500;
+    let free = [(EDGE - 40, 80), (EDGE + 1000, 59), (long, 70)];
+    let mut tables = Tables::new(UNITS, 8);
+    tables.parted(64);
+    let mut allocator = tables.restored(&held_around(UNITS, &free));
+    assert_eq!(allocator.indexed_runs(), vec![(long, 70)]);
+    assert_eq!(allocator.drops(), 3);
+    assert_eq!(reserve(&mut allocator, 70), Some(long));
+    assert_eq!(reserve(&mut allocator, 59), Some(EDGE + 1000));
+    assert_eq!(reserve(&mut allocator, 41), None);
+    assert_eq!(allocator.free_set(), vec![(EDGE - 40, 80)]);
+    assert_eq!(reserve(&mut allocator, 40), Some(EDGE - 40));
+    assert_eq!(reserve(&mut allocator, 40), Some(EDGE));
+    allocator.check(METADATA_UNITS);
+}
+
+/// On 384 GiB in 64 parts, a stretch of 80 free units lies across each of the 63 edges, 40 on each side, and a
+/// run of 59 units stands behind the last. A request of 59 units that misses the index of one entry would read
+/// 63 stretches before it: two visits a stretch, the least a search and a run-end read count, pass the 119
+/// visits that the bound of 236 leaves the searches of an extent of 59 units behind an offer of 5 and the
+/// summary update of 112. So the request is refused and nothing changes. The search ends with the first stretch
+/// behind its share: at most 98 visits of one further search, at six summary levels of eight children over
+/// chunks of eight words, and 50 of its run-end read, 267 in all.
+#[test]
+fn an_index_miss_past_many_edge_stretches_ends_inside_the_work_bound() {
+    let units = 384 * GIB;
+    let edges = begins(units, 64);
+    let last = edges[63];
+    let mut free: Vec<(u64, u64)> = edges[1..].iter().map(|edge| (edge - 40, 80)).collect();
+    free.extend([(last + 1000, 59), (last + 2000, 70)]);
+    let mut tables = Tables::new(units, 8);
+    tables.parted(64);
+    let mut allocator = tables.restored(&held_around(units, &free));
+    assert_eq!(allocator.bound_for(59), 236, "premise: the bound");
+    assert_eq!(reserve(&mut allocator, 70), Some(last + 2000));
+    let read = |allocator: &ExtentAllocator<'_>| {
+        let (free, indexed) = (allocator.free_set(), allocator.indexed_runs());
+        (free, indexed, allocator.ledger(), allocator.drops())
+    };
+    let before = read(&allocator);
+    assert_eq!(before.0, free[..64]);
+    assert_eq!(reserve(&mut allocator, 59), None);
+    assert!(allocator.visits() <= 267, "{} visits", allocator.visits());
+    assert_eq!(
+        read(&allocator),
+        before,
+        "a refused request changes nothing"
+    );
+    allocator.check(METADATA_UNITS);
+}
+
 /// A payload of 512 GiB that asks for eight parts has a share of 64 GiB, `2^24` units, and a stride one step of
 /// 256 MiB longer. Parts 0 to 6 hold a free run longer than the `2^24 - 1` units an index key's length field
 /// counts, so their seven keys hold one length, and part 7 holds the remaining 16,318,467 units. The seven runs
@@ -572,6 +586,16 @@ fn each_part_begins_at_its_own_step_of_2_gib_on_three_volume_sizes() {
     for part in 1..64 {
         let begin = part * (6 * GIB + GIB / 32) - 16;
         assert_eq!(part_begin(384 * GIB, 16, 64, part), begin);
+    }
+    // Worked by hand for the second size, whose share of 1,763,037 units is no whole number of steps of 65,536:
+    // the least odd count of steps at or above it is 27, a stride of 1,769,472 units. The prefix of 300,000
+    // units ends 37,856 units past a step, and part `b` starts that many units below `b` strides.
+    let units = 59_000_000_000 / IO_UNIT as u64 - 300_000;
+    for part in 1..8 {
+        assert_eq!(
+            part_begin(units, 300_000, 8, part),
+            part * 1_769_472 - 37_856
+        );
     }
 }
 
