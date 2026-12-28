@@ -151,6 +151,7 @@ impl Unit {
             ("compare", quoted("whole")),
             ("pool_bytes", "null".to_owned()),
             ("concurrency", "2".to_owned()),
+            ("fills_in_flight", "2".to_owned()),
             ("journal", quoted("closed")),
             ("phases", FIVE.to_owned()),
         ];
@@ -408,6 +409,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("clock", text("scripted")),
         ("compare", text("whole")),
         ("latency.submit_us.p99.high", Value::Null),
+        ("fills_in_flight", Value::Integer(2)),
         ("journal", text("closed")),
         ("run_phases.4", text("refill")),
         ("owners.0.shape_selected", Value::Null),
@@ -623,6 +625,7 @@ fn held(case: &Case, word: &str, serial: &str, reason: &str) {
         "compare",
         "run_phases",
         "clock",
+        "fills_in_flight",
         "journal",
         "bytes",
         "latency",
@@ -690,6 +693,8 @@ missing | cell-record | compare | "edges" | no word of its class as the member c
 missing | cell-record | journal | ["closed"] | no word of its class as the member journal
 missing | cell-record | journal | "half" | no word of its class as the member journal
 missing | cell-record | clock | 7 | no text of a clock as the member clock
+missing | cell-record | fills_in_flight | 0 | no count above 0 as the member fills_in_flight
+missing | cell-record | fills_in_flight | null | no whole number as the member fills_in_flight
 missing | cell-record | clock | "unstated" | no text of a clock as the member clock
 missing | cell-record | phases | "five" | as the member phases
 missing | cell-record | phases | ["load","steady","saturation"] | no count of 0 as the member measures
@@ -1227,7 +1232,7 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
             "compare" => ("unlike", "\"edges\""),
             "pool_bytes" => ("unlike", "64"),
             "concurrency" => ("unlike", "1"),
-            "fills_in_flight" => continue,
+            "fills_in_flight" => ("unlike", "3"),
             "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };
@@ -1244,7 +1249,7 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
 
 #[test]
 fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_unlike() {
-    let keys = ["compare", "phases", "clock", "journal"];
+    let keys = ["compare", "phases", "clock", "fills_in_flight", "journal"];
     let mut case = Case::new();
     for unit in &mut case.units {
         unit.record.retain(|(key, _)| !keys.contains(key));
@@ -1252,7 +1257,7 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
     case.write();
     let (code, _, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    for key in ["compare", "run_phases", "clock", "journal"] {
+    for key in keys.map(|key| if key == "phases" { "run_phases" } else { key }) {
         let unstated = Value::Text("unstated".to_owned());
         assert_eq!(*at(&record, key), unstated, "{key}");
     }

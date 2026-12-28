@@ -41,7 +41,7 @@ A refusal prints one word, the unit's serial and the reason:
   stale          another run, cycle, commit or executable than the call's, or files of another boot
   unlike         a form other than 1; another kind, workload digest or drive span than FILE's; phases other
                  than the five or the first three; units that differ in phases, class, seed, tools digest,
-                 shape, clock, compare, pool_bytes, concurrency or journal
+                 shape, clock, compare, pool_bytes, concurrency, fills_in_flight or journal
   serving        for the kind ebs alone, a record whose serving is absent or null: its owner's serving
                  clock stood still, and it sent no Report behind its attach gate
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of

@@ -18,8 +18,7 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: &str =
-    "phases class seed tools_sha256 shape clock compare pool_bytes concurrency journal";
+const ALIKE: &str = "phases class seed tools_sha256 shape clock compare pool_bytes concurrency fills_in_flight journal";
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
 pub(super) const TEXT_MAX_BYTES: u64 = 1 << 20;
@@ -346,6 +345,10 @@ impl Unit {
         }
         if record.member("clock").is_ok() {
             record.text("clock", "text of a clock", |word| word != "unstated")?;
+        }
+        if record.member("fills_in_flight").is_ok() {
+            let fills = record.number("fills_in_flight")? > 0;
+            record.known("fills_in_flight", "count above 0", fills)?;
         }
         let selected = record.member("shape_selected").unwrap_or(&Value::Null);
         let selected = matches!(selected, Value::Null | Value::Bool(_));
