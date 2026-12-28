@@ -239,6 +239,8 @@ pub(super) struct Copies {
     pub(super) marked: Vec<u64>,
     /// The bootstrap finished clearing the marked units.
     pub(super) zeroed: bool,
+    /// `again` identifies the second delta survey after the first marks no unit.
+    pub(super) again: bool,
 }
 
 impl Copies {
@@ -645,6 +647,7 @@ impl<'a> Metadata<'a> {
                 torn: false,
                 marked,
                 zeroed: false,
+                again: false,
             }),
             unit_unwound: false,
             delta: None,
@@ -1351,7 +1354,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// `surveyed` waits until survey reads complete for `start..end`. The first survey enters `Phase::Clear` if any unit is marked and `Phase::Reset` otherwise. The verification survey ends bootstrap with `MetadataFailed` if any mark remains; otherwise it sets `Copies::zeroed` and calls `hold_bootstrap`.
+    /// `surveyed` waits until survey reads complete for `start..end`. A first survey that marks no unit starts a second survey of `start..end`. A mark in either survey enters `Phase::Clear`; two surveys with no mark enter `Phase::Reset`. The verification survey ends bootstrap with `MetadataFailed` if any mark remains; otherwise it sets `Copies::zeroed` and calls `hold_bootstrap`.
     fn surveyed(&mut self) {
         let Phase::Survey {
             start,
@@ -1370,7 +1373,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         let marked = self.metadata.copies.marked.iter().any(|word| *word != 0);
+        let again = std::mem::take(&mut self.metadata.copies.again);
         match (marked, checks) {
+            (false, false) if !again => {
+                self.metadata.copies.again = true;
+                self.metadata.phase = Phase::Survey {
+                    start,
+                    next: start,
+                    end,
+                    checks,
+                    first,
+                    format,
+                    session,
+                };
+            }
             (false, false) => {
                 self.metadata.phase = Phase::Reset {
                     slot: first,
@@ -1670,12 +1686,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.authority.session().get(),
                 );
                 let (units, _) = read.as_chunks::<{ UNIT_BYTES as usize }>();
+                let mut marks = false;
                 for (unit, bytes) in (recorded.block..).zip(units) {
                     if super::super::recovery::delta::claims(bytes, shard, own)
                         || unmoved(bytes, UNIT_BYTES as usize, turn)
                     {
                         metadata.copies.mark(unit);
+                        marks = true;
                     }
+                }
+                // The first survey marked no unit, so a second-survey read that marks one counts as a read error.
+                if marks && metadata.copies.again {
+                    self.report.read_errors += 1;
                 }
                 metadata.commands[cell] = None;
                 drop(done);

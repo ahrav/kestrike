@@ -272,7 +272,6 @@ pub struct VolumeReport {
     /// Following reads whose terminal the volume applied, on every outcome.
     pub following_ended: u64,
     pub holder_refused: u64,
-    /// Read commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
     pub read_errors: u64,
     /// Write commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
     pub write_errors: u64,
