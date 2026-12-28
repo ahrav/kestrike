@@ -147,6 +147,17 @@ pub(super) struct Capture {
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     pub(super) pace: Pace,
+    /// The windows a running pass samples at its unit writes, copied from `pace` at the pass's start.
+    inside: Pace,
+    /// The turn time of the running pass's last hand-over to the recovery I/O share.
+    handed: Option<u64>,
+    /// The turn time since which the share's pace alone holds the running pass's next unit write, and the
+    /// microseconds it held this pass's unit writes in all.
+    held_from: Option<u64>,
+    held_us: u64,
+    /// The microseconds from the last pass's proof of its units to its end, plus the wait for the log's capacity
+    /// to rise after that end.
+    tail_us: u64,
     pub(super) lets: u64,
     /// `asked` records the inputs of the projection's last run. `due_ahead` records whether that run found a
     /// publication due ahead of the log, and `lets` holds the same run's count.
@@ -416,6 +427,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             pace: Pace::default(),
+            inside: Pace::default(),
+            handed: None,
+            held_from: None,
+            held_us: 0,
+            tail_us: 0,
             lets: 0,
             asked: None,
             due_ahead: false,
@@ -646,7 +662,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
+                capture.inside = capture.pace;
                 capture.pace.pass_starts();
+                (capture.handed, capture.held_from, capture.held_us) = (None, None, 0);
+                owner.pace_units(None);
                 capture.capacity_from = None;
                 capture.turns = 0;
                 let mut cut = std::mem::take(&mut capture.spare);
@@ -722,6 +741,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let waited = now.saturating_sub(capture.ended);
             capture.measured = (capture.measured)
                 .map(|(run_us, beside_us)| (run_us, beside_us.saturating_add(waited)));
+            capture.tail_us = capture.tail_us.saturating_add(waited);
         }
         capture.turns += 1;
         let sampled = capture.pace.sample(view_us, now, head);
@@ -797,15 +817,61 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|record| record.cut)
     }
 
-    fn journal_presses(&mut self, storage: &crate::storage::Storage<P>) -> bool {
-        let margin = self.bounds.margin;
+    /// `unit_paced` reports whether the recovery I/O share admits the pass's next unit write. `commands` counts the
+    /// remaining unit commands. On a successful headroom sample, `unit_paced` sends the share `commands` and the
+    /// microseconds the log leaves them, or `None` if a planned exit waits for the pass, `owner.replacing()` is
+    /// true, the tenure has published no checkpoint, or the sample presses the policy.
+    fn unit_paced<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        commands: u64,
+        now: u64,
+    ) -> bool {
+        let (margin, view_us) = (self.bounds.margin, self.periods.view_us.max(1));
+        let trips_us = self.periods.store_deadline_us.saturating_mul(2);
+        let waited_on = self.exit_waits_pass() || owner.replacing();
+        let spreads = !waited_on && self.own_cut(owner).is_some();
         let capture = self.counts();
-        if capture.policy.unit_price().is_some() {
-            return false;
+        let pressed = capture.policy.unit_price().is_some();
+        let fresh = (capture.handed).is_some_and(|handed| now.saturating_sub(handed) < view_us);
+        let held = !pressed && !owner.units_paced();
+        let read = match pressed || (held && fresh) {
+            true => None,
+            false => (owner.storage().with_suffix_counted(|log| Ahead::read(log))).ok(),
+        };
+        if pressed {
+            owner.pace_units(None);
         }
-        let lets = capture.lets.max(margin);
-        let left = storage.with_suffix_counted(|log| log.headroom());
-        matches!(left, Ok(Some((left, _))) if left <= lets)
+        if let Some(Ahead {
+            head,
+            room: Some((left, _)),
+            ..
+        }) = read
+        {
+            capture.handed = Some(now);
+            let sampled = capture.inside.sample(view_us, now, head);
+            let window = fastest(sampled.seen);
+            let tail_us = match capture.measured {
+                Some(_) => capture.tail_us,
+                None => trips_us,
+            };
+            let leaves = log_leaves(left, margin, sampled.seen, sampled.moving, tail_us);
+            let presses = leaves == 0 || owner.unit_share_span(commands, window) > leaves;
+            if presses {
+                capture.policy.press(nanos(now));
+            }
+            owner.pace_units((spreads && !presses).then_some((commands, leaves)));
+        }
+        let paced = owner.units_paced();
+        match (paced, capture.held_from) {
+            (false, None) => capture.held_from = Some(now),
+            (true, Some(from)) => {
+                capture.held_us = (capture.held_us).saturating_add(now.saturating_sub(from));
+                capture.held_from = None;
+            }
+            _ => {}
+        }
+        paced
     }
 
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
@@ -1081,10 +1147,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     }
                 };
                 // The walk took the side list, and no removal saves into it after that.
-                let due = self.counts().policy.unit_due(nanos(now), 0);
-                if due && self.journal_presses(storage) {
-                    self.counts().policy.press(nanos(now));
-                }
+                let commands = u64::from(units.saturating_sub(at)).saturating_mul(2);
+                let asked = self.counts().policy.unit_due(nanos(now), 0);
+                let due = asked && self.unit_paced(owner, commands, now);
                 owner.price_units(self.counts().policy.unit_price());
                 if due && owner.unit_share_holds(count) {
                     let possible = self.here();
@@ -1364,8 +1429,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let spent = std::mem::take(&mut capture.spent);
         if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
-            let written = proved.saturating_sub(from);
-            let beside = now.saturating_sub(capture.began).saturating_sub(written);
+            let span = proved.saturating_sub(from);
+            let written = span.saturating_sub(capture.held_us);
+            let beside = now.saturating_sub(capture.began).saturating_sub(span);
+            capture.tail_us = now.saturating_sub(proved);
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
             capture.ended = now;
         }
@@ -1735,11 +1802,7 @@ impl Asked {
     fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool) {
         let units = self.members.div_ceil(UNIT_ENTRIES).saturating_add(1);
         let runs = units.div_ceil(self.run);
-        let fastest = (self.seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
-            let faster = u128::from(window.0) * u128::from(fastest.1)
-                > u128::from(fastest.0) * u128::from(window.1);
-            if faster { *window } else { fastest }
-        });
+        let fastest = fastest(self.seen);
         let unit_us = self.unit_ns.div_ceil(1_000);
         let paced_us = (runs - 1).saturating_mul(self.run).saturating_mul(unit_us);
         let shared_us = share(units.saturating_mul(2), fastest);
@@ -1765,6 +1828,38 @@ impl Asked {
         let (seen, moving) = (self.seen, self.moving);
         let due = publish_ahead_due(&self.log, self.record, self.margin, pass_us, seen, moving);
         (lets, due)
+    }
+}
+
+/// The window of `seen` with the most blocks per microsecond, or `(0, 1)` when no window holds a block.
+pub(crate) fn fastest(seen: [(u64, u64); 3]) -> (u64, u64) {
+    (seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
+        let faster = u128::from(window.0) * u128::from(fastest.1)
+            > u128::from(fastest.0) * u128::from(window.1);
+        if faster { *window } else { fastest }
+    })
+}
+
+/// `log_leaves` returns the microseconds in which `left - margin` blocks enter a log at the fastest window of
+/// `seen`, minus `tail_us` with a floor of zero. If `left <= margin`, it returns 0. Otherwise, it returns `u64::MAX`
+/// when `moving` is false or no window holds a block.
+pub(crate) fn log_leaves(
+    left: u64,
+    margin: u64,
+    seen: [(u64, u64); 3],
+    moving: bool,
+    tail_us: u64,
+) -> u64 {
+    let ahead = left.saturating_sub(margin);
+    match (moving, fastest(seen)) {
+        _ if ahead == 0 => 0,
+        (false, _) | (true, (0, _)) => u64::MAX,
+        (true, (blocks, span_us)) => {
+            let us = u128::from(ahead) * u128::from(span_us) / u128::from(blocks);
+            u64::try_from(us)
+                .unwrap_or(u64::MAX)
+                .saturating_sub(tail_us)
+        }
     }
 }
 

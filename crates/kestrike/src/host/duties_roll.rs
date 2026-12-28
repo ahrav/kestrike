@@ -656,6 +656,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         (self.rolling.as_ref()).is_some_and(|roll| roll.capture == Some(Asked::Start))
     }
 
+    pub(super) fn exit_waits_pass(&self) -> bool {
+        self.roll_due
+            || (self.rolling.as_ref()).is_some_and(|roll| {
+                roll.planned.is_some() || roll.accepted.is_some() || roll.capture.is_some()
+            })
+    }
+
     /// Records that the planned start began the pass of `counter`.
     pub(super) fn roll_pass(&mut self, counter: u32) {
         if let Some(roll) =

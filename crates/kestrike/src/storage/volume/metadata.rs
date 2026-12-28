@@ -1186,6 +1186,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.recovery.record_warm_reads(slot_reads + 1);
                 }
                 self.report.metadata_submitted += 1;
+                if let (Some(bytes), Target::UnitWrite { .. } | Target::UnitRead { .. }) =
+                    (charged, target)
+                {
+                    self.recovery_io.spent(self.recovery.now(), bytes);
+                }
                 1
             }
             Err(Rejected { buffer, refusal }) => {
