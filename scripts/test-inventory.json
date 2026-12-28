@@ -7840,7 +7840,7 @@
             "storage::device::spdk::attach_tests::every_attach_refusal_writes_its_code_and_the_values_it_carries",
             "storage::device::spdk::attach_tests::an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_and_st1_records_accept_and_the_cd02_record_ends_unsupplied",
             "storage::device::spdk::attach_tests::the_soak_s_attach_connects_each_nvme_and_st1_row_that_attach_refuses_and_refuses_each_direct_hdd_row_ahead_of_the_device_lock",
-            "storage::device::spdk::attach_tests::the_soak_s_attach_of_an_nvme_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none",
+            "storage::device::spdk::attach_tests::the_soak_s_attach_of_an_nvme_or_st1_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none",
             "storage::device::spdk::connect_tests::a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_before_the_connect",
             "storage::device::spdk::connect_tests::a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding_before_the_connect",
             "storage::device::spdk::connect_tests::a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_connect",
