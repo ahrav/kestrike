@@ -112,15 +112,15 @@ Beside the section, three rules hold:
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
-  two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
+  two values `scripts/rust-lane.sh` gives the `workspace` lane; debug
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
-  affected artifacts. Put the values on those commands only and do not export
-  them for the shell: the hardware lane, the tool `reproduce-test`,
-  the tool `scan-barriers` and `campaign sim archive` read or record the
-  environment they are given. To reproduce a CI failure use the failing lane's
-  own recipe (`docs/agents/ci.md`), and use the plain dev profile when
-  debugging needs full symbols.
+  affected artifacts. `cargo test -p kestrike` adds `CARGO_PROFILE_DEV_LTO=off`.
+  Put the values on those commands only and do not export them for the shell:
+  the hardware lane, the tool `reproduce-test`, the tool `scan-barriers` and
+  `campaign sim archive` read or record the environment they are given. To
+  reproduce a CI failure use the failing lane's own recipe (`docs/agents/ci.md`),
+  and use the plain dev profile when debugging needs full symbols.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
