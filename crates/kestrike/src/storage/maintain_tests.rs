@@ -3916,3 +3916,205 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
 }
+const SECOND_NS: u64 = 1_000_000_000;
+/// Slots of the sized cases. A call funded as `lean` funds walks a part of them.
+const WIDE: usize = 2_048;
+/// Free slots the sized cases' watermark keeps, as a plan keeps the slots its keys do not take.
+const FLOOR: usize = 8;
+
+fn wide_key(n: usize) -> crate::index::Key {
+    let mut key = [0xa5; 32];
+    key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+    key
+}
+
+/// A storage of `WIDE` slots whose units never bind and whose watermark keeps `FLOOR` slots free.
+fn wide() -> Storage<TestPlatform> {
+    let cap = storage_config(WIDE).body_cap;
+    storage_arena(2 * WIDE, Some(watermarks(2, FLOOR)), cap, 1, 0, WIDE)
+}
+
+/// One maintenance call funded 32 visits above the minimum, so its expiry step walks a part of the slots.
+fn lean(storage: &Storage<TestPlatform>) -> MaintainReport {
+    let funded = storage.maintain_minimum() + 32 * 5;
+    open(storage.maintain(&mut WorkBudget::new(funded)))
+}
+
+/// Publishes `new` and calls maintenance until every slot the removals took is free again. Returns the residents
+/// the calls removed as expired and evicted, and refuses an eviction made while a resident stands expired.
+fn put_and_settle(storage: &Storage<TestPlatform>, new: usize) -> (usize, usize) {
+    super::lookup_tests::publish(storage, wide_key(new), u64::MAX, &[2; 100]);
+    let (mut expired, mut evicted) = (0, 0);
+    for _ in 0..8 * WIDE {
+        let standing = storage.expired_in_place().unwrap();
+        let report = lean(storage);
+        assert!(
+            report.evicted == 0 || standing == 0,
+            "key {new}: a living resident was evicted while {standing} stood expired: {report:?}"
+        );
+        expired += report.expired;
+        evicted += report.evicted;
+        let domain = storage.domain_report().unwrap();
+        if !domain.short() && domain.in_flight == 0 && domain.free_slots >= FLOOR {
+            return (expired, evicted);
+        }
+    }
+    panic!("key {new}: the volume never settled");
+}
+
+fn reads(storage: &Storage<TestPlatform>, keys: impl Iterator<Item = usize>) {
+    let mut reader = storage.register().unwrap();
+    for n in keys {
+        drop(lookup(&mut reader, &wide_key(n), RETRIES).unwrap());
+    }
+}
+
+/// The finder's case and its control at 2,048 slots. The case fills every slot its keys take; the control leaves
+/// room for the new keys. The 16 residents in the highest slots end at second 10, and at that second 16 new keys
+/// arrive, one a settled volume.
+#[test]
+fn a_full_owner_takes_its_expired_residents_for_new_keys_and_evicts_no_living_one() {
+    const STALE: usize = 16;
+    for room in [0, 2 * STALE] {
+        let storage = wide();
+        let residents = WIDE - FLOOR - room;
+        for n in 0..residents {
+            let deadline = match n >= residents - STALE {
+                true => 10 * SECOND_NS,
+                false => u64::MAX,
+            };
+            super::lookup_tests::publish(&storage, wide_key(n), deadline, &[1; 100]);
+        }
+        storage.platform.ticks(&[Some(10 * SECOND_NS)]);
+        let (mut expired, mut evicted) = (0, 0);
+        for new in 0..STALE {
+            let removed = put_and_settle(&storage, WIDE + new);
+            expired += removed.0;
+            evicted += removed.1;
+        }
+        let (taken, standing) = match room {
+            0 => (STALE, 0),
+            _ => (0, STALE),
+        };
+        assert_eq!(
+            (expired, evicted, storage.expired_in_place()),
+            (taken, 0, Some(standing)),
+            "room for {room} keys: a full owner makes each new key's slot from an expired resident, and an \
+             owner with room removes none; the wrong form evicts a living resident in each call whose walk \
+             met no expired one"
+        );
+        reads(&storage, (0..residents - STALE).chain(WIDE..WIDE + STALE));
+    }
+}
+
+/// Seven residents of eight share one lifetime, and a clock that gives no sample and then resumes a day later
+/// ends them all at once.
+#[test]
+fn a_clock_that_stops_and_resumes_a_day_later_costs_a_full_owner_no_living_resident() {
+    const NEW: usize = 4;
+    let storage = wide();
+    let residents = WIDE - FLOOR;
+    let living = |n: usize| n % 8 == 7;
+    for n in 0..residents {
+        let deadline = match living(n) {
+            true => u64::MAX,
+            false => 3_600 * SECOND_NS,
+        };
+        super::lookup_tests::publish(&storage, wide_key(n), deadline, &[1; 100]);
+    }
+    assert_eq!(settle(&storage), (0, 0), "premise: a volume with room");
+    for new in 0..NEW {
+        super::lookup_tests::publish(&storage, wide_key(WIDE + new), u64::MAX, &[2; 100]);
+    }
+    assert!(storage.domain_report().unwrap().short(), "premise: short");
+    storage.platform.ticks(&[None]);
+    for call in 0..64 {
+        let report = lean(&storage);
+        assert_eq!(
+            (report.evicted, report.expired),
+            (0, 0),
+            "call {call}: a call without a clock sample removes nothing; the wrong form reads the missing \
+             sample as no resident expired and evicts a living one: {report:?}"
+        );
+    }
+    storage.platform.ticks(&[Some(86_400 * SECOND_NS)]);
+    let stale = residents - residents / 8;
+    assert_eq!(storage.expired_in_place(), Some(stale));
+    let (mut expired, mut evicted) = (0, 0);
+    for call in 0.. {
+        let report = lean(&storage);
+        expired += report.expired;
+        evicted += report.evicted;
+        if !storage.domain_report().unwrap().short() {
+            break;
+        }
+        assert!(call < 8 * WIDE, "the volume stays short");
+    }
+    assert_eq!(
+        (expired, evicted, storage.expired_in_place()),
+        (NEW, 0, Some(stale - NEW)),
+        "the volume was short by {NEW} slots: {NEW} expired residents leave and no living one"
+    );
+    reads(
+        &storage,
+        (0..residents)
+            .filter(|&n| living(n))
+            .chain(WIDE..WIDE + NEW),
+    );
+}
+
+/// A rewrite at second 5 extends to second 1,000 the life of an object that ended at second 10.
+#[test]
+fn a_resident_whose_life_a_rewrite_extended_stays_and_the_owner_evicts_once_no_region_can_hold_an_expired_one()
+ {
+    let storage = wide();
+    let residents = WIDE - FLOOR;
+    super::lookup_tests::publish(&storage, wide_key(0), 10 * SECOND_NS, &[1; 100]);
+    for n in 1..residents {
+        super::lookup_tests::publish(&storage, wide_key(n), u64::MAX, &[1; 100]);
+    }
+    storage.platform.ticks(&[Some(5 * SECOND_NS)]);
+    let rewritten =
+        super::lookup_tests::replace(&storage, wide_key(0), 1_000 * SECOND_NS, &[3; 200]);
+    assert!(
+        rewritten.replaced.is_some(),
+        "premise: a rewrite of a resident"
+    );
+    assert_eq!(settle(&storage), (0, 0), "premise: a volume with room");
+    storage.platform.ticks(&[Some(10 * SECOND_NS)]);
+    assert_eq!(storage.expired_in_place(), Some(0));
+    super::lookup_tests::publish(&storage, wide_key(WIDE), u64::MAX, &[2; 100]);
+    let (mut expired, mut evicted, mut walked) = (0, 0, 0);
+    for call in 0.. {
+        let report = lean(&storage);
+        expired += report.expired;
+        evicted += report.evicted;
+        if evicted == 0 {
+            walked += report.expiry.visited;
+        }
+        if !storage.domain_report().unwrap().short() {
+            break;
+        }
+        assert!(
+            call < 8 * WIDE,
+            "no resident is expired and the volume stays short"
+        );
+    }
+    assert_eq!(
+        (expired, evicted),
+        (0, 1),
+        "nothing stands expired, so the owner evicts one living resident for the new key; the wrong form \
+         holds every eviction while its deadline bound still reads the rewritten object's first deadline"
+    );
+    assert!(
+        (1..=64 + WIDE / 64).contains(&walked),
+        "the first deadline of the rewritten object left its region's bound behind the clock: the sweep \
+         walks that region of 64 slots and passes each other region in one visit, and the eviction \
+         follows; the wrong form walks the {WIDE} slots first: it visited {walked}"
+    );
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &wide_key(0), RETRIES).unwrap();
+    assert_eq!(lease.id(), rewritten.id, "the rewritten object");
+    drop(lease);
+    drop(lookup(&mut reader, &wide_key(WIDE), RETRIES).unwrap());
+}

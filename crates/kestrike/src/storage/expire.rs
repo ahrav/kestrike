@@ -46,8 +46,7 @@
 //! bound: `bind` and the restored installs fold the deadline they make resident into the bound and
 //! into the running least of the current pass, and the visit that wraps
 //! the cursor publishes that running least as the bound and starts the next
-//! pass at `u32::MAX`. Every resident at a wrap was either visited in the
-//! pass that ended or bound during it, so the published value is at or
+//! pass at `u32::MAX`. The published value is at or
 //! below every resident's deadline; a removal never raises it before the
 //! next wrap. The holder that changes the bound also publishes it in the
 //! pool's atomic copy, which the step reads before its sample and its gate
@@ -58,7 +57,7 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
@@ -74,6 +73,53 @@ use super::probe::{self, Event};
 use super::slot::{Record, expired};
 use super::tables::{SlotState, Tables};
 use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
+
+pub(crate) const REGIONS: usize = 256;
+
+const REGION_SLOTS_MIN: usize = 64;
+
+#[inline(always)]
+pub(crate) fn region_slots(slots: usize) -> usize {
+    slots.div_ceil(REGIONS).max(REGION_SLOTS_MIN)
+}
+
+/// `bounds[r]` gives a lower bound in whole seconds on resident deadlines in region `r`.
+pub(super) struct DeadlineRegions {
+    bounds: [AtomicU32; REGIONS],
+    earliest: AtomicU32,
+    unplaced: AtomicBool,
+}
+
+impl DeadlineRegions {
+    pub(super) fn start() -> Self {
+        Self {
+            bounds: [const { AtomicU32::new(u32::MAX) }; REGIONS],
+            earliest: AtomicU32::new(u32::MAX),
+            unplaced: AtomicBool::new(false),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn note(&self, slot: usize, slots: usize, cursor: usize, deadline: u32) {
+        let span = region_slots(slots);
+        let region = slot / span;
+        lower(&self.bounds[region], deadline);
+        if region == cursor / span {
+            lower(&self.earliest, deadline);
+        }
+    }
+
+    pub(super) fn note_unplaced(&self) {
+        self.unplaced.store(true, Ordering::Relaxed);
+    }
+}
+
+#[inline(always)]
+fn lower(bound: &AtomicU32, deadline: u32) {
+    if deadline < bound.load(Ordering::Relaxed) {
+        bound.store(deadline, Ordering::Relaxed);
+    }
+}
 
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,6 +146,9 @@ pub(crate) struct ExpiryReport {
     /// The clock gave no sample; the stage was skipped.
     pub clock_unavailable: bool,
     pub at_bound: bool,
+    /// `covered` counts scanned slots and slots skipped by a region deadline bound. An unexpired
+    /// `earliest_deadline` credits the entire table.
+    pub covered: usize,
 }
 
 impl<P: Platform> Storage<P> {
@@ -135,12 +184,18 @@ impl<P: Platform> Storage<P> {
         // Every early return reports the mark as it stands; a funded run
         // reports the mark at its end instead.
         report.mark_pending = live.pending_mark().is_pending();
+        let clean = &self.maintain.swept_clean;
         let Some(sample) = self.platform.now_ticks() else {
             report.clock_unavailable = true;
+            if clean.load(Ordering::Relaxed) != usize::MAX {
+                clean.store(0, Ordering::Relaxed);
+            }
             return Ok(report);
         };
         let owed = live.sweep_owed.load(Ordering::Relaxed);
+        let slots = live.records().len();
         if !expired(sample, bound) {
+            clean.store(slots, Ordering::Relaxed);
             if owed != 0 {
                 live.pay_sweep(owed, owed);
             }
@@ -149,6 +204,7 @@ impl<P: Platform> Storage<P> {
         // An expired incumbent can never be served: no replacement check.
         let refuse_replacing = false;
         let mut next = None;
+        let (mut roomy, mut swept) = (false, false);
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             let mut most = usize::MAX;
             if let Some(marks) = marks {
@@ -156,6 +212,7 @@ impl<P: Platform> Storage<P> {
                     .debit(WorkKind::Comparison)
                     .expect("the preflight covered the room read");
                 if !self.read_domain(tables, marks).short() {
+                    roomy = true;
                     if owed == 0 {
                         return None;
                     }
@@ -166,11 +223,20 @@ impl<P: Platform> Storage<P> {
                 report.at_bound = true;
                 return None;
             }
+            swept = true;
             let visits = funded_visits(budget, reserve).min(most);
-            let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
+            let chosen = sweep(
+                tables,
+                live,
+                &self.maintain.deadlines,
+                sample,
+                visits,
+                &mut report,
+                &mut next,
+            );
             pay_visits(budget, report.visited);
             if owed != 0 {
-                live.pay_sweep(owed, report.visited);
+                live.pay_sweep(owed, report.covered);
             }
             chosen
         })?;
@@ -180,6 +246,21 @@ impl<P: Platform> Storage<P> {
             self.prefetch_bucket(fingerprint, true);
         }
         report.commit = framed.commit;
+        // When `swept` is true and `roomy` is false, `Commit::Poisoned` and `Commit::Corrupt` count
+        // `report.visited` toward `swept_clean`.
+        let met = framed
+            .commit
+            .is_some_and(|commit| !matches!(commit, Commit::Poisoned | Commit::Corrupt));
+        if roomy || met {
+            clean.store(0, Ordering::Relaxed);
+        } else if swept {
+            let before = match clean.load(Ordering::Relaxed) {
+                usize::MAX => 0,
+                before => before,
+            };
+            let passed = before.saturating_add(report.covered).min(slots);
+            clean.store(passed, Ordering::Relaxed);
+        }
         // A committed removal returned an index entry and ends the owed
         // pass. The fill's next `IndexFull` refusal asks for a new one.
         if owed != 0 && matches!(framed.commit, Some(Commit::Evicted { .. })) {
@@ -229,25 +310,57 @@ impl<P: Platform> Storage<P> {
 pub(super) fn sweep(
     tables: &mut Tables<'_>,
     live: &Pool,
+    regions: &DeadlineRegions,
     sample: u64,
     visits: usize,
     report: &mut ExpiryReport,
     next: &mut Option<u64>,
 ) -> Option<Victim> {
+    if regions.unplaced.load(Ordering::Relaxed) {
+        let least = tables.state.earliest_deadline;
+        for bound in &regions.bounds {
+            lower(bound, least);
+        }
+        lower(&regions.earliest, least);
+        regions.unplaced.store(false, Ordering::Relaxed);
+    }
     if !expired(sample, tables.state.earliest_deadline) {
+        report.covered = live.records().len();
         return None;
     }
     let records = live.records();
     let count = records.len();
-    let run = visits.min(count);
+    let span = region_slots(count);
     let start = tables.state.cursor_expiry;
-    let (mut cursor, mut left) = (start, run);
+    let (mut cursor, mut left, mut covered) = (start, visits, 0);
     let resident = tables.state.ledger.resident;
     let predictable = resident >= count - count / DENSE_SLACK || resident <= count / SPARSE_SLACK;
     let mut candidate = None;
+    let mut wrapped = false;
     let mut pass_earliest = tables.state.pass_earliest;
-    while left > 0 {
-        let stretch = &records[cursor..count.min(cursor + left)];
+    let mut region_earliest = regions.earliest.load(Ordering::Relaxed);
+    while left > 0 && covered < count {
+        let region = cursor / span;
+        let end = count.min((region + 1) * span);
+        if cursor % span == 0 {
+            let bound = regions.bounds[region].load(Ordering::Relaxed);
+            if !expired(sample, bound) {
+                pass_earliest = pass_earliest.min(bound);
+                left -= 1;
+                covered += end - cursor;
+                cursor = end;
+                if cursor == count {
+                    tables.state.earliest_deadline =
+                        std::mem::replace(&mut pass_earliest, u32::MAX);
+                    live.publish_deadline_bound(tables.state.earliest_deadline);
+                    (cursor, wrapped) = (0, true);
+                }
+                continue;
+            }
+            region_earliest = u32::MAX;
+        }
+        let run = left.min(count - covered);
+        let stretch = &records[cursor..end.min(cursor.saturating_add(run))];
         let len = stretch.len();
         // The stretch's first slot is tested here: a wave of expiry stops
         // every call there, and needs no out-of-line scan.
@@ -262,14 +375,21 @@ pub(super) fn sweep(
         // the bound costs the walk.
         for record in &stretch[..passed] {
             if is_resident(record.ident.load(Ordering::Relaxed)) {
-                pass_earliest = pass_earliest.min(record.expires_at_s());
+                let deadline = record.expires_at_s();
+                pass_earliest = pass_earliest.min(deadline);
+                region_earliest = region_earliest.min(deadline);
             }
         }
         left -= passed;
+        covered += passed;
         let slot = cursor + passed - 1;
+        if slot + 1 == end {
+            regions.bounds[region].store(region_earliest, Ordering::Relaxed);
+        }
         cursor = if slot + 1 == count {
             tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
             live.publish_deadline_bound(tables.state.earliest_deadline);
+            wrapped = true;
             0
         } else {
             slot + 1
@@ -297,7 +417,7 @@ pub(super) fn sweep(
             }
         }
     }
-    let visited = run - left;
+    let visited = visits - left;
     if candidate.is_some()
         && let Some(after) = records.get(cursor)
         && stop_bit(after, sample) != 0
@@ -307,11 +427,11 @@ pub(super) fn sweep(
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
+    regions.earliest.store(region_earliest, Ordering::Relaxed);
     report.visited = visited;
-    // The run passed the table's last slot exactly when it visited one and
-    // began within `visited` slots of the end.
-    report.wrapped = visited > 0 && start + visited >= count;
-    report.budget_exhausted = candidate.is_none() && visited < count;
+    report.covered = covered;
+    report.wrapped = wrapped;
+    report.budget_exhausted = candidate.is_none() && covered < count;
     candidate
 }
 

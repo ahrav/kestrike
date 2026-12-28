@@ -245,6 +245,8 @@ pub(super) struct MaintainCursor {
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
+    pub(super) swept_clean: AtomicUsize,
+    pub(super) deadlines: super::expire::DeadlineRegions,
     window: std::sync::Mutex<Window>,
 }
 
@@ -265,6 +267,8 @@ impl MaintainCursor {
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
+            swept_clean: AtomicUsize::new(usize::MAX),
+            deadlines: super::expire::DeadlineRegions::start(),
             window: std::sync::Mutex::new(Window::idle()),
         }
     }
@@ -1081,7 +1085,13 @@ impl<P: Platform> Storage<P> {
                 if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
                 }
-                let admit = read.admit();
+                let slots = self.pool.records().len();
+                let admit = match read.admit() {
+                    Admit::Policy if self.maintain.swept_clean.load(Ordering::Relaxed) < slots => {
+                        Admit::Rest
+                    }
+                    admit => admit,
+                };
                 report.domain = Some(read);
                 admit
             };

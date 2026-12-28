@@ -409,6 +409,7 @@ fn a_run_wraps_within_one_call_and_stops_at_its_funded_limit() {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
         access.tables().state.cursor_expiry = at;
+        storage.maintain.deadlines.note_unplaced();
     };
     let four = SELECT_MIN + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
     // From slot 5: slots 5, 6, 7 and 0 are funded; slot 1's expired
@@ -452,6 +453,7 @@ fn the_candidate_ends_the_run_at_every_position_of_steps_and_remainder() {
         {
             let live = storage.live_pool().unwrap();
             live.lock().unwrap().tables().state.cursor_expiry = 1;
+            storage.maintain.deadlines.note_unplaced();
         }
         let report = expire(&storage);
         assert_eq!(removed(&report), Some(expired), "expired slot {expired}");
@@ -642,7 +644,8 @@ fn a_chosen_candidate_names_the_next_expired_resident() {
     let run = |tables: &mut _| {
         let mut report = ExpiryReport::default();
         let mut next = None;
-        let chosen = sweep(tables, live, sample, 16, &mut report, &mut next);
+        let regions = &storage.maintain.deadlines;
+        let chosen = sweep(tables, live, regions, sample, 16, &mut report, &mut next);
         (chosen.map(|victim| victim.id.slot_index()), next)
     };
     let fingerprint = |slot: usize| live.records()[slot].fingerprint();
@@ -695,6 +698,7 @@ fn bind_behind_the_cursor(omit: Omit) {
         let mut access = live.lock().unwrap();
         let tables = access.tables();
         tables.state.cursor_expiry = cursor;
+        storage.maintain.deadlines.note_unplaced();
         (tables.state.pass_earliest, tables.state.earliest_deadline)
     };
     let slot = publish(&storage, 13, BIND);

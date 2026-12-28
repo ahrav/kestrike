@@ -2174,6 +2174,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
         let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
+        self.storage.maintain.deadlines.note_unplaced();
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);

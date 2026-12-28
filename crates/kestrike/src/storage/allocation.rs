@@ -446,6 +446,9 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         tables.queue().link_with(slot, bind);
         tables.domain.bound_since = tables.domain.bound_since.saturating_add(1);
         tables.bind_naming(slot, key, expiry, naming);
+        let (slots, cursor) = (pool.records().len(), tables.state.cursor_expiry);
+        let regions = &self.storage.maintain.deadlines;
+        regions.note(slot, slots, cursor, expires_at_s);
         if tables.state.note_deadline(expires_at_s) {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
