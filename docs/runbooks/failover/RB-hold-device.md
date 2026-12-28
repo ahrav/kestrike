@@ -288,16 +288,17 @@ the device acceptance record, so no hold stands on that record's refusal.
 ## A host ID step that does not end
 
 A restart or a takeover held at check `host-id` behind a Host Identifier command that passed the driver's admin
-limit of 30 s (`timeout_admin_us` in `host/plan.rs`): the Set Features of the connect's install got no answer
+limit of 30 s (the plan's `timeout_admin_us`): the Set Features of the connect's install got no answer
 inside the limit, the connect returned its driver unready, and the sequence refused at its host ID step with
-no flip (`Fencer::connect` in `host/fencer.rs`, `Check::HostId` in `failover/restart.rs`). A controller that read
+no flip (`Check::HostId` in `failover/restart.rs`; the fencer's `connect` keeps of such a refusal that it
+is one of the host identifier). A controller that read
 back another host identifier than the one sent reads the same check, and step H1 tells the two apart by the
 next reruns.
 
 What was measured, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
 doubles behind each disable of the volume's controller that found 16 or more writes open, and 8 open writes
 showed no doubling in ten rounds. An owner's own stop makes such a disable, since it disables its controller
-at once with its writes open (`CommandTable::quiesce` in `storage/device/table.rs`): a clean stop, a withdrawal
+at once with its writes open (`CommandTable::quiesce`): a clean stop, a withdrawal
 and a serving window that ended. A killed owner, a crash and a panic make none, and the start behind a kill
 with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. The wait read 0.1 s behind the first such stop
 and passed 30 s behind the tenth. Past the first refusal it went on: 50 s, 95 s and over 143 s were read, and
