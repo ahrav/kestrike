@@ -531,13 +531,17 @@ impl<P: Platform> Storage<P> {
         }
         let mut access = pool.try_lock_quiet()?;
         let mut tables = access.tables();
-        let at = tables.queue().start();
+        let (at, tail) = (tables.queue().start(), tables.queue().tail());
         let hand = match at {
             super::policy::POLICY_NONE => super::recovery::CutHand::default(),
             slot => super::recovery::CutHand {
                 slot,
                 swept: tables.domain.swept,
             },
+        };
+        let oldest = match tail {
+            super::policy::POLICY_NONE => 0,
+            slot => pool.steps()[slot as usize].load(Ordering::Relaxed),
         };
         access.release();
         let t0 = pool.insert_step.load(Ordering::Relaxed);
@@ -549,6 +553,7 @@ impl<P: Platform> Storage<P> {
             checkpoint_slot_free,
             cap,
         )?;
+        capture.oldest = oldest;
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
         Ok(super::recovery::CaptureStarted { counter, t0, hand })
@@ -583,6 +588,8 @@ impl<P: Platform> Storage<P> {
     }
     /// `capture_walk` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
     ///
+    /// `sink` receives each entry with an age byte. Bit 0 holds the slot word's `VISITED` bit; bits 1–7 hold `age_class(step, oldest, t0)`. `step` is the slot's insertion step. At pass start, `oldest` records the queue tail's insertion step, or 0 for an empty queue.
+    ///
     /// `sink` runs under the `capture` mutex and pool gate, so membership changes it attempts fail their nonblocking lock acquisition.
     ///
     /// Returns the length of the walked slot range, empty slots included; `0` once the cursor has reached the slot count.
@@ -596,7 +603,7 @@ impl<P: Platform> Storage<P> {
         &self,
         counter: u32,
         max: usize,
-        mut sink: impl FnMut(&CaptureEntry, bool),
+        mut sink: impl FnMut(&CaptureEntry, u8),
     ) -> Result<usize, Unvisited> {
         let unread = |error| Unvisited {
             error,
@@ -614,6 +621,7 @@ impl<P: Platform> Storage<P> {
         let mut capture = unsettled.settle();
         capture.check_counter(counter).map_err(refused)?;
         let (t0, slots) = capture.batch(max).map_err(refused)?;
+        let oldest = capture.oldest;
         let mut access = pool.try_lock_quiet().map_err(|gate| refused(gate.into()))?;
         let (end, visited) = (slots.end, slots.len());
         let mut tables = access.tables();
@@ -622,10 +630,12 @@ impl<P: Platform> Storage<P> {
         let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for (slot, step) in slots.clone().zip(&pool.steps()[slots]) {
                 // The wrapping comparison accepts step values in `1..=t0`.
-                if step.load(Ordering::Relaxed).wrapping_sub(1) < t0 {
+                let step = step.load(Ordering::Relaxed);
+                if step.wrapping_sub(1) < t0 {
                     let visited = pool.capture_entry_into(&mut tables, slot, &mut entry)?;
+                    let class = super::recovery::age_class(step, oldest, t0);
                     in_sink.set(true);
-                    sink(&entry, visited);
+                    sink(&entry, u8::from(visited) | class << 1);
                     in_sink.set(false);
                 }
             }

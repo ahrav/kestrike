@@ -506,6 +506,7 @@ impl Placed {
             locator: self.locator,
             tail: entry.tail(),
             visited: entry.visited(),
+            class: entry.class(),
         }
     }
 }
@@ -1309,6 +1310,8 @@ pub(super) struct Warm {
     certified: Vec<(u64, u64)>,
     replacing: bool,
     hand: Option<u32>,
+    /// Install ticks reuse the first successful `Ages::over(clock, members)` result.
+    ages: Option<super::super::tables::Ages>,
 }
 
 impl Warm {
@@ -1542,6 +1545,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             certified,
             replacing,
             hand: load.hand,
+            ages: None,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -2119,13 +2123,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|runs| pending(runs).min(INSTALL_RUN) as u64)
             .collect();
         let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
-        if clock.checked_add(reserve.iter().sum()).is_none() {
+        let members = warm.installed + runs.iter().map(|runs| pending(runs) as u64).sum::<u64>();
+        let Some(ages) = (warm.ages).or_else(|| super::super::tables::Ages::over(clock, members))
+        else {
             drop(capture);
             access.release();
             return self.refuse(LoadRefusal::Slot, None, None);
-        }
+        };
+        warm.ages = Some(ages);
         let mut tables = access.tables();
-        let lanes = tables.lanes(pool, &capture, split.lane, &reserve);
+        let lanes = tables.lanes(pool, &capture, split.lane, (&reserve, ages));
         let bounds = warm.merges.iter().map(|merge| merge.bound);
         let work = lanes.zip(runs.iter().cloned()).zip(bounds);
         let busy = |lane: usize| reserve[lane] > 0;
@@ -2162,6 +2169,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let turn = spent.then_some(super::super::tables::Turn {
             writer,
             hand: warm.hand,
+            ages,
         });
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.

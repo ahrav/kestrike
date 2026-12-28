@@ -3668,3 +3668,87 @@ fn clone_from_equals_the_source_and_holds_exactly_its_extent_words() {
         );
     }
 }
+
+#[test]
+fn an_age_class_divides_the_steps_from_the_oldest_member_to_the_cut_into_128_even_parts() {
+    let rows: [((u64, u64, u64), u8); 16] = [
+        ((1, 1, 1), 0),
+        ((1, 1, 128), 0),
+        ((2, 1, 128), 1),
+        ((128, 1, 128), 127),
+        ((129, 1, 129), 64),
+        ((1000, 1000, 1639), 0),
+        ((1004, 1000, 1639), 0),
+        ((1005, 1000, 1639), 1),
+        ((1639, 1000, 1639), 127),
+        ((5, 10, 100), 0),
+        ((7, 0, 9), 0),
+        ((9, 12, 9), 0),
+        ((300, 1, 128), 127),
+        ((u64::MAX, 1, u64::MAX), 127),
+        ((1 << 57, 1, u64::MAX), 0),
+        (((1 << 57) + 1, 1, u64::MAX), 1),
+    ];
+    for ((step, oldest, t0), class) in rows {
+        assert_eq!(
+            age_class(step, oldest, t0),
+            class,
+            "step {step}, oldest {oldest}, cut {t0}"
+        );
+    }
+}
+
+#[test]
+fn a_walk_gives_each_member_its_read_mark_and_the_class_of_its_step_between_the_tail_s_and_the_cut()
+{
+    let s = storage(300, &index_config(&[300], (1, 1), 2));
+    let ids: Vec<_> = (0..257_u32)
+        .map(|n| {
+            let mut name = key(0);
+            name[..4].copy_from_slice(&n.to_le_bytes());
+            let id = completed(&s, name).publish(TRIES, &mut budget()).unwrap();
+            (name, id)
+        })
+        .collect();
+    let walked = |s: &Storage<TestPlatform>| {
+        let counter = s.start_capture(300, true, 300).unwrap();
+        let mut ages = vec![None; 300];
+        let mut left = 300;
+        while left > 0 {
+            let visited = s
+                .capture_walk(counter, 64, |entry, age| ages[entry.slot()] = Some(age))
+                .unwrap();
+            assert!(visited > 0, "the walk reaches every slot");
+            left -= visited;
+        }
+        s.capture_saved(counter).unwrap();
+        finish(s, counter).unwrap();
+        ages
+    };
+    let read = [3_usize, 200];
+    for at in read {
+        let record = &s.pool().records()[ids[at].1.slot_index()];
+        record.ident.fetch_or(
+            super::super::word::VISITED,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    // With tail 1 and cut 257, each age class spans (257 - 1) / 128 + 1 = 3 steps.
+    let ages = walked(&s);
+    for (at, (_, id)) in ids.iter().enumerate() {
+        let age = u8::from(read.contains(&at)) | ((at / 3) as u8) << 1;
+        assert_eq!(ages[id.slot_index()], Some(age), "member {at}");
+    }
+    assert_eq!(ages[ids[256].1.slot_index()], Some(85 << 1));
+    for (name, id) in &ids[..101] {
+        s.remove(name, *id, TRIES, &mut budget()).unwrap();
+    }
+    // With tail 102 and cut 257, each age class spans (257 - 102) / 128 + 1 = 2 steps.
+    let ages = walked(&s);
+    for (at, (_, id)) in ids.iter().enumerate().skip(101) {
+        let age = u8::from(read.contains(&at)) | (((at - 101) / 2) as u8) << 1;
+        assert_eq!(ages[id.slot_index()], Some(age), "member {at}");
+    }
+    assert_eq!(ages.iter().flatten().count(), 156);
+    assert_eq!(ages[ids[256].1.slot_index()], Some(77 << 1));
+}

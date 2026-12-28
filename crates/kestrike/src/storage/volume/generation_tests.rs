@@ -11,7 +11,7 @@ use super::super::portable::PortableExpiry;
 use super::super::publish_tests::key;
 use super::super::record::HeaderMismatch;
 use super::super::reserve::{RestoreRefusal, Restored};
-use super::super::tables::{SlotIndex, SlotState, Tables};
+use super::super::tables::{Ages, SlotIndex, SlotState, Tables};
 use super::super::volume_fixture::{
     Device, MEDIA, TestVolume, arena_with, drive, place, record_bytes,
 };
@@ -32,8 +32,10 @@ fn install_restored(
     capture.abandon();
     live.replaced();
     let len = live.records().len();
-    let mut lane =
-        (tables.lanes(live, &capture, len, &[1]).next()).expect("one reservation splits one lane");
+    let clock = live.insert_step.load(Ordering::Relaxed);
+    let ages = Ages::over(clock, 1).expect("the clock holds one more class span");
+    let mut lane = (tables.lanes(live, &capture, len, (&[1], ages)).next())
+        .expect("one reservation splits one lane");
     let installed = lane.install(restored, writer);
     let fold = lane.done();
     if tables.fold_lanes(live, &capture, [fold], None) {
@@ -67,6 +69,7 @@ fn restored(slot: usize, session: u64, start: u64, units: u32) -> Restored {
         locator: ExtentLocator::new(start, units).unwrap(),
         tail: 0,
         visited: false,
+        class: 0,
         version: 0,
     }
 }
@@ -350,6 +353,7 @@ fn admission_uses_read_predicate() {
             locator: ExtentLocator::new(0, 1).unwrap(),
             tail: 0,
             visited: false,
+            class: 0,
         };
         let identity = RecordIdentity {
             key: restored.key,
@@ -412,6 +416,7 @@ fn admission_uses_read_predicate() {
             locator: ExtentLocator::new(0, 1).unwrap(),
             tail: 0,
             visited: false,
+            class: 0,
         };
         let mut access = pool.try_lock().unwrap();
         let mut tables = access.tables();

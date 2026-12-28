@@ -580,6 +580,8 @@ pub(crate) struct Restored {
     pub(crate) tail: u16,
     /// `visited` is the read mark the loaded entry carries.
     pub(crate) visited: bool,
+    /// `class` is the age class the loaded entry carries, below 128.
+    pub(crate) class: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

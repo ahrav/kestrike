@@ -25,6 +25,10 @@ fn third(at: usize) -> bool {
     at.is_multiple_of(3)
 }
 
+fn class(at: usize) -> u8 {
+    (at * 37 % 128) as u8
+}
+
 fn encoded(
     write: BlockWrite,
     checkpoint: Checkpoint,
@@ -33,7 +37,8 @@ fn encoded(
 ) -> Units {
     let (mut cut, budget) = (Cut::new(), EngineBudget::unlimited());
     for (at, entry) in entries.iter().enumerate() {
-        (cut.push_marked(entry, third(at), &budget)).expect("an unlimited budget");
+        let age = u8::from(third(at)) | class(at) << 1;
+        (cut.push_aged(entry, age, &budget)).expect("an unlimited budget");
     }
     if let Some(pair) = pair {
         cut.key(pair);
@@ -79,6 +84,23 @@ fn marks(load: &SlotLoad) -> (Vec<usize>, Vec<usize>) {
     (held, marked)
 }
 
+fn classes(load: &SlotLoad) -> Vec<(usize, u8)> {
+    let chunks = load.shards.iter().flatten();
+    let mut held: Vec<(usize, u8)> = (chunks.flat_map(|chunk| chunk.placed()))
+        .map(|(_, entry, _)| (slot_of(entry.identity.allocation), entry.class()))
+        .collect();
+    held.sort_unstable();
+    held
+}
+
+fn given(entries: &[CaptureEntry]) -> Vec<(usize, u8)> {
+    let mut given: Vec<(usize, u8)> = (entries.iter().enumerate())
+        .map(|(at, entry)| (slot_of(entry.allocation), class(at)))
+        .collect();
+    given.sort_unstable();
+    given
+}
+
 fn stated(units: &Units, at: usize) -> u64 {
     let start = layout().1.header_bytes() + at;
     u64::from_le_bytes(units[0][start..start + 8].try_into().unwrap())
@@ -91,7 +113,7 @@ fn a_slot_that_states_the_hand_restores_each_member_s_mark_and_the_hand_its_capt
     let every: Vec<usize> = (0..100).collect();
     let thirds: Vec<usize> = (0..100).filter(|&at| third(at)).collect();
     for write in BOTH {
-        for (pair, word) in [(Some(writer()), 3), (None, 2)] {
+        for (pair, word) in [(Some(writer()), 7), (None, 6)] {
             let units = encoded(write, checkpoint(5), &entries, (pair, Some(HAND)));
             if write == BlockWrite::Atomic {
                 let words = [24, 48, 56].map(|at| stated(&units, at));
@@ -101,7 +123,59 @@ fn a_slot_that_states_the_hand_restores_each_member_s_mark_and_the_hand_its_capt
             assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{write:?}");
             assert_eq!((load.pair, load.hand), (pair, Some(77)), "{write:?}");
             assert_eq!(marks(&load), (every.clone(), thirds.clone()), "{write:?}");
+            assert_eq!(classes(&load), given(&entries), "{write:?}");
         }
+    }
+}
+
+#[test]
+fn a_first_row_holds_its_member_s_mark_and_class_in_byte_74() {
+    let entries = entries(100);
+    let hand = (Some(writer()), Some(HAND));
+    let units = encoded(BlockWrite::Atomic, checkpoint(5), &entries, hand);
+    let start = layout().1.header_bytes() + 8;
+    let mut ages = Vec::new();
+    for unit in &units[1..] {
+        let filled = u32::from_le_bytes(unit[start - 8..start - 4].try_into().unwrap());
+        for row in 0..filled as usize {
+            let at = start + row * super::checkpoint::ROW_LEN;
+            let index = u16::from_le_bytes(unit[at + 70..at + 72].try_into().unwrap());
+            match index {
+                0 => ages.push(unit[at + 74]),
+                _ => assert_eq!(unit[at + 74], 0, "a later row of an entry"),
+            }
+        }
+    }
+    let written: Vec<u8> = (0..100)
+        .map(|at| u8::from(third(at)) | class(at) << 1)
+        .collect();
+    assert_eq!(ages, written);
+    assert_eq!((third(83), class(83), ages[83]), (false, 127, 0xFE));
+    assert_eq!((third(9), class(9), ages[9]), (true, 77, 0x9B));
+}
+
+#[test]
+fn a_unit_0_that_states_the_hand_without_the_classes_or_the_classes_alone_fails_its_content_check()
+{
+    let entries = entries(100);
+    let every: Vec<usize> = (0..100).collect();
+    let at = layout().1.header_bytes() + 24;
+    for clear in [2_u8, 4] {
+        let hand = (Some(writer()), Some(HAND));
+        let mut units = encoded(BlockWrite::Atomic, checkpoint(5), &entries, hand);
+        assert_eq!(
+            units[0][at], 7,
+            "unit 0 states the pair, the hand and the classes"
+        );
+        units[0][at] &= !clear;
+        super::checkpoint_tests::reseal(&mut units[0], 0);
+        let load = landed(BlockWrite::Atomic, &units);
+        let damage = load.damage.clone().expect("the slot is damaged");
+        assert_eq!(damage.first, UnitDamage::Content { unit: 0 }, "{clear}");
+        assert_eq!((damage.failed, damage.unread), (vec![0], vec![]), "{clear}");
+        assert_eq!((load.slot_found, load.hand), (100, None), "{clear}");
+        assert_eq!(marks(&load).0, every, "{clear}");
+        assert_eq!(classes(&load), given(&entries), "{clear}");
     }
 }
 
@@ -121,10 +195,11 @@ fn a_hand_that_no_selection_of_the_capturing_session_set_gives_the_load_its_mark
         (pair, Some(unswept)),
     );
     let words = [24, 48, 56].map(|at| stated(&units, at));
-    assert_eq!(words, [3, 77, 0], "unit 0 states the hand under no session");
+    assert_eq!(words, [7, 77, 0], "unit 0 states the hand under no session");
     let load = landed(BlockWrite::Atomic, &units);
     assert_eq!((load.verdict, load.hand), (Ok(()), None));
     assert_eq!(marks(&load).1, thirds);
+    assert_eq!(classes(&load), given(&entries));
 }
 
 #[test]
@@ -142,6 +217,8 @@ fn a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark_and_gives_
             assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{write:?}");
             assert_eq!((load.pair, load.hand), (pair, None), "{write:?}");
             assert_eq!(marks(&load), (every.clone(), Vec::new()), "{write:?}");
+            let none: Vec<(usize, u8)> = every.iter().map(|&slot| (slot, 0)).collect();
+            assert_eq!(classes(&load), none, "{write:?}");
         }
     }
 }
@@ -206,6 +283,7 @@ fn a_unit_0_damaged_at_rest_in_one_read_with_marked_data_units_leaves_their_rows
         );
         assert_eq!((load.slot_found, load.hand), (100, None), "{write:?}");
         assert_eq!(marks(&load), (every.clone(), thirds.clone()), "{write:?}");
+        assert_eq!(classes(&load), given(&entries), "{write:?}");
     }
 }
 
@@ -245,8 +323,85 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
         .find(|(_, entry, _)| slot_of(entry.identity.allocation) == 3);
     let (_, bound, _) = bound.expect("slot 3 holds a member");
     assert_eq!(
-        (bound.identity, bound.visited()),
-        (identity_of(&new), false)
+        (bound.identity, bound.visited(), bound.class()),
+        (identity_of(&new), false, 0)
     );
     assert_eq!(UNIT_LEN, 4096);
+}
+
+#[test]
+fn a_member_whose_tail_is_4095_restores_with_that_tail_beside_every_bit_of_its_age_byte() {
+    let mut entries = entries(100);
+    (entries[83].tail, entries[9].tail) = (4095, 4095);
+    for write in BOTH {
+        let hand = (Some(writer()), Some(HAND));
+        let units = encoded(write, checkpoint(5), &entries, hand);
+        let load = landed(write, &units);
+        assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{write:?}");
+        let chunks = load.shards.iter().flatten();
+        let mut read: Vec<(usize, u16, usize, bool, u8)> = (chunks
+            .flat_map(|chunk| chunk.placed()))
+        .map(|(_, entry, extents)| {
+            assert_eq!(usize::from(entry.extents()), extents.len());
+            let slot = slot_of(entry.identity.allocation);
+            (
+                slot,
+                entry.tail(),
+                extents.len(),
+                entry.visited(),
+                entry.class(),
+            )
+        })
+        .collect();
+        read.sort_unstable();
+        let written: Vec<(usize, u16, usize, bool, u8)> = (entries.iter().enumerate())
+            .map(|(at, entry)| (at, entry.tail, entry.extents.len(), third(at), class(at)))
+            .collect();
+        assert_eq!(read, written, "{write:?}");
+        assert_eq!(read[83], (83, 4095, 3, false, 127), "{write:?}");
+        assert_eq!(read[9], (9, 4095, 1, true, 77), "{write:?}");
+    }
+}
+
+#[test]
+fn an_entry_whose_tail_or_count_passes_12_bits_keeps_its_count_and_reads_no_tail_inside_a_unit() {
+    let shaped = |tail: u16, extents: usize| {
+        let mut entry = super::capture_tests::entry(1, 2, 64);
+        (entry.tail, entry.extents) = (tail, vec![entry.extents[0]; extents]);
+        (entry, 0)
+    };
+    let pairs = [
+        (4095, 2115),
+        (0, 4095),
+        (4096, 1),
+        (u16::MAX, 15),
+        (4096, 16),
+        (5, 4096),
+        (7, 0),
+        (9, 65535),
+    ];
+    let held: Vec<(CaptureEntry, u64)> = (pairs.iter())
+        .map(|&(tail, extents)| shaped(tail, extents))
+        .collect();
+    let chunk = super::checkpoint::Chunk::holding(&held);
+    let read: Vec<(u16, usize, bool, u8)> = (chunk.placed())
+        .map(|(_, entry, extents)| {
+            assert_eq!(usize::from(entry.extents()), extents.len());
+            (entry.tail(), extents.len(), entry.visited(), entry.class())
+        })
+        .collect();
+    let kept = [
+        (4095, 2115),
+        (0, 4095),
+        (4096, 1),
+        (u16::MAX, 15),
+        (u16::MAX, 16),
+        (u16::MAX, 4096),
+        (u16::MAX, 0),
+        (u16::MAX, 65535),
+    ];
+    let kept: Vec<(u16, usize, bool, u8)> = (kept.iter())
+        .map(|&(tail, extents)| (tail, extents, false, 0))
+        .collect();
+    assert_eq!(read, kept);
 }

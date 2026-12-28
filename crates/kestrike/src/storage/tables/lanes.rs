@@ -12,15 +12,19 @@
 //!   lane found them.
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
-//!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
+//!   ledger, the capture membership count, the insertion clock at the greatest step a lane gave, the earliest
 //!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
-//!   equals installing the same bindings one at a time in lane order.
+//!   equals installing the same bindings one at a time in lane order, each at the step its age class takes.
+//! - LOAD-ORDER: a binding of age class `c` takes the insertion step `base + 1 + c * width` of the load's [`Ages`].
+//!   At a load's last install tick the fold links every member in ascending step, in ascending slot order among
+//!   equal steps, puts the hand on the first linked slot at or above the turn's start slot, wrapping to slot zero,
+//!   and raises the insertion clock to `base + 128 * width`.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::super::recovery::Capture;
+use super::super::recovery::{AGE_CLASSES, Capture};
 
 use super::super::held::Held;
 use super::super::owner::Pool;
@@ -46,8 +50,8 @@ pub(crate) struct Lane<'t> {
     generations: &'t [AtomicU64],
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
-    /// The lane's insertion steps: the last it gave, or the clock it started from, and the last reserved for it.
-    step: (u64, u64),
+    left: u64,
+    ages: Ages,
     folded: Folded,
 }
 
@@ -65,7 +69,7 @@ pub(crate) struct Folded {
     head: u32,
     tail: u32,
     earliest: u32,
-    /// The last insertion step the lane gave, or the clock it started from.
+    /// The greatest insertion step the lane gave, or zero.
     last: u64,
 }
 
@@ -82,32 +86,59 @@ pub(crate) fn lane_len(slots: usize, lanes: usize) -> usize {
     slots.div_ceil(lanes.max(1)).div_ceil(64).max(1) * 64
 }
 
-/// [`Tables::fold_lanes`] starts its tail search at `min(hand, slots)` when the load's checkpoint supplies a hand,
-/// and at [`drawn_slot`] for `writer` otherwise.
+/// At a load's last install tick, [`Tables::fold_lanes`] puts the hand on the first linked slot at or above
+/// `min(hand, slots)` when the load's checkpoint supplies a hand, and at or above [`drawn_slot`] for `writer`
+/// otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Turn {
     pub(crate) writer: u64,
     pub(crate) hand: Option<u32>,
+    pub(crate) ages: Ages,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ages {
+    base: u64,
+    width: u64,
+}
+
+impl Ages {
+    pub(crate) fn over(base: u64, members: u64) -> Option<Self> {
+        let width = members.div_ceil(AGE_CLASSES).max(1);
+        let end = AGE_CLASSES.checked_mul(width)?;
+        base.checked_add(end).map(|_| Self { base, width })
+    }
+
+    fn step(self, class: u8) -> u64 {
+        self.base + 1 + u64::from(class).min(AGE_CLASSES - 1) * self.width
+    }
+
+    fn class(self, step: u64) -> usize {
+        (step.saturating_sub(self.base + 1) / self.width).min(AGE_CLASSES - 1) as usize
+    }
+
+    pub(crate) fn end(self) -> u64 {
+        self.base + AGE_CLASSES * self.width
+    }
 }
 
 impl<'t> Tables<'t> {
-    /// Splits the slot tables into lanes of `len` slots, a value of [`lane_len`] or, for one lane, the slot count, each with `reserve[k]` insertion
-    /// steps from the pool's clock reserved in lane order. The lanes borrow the capture guard, which serializes the
+    /// Splits the slot tables into lanes of `len` slots, a value of [`lane_len`] or, for one lane, the slot count, each with `reserve[k]` installs
+    /// at the steps of `ages`. The lanes borrow the capture guard, which serializes the
     /// membership words the lanes and the fold write, so the lock stays held while any lane lives.
     ///
     /// # Panics
     ///
-    /// When a lane other than the last ends off a multiple of 64 slots, a lane past the
-    /// slots has a nonzero reservation, or the steps pass `u64::MAX`; the caller preflights the last two.
+    /// When a lane other than the last ends off a multiple of 64 slots, or a lane past the
+    /// slots has a nonzero reservation; the caller preflights the latter.
     pub(in crate::storage) fn lanes<'l>(
         &'l mut self,
-        live: &Pool,
+        _live: &Pool,
         _capture: &'l MutexGuard<'_, Capture>,
         len: usize,
-        reserve: &'l [u64],
+        (reserve, ages): (&'l [u64], Ages),
     ) -> impl Iterator<Item = Lane<'l>> + 'l {
         let slots = self.records.len();
-        let mut step = live.insert_step.load(Ordering::Relaxed);
         let leaves = slots.div_ceil(64).max(1);
         let (mut tails, mut keys, mut deadlines) =
             (&mut *self.tails, &mut *self.keys, &mut *self.deadlines);
@@ -132,11 +163,8 @@ impl<'t> Tables<'t> {
                     n / 64
                 }
             };
-            let last = step
-                .checked_add(steps)
-                .expect("the caller preflights the insertion clock");
             let shared = start.min(slots)..end;
-            let lane = Lane {
+            Lane {
                 start,
                 end,
                 records: &records[shared.clone()],
@@ -149,7 +177,8 @@ impl<'t> Tables<'t> {
                 generations: &generations[shared.clone()],
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
-                step: (step, last),
+                left: steps,
+                ages,
                 folded: Folded {
                     installed: 0,
                     rows: 0,
@@ -158,17 +187,15 @@ impl<'t> Tables<'t> {
                     head: POLICY_NONE,
                     tail: POLICY_NONE,
                     earliest: u32::MAX,
-                    last: step,
+                    last: 0,
                 },
-            };
-            step = last;
-            lane
+            }
         })
     }
 
     /// Folds the lanes' pending effects into the tables, in lane order, consuming each, and returns whether the earliest deadline
-    /// lowered, which the caller publishes. `turn` holds the writer session at the load's last install tick and is
-    /// `None` at every earlier fold.
+    /// lowered, which the caller publishes. `turn` is `Some` at the load's last install tick and `None` at every
+    /// earlier fold.
     pub(in crate::storage) fn fold_lanes(
         &mut self,
         live: &Pool,
@@ -204,12 +231,13 @@ impl<'t> Tables<'t> {
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
-        if let Some(turn) = turn.filter(|_| self.domain.head != self.domain.tail) {
+        if let Some(turn) = turn.filter(|_| self.domain.members > 0) {
             let from = match turn.hand {
                 Some(hand) => (hand as usize).min(slots),
                 None => drawn_slot(turn.writer, slots),
             };
-            self.link_from(from);
+            self.link_by_class(from, turn.ages);
+            clock = clock.max(turn.ages.end());
         }
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
@@ -218,27 +246,49 @@ impl<'t> Tables<'t> {
         installed > 0 && self.state.note_deadline(earliest)
     }
 
-    /// Links the domain's members in the order of the slots `from..slots` and then `0..from`: the first linked
-    /// slot in scan order becomes the tail, and `link_from` clears `domain.hand`.
-    fn link_from(&mut self, from: usize) {
-        let slots = self.records.len();
-        let (mut tail, mut newest) = (POLICY_NONE, POLICY_NONE);
-        for slot in (from..slots).chain(0..from) {
+    fn link_by_class(&mut self, from: usize, ages: Ages) {
+        let mut chains = [(POLICY_NONE, POLICY_NONE); AGE_CLASSES as usize];
+        let (mut lowest, mut above) = (POLICY_NONE, POLICY_NONE);
+        for slot in 0..self.records.len() {
             if word::checked(self.records[slot].word()) & LINKED == 0 {
                 continue;
             }
-            self.policy_next[slot] = newest;
-            match newest {
-                POLICY_NONE => tail = slot as u32,
+            let (oldest, newest) =
+                &mut chains[ages.class(self.steps[slot].load(Ordering::Relaxed))];
+            self.policy_next[slot] = *newest;
+            match *newest {
+                POLICY_NONE => *oldest = slot as u32,
                 older => self.records[older as usize].set_prev(slot as u32),
             }
-            newest = slot as u32;
+            *newest = slot as u32;
+            if lowest == POLICY_NONE {
+                lowest = slot as u32;
+            }
+            if above == POLICY_NONE && slot >= from {
+                above = slot as u32;
+            }
         }
-        if newest != POLICY_NONE {
-            self.records[newest as usize].set_prev(POLICY_NONE);
+        let (mut tail, mut head) = (POLICY_NONE, POLICY_NONE);
+        for (oldest, newest) in chains {
+            if oldest == POLICY_NONE {
+                continue;
+            }
+            self.policy_next[oldest as usize] = head;
+            match head {
+                POLICY_NONE => tail = oldest,
+                older => self.records[older as usize].set_prev(oldest),
+            }
+            head = newest;
         }
-        (self.domain.tail, self.domain.head) = (tail, newest);
-        (self.domain.hand, self.domain.swept) = (POLICY_NONE, false);
+        if head != POLICY_NONE {
+            self.records[head as usize].set_prev(POLICY_NONE);
+        }
+        (self.domain.tail, self.domain.head) = (tail, head);
+        let hand = match above {
+            POLICY_NONE => lowest,
+            slot => slot,
+        };
+        (self.domain.hand, self.domain.swept) = (hand, false);
     }
 }
 
@@ -251,7 +301,7 @@ fn cut<'s, T>(rest: &mut &'s mut [T], n: usize) -> &'s mut [T] {
 
 impl Lane<'_> {
     /// Installs `restored` for writer session `writer` within this lane: the slot leaves the free set, takes the restored
-    /// facts and the lane's next insertion step, joins the lane's policy sublist and becomes
+    /// facts and the insertion step of its age class, joins the lane's policy sublist and becomes
     /// `incarnation | Resident | LINKED | MARKER | 1 REF`.
     ///
     /// # Errors
@@ -262,7 +312,7 @@ impl Lane<'_> {
     /// # Panics
     ///
     /// When the slot lies outside the lane, a free slot's word carries a flag, a state, a count or a reserved bit, the
-    /// lane's steps are spent, the slot is policy-linked, its insertion step is nonzero, or its word changes under the
+    /// lane's reservation is spent, the slot is policy-linked, its insertion step is nonzero, or its word changes under the
     /// gate: each is an invariant violation, and the caller's hold fails closed.
     #[inline(always)]
     pub(crate) fn install(
@@ -301,10 +351,8 @@ impl Lane<'_> {
             return Err(RestoreRefusal::NotFree);
         }
         assert!(
-            self.step.0 < self.step.1,
-            "a lane installs within its reserved steps: step {} of last {}",
-            self.step.0,
-            self.step.1
+            self.left > 0,
+            "a lane installs within its reservation: slot {slot}"
         );
         assert!(
             word::checked(record.word()) & POLICY == 0
@@ -336,9 +384,11 @@ impl Lane<'_> {
         self.keys[local] = restored.key;
         self.deadlines[local] = restored.expiry.deadline_ns;
         self.lifetimes[local] = restored.expiry.lifetime_ms;
-        self.step.0 += 1;
-        self.steps[local].store(self.step.0, Ordering::Relaxed);
+        self.left -= 1;
+        let step = self.ages.step(restored.class);
+        self.steps[local].store(step, Ordering::Relaxed);
         let folded = &mut self.folded;
+        folded.last = folded.last.max(step);
         folded.earliest = folded.earliest.min(restored.expires_at_s);
         if folded.head == POLICY_NONE {
             folded.tail = slot as u32;
@@ -373,8 +423,7 @@ impl Lane<'_> {
     }
 
     /// The lane's pending effects, for [`Tables::fold_lanes`].
-    pub(crate) fn done(mut self) -> Folded {
-        self.folded.last = self.step.0;
+    pub(crate) fn done(self) -> Folded {
         self.folded
     }
 }
