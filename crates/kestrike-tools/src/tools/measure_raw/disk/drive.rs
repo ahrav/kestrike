@@ -20,7 +20,7 @@ use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
 
 const TEXT_MAX_BYTES: u64 = 1 << 16;
-const LOCKED_WITHIN: Duration = Duration::from_secs(10);
+const LOCKED_WITHIN: Duration = Duration::from_secs(60);
 
 /// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
 /// command's reaped children.
@@ -112,6 +112,11 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
             ended()
         )),
     }
+}
+
+pub(super) fn held_name(file: &File) -> io::Result<PathBuf> {
+    let own = Path::new("/proc").join(fs::read_link("/proc/self")?);
+    Ok(own.join("fd").join(file.as_raw_fd().to_string()))
 }
 
 fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
@@ -244,9 +249,7 @@ impl Drive {
             .custom_flags(libc::O_PATH)
             .open(path)
             .map_err(unopened)?;
-        let own = fs::read_link("/proc/self").map_err(unopened)?;
-        let pinned = Path::new("/proc").join(own).join("fd");
-        let pinned = pinned.join(pin.as_raw_fd().to_string());
+        let pinned = held_name(&pin).map_err(unopened)?;
         let facts = Facts::of(host, path, &pinned)?;
         if facts.serial != serial {
             return Err(format!(

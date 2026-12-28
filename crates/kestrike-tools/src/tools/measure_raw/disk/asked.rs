@@ -260,7 +260,8 @@ Behind each run the command reads the drive's identity and length again.
                  its runs of fio. The write of the record stands outside them
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to fio itself and to no script or
                  launcher: a stop ends the one process that the command started. The command asks it
-                 for its release ahead of the first write
+                 for its release ahead of the first write It holds that program open, so a name that
+                 another program takes meanwhile starts no other.
   --record FILE  a new file, made ahead of the first write and written whole at the end, in a
                  directory that the command may read
 Conditions, made by the command:
@@ -290,9 +291,9 @@ queues, as for reads and writes apart or for polling, is refused. N queues run o
 processors of the list. device_in_flight is a bound worked out from these and no reading: at most so
 many of asked_in_flight are at the device, since a queue holds one command fewer than its entries
 and each request takes as many commands as the smallest size asked needs. The rest waits in the
-kernel, but for neighbouring writes that it merges into one command. load_ahead_s counts the seconds
-ahead of a rung's count for which the rungs of its own climb had asked for as much in flight or
-more, its warm-up included; a point has its warm-up alone.
+kernel, but for neighbouring writes that it merges into one command. load_ahead_s is 12 s for each
+rung of the same climb right ahead of this one that asked for as much in flight or more, back to the
+first that asked for less, and this one's warm-up; a point has its warm-up alone.
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.
 requests and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the
 longest queue, and the rates are their quotient. processor_percent is one queue's mean share of its

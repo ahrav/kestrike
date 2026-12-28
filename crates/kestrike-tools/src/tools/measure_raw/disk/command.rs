@@ -17,7 +17,7 @@ use super::super::bounded::{unfinished, within};
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{Bound, climbed, holds, rises};
-use super::drive::{Counts, Drive, Host};
+use super::drive::{Counts, Drive, Host, held_name};
 use super::rung::{Block, Group, Job, Load, Side, groups};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::split::Split;
@@ -30,6 +30,7 @@ use crate::tools::measure_judge;
 
 const SECTOR_BYTES: u64 = 512;
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
+const FIO_JOBS_MAX: u64 = 4_096;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
@@ -61,6 +62,8 @@ struct Command<'c> {
     end: Instant,
     behind: Cell<Option<Vec<Counts>>>,
     cutoff: Cell<Option<Instant>>,
+    fio: String,
+    _fio: File,
 }
 
 #[derive(Default)]
@@ -231,6 +234,13 @@ impl Command<'_> {
         }
         let largest = self.split.as_ref().map_or(0, Split::largest);
         let size = |part: &Part| part.block.one().unwrap_or(largest);
+        let each = parts.as_ref().map_or(1, Vec::len) as u64;
+        let jobs = each * queues * self.drives.len() as u64;
+        if jobs > FIO_JOBS_MAX {
+            return Err(format!(
+                "the point takes {jobs} jobs, and fio runs {FIO_JOBS_MAX} at most"
+            ));
+        }
         let requests = match (&parts, self.asked.point) {
             (Some(parts), Some(point)) => (parts.iter().map(size).sum(), point.depth),
             _ if word == Word::Sweep => (largest.max(MIB), DEPTH_MAX),
@@ -286,7 +296,7 @@ impl Command<'_> {
 
     fn ended(&self, arguments: &[String], own: Option<Duration>) -> Result<Output, String> {
         self.going()?;
-        let mut child = measure_judge::launch(&self.asked.fio, arguments)?
+        let mut child = measure_judge::launch(&self.fio, arguments)?
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -341,7 +351,8 @@ impl Command<'_> {
         let (spent, after) = (own()?, self.counts()?);
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
-            let first = said.lines().next().unwrap_or_default();
+            let mut lines = said.lines().filter(|line| !line.contains("bs_unaligned"));
+            let first = lines.next().unwrap_or_default();
             return Err(format!("fio ended with {}: {first}", output.status));
         }
         self.drives
@@ -890,6 +901,16 @@ fn admitted<'c>(
         .drives
         .iter()
         .map(|(path, serial)| Drive::marked(host, path, serial, end));
+    measure_judge::launch(&asked.fio, &[])?;
+    (host.program)(Path::new(&asked.fio))?;
+    let unheld = |error: io::Error| format!("--fio {:?}: {error}", asked.fio);
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&asked.fio)
+        .map_err(unheld)?;
+    let fio = held_name(&held).map_err(unheld)?;
+    (host.program)(&fio)?;
     let mut command = Command {
         host,
         asked,
@@ -900,13 +921,13 @@ fn admitted<'c>(
         end,
         behind: Cell::new(None),
         cutoff: Cell::new(None),
+        fio: fio.display().to_string(),
+        _fio: held,
     };
     command.fits(word)?;
     let drives = command.drives.iter().enumerate();
     let queues = drives.map(|(at, drive)| drive.queues(command.cpus(at)));
     command.queues = queues.collect::<Result<_, _>>()?;
-    measure_judge::launch(&asked.fio, &[])?;
-    (host.program)(Path::new(&asked.fio))?;
     host.line("proc/self/io")?;
     Ok(command)
 }

@@ -5,7 +5,8 @@ use crate::paths::tests::Scratch;
 use crate::tools::measure_judge::DeviceHold;
 
 const STAND_IN: &str = r##"#!/bin/bash
-dir=${0%/*}
+dir=$(readlink -f "$0")
+dir=${dir%/*}
 if [ "$1" = --version ]; then
   echo asked >> "$dir/asked"
   cat "$dir/release"
@@ -611,7 +612,9 @@ echo NEW > \"$dir/sys/dev/block/259:0/device/serial\""
             "of 3221225472 now",
         ),
         (
-            "echo 'no engine' >&2; exit 3".to_owned(),
+            "echo 'fio: bs_unaligned may not work with raw io' >&2
+echo 'no engine' >&2; exit 3"
+                .to_owned(),
             "fio ended with exit status: 3: no engine",
         ),
         ("error=5".to_owned(), "it ended with error 5"),
@@ -781,22 +784,36 @@ fn a_name_that_moves_behind_the_read_of_its_serial_starts_no_fio() {
 }
 
 #[test]
-fn a_name_that_moves_behind_the_admission_leads_fio_to_the_marked_drive_alone() {
-    let cell = Cell::new("measure-raw-moved");
-    let alias = cell.at("alias");
-    std::os::unix::fs::symlink(cell.at("drive0"), &alias).expect("the alias");
-    let moved = "ln -sfn \"$dir/drive1\" \"$dir/alias\"\n";
-    cell.write("behavior", &format!("{moved}{NOTED}"));
-    let line = format!("--drive {}=SERIAL0 {COMMON} {POINT}", alias.display());
-    let refusal = cell.run(Word::Point, &line).expect_err("the name moved");
-    assert!(
-        refusal.contains("is not as it was at the hold"),
-        "{refusal}"
-    );
-    assert_eq!(
-        kept(&cell, "opened"),
-        format!("{}\n", cell.at("drive0").display())
-    );
+fn names_that_move_behind_the_admission_lead_to_the_marked_drive_and_the_checked_fio_alone() {
+    for condition in ["", " --condition fresh"] {
+        let cell = Cell::new("measure-raw-moved");
+        let alias = cell.at("alias");
+        std::os::unix::fs::symlink(cell.at("drive0"), &alias).expect("the alias");
+        let moved = "ln -sfn \"$dir/drive1\" \"$dir/alias\"\n";
+        cell.write("behavior", &format!("{moved}{NOTED}"));
+        let line = format!(
+            "--drive {}=SERIAL0 {COMMON} {POINT}{condition}",
+            alias.display()
+        );
+        let refusal = cell.run(Word::Point, &line).expect_err("the name moved");
+        assert!(
+            refusal.contains("is not as it was at the hold"),
+            "{refusal}"
+        );
+        assert_eq!(
+            kept(&cell, "opened"),
+            format!("{}\n", cell.at("drive0").display())
+        );
+    }
+    let cell = Cell::new("measure-raw-replaced");
+    let swap = "mv \"$dir/fio\" \"$dir/checked\"\nprintf '#!/bin/sh\\ntouch %s/other\\n' \"$dir\" > \"$dir/fio\"
+chmod 755 \"$dir/fio\"\n";
+    cell.write("behavior", &format!("[ \"$count\" = 1 ] && {{ {swap}}}\n"));
+    let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+    cell.run(Word::Point, &line)
+        .expect("the checked fio runs on");
+    assert_eq!(cell.starts(), 3);
+    assert!(!cell.at("other").exists());
 }
 
 #[test]
