@@ -20,7 +20,7 @@ use super::owner::{
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
+use super::timed::{Bounds, Ends, Mode, Row, Turns, forward, placed};
 use super::tools::{POLL, readable, threaded, until};
 use crate::failover::records::ShardRecord;
 
@@ -201,6 +201,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     tape: &'r Tape,
     slots: NonZeroUsize,
     fills: NonZeroUsize,
+    gets: Option<NonZeroUsize>,
     storing: Shape,
     clock: C,
     samples: Samples,
@@ -893,14 +894,15 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             filling: span.filling,
             ends: Ends::AtPoll,
         };
+        let apart = self.gets.map(|gets| [gets, self.fills]);
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
         let ahead = processor();
-        let ran = counted(
+        let ran = placed(
             &mut ops,
             &mut self.clock,
             (rows, &shape.classes),
             mode,
-            bounds,
+            (bounds, apart),
             &mut |sample| samples.take(sample),
         );
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
@@ -986,7 +988,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 
     fn fitted(&self) -> Result<(), Cut> {
-        let slots = self.slots.max(self.fills).get();
+        let slots = match self.gets {
+            Some(_) => self.fills.get(),
+            None => self.slots.max(self.fills).get(),
+        };
         let records = (self.plan.shape.classes.iter()).map(|class| class.staged());
         if let Some(largest) = overstaged(slots, records) {
             return Err(Cut::new(format!(
@@ -1263,6 +1268,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             .fills
             .and_then(|fills| NonZeroUsize::new(fills as usize)))
         .unwrap_or(slots),
+        gets: (plan.shape.values().gets).and_then(|gets| NonZeroUsize::new(gets as usize)),
         storing: plan.storing(),
         clock: forward(clock),
         samples,

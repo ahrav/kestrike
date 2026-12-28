@@ -66,6 +66,8 @@ pub(crate) struct Values {
     pub(crate) write_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
+    #[serde(skip_serializing)]
+    pub(crate) gets: Option<u32>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -85,6 +87,7 @@ impl Values {
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            gets: None,
         }
     }
 
@@ -229,6 +232,7 @@ impl Record {
                 read_buffers: None,
                 write_buffers: None,
                 fills: None,
+                gets: None,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -281,6 +285,17 @@ impl Record {
     pub(crate) fn filling(&self, fills: u32) -> Self {
         let values = Values {
             fills: Some(fills),
+            ..self.values
+        };
+        Self {
+            values,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn hitting(&self, gets: u32) -> Self {
+        let values = Values {
+            gets: Some(gets),
             ..self.values
         };
         Self {
@@ -648,7 +663,12 @@ pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), Str
 fn weighed(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let read_ops = shape.values().read_ops;
     let refused = |why: String| format!("{REFUSED}: {why}");
-    if read_ops < shape.concurrency {
+    if let Some(gets) = shape.values().gets.filter(|&gets| read_ops < gets) {
+        return Err(refused(format!(
+            "read_ops {read_ops} is below the {gets} gets in flight"
+        )));
+    }
+    if shape.values().gets.is_none() && read_ops < shape.concurrency {
         let floor = shape.concurrency;
         return Err(refused(format!(
             "read_ops {read_ops} is below rates.concurrency {floor}"

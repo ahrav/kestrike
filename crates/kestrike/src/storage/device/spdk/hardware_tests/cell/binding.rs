@@ -2233,6 +2233,10 @@ pub(crate) fn puts(kind: &str) -> Option<u32> {
     DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
+pub(crate) fn gets(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().gets)
+}
+
 /// One turn of the host's plan for a volume of `kind`: the datagrams it receives, and the bytes it copies into the storage, which the plan sets to that batch and one fragment more.
 pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
     let batch = plan_of(DeviceKind::parse(kind)?).dataplane().batch;

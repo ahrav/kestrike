@@ -11,11 +11,12 @@ use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::{Inputs, Reader};
 use super::cell::measure::{
-    Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
-    Untenured, admitted_alone, approved, begun, bind, clock_us, collides, concluded, device_of,
-    finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged, inside,
-    kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular, release,
-    runnable, sealing_inputs, settled, shed, short_held, stopped_in, tenures, timely, unwound,
+    Admitted, Asked, Claim, Concluded, Device, FILLS, GETS, MARK_PAUSE, SEALED_FILLS, SEALED_FIVE,
+    SEALED_GETS, SEALED_WHOLE, Standing, Tenures, Untenured, admitted_alone, apart, approved,
+    begun, bind, clock_us, collides, concluded, device_of, fills_held, fills_named, finished_held,
+    free_pages_of, generator, generator_timed, gets_named, guarded, hugepaged, inside, kind_gate,
+    load_of, mark_written, parted, pooled, published_pinned, queued, regular, release, runnable,
+    sealing_inputs, settled, shed, short_held, stopped_in, tenures, timely, unwound,
 };
 use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
@@ -41,9 +42,15 @@ composed measure: a workload file that ends with a composition member, against a
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, less
-KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT, which it ignores: it attaches the
-cases' clock, keeps the journal closed, fills at rates.concurrency and keeps the harness's bounds where
-KESTRIKE_CELL_SHAPE is unset. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
+KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_JOURNAL, which it ignores: it attaches the
+cases' clock, keeps the journal closed and keeps the harness's bounds where
+KESTRIKE_CELL_SHAPE is unset. It reads KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_GETS_IN_FLIGHT as that
+text states them, with three differences. With both unset every phase holds rates.concurrency requests in
+flight and each tenure's storage is planned for that many fills. A set variable is refused where
+KESTRIKE_CELL_SHAPE names no record, and holds the run to no count of the host's plan but the one the word
+plan reads. With either set, every phase holds the two counts apart, the phases of fills included, and where
+this text says rates.concurrency of a tenure's plan, of its marks or of a phase of fills, the fills in
+flight stand. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
@@ -228,7 +235,14 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
     }
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
+    let (gets, filling) = (gets_named(var)?, fills_named(var)?);
     if inputs.class != "characterization" {
+        if let Some(filling) = filling {
+            return Err(Reader::refused(FILLS, &filling.word(), SEALED_FILLS));
+        }
+        if let Some(gets) = gets {
+            return Err(Reader::refused(GETS, &gets.word(), SEALED_GETS));
+        }
         if compare == Compare::Edges {
             return Err(Reader::refused(
                 Compare::VARIABLE,
@@ -292,7 +306,20 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         Record::parse(&bytes)
     };
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
-    composed.spared(fills, plan.shape.concurrency)?;
+    let shape = (plan.shape.record.as_ref()).map(Record::json);
+    if gets.is_some() || filling.is_some() {
+        let kind = composed.workload.kind.as_str();
+        let counted = |asked: Option<Asked>, name, planned| {
+            let count = asked.map(|asked: Asked| asked.count(name, planned));
+            count.transpose().map(|count| count.map(Asked::Count))
+        };
+        let gets = counted(gets, GETS, binding::gets(kind))?;
+        let filling = counted(filling, FILLS, binding::puts(kind))?;
+        apart(&mut plan, (gets, filling), &inputs.class, (None, None))?;
+        fills_held(&plan)?;
+        plan.shape = plan.storing();
+    }
+    composed.spared(fills, plan.shape.filling())?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
     let tools = match Tools::pinned(&inputs.tools) {
@@ -312,7 +339,6 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     };
     let executable_sha256 =
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
-    let shape = (plan.shape.record.as_ref()).map(Record::json);
     let pools = Arena::Cell.pools(&plan.shape);
     let hugepages = hugepaged(inputs.hugepages, pools, free_pages)?;
     Ok(Checked {
@@ -816,6 +842,7 @@ fn measured(var: Var<'_>) -> i32 {
         pool_bytes,
         compared,
         concurrency: Some(concurrency),
+        gets_in_flight: plan.shape.values().gets,
         ..Attached::scripted()
     };
     let mut ended = cell_ended(

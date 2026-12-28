@@ -412,23 +412,63 @@ that it stands: it prints a reading of trust=trusted and exits 0, on AArch64 wit
 Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
 refused open states null.
-Optional: KESTRIKE_CELL_FILLS_IN_FLIGHT, the fills that load and refill hold in flight, the two phases whose
-rows are fills alone: a whole number of digits alone, 1 to 1024. Unset, a run of the class characterization
+Optional: KESTRIKE_CELL_FILLS_IN_FLIGHT, the fills that a run holds in flight: the word plan, or a whole
+number of digits alone, 1 to 1024. plan is the PUTs that the host's plan admits for the workload's kind, read
+from the plan with no rate stated; a run of the kind ebs, whose plan admits its PUTs by the volume's rates,
+names its count by number. Unset, a run of the class characterization
 that attaches the shape of the host's plan for its kind holds the lesser of rates.concurrency and the PUTs
-that plan admits. Every other run holds rates.concurrency where the variable is unset: a run that names a
+that plan admits in load and refill, the two phases whose rows are fills alone. Every other run holds
+rates.concurrency there where the variable is unset: a run that names a
 shape record, a workload of a kind the product plans no shape for, and a run of the class candidate,
 baseline or noise, since the runs of those classes give a sealed row its values and a sealed row is read
-from fills at the file's count. Steady, saturation and restart hold rates.concurrency in flight under
-either. Each tenure's storage holds a fill record for each of those fills, and leases and object rights for
-the larger of that count and rates.concurrency. A run that holds more fills than its write buffers less
+from fills at the file's count. With this variable and KESTRIKE_CELL_GETS_IN_FLIGHT both unset, steady,
+saturation and restart hold rates.concurrency requests in flight, of either kind. With either set, the run
+holds its gets and its fills in flight apart in every phase, as the next variable states. Each tenure's
+storage holds a fill record for each of those fills, and leases and object rights for
+the larger of that count and the gets in flight, which are rates.concurrency where no count of gets is
+stated. A run that holds more fills than its write buffers less
 one is refused at the input check as ReceiveBuffersBelowFills. The
 input check refuses a set variable beside the class
 candidate, baseline or noise; beside a workload whose kind the product selects no shape for and that names
-no shape record; above the PUTs of the host's plan, where the run attaches that plan's shape; where the
+no shape record; the word plan beside a named shape record; above the PUTs of the host's plan, where the run
+attaches that plan's shape; where the
 count times the largest record of a class is above 2^30 bytes, the owner's staged bound; and where the
 storage sized for the count is above the tenure's engine budget. The last two are checked again on the plan
 sized from the tape, behind the bind with exit 1.
 RECORD states the count under fills_in_flight.
+Optional: KESTRIKE_CELL_GETS_IN_FLIGHT, the gets that a run holds in flight, in the form of the variable
+above: plan is the GETs that the host's plan admits for the workload's kind. With either variable set the run
+holds two bounds in every phase whose loop serves requests, load, steady, saturation, restart and refill: at
+most the gets' count of gets and at most the fills' count of every other request in flight, an invalidation
+with the fills. The unset one of the two reads what it reads above: the fills the count of load and refill,
+the gets rates.concurrency. A request that ends at its start, as a get that misses, takes no place.
+In a paced phase, steady and restart, a due request whose kind is full waits in its kind's order, and a due
+request of the other kind starts where that kind has a place; a fill that a miss asks for waits in the fills'
+order. A request's latency counts from the instant the tape gives, its wait for a place included. A request
+that still waits at the end of the restart's span counts as unstarted there.
+In a closed phase, load, saturation and refill, the tape's order rules: the tape's next request starts when a
+place of its kind is free, and no request behind it starts ahead of it. The started requests are a prefix of
+the tape, so a mix keeps the tape's share of each kind. Where one kind is full and the other is not, a next
+request of the full kind holds the requests behind it, and the other kind's free places stand idle until it
+starts. So in a closed mix of 95 hits to 5 fills at 8 gets and 32 fills the hits are the full kind, the fills
+in flight stay near one, and the mix runs at the hits' rate over their share. The fills' bound is reached in
+a paced phase and in a closed phase of fills alone.
+Each tenure's storage follows the two counts: a fill record for each fill in flight and write buffers of one
+more than the fills, as above; read operations for the gets; lease credits of twice the larger count and 16,
+and object rights of one more than the larger count. A get in flight holds one lease credit and a fill two,
+so the input check refuses two counts whose gets and twice whose fills pass those credits together. It
+refuses a count of gets above the read_ops of the run's shape, each by the name of a set variable, and it
+refuses a set variable beside the class candidate, baseline or noise and beside a workload whose kind the
+product selects no shape for and that names no shape record.
+RECORD states under bounds the gets and the fills, and under in_flight, for each phase whose loop ran to its
+end, for gets and for fills: most, the most in flight at once; waited, the requests that started behind a
+reading at which the loop found them startable but for a place of their kind; and wait_p99_us, the 99th
+percentile of their waits from that reading to their start, read from counts in steps of an eighth, so it
+states a value at or above the percentile and less than an eighth above it, and null where none waited. A run
+with both variables unset states neither member.
+A raw arm that stands beside such a run holds the same two bounds: at most the gets' count of reads and at
+most the fills' count of writes in flight, each kind in its own order in a paced job, and the next request by
+the file's order in a closed job of a mix.
 Optional: KESTRIKE_CELL_JOURNAL, the journal of each tenure: closed, which is also what an unset variable
 reads, or plan. Another word, an empty one included, is refused at the input check, and plan is refused beside
 KESTRIKE_CELL_CLOCK=scripted, since under the scripted clock no block ages and the recovery share never refills.
@@ -490,11 +530,13 @@ The run leaves out the network card, the ring of a PUT's packets, the answers, a
 parse, its tag and its session.
 fragments is refused at the input check beside the whole compare, whose bodies no pool holds, beside a class
 other than characterization, and beside a workload of a kind the host plans no turn for.
-KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL, KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_BODIES are the
+KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_BODIES are the
 measure command's own: the
-composed measure and the measure of io2 attach the cases' clock, keep the journal closed, fill at
-rates.concurrency with whole bodies and keep the harness's bounds where
-KESTRIKE_CELL_SHAPE is unset. The composed measure reads KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this
+composed measure and the measure of io2 attach the cases' clock, keep the journal closed, take whole bodies
+and keep the harness's bounds where
+KESTRIKE_CELL_SHAPE is unset. The composed measure reads KESTRIKE_CELL_FILLS_IN_FLIGHT and
+KESTRIKE_CELL_GETS_IN_FLIGHT as its own usage text states them; the measure of io2 reads neither and holds
+rates.concurrency requests in flight. The composed measure reads KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this
 text states them. The measure of io2 reads neither: it compares whole, draws each body ahead of its fill and
 runs five phases.
 RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
