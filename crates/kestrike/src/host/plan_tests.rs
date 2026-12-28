@@ -5141,6 +5141,9 @@ struct Stopped {
     /// What the next tenure read of the object published ahead of the stop, and of the PUT's; `None` for a
     /// tenure whose duties did not run, which names no checkpoint for a next one to load.
     next: Option<[Fetched; 2]>,
+    /// The head of the suffix log at the stop's request and at the teardown's last round. Where the tenure's
+    /// duties run, a publication appends its record to that log in memory.
+    journal: Option<(u64, u64)>,
 }
 
 /// A tenure that publishes one object, takes a PUT of a second while its device answers nothing, and is
@@ -5156,6 +5159,7 @@ fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: 
     // The round of the stop's request, the writes the device held then and its writes' counts.
     let mut asked = None::<(u64, usize, [usize; 2])>;
     let (mut rounds, mut warm, mut device) = (0_u64, !duties, None);
+    let mut heads = (None::<u64>, None::<u64>);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         // The store's record is read each hundredth round: a round holds no more than a part of a pass.
@@ -5176,7 +5180,10 @@ fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: 
             outcome = put(client, &mut upload, (object_key(2), 0), &object, round.now).0;
         }
         let control = round.control;
+        let head = round.storage.with_suffix(|log| log.head()).ok();
+        heads.1 = head;
         let Some((at, _, _)) = asked else {
+            heads.0 = head;
             round.pace.set(u64::MAX);
             let write = Operation::Write;
             let counts = [control.accepted(write), control.delivered(write)];
@@ -5234,6 +5241,7 @@ fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: 
         rounds: stopped,
         published: outcome == Some(UploadOutcome::Published),
         next,
+        journal: heads.0.zip(heads.1),
     }
 }
 
@@ -5246,8 +5254,11 @@ fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: 
 /// never ends: the stop asks its driver's stop 5,000 rounds of 100 microseconds behind its request, with the
 /// write open, and the device delivers nothing. In both the device accepts no write behind the stop's
 /// request, so no metadata command follows the taken terminal, and the PUT's client never reads it published.
-/// Each history runs twice: over an owner that publishes in its own turns, and over one whose duties run, where
-/// the next tenure loads warm, reads the object published ahead of the stop and misses the PUT's.
+/// Each history runs twice: over an owner that publishes in its own turns, and over one whose duties run. There
+/// the suffix log's head, which a publication advances in memory, stands at the teardown's last round where it
+/// stood at the stop's request, and the next tenure loads warm, reads the object published ahead of the stop
+/// and misses the PUT's. The shut-down owner's report holds no count of published PUTs, so the case reads the
+/// log's head in its place.
 ///
 /// The owner ends every request ahead of the volume's close, so the PUT is no longer there when its write's
 /// terminal comes: a taken terminal can acknowledge nothing. An owner that kept serving through the wait in
@@ -5274,6 +5285,15 @@ fn a_write_that_ends_in_a_stop_s_wait_answers_no_put_and_publishes_nothing() {
             ((1, 0, 0), false, read),
             "duties {duties}"
         );
+        for stopped in [taken, dropped] {
+            let (asked, last) = stopped.journal.expect("the storage's suffix log reads");
+            assert_eq!(
+                asked, last,
+                "the log's head moved behind the stop: {stopped:?}"
+            );
+            // Where the duties run, the log holds the record of the object published ahead of the stop.
+            assert_eq!(asked > 0, duties, "{stopped:?}");
+        }
         assert!(
             (wait..wait + 20).contains(&dropped.rounds),
             "duties {duties}: {dropped:?}"

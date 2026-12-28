@@ -37,7 +37,7 @@ fn round(depth: u32, ends: bool) -> Stopped {
         &storage,
         &arena,
         (disk, authority),
-        depth,
+        (depth, table_depth(depth)),
         now_us,
         step,
         10_000_000,

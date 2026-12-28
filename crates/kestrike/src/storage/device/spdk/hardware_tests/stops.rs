@@ -85,7 +85,7 @@ pub(super) fn rounds_of(value: Option<std::ffi::OsString>) -> Result<u32, String
         .ok_or("KESTRIKE_FENCE_TRIALS is a whole number from 1 to 1000".to_owned())
 }
 
-/// Attaches `disk` under `authority` with a table of [`table_depth`] slots, opens the volume, starts fills of
+/// Attaches `disk` under `authority` with a table of `table` slots, opens the volume, starts fills of
 /// [`PER_FILL`] write commands until `depth` commands stand at the device, and stops the volume as a served
 /// owner's stop does. `now_us` reads the stop's clock and `step` lets the device move between two polls.
 ///
@@ -97,7 +97,7 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
     storage: &Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
     (disk, authority): (D, ServingAuthority),
-    depth: u32,
+    (depth, table): (u32, u16),
     mut now_us: impl FnMut() -> u64,
     mut step: impl FnMut(),
     patience_us: u64,
@@ -108,7 +108,7 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         authority,
-        table_depth(depth),
+        table,
         TICK,
         &mut EngineBudget::new(1 << 26),
     )
@@ -235,10 +235,15 @@ pub(super) fn stops() {
         let began = Instant::now();
         let (registration, disk) = start_under(&lock, &env, &arena, config, policy);
         let attach = began.elapsed();
+        // A driver that keeps fewer commands than the round asks holds the table to its queue: with the read
+        // share lent, the writes then take every slot but the metadata command's and the reservation commands'.
+        let granted = u16::try_from(disk.geometry().queue_depth).unwrap_or(u16::MAX);
+        let table = table_depth(depth).min(granted);
         let now_us = || clock.elapsed().as_micros() as u64;
         let held = (disk, authority);
+        let counts = (depth, table);
         let (stopped, mut disk) =
-            stopped_with_writes_open(&storage, &arena, held, depth, now_us, || {}, patience);
+            stopped_with_writes_open(&storage, &arena, held, counts, now_us, || {}, patience);
         stop(&mut disk);
         teardown(registration, disk);
         eprintln!(
