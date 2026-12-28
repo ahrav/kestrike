@@ -43,7 +43,7 @@
 //! - `SideListCoversSnapshot`: [`Duties::capturing`] admits a policy whose side list holds at least
 //!   `min(n_max, slot_bound)` entries, the most members of one pass's snapshot. An owner removes up to
 //!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
-//!   `walk_slots` a turn, [`UNIT_ENTRIES`] or the plan's 410, so removals ahead of the cursor can reach every member
+//!   `walk_slots` a turn, [`UNIT_ENTRIES`] or [`WALK_SLOTS_MOST`], so removals ahead of the cursor can reach every member
 //!   of the snapshot.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
 //!   read at the call. A pass starts only once the open reached `Opened`, which follows `Live`; a storage attaches
@@ -68,7 +68,7 @@ use crate::storage::checkpoint::{
 use crate::storage::store::{Read, Store, WatermarkLog};
 use crate::storage::{
     CaptureError, CapturePolicy, Disk, Encode, Encoded, EngineBudget, Leftovers, Panicked,
-    Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited,
+    Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited, WALK_SLOTS_MOST,
 };
 
 /// The pass retries three consecutive failed commands or mismatches and abandons on the fourth. A read-back resets
@@ -77,7 +77,7 @@ const UNIT_RETRIES: u32 = 3;
 
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
 /// `SideListCoversSnapshot` rests on.
-const _: () = assert!(INVALIDATIONS >= UNIT_ENTRIES as usize);
+const _: () = assert!(INVALIDATIONS >= WALK_SLOTS_MOST as usize);
 
 /// A tenure's capture policy and pass, the budget the walk's copy of a cut and each encode's input and units are
 /// checked against, and the counts [`Duties::captures`] reports.

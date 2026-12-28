@@ -167,7 +167,7 @@ use super::config::Config;
 use super::duties::Periods;
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
     Layout, MAX_ROOT_UNIT, Reach, ShardRecord, UNIT_ENTRIES, VolumeRecord, prefix_floor, slot_units,
@@ -268,10 +268,6 @@ const SLOTS: u64 = 4;
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
 const CAPTURE_UNIT_NS: u64 = 100_000;
-/// The slots one walk turn of a capture pass visits on an instance NVMe drive: the entries of ten checkpoint units.
-const WALK_NVME: u32 = 10 * UNIT_ENTRIES as u32;
-// An owner's held INVALIDATE pairs number at least the slots of the longest walk turn.
-const _: () = assert!(WALK_NVME == 410 && WALK_NVME as usize <= crate::net::INVALIDATIONS);
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
 /// tenure inside it resumes the tenure in place.
 const ROLL_US: u64 = 10_000_000;
@@ -696,10 +692,9 @@ impl Plan {
             AttachShape::expected(entry.kind, CHUNK)
         });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
-        let walk_slots = match mapped.map(|entry| entry.kind) {
-            Some(DeviceKind::Nvme) => WALK_NVME,
-            Some(DeviceKind::Ebs | DeviceKind::Hdd) | None => UNIT_ENTRIES as u32,
-        };
+        let walk_slots = mapped.map_or(UNIT_ENTRIES as u32, |entry| {
+            AttachShape::walk_slots(entry.kind)
+        });
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
