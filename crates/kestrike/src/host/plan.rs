@@ -198,11 +198,10 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
-    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    VolumeWatermarks,
+    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PhysicalClock, PlacementConfig,
+    Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare, ReservationLimits,
+    ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges, StorageConfig,
+    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -246,6 +245,8 @@ const CHANGES_A_KEY: u64 = 4;
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
+// A grant that states nothing of its volume states the spare slots, which every layout keeps free.
+const _: () = assert!(HostGrant::UNSTATED.free_slots == SPARE);
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
 /// low-unit mark on small volumes.
 const ALLOWANCE_SHARE: u64 = 128;
@@ -744,6 +745,23 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
     Requests::of(shaped, clients).counted(config)
 }
 
+/// The free-slot mark of a volume of `slots` object slots over `keys` keys: the greater of `slots - keys` and
+/// one slot per [`SLOT_SHARE`] slots, the latter capped at [`FREE_SLOTS_MOST`]. `None` where `keys` exceed
+/// `slots`.
+fn free_slots(slots: usize, keys: usize) -> Option<usize> {
+    let spare = slots.checked_sub(keys)?;
+    Some(spare.max((slots / SLOT_SHARE).min(FREE_SLOTS_MOST)))
+}
+
+/// The free-slot mark of the layout that `keys` keys of at most `largest` bytes plan ([`free_slots`]), which
+/// the attach shape's rule takes its PUTs from. `None` for a sizing whose layout or key count [`Plan::of`]
+/// refuses.
+fn planned_free_slots(keys: u64, largest: usize) -> Option<u32> {
+    let layout = layout(keys, largest as u64, SPARE).ok()?;
+    let free = free_slots(layout.entries as usize, usize::try_from(keys).ok()?)?;
+    u32::try_from(free).ok()
+}
+
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
@@ -764,9 +782,7 @@ fn watermarked(
         .zip(charges(removes_a_block()))
         .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(requests) + 1).checked_mul(largest);
-    let slots = config.volume.slot_count;
-    let free =
-        (slots.checked_sub(keys)).map(|spare| spare.max((slots / SLOT_SHARE).min(FREE_SLOTS_MOST)));
+    let free = free_slots(config.volume.slot_count, keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -960,6 +976,12 @@ impl Plan {
             Reach::Shared => Some(ReportShare::of(config.limits)),
             Reach::Instance | Reach::Attached => None,
         };
+        let body = (usize::try_from(config.object_bytes).ok())
+            .filter(|_| config.object_bytes <= OBJECT_LIMIT);
+        let largest = body.and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
+        // The layout follows the sizing keys alone, so its free-slot mark stands ahead of the shape. A sizing
+        // that is refused below states the spare slots, and its refusal keeps its place behind the shape's.
+        let marked = largest.and_then(|(_, largest)| planned_free_slots(config.keys_max, largest));
         let grant = HostGrant {
             operations: config.volume_iops,
             bytes: config.volume_bytes_per_sec,
@@ -967,6 +989,7 @@ impl Plan {
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             open_writes: OPEN_WRITES,
+            free_slots: marked.unwrap_or(SPARE),
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);
@@ -978,9 +1001,6 @@ impl Plan {
         let pass = AttachShape::pass_share(kind);
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
-        let body = (usize::try_from(config.object_bytes).ok())
-            .filter(|_| config.object_bytes <= OBJECT_LIMIT);
-        let largest = body.and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
         let (body, largest) = largest.ok_or_else(|| {
             refused(&OBJECT)(format!(
                 "the largest object of {} bytes passes its limit of {OBJECT_LIMIT} bytes: an owner caches \
@@ -1086,7 +1106,7 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let pools = pools(commands, report, &shaped);
+        let pools = pools(commands, report, &shaped, &grant);
         let backing = arena_of(&storage, &pools).validate();
         let backing = backing
             .map(|arena| arena.charge())
@@ -1357,7 +1377,7 @@ impl Plan {
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
         DataplaneConfig {
             arena: self.arena(),
-            receive: receive(&self.shaped),
+            receive: receive(&self.shaped, &self.grant),
             reserve: RECEIVE.1,
             descriptors: 256,
             batch: self.owner.batch as usize,
@@ -1617,21 +1637,20 @@ impl Composes for Next {
     }
 }
 
-/// The buffers of the packet receive pool for `shaped`: the control reserve and data buffers for a window of
-/// each PUT its write buffers can back, half of them and at most [`PUTS_MAX`], and no fewer than [`RECEIVE`]
-/// holds. The count follows the write buffers and not the PUTs, so two plans of one grant over two queues hold
-/// one pool.
-fn receive(shaped: &Shaped) -> u32 {
-    let windows = PUTS_MAX
-        .min(shaped.write_buffers / 2)
-        .saturating_mul(WINDOW);
+/// The buffers of the packet receive pool for `shaped` under `grant`: the control reserve and data buffers for
+/// a window of each PUT that its write buffers and the volume's free slots back
+/// ([`AttachShape::puts_backed`]), and no fewer than [`RECEIVE`] holds. The count follows the write buffers and
+/// the free slots and not the PUTs, so two plans of one grant over two queues hold one pool.
+fn receive(shaped: &Shaped, grant: &HostGrant) -> u32 {
+    let windows =
+        AttachShape::puts_backed(shaped.write_buffers, grant.free_slots).saturating_mul(WINDOW);
     RECEIVE.0.max(RECEIVE.1.saturating_add(windows))
 }
 
 /// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the
 /// attach shape's length, `commands` buffers for the reservation commands, each long enough for a report of
 /// `report` bytes, and the two packet kinds.
-fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
+fn pools(commands: u32, report: u32, shaped: &Shaped, grant: &HostGrant) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -1647,7 +1666,11 @@ fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
             shaped.maintenance_buffers(),
             buffer_bytes,
         ),
-        pool(PoolKind::PacketReceive, receive(shaped), BUFFER_BYTES),
+        pool(
+            PoolKind::PacketReceive,
+            receive(shaped, grant),
+            BUFFER_BYTES,
+        ),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),
     ]

@@ -1476,6 +1476,7 @@ fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted(
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: 64,
     };
     let shaped = |(reads, depth): (u32, u16), queue: u32| {
         let pools = specs_with((4, 262_144), (9, 262_144), maintenance_len(), 0);
