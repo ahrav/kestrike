@@ -15,7 +15,8 @@
 //! field can read, and judges the row's label and filter alone: not every such view is one a writer seals.
 //!
 //! Two rows outside those five and both tables, `capture-side-list` and `withdrawn-regression`, have one case each here:
-//! it holds that the row fires once for a run of matching reports of one host, shard and volume, across tenures.
+//! it holds that the row fires once for a run of matching reports of one host, shard and volume, across tenures. The
+//! case of `withdrawn-regression` also holds the class the row ships with, which the validator leaves to either value.
 
 use serde_json::{Value, json};
 
@@ -322,10 +323,12 @@ fn the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures() {
 
 /// `withdrawn-regression` keys a series by host, shard and volume, so a second tenure withdrawn for a regression in the
 /// report behind the first continues the run and fires nothing. The entry of a serving tenure between the two ends the
-/// run. A row that keyed its series by the tenure would page twice for one fault of the store.
+/// run. A row that keyed its series by the tenure would page twice for one fault of the store. The row ships as a
+/// protocol event: the label it reads is a cause the serving machine records, and it holds no threshold of an operator.
 #[test]
 fn the_regression_row_fires_once_a_run_of_withdrawn_reports_across_tenures() {
     let regression = row(&catalog(), "withdrawn-regression");
+    assert_eq!(regression["class"], "protocol-event");
     let tenure = |epoch: u32, serving, withdrawal| {
         report(VolumeEntry {
             serving: Some(serving),
