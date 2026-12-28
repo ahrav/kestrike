@@ -154,7 +154,7 @@ impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
 /// `Ended` holds the word and key of each ended operation in the order in which [`Counted`] hands the outcomes to the timed loop, from `start` or from `settle`.
 pub(super) type Ended = RefCell<Vec<(Word, u64)>>;
 
-pub(super) type Replaced = BTreeMap<u64, u64>;
+pub(super) type Current = BTreeMap<u64, Option<u64>>;
 
 /// `taken` removes and returns the word of the first entry of `key` whose word issues as `op`. A fill and a replace of one key both issue as `Op::Fill`, and the order of `ended` tells them apart.
 pub(super) fn taken(ended: &Ended, op: Op, key: u64) -> Option<Word> {
@@ -172,7 +172,10 @@ struct Flight {
     invalidated: bool,
     /// `start` uses the prepared `held` result only when `probed == request`. On invalidation acknowledgment, `Some(true)` counts as held and `Some(false)` as absent. A lookup error yields `None` and contributes to neither count.
     held: Option<bool>,
-    floor: u64,
+    /// `right` records the key's version at the start of the get.
+    right: Option<u64>,
+    /// `acked` records each version acknowledged for the key while the get is in flight.
+    acked: Vec<u64>,
     asked_us: Option<u64>,
 }
 
@@ -202,7 +205,7 @@ pub(super) struct Counted<'c, 's, O> {
     stopped: bool,
     failed: u64,
     versions: Vec<(u64, u64)>,
-    replaced: &'c mut Replaced,
+    current: &'c mut Current,
     turn: Option<Shipped>,
     /// `met` holds the cause of a refusal that the planned turn found at the fill's own start. `unstarted` takes it in place of a second ask.
     met: Option<String>,
@@ -218,7 +221,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         mut ops: O,
         (storage, classes, cut_us): (&'s Storage<TestPlatform>, &'c [Class], u64),
         clock: &'c mut dyn FnMut() -> Option<u64>,
-        (ended, replaced): (&'c Ended, &'c mut Replaced),
+        (ended, current): (&'c Ended, &'c mut Current),
         retry: bool,
     ) -> Option<Self> {
         ops.declined(None);
@@ -226,7 +229,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             failed: ops.writes_failed(),
             reads: ops.reads_submitted(),
             versions: ops.hit_versions(),
-            replaced,
+            current,
             turn: None,
             met: None,
             until_us: None,
@@ -517,12 +520,20 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         }
     }
 
-    fn older(&mut self, flight: &Flight) -> bool {
+    fn wrong(&mut self, flight: &Flight) -> bool {
         self.versions.extend(self.ops.hit_versions());
         let at = (self.versions.iter()).position(|&(id, _)| id == flight.id);
-        let reported = at.map(|at| self.versions.swap_remove(at).1);
-        let last = self.replaced.get(&flight.request.key).copied().unwrap_or(0);
-        reported.is_some_and(|version| version < flight.floor.min(last))
+        let Some(reported) = at.map(|at| self.versions.swap_remove(at).1) else {
+            return false;
+        };
+        let key = flight.request.key;
+        let begun = |held: &&Flight| {
+            let write = matches!(held.word, Word::Fill | Word::Replace);
+            write && held.request.key == key && !self.again.contains(&held.id)
+        };
+        let mut writes = self.flights.iter().filter(begun);
+        let in_flight = writes.any(|held| held.request.version == reported);
+        flight.right != Some(reported) && !flight.acked.contains(&reported) && !in_flight
     }
 
     fn handed(&mut self, flight: Flight, outcome: Outcome, started: bool) -> Option<Outcome> {
@@ -534,22 +545,32 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         let revoked = fill && outcome == Outcome::Error && flight.invalidated;
         let outcome = match (word, outcome) {
             _ if revoked => Outcome::Refused,
-            (Word::Get, Outcome::Hit) if self.older(&flight) => Outcome::Mismatched,
+            (Word::Get, Outcome::Hit) if self.wrong(&flight) => Outcome::Mismatched,
             _ => outcome,
         };
         match (word, outcome) {
-            (Word::Replace, Outcome::Acked) => {
-                self.replaced.insert(request.key, request.version);
+            (Word::Fill | Word::Replace, Outcome::Acked) => {
+                match request.version {
+                    1 => self.current.remove(&request.key),
+                    version => self.current.insert(request.key, Some(version)),
+                };
+                let reading =
+                    |held: &&mut Flight| held.word == Word::Get && held.request.key == request.key;
+                for held in self.flights.iter_mut().filter(reading) {
+                    held.acked.push(request.version);
+                }
             }
-            (Word::Fill, Outcome::Acked) => {
-                self.replaced.remove(&request.key);
-                let body = self
-                    .classes
-                    .get(request.class)
-                    .map_or(0, |class| class.body);
-                self.fill_bytes = self.fill_bytes.saturating_add(body as u64);
+            (Word::Invalidate, Outcome::Acked) => {
+                self.current.insert(request.key, None);
             }
             _ => {}
+        }
+        if (word, outcome) == (Word::Fill, Outcome::Acked) {
+            let body = self
+                .classes
+                .get(request.class)
+                .map_or(0, |class| class.body);
+            self.fill_bytes = self.fill_bytes.saturating_add(body as u64);
         }
         if outcome == Outcome::Refused {
             let declined = (self.ops).declined((word != Word::Invalidate).then_some(flight.id));
@@ -685,7 +706,11 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             word,
             invalidated: false,
             held,
-            floor: self.replaced.get(&request.key).copied().unwrap_or(0),
+            right: match self.current.get(&request.key) {
+                None => Some(1),
+                Some(version) => *version,
+            },
+            acked: Vec::new(),
             asked_us: None,
         };
         let started = self.begun(id, request, word);

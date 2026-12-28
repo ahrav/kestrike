@@ -144,10 +144,13 @@ counts as lookup with that error. A fill or a replace that ends in error behind 
 as refused with the cause revoked; a failed write of such a fill reads the same. An invalidation counts as
 accepted where its start stays in flight or is acknowledged. One whose start ends in error counts as not
 accepted, whatever the storage did with it, so a fill that it revoked reads as an error.
-A get that completes as a hit at an older version than its key's last acknowledged write ends mismatched: it
-is a mismatched row of the samples and counts under get and mismatched, and it is a hit of no measure. The
-last write is the key's last acknowledged fill or replace, read at the get's start and again at its end, and
-the lower version of the two readings is the one the hit is held to.
+A get that completes as a hit ends mismatched unless its version is one of three: the key's version at the
+get's start, a version at which a fill or a replace of the key was acknowledged between the get's start and
+its end, or the version of a fill or a replace of the key that is in flight at the get's end. The key's
+version is that of its last acknowledged fill or replace in any phase and any tenure since the volume was
+zeroed, and 1 for a key with none. Behind an acknowledged invalidation the key holds no object, so no
+version is right until a fill of the key is acknowledged or in flight. A mismatched get is a mismatched row
+of the samples, counts under get and mismatched, and is a hit of no measure.
 An invalidation's absence lookup is taken at its preparation, ahead of its row's start reading: the row's
 span from its start leaves the lookup out, and its span from its intended time holds it. The row of a refused
 start includes the second ask.

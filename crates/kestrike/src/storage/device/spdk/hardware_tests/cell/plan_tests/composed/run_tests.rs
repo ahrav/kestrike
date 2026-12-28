@@ -12,7 +12,7 @@ use super::cell::sim::Sim;
 use super::cell::tape::Tape;
 use super::cell::tools::sha256_of;
 use super::input::{Composed, Fills, Member};
-use super::ops::Replaced;
+use super::ops::Current;
 use super::rig::made;
 use super::run::{Bench, Given, Ran, Runner, five_phases};
 use super::tape::Taped;
@@ -840,7 +840,7 @@ fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
 
 struct Watched<'s, 'a> {
     sim: &'s mut Sim<'a>,
-    seen: Vec<Replaced>,
+    seen: Vec<Current>,
 }
 
 impl<'a> Bench<'a> for Watched<'_, 'a> {
@@ -850,7 +850,7 @@ impl<'a> Bench<'a> for Watched<'_, 'a> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         let ran = run.stretch(self.sim, stretch);
-        self.seen.push(run.replaced.clone());
+        self.seen.push(run.current.clone());
         ran
     }
 
@@ -859,7 +859,7 @@ impl<'a> Bench<'a> for Watched<'_, 'a> {
     }
 }
 
-fn fixture_run_watched(clocks: Option<&Clocks>) -> (Ran, Vec<Replaced>) {
+fn fixture_run_watched(clocks: Option<&Clocks>) -> (Ran, Vec<Current>) {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
@@ -890,21 +890,19 @@ fn fixture_run_watched(clocks: Option<&Clocks>) -> (Ran, Vec<Replaced>) {
 }
 
 #[test]
-fn the_run_s_one_map_of_acknowledged_replaces_passes_the_restart_and_is_cleared_at_each_zeroing() {
+fn the_run_s_one_map_of_current_versions_passes_the_restart_and_is_cleared_at_each_zeroing() {
     let (ran, seen) = fixture_run_watched(None);
     assert_eq!(ran.cell.cut, None);
-    let held = |pairs: &[(u64, u64)]| pairs.iter().copied().collect::<Replaced>();
+    let held = |pairs: &[(u64, Option<u64>)]| pairs.iter().copied().collect::<Current>();
+    let served = held(&[(0, Some(2)), (2, Some(13)), (4, Some(7)), (7, None)]);
     assert_eq!(
         seen,
-        [
-            held(&[]),
-            held(&[(0, 2), (2, 13), (4, 7)]),
-            held(&[]),
-            held(&[])
-        ],
+        [held(&[]), served, held(&[]), held(&[])],
         "behind the first zeroing, the serving stretch, the second zeroing and the refill: steady \
-         acknowledges the tape's replaces of key 0 at 2, of key 2 at 6 and at 13 and of key 4 at 7, \
-         and the warm tenure, which the serving stretch ends with, acknowledges no replace and no fill"
+         acknowledges the tape's replaces of key 0 at 2, of key 2 at 6 and at 13 and of key 4 at 7 \
+         and its invalidations of keys 5, 3 and 7, a fill of version 1 follows for key 5 in steady \
+         and for key 3 in the saturation, and the warm tenure, which the serving stretch ends with, \
+         acknowledges no replace and no fill"
     );
     let warm = phased(&ran, "restart");
     let acked = ["replace", "fill"].map(|word| count(&warm["ended"][word]["acked"]));

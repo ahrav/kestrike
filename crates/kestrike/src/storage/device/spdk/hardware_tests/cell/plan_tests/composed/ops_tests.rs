@@ -8,7 +8,7 @@ use super::cell::owner::{Cut, ENGINE_BUDGET, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
-use super::ops::{Counted, Ended, Replaced, Reporting, Word, taken};
+use super::ops::{Counted, Current, Ended, Reporting, Word, taken};
 use super::rig::substitute;
 use super::rig_tests::member;
 use crate::storage::device::sim::{Fault, Stage};
@@ -230,8 +230,8 @@ fn over(
     scripted.closes = (closed == Closed::AtTheFirstStart).then_some(storage);
     let cut_us = late.map_or(u64::MAX, |_| CUT_US);
     let of = (storage, CLASSES.as_slice(), cut_us);
-    let mut replaced = Replaced::new();
-    let held = (&ended, &mut replaced);
+    let mut current = Current::new();
+    let held = (&ended, &mut current);
     let mut ops = Counted::over(scripted, of, &mut call_clock, held, filling).unwrap();
     if closed == Closed::AheadOfTheRows {
         storage.close();
@@ -650,6 +650,116 @@ fn a_hit_of_an_older_version_than_the_key_s_last_acknowledged_write_ends_mismatc
     assert_eq!(hits, 7, "a hit with no reported version stays a hit");
 }
 
+fn gets_of(rows: &[Row], answers: &[(u64, &[Answer])], reported: &[u64]) -> Vec<Outcome> {
+    let key = answers[0].0;
+    REPORTED.set(HashMap::from([(key, reported.iter().copied().collect())]));
+    let ran = looped(rows, answers, false);
+    let unread = REPORTED.take();
+    assert!(
+        unread.values().all(VecDeque::is_empty),
+        "each get took its version: {unread:?}"
+    );
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let gets = ran.samples.iter().filter(|(word, _)| *word == Word::Get);
+    gets.map(|(_, sample)| sample.outcome).collect()
+}
+
+#[test]
+fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_flight_and_at_one_in_flight_at_its_end()
+ {
+    use Outcome::{Hit, Mismatched};
+    let get = |key: u64| row(Op::Get, key, 1);
+    let acked = Answer::Now(Outcome::Acked);
+    let (hit, later) = (Answer::Later(1, Hit), Answer::Later(3, Outcome::Acked));
+    let invalidate = |key: u64| row(Op::Invalidate, key, 1);
+    type Sequence<'s> = (&'s str, &'s [Row], &'s [Answer], &'s [u64], &'s [Outcome]);
+    let sequences: [Sequence<'_>; 11] = [
+        (
+            "a replace at 6 acknowledged over one at 13: a hit of 13 and then one of 6",
+            &[fill(0, 13), fill(0, 6), get(0), get(0)],
+            &[acked, acked, hit, hit],
+            &[13, 6],
+            &[Mismatched, Hit],
+        ),
+        (
+            "a fill of version 1 acknowledged behind a replace at 7: a hit of 7 and then one of 1",
+            &[fill(0, 7), fill(0, 1), get(0), get(0)],
+            &[acked, acked, hit, hit],
+            &[7, 1],
+            &[Mismatched, Hit],
+        ),
+        (
+            "a hit behind an acknowledged invalidation, and one behind the fill acknowledged after it",
+            &[invalidate(0), get(0), fill(0, 1), get(0)],
+            &[acked, hit, acked, hit],
+            &[1, 1],
+            &[Mismatched, Hit],
+        ),
+        (
+            "a get that starts at version 9, in flight while a replace at 11 is acknowledged, returns 9",
+            &[fill(0, 9), get(0), fill(0, 11)],
+            &[acked, Answer::Later(3, Hit), acked],
+            &[9],
+            &[Hit],
+        ),
+        (
+            "the same get returns 11",
+            &[fill(0, 9), get(0), fill(0, 11)],
+            &[acked, Answer::Later(3, Hit), acked],
+            &[11],
+            &[Hit],
+        ),
+        (
+            "the same get returns 4",
+            &[fill(0, 9), get(0), fill(0, 11)],
+            &[acked, Answer::Later(3, Hit), acked],
+            &[4],
+            &[Mismatched],
+        ),
+        (
+            "a get behind an invalidation that ends while a fill of version 1 is in flight returns 1",
+            &[invalidate(0), fill(0, 1), get(0)],
+            &[acked, later, hit],
+            &[1],
+            &[Hit],
+        ),
+        (
+            "the same get returns 2",
+            &[invalidate(0), fill(0, 1), get(0)],
+            &[acked, later, hit],
+            &[2],
+            &[Mismatched],
+        ),
+        (
+            "a get of a key at version 1 that ends while a replace at 8 is in flight returns 1",
+            &[fill(0, 8), get(0)],
+            &[later, hit],
+            &[1],
+            &[Hit],
+        ),
+        (
+            "the same get returns 8",
+            &[fill(0, 8), get(0)],
+            &[later, hit],
+            &[8],
+            &[Hit],
+        ),
+        (
+            "the same get returns 7",
+            &[fill(0, 8), get(0)],
+            &[later, hit],
+            &[7],
+            &[Mismatched],
+        ),
+    ];
+    let (mut seen, mut right) = (Vec::new(), Vec::new());
+    for (named, rows, answers, reported, outcomes) in sequences {
+        seen.push((named, gets_of(rows, &[(0, answers)], reported)));
+        right.push((named, outcomes.to_vec()));
+    }
+    assert_eq!(seen, right);
+}
+
 type Stretch<'p> = (&'p [Row], &'p [(u64, &'p [Answer])], bool);
 
 /// Each phase gets a fresh `Counted` wrapper. `phased` opens storage before the first phase and replaces it at the start of each phase marked `restarted`.
@@ -663,7 +773,7 @@ fn phased(phases: &[Stretch<'_>]) -> Vec<Vec<(u64, Outcome)>> {
         Some(now.get())
     };
     let mut storage = opened();
-    let mut replaced = Replaced::new();
+    let mut current = Current::new();
     let mut gets = Vec::new();
     for &(rows, answers, restarted) in phases {
         if restarted {
@@ -673,7 +783,7 @@ fn phased(phases: &[Stretch<'_>]) -> Vec<Vec<(u64, Outcome)>> {
         let ended = Ended::default();
         let scripted = Scripted::over(answers, &log);
         let of = (storage, CLASSES.as_slice(), u64::MAX);
-        let held = (&ended, &mut replaced);
+        let held = (&ended, &mut current);
         let mut ops = Counted::over(scripted, of, &mut call_clock, held, false).unwrap();
         let mut samples = Vec::new();
         let mut take = |sample: Sample| {
@@ -1107,8 +1217,8 @@ fn waited_of(until_us: u64, answers: &[(u64, &[Answer])], first_class: usize) ->
     let ended = Ended::default();
     let scripted = Scripted::over(answers, &log);
     let of = (storage, classes.as_slice(), u64::MAX);
-    let mut replaced = Replaced::new();
-    let held = (&ended, &mut replaced);
+    let mut current = Current::new();
+    let held = (&ended, &mut current);
     let ops = Counted::over(scripted, of, &mut call_clock, held, true).unwrap();
     let mut ops = ops.waiting_until(until_us);
     let large = Request {
@@ -1287,8 +1397,8 @@ fn volume(phases: &[&[Step]]) -> Vec<Phase> {
         let local = Local::new(&mut rig, &mut tenure, 6, &shape.classes).expect("a reader");
         let words = Ended::default();
         let of = (storage, shape.classes.as_slice(), u64::MAX);
-        let mut replaced = Replaced::new();
-        let held = (&words, &mut replaced);
+        let mut current = Current::new();
+        let held = (&words, &mut current);
         let mut ops = Counted::over(local, of, &mut clock, held, false).unwrap();
         let (mut ended, mut held, mut ids) = (Vec::new(), Vec::new(), 0u64);
         for &step in *steps {
