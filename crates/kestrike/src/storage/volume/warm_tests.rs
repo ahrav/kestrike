@@ -2215,6 +2215,105 @@ fn a_load_over_four_lanes_and_many_ticks_serves_every_key_at_live() {
     );
 }
 
+/// Per lane, each mark tick checks at most `INSTALL_RUN` destination entries for collisions and places at most
+/// `INSTALL_RUN` pairs. The stage takes the tick count of its busiest lane, and the load
+/// then opens with one resident slot per entry.
+#[test]
+fn each_mark_tick_takes_one_install_run_per_lane() {
+    use super::INSTALL_RUN;
+    let (store, entries, writer) = written_in(many, 200);
+    relaunch_in(
+        many,
+        &store,
+        &[],
+        whole(&entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Mark);
+            let warm = volume.metadata.warm.as_ref().unwrap();
+            let (lanes, band) = (warm.split.lanes, warm.split.band);
+            assert!(
+                lanes == 4 && warm.destinations <= lanes,
+                "a lane per destination"
+            );
+            let routed: Vec<usize> = (0..lanes)
+                .map(|destination| {
+                    let pieces = warm.converted.iter();
+                    let pieces = pieces.filter(|piece| piece.destination == destination);
+                    pieces
+                        .map(|piece| piece.placed.len() + piece.late.len())
+                        .sum()
+                })
+                .collect();
+            let extents: Vec<usize> = (0..lanes)
+                .map(|lane| {
+                    (warm.converted.iter())
+                        .map(|piece| piece.extents[lane].len())
+                        .sum()
+                })
+                .collect();
+            let all = (routed.iter().sum(), extents.iter().sum(), warm.units);
+            assert_eq!(all, (200, 200, 200), "every entry holds one unit");
+            let run = |left: usize| left.min(INSTALL_RUN);
+            let runs = |work: usize| work.div_ceil(INSTALL_RUN);
+            let needs = |lane: usize| {
+                let passes = 3 * runs(routed[lane]).max(1) - 2;
+                passes.max(runs(extents[lane]))
+            };
+            let expected = (0..lanes).map(needs).max().unwrap();
+            assert!(expected > 1, "premise: the marks span ticks");
+            let mut model = vec![([0; 3], 0); lanes];
+            let mut before = vec![0; lanes];
+            let mut ticks = 0;
+            while stage(volume) == Some(Stage::Mark) {
+                tick(volume, control);
+                ticks += 1;
+                let warm = volume.metadata.warm.as_ref().unwrap();
+                for (lane, (passes, marked)) in model.iter_mut().enumerate() {
+                    let entries = routed[lane];
+                    for pass in 0..3 {
+                        if pass == 0 || passes[pass - 1] == entries {
+                            passes[pass] += run(entries - passes[pass]);
+                        }
+                    }
+                    *marked += run(extents[lane] - *marked);
+                    let found =
+                        warm.marks
+                            .get(lane)
+                            .map_or(([entries; 3], extents[lane]), |marks| {
+                                let pass = 3 * marks.grouped + marks.pass as usize;
+                                let mut found = [0; 3];
+                                found[..pass.min(3)].fill(entries);
+                                if pass < 3 {
+                                    found[pass] = marks.at;
+                                }
+                                (found, marks.marked)
+                            });
+                    assert_eq!(found, (*passes, *marked), "lane {lane}, tick {ticks}");
+                    let placed = warm
+                        .pairs
+                        .get(lane)
+                        .map_or(0, |pairs| pairs.iter().filter(|pair| pair.tag != 0).count());
+                    let held = warm.held.chunks(band).nth(lane).unwrap_or(&[]);
+                    let held: usize = held.iter().map(|word| word.count_ones() as usize).sum();
+                    assert!(
+                        placed - before[lane] <= INSTALL_RUN,
+                        "lane {lane}, tick {ticks}"
+                    );
+                    assert_eq!(
+                        held, *marked,
+                        "lane {lane}, tick {ticks}: a unit per extent"
+                    );
+                    before[lane] = placed;
+                }
+            }
+            assert_eq!(ticks, expected, "the ticks of the busiest lane");
+            settle(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!((units(storage), resident(storage)), (writer, entries.len()));
+        },
+    );
+}
+
 /// A publication tick whose index shard gate another holder keeps retries within the tick and leaves the rest to a
 /// later tick; once the gate is free the load completes and every key serves.
 #[test]
@@ -4059,6 +4158,23 @@ fn planted(
     planted.collect()
 }
 
+/// `grouped` advances `destination`'s collision check until completion or the first collision.
+fn grouped(
+    converted: &[super::Converted],
+    checked: (
+        &(crate::index::KeyHasher, crate::index::ValidatedIndex),
+        &(Vec<usize>, usize),
+    ),
+    destination: usize,
+) -> (super::Pairs, bool) {
+    let (mut marks, mut pairs) = (super::Marks::default(), Vec::new());
+    let mut collided = false;
+    while !collided && marks.grouped == 0 {
+        collided = marks.group(converted, checked, (destination, &mut pairs));
+    }
+    (pairs, collided)
+}
+
 /// The conversion of one destination holding `held` in two chunks, the second starting a quarter in, and the
 /// destination's collision check, run inline on the measuring thread over 4,096 slots and payload units: the
 /// conversion, the destination's publication pairs, the bytes the two allocated at their peak and the
@@ -4081,8 +4197,7 @@ fn measured(
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let converted = super::convert::<false>(job);
-    let (pairs, collided) =
-        super::destination_pairs(std::slice::from_ref(&converted), (&routing, &groups), 0);
+    let (pairs, collided) = grouped(std::slice::from_ref(&converted), (&routing, &groups), 0);
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     let mut converted = converted;
     if collided {
@@ -4858,7 +4973,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
                 writer: volume.authority.session().get(),
             }));
         }
-        let (_, collided) = super::destination_pairs(&converted, (&routing, &groups), 0);
+        let (_, collided) = grouped(&converted, (&routing, &groups), 0);
         let peak = crate::instrument::peak_bytes().wrapping_sub(live);
         assert!(!collided);
         assert!(converted.iter().all(|piece| piece.refusal.is_none()));
@@ -5423,7 +5538,11 @@ fn a_withdrawal_before_a_stage_s_gate_is_read_under_the_gate() {
 #[test]
 fn repeated_finds_exactly_the_equal_words() {
     let mut rng = super::super::super::seeded::SplitMix64::new(1151);
-    let mut table = Vec::new();
+    let mut table = super::Seen::default();
+    let repeated = |words: &[u64], table: &mut super::Seen| {
+        table.begin(words.len());
+        words.iter().any(|&word| table.repeats(word))
+    };
     for round in 0..600 {
         let len = match round % 5 {
             0 => rng.below(3) as usize,
@@ -5446,11 +5565,7 @@ fn repeated_finds_exactly_the_equal_words() {
         let mut sorted = words.clone();
         sorted.sort_unstable();
         let expected = sorted.windows(2).any(|pair| pair[0] == pair[1]);
-        assert_eq!(
-            super::repeated(words.iter().copied(), &mut table),
-            expected,
-            "round {round}"
-        );
+        assert_eq!(repeated(&words, &mut table), expected, "round {round}");
     }
     for (words, expected) in [
         (&[0, 7, 9][..], false),
@@ -5459,11 +5574,7 @@ fn repeated_finds_exactly_the_equal_words() {
         (&[0, 0][..], true),
         (&[4, 0, 8][..], false),
     ] {
-        assert_eq!(
-            super::repeated(words.iter().copied(), &mut table),
-            expected,
-            "words {words:?}"
-        );
+        assert_eq!(repeated(words, &mut table), expected, "words {words:?}");
     }
 }
 

@@ -758,80 +758,166 @@ fn live_only(pair: (u64, u32)) -> bool {
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
 pub(super) type Pairs = Vec<Pair>;
 
-/// The publication pairs of `destination`, `(fingerprint, allocation)` for each restored entry of its pieces in
-/// `converted`, ordered by publication group under `routing` and `groups`, the order its publication writes them in;
-/// and whether two of them share a fingerprint. One pass over the entries' places sizes the groups by their
-/// fingerprints; a second writes each pair once, at the next place of its group, reading its allocation tag from its
-/// chunk. Equal fingerprints share a group, so [`repeated`] checks each group alone.
-fn destination_pairs(
-    converted: &[Converted],
-    (routing, groups): (&(KeyHasher, ValidatedIndex), &(Vec<usize>, usize)),
+/// `skip` counts restored entries across all matching pieces in `converted` order.
+fn places<'c>(
+    converted: &'c [Converted],
     destination: usize,
-) -> (Pairs, bool) {
+    (mut skip, mut run): (usize, usize),
+    mut each: impl FnMut(&'c Placed, &'c [Chunk]),
+) {
     let pieces = (converted.iter()).filter(|piece| piece.destination == destination);
-    let places = pieces.flat_map(|piece| {
-        let places = (piece.placed.iter()).chain(&piece.late);
-        places.map(move |placed| (placed, &piece.chunks[..]))
-    });
-    let group = |placed: &Placed| group_of(routing, &groups.0, placed.print);
-    let mut starts = vec![0; groups.1 + 1];
-    for (placed, _) in places.clone() {
-        starts[group(placed) + 1] += 1;
+    for piece in pieces {
+        for places in [&piece.placed[..], &piece.late[..]] {
+            let passed = skip.min(places.len());
+            let taken = run.min(places.len() - passed);
+            (skip, run) = (skip - passed, run - taken);
+            for placed in &places[passed..passed + taken] {
+                each(placed, &piece.chunks);
+            }
+        }
     }
-    for group in 1..starts.len() {
-        starts[group] += starts[group - 1];
-    }
-    let mut next = starts[..groups.1].to_vec();
-    let free = Pair {
-        fingerprint: 0,
-        tag: 0,
-    };
-    let mut pairs = vec![free; starts[groups.1]];
-    for (placed, chunks) in places {
-        let at = &mut next[group(placed)];
-        pairs[*at] = Pair {
-            fingerprint: placed.print,
-            tag: placed.entry(chunks).identity.allocation,
-        };
-        *at += 1;
-    }
-    let mut table = Vec::new();
-    let prints = |group: &[usize]| {
-        pairs[group[0]..group[1]]
-            .iter()
-            .map(|pair| pair.fingerprint)
-    };
-    let collided = (starts.windows(2)).any(|group| repeated(prints(group), &mut table));
-    (pairs, collided)
 }
 
-/// `repeated` reports whether two of `words` are equal.
-///
-/// Each call clears `table` and resizes it to two entries for no words, otherwise to [`table_len`] of the word count,
-/// at least twice and fewer than four times the count, within the four words per entry [`warm_estimate`] charges. The
-/// table entry 0 marks a free entry, so a separate flag records the word 0.
-fn repeated(words: impl ExactSizeIterator<Item = u64>, table: &mut Vec<u64>) -> bool {
-    const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
-    let size = table_len(words.len()).max(2);
-    table.clear();
-    table.resize(size, 0);
-    let index = u64::BITS - size.trailing_zeros();
-    let mut zero = false;
-    for word in words {
-        if word == 0 {
-            if zero {
+/// `Pass` tracks the collision-check stage for a lane's current destination.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    #[default]
+    Count,
+    Place,
+    Check,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Marks {
+    grouped: usize,
+    pass: Pass,
+    at: usize,
+    starts: Vec<usize>,
+    next: Vec<usize>,
+    seen: Seen,
+    marked: usize,
+}
+
+impl Marks {
+    fn group(
+        &mut self,
+        converted: &[Converted],
+        (routing, groups): (&(KeyHasher, ValidatedIndex), &(Vec<usize>, usize)),
+        (destination, pairs): (usize, &mut Pairs),
+    ) -> bool {
+        let pieces = (converted.iter()).filter(|piece| piece.destination == destination);
+        let entries: usize = pieces
+            .map(|piece| piece.placed.len() + piece.late.len())
+            .sum();
+        let group = |placed: &Placed| group_of(routing, &groups.0, placed.print);
+        let run = |at: usize| (entries - at).min(INSTALL_RUN);
+        let free = Pair {
+            fingerprint: 0,
+            tag: 0,
+        };
+        if self.pass == Pass::Count {
+            if self.at == 0 {
+                self.starts.clear();
+                self.starts.resize(groups.1 + 1, 0);
+                *pairs = Vec::with_capacity(entries);
+            }
+            let run = run(self.at);
+            let starts = &mut self.starts[..];
+            places(converted, destination, (self.at, run), |placed, _| {
+                starts[group(placed) + 1] += 1;
+            });
+            // `Count` spreads initialization of `pairs` across ticks, touching each page before `Place` begins.
+            self.at += run;
+            pairs.resize(self.at, free);
+            if self.at < entries {
+                return false;
+            }
+            for group in 1..self.starts.len() {
+                self.starts[group] += self.starts[group - 1];
+            }
+            self.next.clear();
+            self.next.extend_from_slice(&self.starts[..groups.1]);
+            (self.pass, self.at) = (Pass::Place, 0);
+        }
+        if self.pass == Pass::Place {
+            let run = run(self.at);
+            let (next, placed) = (&mut self.next[..], &mut pairs[..]);
+            places(converted, destination, (self.at, run), |place, chunks| {
+                let at = &mut next[group(place)];
+                placed[*at] = Pair {
+                    fingerprint: place.print,
+                    tag: place.entry(chunks).identity.allocation,
+                };
+                *at += 1;
+            });
+            self.at += run;
+            if self.at < entries {
+                return false;
+            }
+            (self.pass, self.at) = (Pass::Check, 0);
+        }
+        let end = self.at + run(self.at);
+        while self.at < end {
+            let above = self.starts.partition_point(|&start| start <= self.at);
+            let (first, bound) = (self.starts[above - 1], self.starts[above]);
+            if self.at == first {
+                self.seen.begin(bound - first);
+            }
+            let run = bound.min(end);
+            let mut prints = pairs[self.at..run].iter().map(|pair| pair.fingerprint);
+            if prints.any(|print| self.seen.repeats(print)) {
                 return true;
             }
-            zero = true;
-            continue;
+            self.at = run;
         }
+        if self.at == entries {
+            (self.grouped, self.pass, self.at) = (self.grouped + 1, Pass::Count, 0);
+        }
+        false
+    }
+
+    fn unmarked<'c>(
+        &self,
+        converted: &'c [Converted],
+        lane: usize,
+    ) -> impl Iterator<Item = &'c u64> {
+        let mut skip = self.marked;
+        converted.iter().flat_map(move |piece| {
+            let passed = skip.min(piece.extents[lane].len());
+            skip -= passed;
+            &piece.extents[lane][passed..]
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Seen {
+    table: Vec<u64>,
+    zero: bool,
+}
+
+impl Seen {
+    pub(super) fn begin(&mut self, count: usize) {
+        self.table.clear();
+        self.table.resize(table_len(count).max(2), 0);
+        self.zero = false;
+    }
+
+    pub(super) fn repeats(&mut self, word: u64) -> bool {
+        const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+        if word == 0 {
+            return std::mem::replace(&mut self.zero, true);
+        }
+        let index = u64::BITS - self.table.len().trailing_zeros();
         let hash = (word.wrapping_mul(SPREAD) >> index) as usize;
-        match probe(table, hash, |held| held == 0, |held| held == word) {
-            Ok(_) => return true,
-            Err(at) => table[at] = word,
+        match probe(&self.table, hash, |held| held == 0, |held| held == word) {
+            Ok(_) => true,
+            Err(at) => {
+                self.table[at] = word;
+                false
+            }
         }
     }
-    false
 }
 
 /// The conversion pieces of `shards`, each destination's chunks split into about `2 * lanes / destinations` runs, so
@@ -1286,6 +1372,8 @@ pub(super) struct Warm {
     destinations: usize,
     split: Split,
     held: Vec<u64>,
+    marks: Vec<Marks>,
+    overlap: bool,
     coverage: Option<Arc<Coverage>>,
     /// The storage's hasher and index geometry, which the collision check and the publication route by.
     routing: (KeyHasher, ValidatedIndex),
@@ -1527,6 +1615,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             converted: Vec::with_capacity(queued.len()),
             destinations,
             held: Vec::new(),
+            marks: Vec::new(),
+            overlap: false,
             coverage: (!queued.is_empty()).then_some(coverage),
             queued,
             split,
@@ -1815,9 +1905,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.warm_layout
     }
 
-    /// The warm bootstrap's step: adopts the helpers' terminals, then runs the read, dispatches the conversions the
-    /// pool reserves, or runs the marks, the hold, one install or publication tick, or the commit; then folds the pool's
-    /// high-water into the report's helper peaks.
     pub(super) fn warm_step(&mut self) {
         self.warm_stage_step();
         self.record_helper_peaks();
@@ -1953,74 +2040,87 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.recovery.warm_converted(warm.omitted, warm.expired);
     }
 
-    /// Refuses `Limits` when a destination's restored entries outnumber its index shard's visible limit, then runs the
-    /// collision check and the marks in one [`spread`] of a share per lane: share `k` groups the pairs of destinations
-    /// `k`, `k + lanes` and so on ([`destination_pairs`]) and marks the restored extents of band `k` in the held
-    /// bitmap, writing only its band's words and spilling the bits an extent sets past them, which the holder then
-    /// marks ([`overlapped`]). A lane with a destination or an extent gets a scoped worker, and the owner runs every
-    /// other lane's share. The attempt ends with the first of these that holds: `MetadataFailed` when a share panicked
-    /// or the OS refused to start its worker, `Collided` when two restored keys of one destination share a fingerprint,
-    /// and `Overlap` when two extents share a unit, each before any table write. Otherwise the stage hands the marked
-    /// bitmap to the allocator's hold and keeps each destination's grouped pairs for the
-    /// publication. The bitmap is the attempt's own, so no gate is held.
+    /// `mark` checks for collisions and marks up to `INSTALL_RUN` extents per lane per tick. After all lanes finish
+    /// successfully, `warm.overlap` selects between refusal with `LoadRefusal::Overlap` and advancement to
+    /// `Stage::Hold`.
     fn mark(&mut self) {
         let (cpus, local) = (self.storage.recovery.cpus, self.storage.clock);
         let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        let capacity = warm.split.payload_units.saturating_sub(reserve);
-        if warm.units as u64 > capacity {
-            let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
-            let cause = lasting.then_some(LoadCause::Limit);
-            return self.refuse(LoadRefusal::Units, cause, None);
-        }
-        let mut routed = vec![0; warm.destinations];
-        for piece in &warm.converted {
-            routed[piece.destination] += piece.placed.len() + piece.late.len();
-        }
-        // Destination `d` is the `d`th enabled shard, as the attach's plan sets the reader's destinations.
-        let index = &warm.routing.1;
-        let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
-        if visible.zip(routed).any(|(visible, count)| count > visible) {
-            return self.refuse(LoadRefusal::Limits, None, None);
-        }
         let (destinations, lanes, band) = (warm.destinations, warm.split.lanes, warm.split.band);
-        let mut held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
+        if warm.marks.is_empty() {
+            let capacity = warm.split.payload_units.saturating_sub(reserve);
+            if warm.units as u64 > capacity {
+                let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
+                let cause = lasting.then_some(LoadCause::Limit);
+                return self.refuse(LoadRefusal::Units, cause, None);
+            }
+            let mut routed = vec![0; destinations];
+            for piece in &warm.converted {
+                routed[piece.destination] += piece.placed.len() + piece.late.len();
+            }
+            // Destination `d` is the `d`th enabled shard, as the attach's plan sets the reader's destinations.
+            let index = &warm.routing.1;
+            let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
+            if visible.zip(routed).any(|(visible, count)| count > visible) {
+                return self.refuse(LoadRefusal::Limits, None, None);
+            }
+            warm.held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
+            warm.pairs = vec![Vec::new(); destinations];
+            warm.marks.resize_with(lanes, Marks::default);
+        }
         let (converted, checked) = (&warm.converted, (&warm.routing, &warm.groups));
-        let extents = |lane| (converted.iter()).flat_map(move |piece| &piece.extents[lane]);
-        let mut bands: Vec<&mut [u64]> = held.chunks_mut(band).collect();
+        let extents = |lane: usize| {
+            let bands = converted.iter().map(|piece| piece.extents[lane].len());
+            bands.sum::<usize>()
+        };
+        let pending = |(lane, marks): (usize, &Marks)| {
+            lane + marks.grouped * lanes < destinations || marks.marked < extents(lane)
+        };
+        let busy: Vec<bool> = warm.marks.iter().enumerate().map(pending).collect();
+        let mut dealt: Vec<Option<(usize, &mut Pairs)>> = (0..lanes).map(|_| None).collect();
+        for (destination, pairs) in warm.pairs.iter_mut().enumerate() {
+            let lane = destination % lanes;
+            if destination / lanes == warm.marks[lane].grouped {
+                dealt[lane] = Some((destination, pairs));
+            }
+        }
+        let mut bands: Vec<&mut [u64]> = warm.held.chunks_mut(band).collect();
         bands.resize_with(lanes, || &mut []);
-        let busy = |lane| lane < destinations || extents(lane).next().is_some();
-        let results = spread(bands, busy, &cpus, |lane, words| {
-            let dealt = (lane..destinations).step_by(lanes);
-            let pairs = dealt.map(|destination| destination_pairs(converted, checked, destination));
-            (
-                pairs.collect::<Vec<_>>(),
-                mark(words, lane * band, extents(lane)),
-            )
-        });
+        let shares = warm.marks.iter_mut().zip(bands).zip(dealt);
+        let results = spread(
+            shares.collect(),
+            |lane| busy[lane],
+            &cpus,
+            |lane, ((marks, words), dealt)| {
+                let collided = dealt.is_some_and(|dealt| marks.group(converted, checked, dealt));
+                let run = (extents(lane) - marks.marked).min(INSTALL_RUN);
+                let extents = marks.unmarked(converted, lane).take(run);
+                let marked = mark(words, lane * band, extents);
+                marks.marked += run;
+                (collided, marked)
+            },
+        );
         let Some(results) = results.into_iter().collect::<Option<Vec<_>>>() else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
-        let (mut pairs, mut collided) = (vec![Vec::new(); destinations], false);
-        let mut marks = Vec::with_capacity(lanes);
-        for (lane, (dealt, marked)) in results.into_iter().enumerate() {
-            for (k, (found, repeats)) in dealt.into_iter().enumerate() {
-                (pairs[lane + k * lanes], collided) = (found, collided | repeats);
-            }
-            marks.push(marked);
-        }
+        let (collided, marked): (Vec<bool>, Vec<_>) = results.into_iter().unzip();
+        let collided = collided.contains(&true);
         #[cfg(test)]
         let collided = collided || COLLIDED.with(std::cell::Cell::get);
         if collided {
             return self.end(MetadataOutcome::Collided);
         }
-        if overlapped(&mut held, marks) {
+        warm.overlap |= overlapped(&mut warm.held, marked);
+        if warm.marks.iter().enumerate().any(pending) {
+            return;
+        }
+        if warm.overlap {
             return self.refuse(LoadRefusal::Overlap, Some(LoadCause::Saved), None);
         }
-        warm.pairs = pairs;
-        warm.held = held;
+        warm.marks = Vec::new();
         warm.stage = Stage::Hold;
     }
 

@@ -2737,7 +2737,11 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
 }
 
 super::binding::head_form! {
-    const DEEP_STEPS: usize = 200;
+    const DEEP_STEPS: usize = 199 + DEEP_MARK_TICKS;
+
+    /// The mark stage takes three passes over the 2,000 restored entries at 16 entries a tick, and each pass after
+    /// the first starts in the tick that ends the pass before it.
+    const DEEP_MARK_TICKS: usize = 3 * 2000_usize.div_ceil(16) - 2;
 
     /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
     fn deep_shape() -> Shape {
