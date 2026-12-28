@@ -12540,7 +12540,23 @@
         "net::takeover_history_tests::fleet::host_tests::a_lapsed_period_that_ends_at_its_role_read_ends_the_standby_status",
         "net::takeover_history_tests::fleet::host_tests::a_lapsed_period_after_a_bump_that_keeps_the_standby_sends_the_bumped_target",
         "net::takeover_history_tests::fleet::tests::a_report_whose_settle_rows_are_not_one_a_shard_fails_the_settle_verdict_and_its_credit",
-        "net::takeover_history_tests::fleet::tests::a_host_runs_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a_crash"
+        "net::takeover_history_tests::fleet::tests::a_host_runs_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a_crash",
+        "net::takeover_history_tests::fleet::stopped_tests::a_deposed_owner_whose_host_runs_on_answers_no_request_of_an_object_its_successor_changed",
+        "net::takeover_history_tests::fleet::stopped_tests::control_a_deposed_owner_with_no_bound_and_no_fence_breaks_the_history_by_each_request",
+        "net::takeover_history_tests::fleet::stopped_tests::a_loss_s_watch_leaves_out_the_shards_of_a_host_that_pauses_behind_it",
+        "net::takeover_history_tests::fleet::stopped_tests::a_host_that_loads_a_shard_behind_its_pause_is_asked_no_get_its_lapsed_owners_refuse",
+        "net::takeover_history_tests::fleet::stopped_tests::an_owner_that_sends_no_report_beside_a_load_fails_the_untouched_shards",
+        "net::takeover_history_tests::fleet::stopped_tests::a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed",
+        "net::takeover_history_tests::fleet::stopped_tests::a_loss_s_watch_keeps_the_shards_of_a_host_that_is_cut_off_behind_it",
+        "net::takeover_history_tests::fleet::stopped_tests::a_crash_in_the_round_of_a_pause_waits_for_no_get_of_the_paused_host",
+        "net::takeover_history_tests::fleet::stopped_tests::a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_its_window_opens",
+        "net::takeover_history_tests::fleet::stopped_tests::a_takeover_passes_a_get_its_stopped_owner_holds",
+        "net::takeover_history_tests::fleet::stopped_tests::a_recovery_s_sweep_passes_a_get_another_shard_s_stopped_owner_holds",
+        "net::takeover_history_tests::fleet::stopped_tests::a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names",
+        "net::takeover_history_tests::fleet::read_fault_tests::a_restart_refused_on_a_failed_read_leaves_the_standby_every_retained_entry",
+        "net::takeover_history_tests::fleet::read_fault_tests::a_window_over_a_sweep_that_is_gone_at_the_next_serves_every_retained_entry",
+        "net::takeover_history_tests::fleet::read_fault_tests::a_sweep_s_get_that_ends_by_its_client_s_wait_in_a_window_of_errors_is_not_sent_again",
+        "net::takeover_history_tests::fleet::read_fault_tests::a_load_that_opens_one_entry_short_beside_a_failed_read_fails_the_retained_set"
       ],
       "controls": [
         {
