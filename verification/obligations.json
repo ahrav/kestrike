@@ -32048,7 +32048,8 @@
         "host::plan::tests::an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures",
         "host::plan::tests::an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set",
         "host::plan::tests::an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set",
-        "host::plan::tests::an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys"
+        "host::plan::tests::an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys",
+        "host::plan::tests::a_unit_0_zeroed_at_rest_in_one_read_with_its_data_unit_opens_warm_and_the_hand_takes_the_unread_members_first"
       ],
       "controls": [
         {

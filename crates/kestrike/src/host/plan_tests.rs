@@ -2987,6 +2987,178 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
     );
 }
 
+#[test]
+fn a_unit_0_zeroed_at_rest_in_one_read_with_its_data_unit_opens_warm_and_the_hand_takes_the_unread_members_first()
+ {
+    const KEYS: u8 = 22;
+    const ROOM: u8 = 2;
+    const FRESH: u8 = ROOM + KEYS / 2;
+    const HOUR_MS: u32 = 3_600_000;
+    let config = Config {
+        keys_max: u64::from(KEYS + ROOM),
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = |key: u8| {
+        let mut bytes = vec![0x5A_u8; 1024];
+        bytes[0] = key;
+        bytes
+    };
+    let (mut upload, mut fetch) = (None, None);
+    let (mut published, mut read) = (0_u8, Vec::new());
+    let (mut rounds, mut first, mut cut) = (0_u64, None, None::<Volume>);
+    let (mut read_by, mut cut_at) = (0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if cut.is_some() {
+            return;
+        }
+        if rounds == CEILING_ROUNDS + 2_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+        if first.is_none() {
+            if rounds % 50 == 0 && opened(&volume) {
+                first = volume.shard().checkpoint;
+            }
+            return;
+        }
+        if published < KEYS {
+            let key = published + 1;
+            let client = &mut round.clients[0];
+            let (named, bytes) = ((object_key(key), 0), object(key));
+            match put_for(client, &mut upload, named, (&bytes, HOUR_MS), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => published += 1,
+                Some(other) => panic!("the PUT of key {key} ended {other:?}"),
+            }
+            return;
+        }
+        if read.len() < usize::from(KEYS / 2) {
+            let key = 2 * read.len() as u8 + 1;
+            let got = get(
+                &mut round.clients[0],
+                &mut fetch,
+                object_key(key),
+                round.now,
+            );
+            read.extend(got.map(|(outcome, bytes)| (outcome, bytes == object(key))));
+            read_by = rounds;
+            return;
+        }
+        if rounds % 100 == 0 && volume.shard().checkpoint != first && journal_at_rest(round) {
+            round.control.cut(7);
+            (cut, cut_at) = (Some(volume.copied()), rounds);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(
+        read,
+        vec![(Fetched::Complete, true); usize::from(KEYS / 2)],
+        "premise: the tenure holds its {KEYS} members under its key count and serves a GET of each odd key"
+    );
+    let cut = cut.expect("the power was cut behind the tenure's second checkpoint");
+    assert!(
+        read_by < 1_000 && cut_at >= CEILING_ROUNDS,
+        "premise: the GETs end by round 1,000 and the pass of the named checkpoint starts at the time ceiling \
+         behind them: the GETs ended at round {read_by} and the cut came at round {cut_at}"
+    );
+    let named = cut.shard().checkpoint.expect("a named checkpoint");
+    let unit = (plan.layout().prefix_unit(named.slot, 0)).expect("the named slot's unit 0");
+    let at = usize::try_from(unit).unwrap() * IO_UNIT;
+    cut.media.borrow_mut()[at..at + IO_UNIT].fill(0);
+
+    let (mut upload, mut fetch) = (None, None);
+    let (mut filled, mut served) = (0_u8, Vec::new());
+    let (mut rounds, mut loaded, mut evicted) = (0_u64, None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if loaded.is_none() {
+            let capture = round.control.capture();
+            let slot = unit..unit + u64::from(named.units);
+            let reads = capture.events.iter().filter_map(|event| match event {
+                Captured::Submitted {
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } => Some((
+                    device.start() / IO_UNIT as u64,
+                    device.end() / IO_UNIT as u64,
+                )),
+                _ => None,
+            });
+            let reads: Vec<_> = reads
+                .filter(|read| read.0 < slot.end && slot.start < read.1)
+                .collect();
+            loaded = Some((round.installed, reads, capture.overflow));
+        }
+        if rounds == CEILING_ROUNDS + 2_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+        if filled < FRESH {
+            if !matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true)) {
+                return;
+            }
+            let key = 100 + filled + 1;
+            let client = &mut round.clients[0];
+            let (named, bytes) = ((object_key(key), 0), object(key));
+            match put_for(client, &mut upload, named, (&bytes, HOUR_MS), round.now).0 {
+                None | Some(UploadOutcome::Failed(Status::ObjectPressure)) => {}
+                Some(UploadOutcome::Published) => filled += 1,
+                Some(other) => panic!("the PUT of key {key} ended {other:?}"),
+            }
+            return;
+        }
+        evicted.get_or_insert_with(|| round.storage.maintain_totals().evicted);
+        if served.len() < usize::from(KEYS) {
+            let key = served.len() as u8 + 1;
+            let got = get(
+                &mut round.clients[0],
+                &mut fetch,
+                object_key(key),
+                round.now,
+            );
+            served.extend(got.map(|(outcome, bytes)| (outcome, bytes == object(key))));
+            return;
+        }
+        round.stop.store(true, Ordering::Relaxed);
+    };
+    let restart = (Role::Restart, &cut);
+    let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    let (installed, reads, overflow) = loaded.expect("the restart ran a round");
+    assert!(
+        named.units == 2 && !overflow && reads.contains(&(unit, unit + 2)),
+        "premise: a read command carries unit 0 of the named slot with its one data unit: units {}, reads {reads:?}",
+        named.units
+    );
+    assert_eq!(
+        installed,
+        u64::from(KEYS),
+        "the load installs every member of the slot whose unit 0 is zero"
+    );
+    assert_eq!(
+        evicted,
+        Some(u64::from(KEYS / 2)),
+        "premise: the pool holds {} members, so {FRESH} PUTs of new keys evict {} members",
+        KEYS + ROOM,
+        KEYS / 2
+    );
+    let kept = |key: u8| match key % 2 {
+        1 => (Fetched::Complete, true),
+        _ => (Fetched::Missing, false),
+    };
+    assert_eq!(
+        served,
+        (1..=KEYS).map(kept).collect::<Vec<_>>(),
+        "the {} evictions take the {} members no GET read before the capture, and no member a GET read",
+        KEYS / 2,
+        KEYS / 2
+    );
+}
+
 /// The stream targets one owner. `payload` counts `IO_UNIT`s of payload capacity, and `requests` counts GETs.
 struct Mix {
     payload: u64,
