@@ -95,7 +95,7 @@ mod early_end;
 #[path = "incarnation_target_tests.rs"]
 mod target;
 #[path = "incarnation_unheld_park_tests.rs"]
-mod unheld_park;
+pub(crate) mod unheld_park;
 
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;

@@ -11,7 +11,10 @@ use crate::failover::fresh::Check;
 use crate::failover::fresh::resume::Resuming;
 use crate::failover::fresh::tests::twin::{Life, Seam};
 use crate::failover::records::{ShardRecord, VolumeId};
-use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
+use crate::failover::report::{
+    Ended as Label, Phase, RecordedRole, Recovery as Reported, RecoveryCheck, RecoveryKind,
+    RecoveryNext, RecoveryOutcome,
+};
 use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
 use crate::storage::store::{Client, Refusal as Rejected, StoreError};
 use crate::storage::test_platform::TestPlatform;
@@ -197,20 +200,15 @@ fn a_first_bump_that_landed_behind_its_lost_reply_is_finished_by_the_next_start(
 #[test]
 fn a_resume_whose_admission_observed_nothing_ends_for_a_rerun_and_the_next_start_serves() {
     let unread = Cause::Fresh(Check::Records(StoreError::Unavailable));
-    let page = (Exit::Rerun(Rerun::Records), unread, RecoveryCheck::Records);
+    let page = (Exit::Rerun(Rerun::Records), unread);
     let unlisted = Cause::Fresh(Check::Unobserved);
     let unactivated = Exit::Rerun(Rerun::Unactivated);
-    let listing = (unactivated.clone(), unlisted, RecoveryCheck::Unobserved);
+    let listing = (unactivated.clone(), unlisted);
     let report = Cause::Fresh(Check::Report(Failed(Some(FAILING))));
-    let report = (unactivated, report, RecoveryCheck::Report);
-    for (name, (exit, cause, check)) in [("page 0", page), ("listing", listing), ("Report", report)]
-    {
+    let report = (unactivated, report);
+    for (name, (exit, cause)) in [("page 0", page), ("listing", listing), ("Report", report)] {
         let volume = first_start_ending(Behind::Bump, 2);
         let mut start = Start::of(Role::Restart);
-        let next = match name {
-            "Report" => RecoveryNext::Restart,
-            _ => RecoveryNext::Stop,
-        };
         match name {
             "page 0" => {
                 let (store, mut plane) = (volume.store.clone(), fresh_tests::plane());
@@ -226,7 +224,12 @@ fn a_resume_whose_admission_observed_nothing_ends_for_a_rerun_and_the_next_start
         assert_eq!((ran.exit, ran.cause), (exit, Some(cause)), "{name}");
         assert_eq!(
             ran.part,
-            refused(RecoveryKind::Fresh, check, next, 2),
+            refused(
+                RecoveryKind::Restart,
+                RecoveryCheck::Unheld,
+                RecoveryNext::Hold,
+                2
+            ),
             "{name}"
         );
         let reports = 1 + usize::from(name == "Report");
@@ -241,6 +244,78 @@ fn a_resume_whose_admission_observed_nothing_ends_for_a_rerun_and_the_next_start
             1,
             "{name}: no bump"
         );
+        serves(&volume, Behind::Bump, 2);
+    }
+}
+
+#[test]
+fn starts_whose_resume_never_reads_the_listing_or_page_0_page_for_nobody_holding_at_each_end() {
+    use super::super::incarnation::tests::unheld_park::{firings, sealed, watched};
+    const BACKOFF_PERIODS: [u64; 5] = [1, 2, 4, 8, 8];
+    let holder = fresh_tests::holder();
+    let unread = Check::Records(StoreError::Unavailable);
+    for (listed, rerun, check) in [
+        (false, Rerun::Unactivated, Check::Unobserved),
+        (true, Rerun::Records, unread),
+    ] {
+        let volume = first_start_ending(Behind::Bump, 2);
+        let link: &'static Link = Box::leak(Box::default());
+        let (turn, turns) = watched(holder.host, &volume.store, link);
+        let turn = Rc::new(RefCell::new(turn));
+        let (starting, store) = (Rc::clone(&turn), volume.store.clone());
+        let mut plane = fresh_tests::plane();
+        let mut listing = Listed(Box::new(move |volume| {
+            (starting.borrow_mut())();
+            if !listed {
+                return Err(Unlisted);
+            }
+            store.schedule(Arm::Unavailable);
+            plane.attachments(volume)
+        }));
+        let resuming = Resuming::set();
+        for (start, periods) in (2..).zip(BACKOFF_PERIODS) {
+            let ran = later_start_on((link, run(start)), &volume, &mut listing, Vec::new());
+            assert_eq!(
+                (ran.exit, ran.left),
+                (Exit::Rerun(rerun), None),
+                "{check:?}"
+            );
+            let refused = Opening::Refused(Cause::Fresh(check.clone()));
+            assert_eq!((ran.open, ran.sent), (refused, vec!["report"]));
+            (0..periods).for_each(|_| (turn.borrow_mut())());
+        }
+        drop(resuming);
+        let mut pages = firings(&turns);
+        pages.retain(|(row, ..)| row == "hold-no-holder");
+        let at_each_end = [2, 4, 7, 12, 21].map(|at| ("hold-no-holder".to_owned(), "page", at));
+        assert_eq!(pages, at_each_end, "{check:?}: {:?}", firings(&turns));
+        let unheld = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            phase: Some(Phase::Starting),
+            ended: Some(Label::Rerun),
+            recovery: Reported {
+                kind: Some(RecoveryKind::Restart),
+                outcome: Some(RecoveryOutcome::Refused),
+                check: Some(RecoveryCheck::Unheld),
+                next: Some(RecoveryNext::Hold),
+                store: None,
+                attempts: Some(2),
+                age_us: Some(100),
+            },
+            ..VolumeEntry::unobserved(holder.volume, shard())
+        };
+        let reports = sealed(&turns);
+        let mut at = 0;
+        for periods in BACKOFF_PERIODS {
+            let unread = |entry: &VolumeEntry| entry.recovery == Reported::UNAVAILABLE;
+            assert!(
+                reports[at].iter().all(unread),
+                "{check:?}: a start in flight"
+            );
+            assert_eq!(reports[at + 1], [unheld], "{check:?}: behind its end");
+            at += 1 + periods as usize;
+        }
+        assert_eq!(at, reports.len());
         serves(&volume, Behind::Bump, 2);
     }
 }

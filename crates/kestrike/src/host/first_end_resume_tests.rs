@@ -509,15 +509,15 @@ fn a_page_read_of_the_resume_that_withdraws_the_client_ends_the_recovery_on_that
     assert_eq!(ended.cause, Some(super::super::cause::Cause::Fresh(read)));
     assert_eq!(
         super::super::recover_tests::class_of(ended.refusal),
-        Some((RecoveryCheck::Records, RecoveryNext::Stop))
+        Some((RecoveryCheck::Unheld, RecoveryNext::Hold))
     );
     let part = attempts.recovery(0);
     assert_eq!(
         (part.kind, part.outcome, part.check),
         (
-            Some(RecoveryKind::Fresh),
+            Some(RecoveryKind::Restart),
             Some(RecoveryOutcome::Refused),
-            Some(RecoveryCheck::Records)
+            Some(RecoveryCheck::Unheld)
         )
     );
     let run = (7, super::super::link::Incarnation::new(1).unwrap());

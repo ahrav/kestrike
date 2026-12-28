@@ -563,6 +563,8 @@ where
                 Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
                 Err(refused) => refused,
             };
+            let mut exit = restart_exit(&refused);
+            let mut cause = Cause::Restart(refused.check.clone());
             if refused.check == Check::Unheld && resumes() {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
@@ -574,17 +576,15 @@ where
                             .map_err(|refused| fresh_end(&refused, shard, volume));
                     }
                     Err(hold) => {
-                        if let Some(check) = hold.rerun() {
-                            let refused = fresh::Refused { check, flip: None };
-                            return Err(fresh_end(&refused, shard, volume));
-                        }
                         recovery.unresumed();
+                        if let Some(check) = hold.rerun() {
+                            exit = fresh_class(&check, &check);
+                            cause = Cause::Fresh(check);
+                        }
                     }
                 }
             }
-            let class = RecoveryRefusal::from(&refused);
-            let cause = Cause::Restart(refused.check.clone());
-            Err((restart_exit(&refused), Some((class, cause))))
+            Err((exit, Some((RecoveryRefusal::from(&refused), cause))))
         }),
         (Role::Fresh, None) => contain(|| {
             inputs::fresh(inputs)
@@ -1593,8 +1593,9 @@ pub(super) fn fresh_rerun_status(
     now_us: u64,
 ) -> Option<Status> {
     let part = recovery.recovery(now_us);
-    let refused =
-        part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
+    let sequence =
+        part.kind == Some(RecoveryKind::Fresh) || part.check == Some(RecoveryCheck::Unheld);
+    let refused = sequence && part.outcome == Some(RecoveryOutcome::Refused);
     let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
 }

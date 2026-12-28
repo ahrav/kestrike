@@ -624,7 +624,16 @@ fn later_start(volume: &Volume) -> Later {
 
 fn later_start_by(
     volume: &Volume,
-    plane: &mut crate::failover::sim::Plane,
+    plane: &mut impl crate::failover::attachments::ControlPlane,
+    faults: Vec<Option<Fault>>,
+) -> Later {
+    later_start_on((&Link::default(), run(2)), volume, plane, faults)
+}
+
+fn later_start_on(
+    (link, run): (&Link, Run),
+    volume: &Volume,
+    plane: &mut impl crate::failover::attachments::ControlPlane,
     faults: Vec<Option<Fault>>,
 ) -> Later {
     let own = fresh_tests::own();
@@ -633,7 +642,7 @@ fn later_start_by(
     let arena = arena_with(16, 9);
     // The fencer's clock ticks the device, so a Register and an Acquire of this start would complete.
     let steps = Driving::new(&control, faults);
-    let (link, fixed, storage) = (Link::default(), inputs(), storage(1));
+    let (fixed, storage) = (inputs(), storage(1));
     let wire = Wire::new();
     let receive = wire.pool();
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
@@ -644,8 +653,8 @@ fn later_start_by(
             (&HostGate::qualified(), StandbyGate::qualified()),
             Composition {
                 announce: Announce {
-                    link: &link,
-                    run: run(2),
+                    link,
+                    run,
                     ended: None,
                     unsettled: false,
                     tries: NonZeroU32::MIN,
