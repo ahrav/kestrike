@@ -1,6 +1,8 @@
 //! The recording disk's desk: the ask that the owner's last look found, and the records of the disk that wait for
 //! their publication. The disk runs inside the cache's pick of completions, which may not block, so there it reads and
-//! writes the desk alone. The owner's turn does what reaches the state directory.
+//! writes the desk alone. The owner's turn does what reaches the state directory, on the thread that also picks: at most
+//! once in [`ASK_PERIOD_US`] it reads the ask and the open record, and it publishes each record that waits, with its
+//! syncs. The next pick waits for that turn, so a slow state directory delays it, and the owner's next Report.
 
 use std::cell::RefCell;
 use std::path::PathBuf;

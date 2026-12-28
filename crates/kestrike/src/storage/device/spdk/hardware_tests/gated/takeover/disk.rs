@@ -21,7 +21,8 @@
 //!   pick, and nothing of a later moment.
 //! - OFF-PICK: no call that the cache makes of the disk reads or writes the state directory. The disk takes an ask from
 //!   its [`Desk`](super::desk::Desk) and leaves its records there, and the owner's turn looks for the one and publishes
-//!   the other. The disk itself publishes at the driver's hand-back alone, behind which no turn comes.
+//!   the other. The disk itself publishes at the driver's hand-back alone, behind which no turn comes. The turn runs on
+//!   the owner's thread, so a slow state directory still holds up the pick behind that turn.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

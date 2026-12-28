@@ -368,8 +368,9 @@ buffers lower than an unarmed one.
 
 The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`, which the
 owner's turn reads for the disk at most once in 10 ms. The turn also publishes the disk's records: the disk itself
-runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. The disk
-takes an ask of the session that the start's accepted open record states, and of no other.
+runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. The turn
+runs on the owner's thread, so a slow state directory still delays the pick behind it. The disk takes
+an ask of the session that the start's accepted open record states, and of no other.
 
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
 owner's record shows the journal idle: certified and
