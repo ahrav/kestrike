@@ -591,3 +591,40 @@ fn the_pass_behind_a_refused_member_takes_a_read_member_in_queue_order() {
     assert_eq!(evicted, Some(read.fingerprint()));
     drop(lease);
 }
+
+/// Every fourth object is read four fills behind its publication while the fills go on, over twelve laps of a
+/// full volume. The hand takes the oldest member, and an object four fills old has every older member of the
+/// volume ahead of it in the queue, so each of these reads finds its object. A hand that passes read members
+/// reaches the newest objects within these laps and takes some of them ahead of their read.
+#[test]
+fn an_object_read_four_fills_behind_its_publication_is_there() {
+    let storage = storage();
+    let mut reader = storage.register().expect("premise: a reader");
+    let mut fills = Fills::new(&storage, 1);
+    fills.fill_volume();
+    let mut due: Vec<(u64, u32)> = Vec::new();
+    let (mut seen, mut hits, mut misses) = (fills.published.len(), 0, 0);
+    fills.laps(12, |fills| {
+        for &number in &fills.published[seen..] {
+            if number % 4 == 0 {
+                due.push((fills.count + 4, number));
+            }
+        }
+        seen = fills.published.len();
+        due.retain(|&(at, number)| {
+            if at > fills.count {
+                return true;
+            }
+            match lookup(&mut reader, &key(number), RETRIES) {
+                Ok(lease) => {
+                    drop(lease);
+                    hits += 1;
+                }
+                Err(_) => misses += 1,
+            }
+            false
+        });
+    });
+    assert!(hits >= 1200, "premise: twelve laps read {hits} objects");
+    assert_eq!(misses, 0, "of {} reads", hits + misses);
+}
