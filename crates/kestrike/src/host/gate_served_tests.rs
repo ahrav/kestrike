@@ -20,8 +20,8 @@ use crate::host::serve::{Attachment, serve};
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{collect, payload, sourced_client};
 use crate::net::{
-    Client, FRAGMENT_LEN, Header, Kind, Outcome as Fetched, PrepareRefused, Releases, RequestId,
-    SessionState, UploadOutcome,
+    Client, FRAGMENT_LEN, FragmentGeometry, Header, Kind, Outcome as Fetched, PrepareRefused,
+    Releases, RequestId, SessionState, UploadOutcome,
 };
 use crate::storage::device::sim::SimControl;
 use crate::storage::test_platform::TestPlatform;
@@ -129,8 +129,15 @@ impl Transfer<'_> {
             );
             self.prepared = prepared.is_ok();
         }
-        for piece in (self.object.chunks(FRAGMENT_LEN as usize)).skip(self.supplied) {
-            if !self.prepared || client.supply(put, self.supplied as u32, piece).is_err() {
+        let total = self.object.len() as u64;
+        while let Some(first) = client.put_first(put).filter(|_| self.prepared) {
+            let next = self.supplied as u32;
+            if u64::from(next) >= FragmentGeometry::cut_fragments(first, total) {
+                break;
+            }
+            let range = FragmentGeometry::cut_fragment(first, next, total);
+            let piece = &self.object[range.start as usize..range.end as usize];
+            if client.supply(put, next, piece).is_err() {
                 break;
             }
             self.supplied += 1;

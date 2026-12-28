@@ -1728,7 +1728,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
-        let sources = crate::net::sources(&sourcing[peer], 4, &mut EngineBudget::new(1 << 20));
+        // Six source slots hold a client's two uploads of three fragments each, the cut of a 16,384-byte object.
+        let sources = crate::net::sources(&sourcing[peer], 6, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
@@ -1984,13 +1985,26 @@ fn put_for<'m>(
                 *upload = Some((id, prepared.is_ok(), 0));
                 return (None, prepared.is_ok());
             } else if let Some(first) = client.put_first(id) {
+                // A round supplies the object's next 8,192 bytes, as it did when a fragment was 8,192 bytes:
+                // every fragment of the READY's cut that ends inside them.
                 let total = object.len() as u64;
-                if u64::from(supplied) < FragmentGeometry::cut_fragments(first, total) {
+                let count = FragmentGeometry::cut_fragments(first, total);
+                let mut supplied = supplied;
+                let mut bound = None;
+                while u64::from(supplied) < count {
                     let range = FragmentGeometry::cut_fragment(first, supplied, total);
+                    let step = u64::from(FRAGMENT_LEN);
+                    let within = *bound.get_or_insert((range.start.div_ceil(step) + 1) * step);
+                    if range.end > within {
+                        break;
+                    }
                     let piece = &object[range.start as usize..range.end as usize];
-                    let taken = client.supply(id, supplied, piece).is_ok();
-                    *upload = Some((id, true, supplied + u32::from(taken)));
+                    if client.supply(id, supplied, piece).is_err() {
+                        break;
+                    }
+                    supplied += 1;
                 }
+                *upload = Some((id, true, supplied));
             }
         }
     }
