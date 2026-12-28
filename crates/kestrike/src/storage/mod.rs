@@ -1148,6 +1148,8 @@ pub use attempt::{
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use capture::SUFFIX_BUSY;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

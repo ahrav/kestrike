@@ -321,6 +321,8 @@ enum End {
     /// With a 215-millisecond flush interval, the script raises the attempts of the stored shard record on the
     /// first `Published` outcome that brings `sent` above `2 * KEYS`.
     Deposed,
+    Evicted,
+    Busy,
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
     AheadOfThePublish,
@@ -348,6 +350,8 @@ struct Restarted {
     after: u64,
     ends: [Option<(u64, u64)>; 2],
     kept: bool,
+    members: Option<u64>,
+    evicted: u64,
 }
 
 fn ring_key(n: u64) -> [u8; 32] {
@@ -383,12 +387,17 @@ fn restarted(end: End) -> Restarted {
     }
     let acknowledged = matches!(
         end,
-        End::Put(_) | End::Replace(_) | End::Unanswered(_) | End::Deposed
+        End::Put(_)
+            | End::Replace(_)
+            | End::Unanswered(_)
+            | End::Deposed
+            | End::Evicted
+            | End::Busy
     );
     let flush_ns = match end {
         End::Put(flush_ns) | End::Replace(flush_ns) => Some(flush_ns),
         End::Unanswered(_) => Some(250_000),
-        End::Deposed => Some(215_000_000),
+        End::Deposed | End::Evicted | End::Busy => Some(215_000_000),
         _ => None,
     };
     if let Some(flush_ns) = flush_ns {
@@ -412,14 +421,30 @@ fn restarted(end: End) -> Restarted {
     let (mut rounds, mut open) = (0_u64, false);
     let (mut gone, mut acked) = (None::<(u64, u64, u64, u64)>, false);
     let (mut cut, mut named) = (None::<Volume>, (0_u32, 0_u64));
+    let (mut members, mut evicted) = (None::<u64>, 0_u64);
     let mut rested = false;
     let script = &mut |round: &mut Round<'_, '_>| {
         if rested {
             after += 1;
             let read = round.storage.with_suffix(|log| (log.head(), log.durable()));
             ends[1] = read.ok().or(ends[1]);
+            let held = round.storage.domain_report();
+            members = held.map(|domain| domain.members as u64).or(members);
+            evicted = round.storage.maintain_totals().evicted;
+            if end == End::Busy && after == 1 {
+                crate::storage::SUFFIX_BUSY.set(1);
+            }
         }
         if cut.is_some() || rested {
+            return;
+        }
+        if end == End::Evicted && round.storage.maintain_totals().evicted > 0 {
+            evicted = round.storage.maintain_totals().evicted;
+            let rests = round.storage.with_suffix(|log| !log.idle());
+            (rested, pending) = (true, rests == Ok(true));
+            let held = round.storage.domain_report();
+            members = held.map(|domain| domain.members as u64);
+            round.stop.store(true, Ordering::Relaxed);
             return;
         }
         rounds += 1;
@@ -474,6 +499,7 @@ fn restarted(end: End) -> Restarted {
         }
         let (n, version) = match end {
             End::Put(_) if sent >= 2 * KEYS => (KEYS, 1),
+            End::Evicted if sent >= 2 * KEYS => (sent - KEYS, 1),
             _ => (sent % KEYS, 1 + sent / KEYS),
         };
         if removed.contains(&n) {
@@ -499,7 +525,7 @@ fn restarted(end: End) -> Restarted {
                     rested = true;
                     round.stop.store(true, Ordering::Relaxed);
                 }
-                if acknowledged && sent > 2 * KEYS {
+                if acknowledged && sent > 2 * KEYS && end != End::Evicted {
                     (rested, pending) = (true, rests == Ok(true));
                     let read = round.storage.with_suffix(|log| (log.head(), log.durable()));
                     ends[0] = read.ok();
@@ -572,6 +598,8 @@ fn restarted(end: End) -> Restarted {
         after,
         ends,
         kept,
+        members,
+        evicted,
     }
 }
 
@@ -666,6 +694,69 @@ fn a_stop_beside_a_block_write_that_never_answers_ends_at_its_patience_with_the_
         "a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, 200 rounds of \
          the seal and the read that passes its half, then 199 polls of the drain and the read that passes \
          what is left; the device holds the block's write, so the owner comes back with it: {left:?}"
+    );
+}
+
+#[test]
+fn a_stop_whose_seal_finds_the_capture_mutex_held_tries_again_and_keeps_the_put() {
+    let (free, busy) = (restarted(End::Replace(215_000_000)), restarted(End::Busy));
+    assert_eq!(
+        crate::storage::SUFFIX_BUSY.get(),
+        0,
+        "the seal's try took it"
+    );
+    for left in [&free, &busy] {
+        assert_eq!(left.exits, (Exit::Stopped, Exit::Stopped));
+        assert!(left.pending && left.wanted.len() == 8 && left.installed == 8);
+        assert!(
+            left.read == served_as_wanted(&left.wanted),
+            "a published version is not served"
+        );
+    }
+    assert_eq!(
+        busy.after,
+        free.after + 1,
+        "the round whose try finds the mutex held polls once and reads the clock once more"
+    );
+}
+
+#[test]
+fn a_stop_in_the_round_of_an_eviction_leaves_the_evicted_key_out_at_the_next_start() {
+    let left = restarted(End::Evicted);
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Stopped, Exit::Stopped)),
+        "{:?}",
+        left.exits
+    );
+    assert!(
+        left.pending && left.evicted >= 1,
+        "premise: the eviction's record stands in the open block where the stop is asked: {} evicted",
+        left.evicted
+    );
+    let members = left.members.expect("the tenure read its members");
+    let complete = (left.read.iter())
+        .zip(&left.wanted)
+        .filter(|((outcome, bytes), (n, version))| {
+            *outcome == crate::net::Outcome::Complete
+                && version.is_some_and(|version| *bytes == ring_object(*n, version))
+        })
+        .count() as u64;
+    let missing = (left.read.iter())
+        .filter(|(outcome, _)| *outcome == crate::net::Outcome::Missing)
+        .count() as u64;
+    assert_eq!(left.read.len(), left.wanted.len());
+    let published = left.wanted.len() as u64;
+    assert_eq!(
+        (left.installed, complete, missing),
+        (members, published - left.evicted, left.evicted),
+        "the restart holds the members the tenure held where it ended, serves each published key that was \
+         not evicted in its one version and leaves each evicted key out: {published} published"
+    );
+    assert!(
+        members == complete || members == complete + 1,
+        "the members are the published keys less the evicted ones, and the one PUT in flight at the stop \
+         where the owner published it: {members} members, {complete} served"
     );
 }
 
