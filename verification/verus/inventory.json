@@ -44,7 +44,7 @@
     "crates/kestrike/src/storage/extent/allocator.rs": "a45197b6bdd6a6e2256725f5039b50476014554e5d8676534ca216bfd6d9fefe",
     "crates/kestrike/src/storage/extent/index.rs": "f63a437f9bfeb1784686f8e5a58b8dc74b7323deed7d6af94fcff960a14a614b",
     "crates/kestrike/src/storage/reserve.rs": "d69beae07d9578807abac21827813852e39a8243e6eb8930020bfdb615a75b15",
-    "crates/kestrike/src/storage/tables/lanes.rs": "76ce79ef550b33258a7126f82377750dfa07425ee150bec1f79011de504a29a8",
+    "crates/kestrike/src/storage/tables/lanes.rs": "4b6078e9bbfe6276e2cab66ce9b2f931591732d9ae418cd84ff46d7c9618e4e2",
     "crates/kestrike/src/storage/tables.rs": "d2678c785b66981864aafdfcd6496ad957342b503bb311cb9a294a921409d7d3",
     "crates/kestrike/src/storage/record/arithmetic.rs": "abd9584e94fa3b1bc230bfb515864ec7740c7894b814fba627318dc076eb1fce",
     "crates/kestrike/src/storage/record/header.rs": "a6b2a755f4583c2f972598aa92d404a5a368c8a0ddb8f7f2f88ad1beccd44d8f",

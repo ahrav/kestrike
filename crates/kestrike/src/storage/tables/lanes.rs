@@ -26,9 +26,10 @@
 //!   into the bucket of its extent's first unit, each bucket a power-of-two count of payload units, and then
 //!   orders each bucket alone. One sort of every member reads two records at each compare, a cache miss each
 //!   once the records pass the cache; the buckets read the records in slot order and leave each member a few
-//!   compares from its place. The table takes four bytes a member, as that sort's would, beside four bytes a
-//!   bucket, of at most 34 buckets or one for each [`BUCKET_MEMBERS`] members, and one word for each member of
-//!   the fullest bucket.
+//!   compares from its place. Members whose slots already stand in extent order, as claims without a placement
+//!   leave them, pay both passes, where that sort finds its input in order. The table takes four bytes a member,
+//!   as that sort's would, beside four bytes a bucket, of at most 34 buckets or one for each [`BUCKET_MEMBERS`]
+//!   members, and one word for each member of the fullest bucket.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
