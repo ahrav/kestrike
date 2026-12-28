@@ -583,3 +583,27 @@ fn the_turn_of_a_kind_is_its_plan_s_receive_batch_and_the_bytes_of_that_batch_an
     assert_eq!(super::binding::arrival_turn("hdd"), planned(16));
     assert_eq!(super::binding::arrival_turn("made"), None);
 }
+
+/// A paced fill whose start no call stated never lands, and its request stays in flight to the run's limit.
+#[test]
+fn under_a_pace_a_fill_whose_start_no_call_stated_is_paced_from_the_next_turn_s_reading() {
+    let classes = [SEALED[1]];
+    let pool = pool(&classes, WIDE, 1_600);
+    let arrival = arrival(&pool);
+    let mut through = Vec::new();
+    assert!(arrival.offer(&pool, 0, (1, 1, 0)));
+    assert!(arrival.offer(&pool, 1, (2, 1, 0)));
+    // Two fragments 800 us apart from the turn that reads 1,000: they land at 1,800 and 2,600.
+    arrival.turn(1_000);
+    arrival.check(&pool, &mut through);
+    arrival.turn(1_799);
+    arrival.check(&pool, &mut through);
+    assert_eq!((through.len(), arrival.counts().fragments), (0, 0));
+    arrival.turn(1_800);
+    arrival.check(&pool, &mut through);
+    assert_eq!((through.len(), arrival.counts().fragments), (0, 2));
+    arrival.turn(2_600);
+    arrival.check(&pool, &mut through);
+    let passed: Vec<u64> = through.iter().map(|checked| checked.id).collect();
+    assert_eq!((passed, arrival.unchecked()), (vec![0, 1], 0));
+}

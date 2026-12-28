@@ -90,6 +90,88 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
     assert_eq!(control.device(cap as usize, UNIT as usize), marker);
 }
 
+fn a_list_lands_at_the_cap_and_none_past_it<D: Disk>(
+    disk: D,
+    control: &crate::storage::device::sim::SimControl,
+) {
+    let cap = disk.geometry().capacity - UNIT;
+    let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+    let arena = arena();
+    let filled = |byte: u8| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        buffer.bytes_mut().fill(byte);
+        buffer
+    };
+    let (first, second) = (filled(0xA1), filled(0xB2));
+    let unit = |buffer: &crate::storage::Buffer<'_>| buffer.range(UNIT as u32).unwrap();
+    let pieces = [unit(&first), unit(&second)];
+    let mut submit = |raw: u64, start: u64| {
+        let device = DeviceRange::new(start, 2 * UNIT as u32).unwrap();
+        let token = CommandToken::from_raw(raw);
+        // SAFETY: The simulated device accesses `first` and `second` only during driver and control calls on this thread. Both buffers remain live and unchanged during those calls.
+        let refused = unsafe { capped.submit_write_list(token, device, &pieces) };
+        refused.map_err(|refusal| refusal.reason)
+    };
+    assert_eq!(submit(1, cap - UNIT), Err(RefusalReason::InvalidRange));
+    assert_eq!(control.accepted(Operation::Write), 0);
+    assert_eq!(submit(2, cap - 2 * UNIT), Ok(()));
+    assert_eq!(control.accepted(Operation::Write), 1);
+    control.tick(64);
+    let expected = [[0xA1; IO_UNIT], [0xB2; IO_UNIT]].concat();
+    assert!(
+        control.device((cap - 2 * UNIT) as usize, 2 * IO_UNIT) == expected,
+        "the device holds the first piece, then the second"
+    );
+}
+
+#[test]
+fn the_wrapper_forwards_a_write_list_that_ends_at_the_cap_and_refuses_one_past_it() {
+    let (disk, control) = attached(config_for(7));
+    a_list_lands_at_the_cap_and_none_past_it(disk, &control);
+}
+
+#[test]
+fn the_wrapper_and_the_gate_double_pass_a_write_sent_apart_on_within_the_cap() {
+    let (disk, control) = attached(config_for(7));
+    control.set_apart(true);
+    let cap = disk.geometry().capacity - UNIT;
+    let (disk, registry) = gate_fixture::reserving(disk);
+    let mut capped = Capped::new(disk.with_medium_open(), cap)
+        .map_err(|(error, _)| error)
+        .unwrap();
+    assert!(
+        capped.writes_apart(),
+        "the wrappers answer as the device does"
+    );
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let mut submit = |raw: u64, start: u64| {
+        let device = DeviceRange::new(start, UNIT as u32).unwrap();
+        let memory = buffer.range(UNIT as u32).unwrap();
+        let token = CommandToken::from_raw(raw);
+        // SAFETY: The simulated device accesses `buffer` only during driver and control calls on this thread. The buffer remains live and unchanged during those calls.
+        let refused = unsafe { capped.submit_write_apart(token, device, memory) };
+        refused.map_err(|refusal| refusal.reason)
+    };
+    assert_eq!(submit(1, cap), Err(RefusalReason::InvalidRange));
+    assert_eq!((control.apart_writes(), registry.borrow().medium), (0, 0));
+    assert_eq!(submit(2, cap - UNIT), Ok(()));
+    assert_eq!((control.apart_writes(), registry.borrow().medium), (1, 1));
+    control.tick(64);
+}
+
+#[test]
+fn the_gate_double_forwards_a_write_list_to_an_open_medium_and_counts_it_once() {
+    let (disk, control) = attached(config_for(7));
+    let (disk, registry) = gate_fixture::reserving(disk);
+    a_list_lands_at_the_cap_and_none_past_it(disk.with_medium_open(), &control);
+    assert_eq!(
+        registry.borrow().medium,
+        1,
+        "the double counts the one list the cap passed on"
+    );
+}
+
 #[test]
 fn the_wrapper_meets_the_disk_contract_under_a_cap_below_the_device() {
     let (disk, control) = attached(config_for(7));

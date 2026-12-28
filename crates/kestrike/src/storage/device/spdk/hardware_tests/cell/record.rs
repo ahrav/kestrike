@@ -2,9 +2,9 @@
 
 use serde_json::{Value, json};
 
-use super::arrival::Word;
 use super::clocked::Note;
 use super::inputs::{Base, Inputs};
+use super::journal::{Journaled, Opening, Reading, Word};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
 use super::phases::{Busy, End, PHASES, Ran};
@@ -131,13 +131,15 @@ pub(crate) struct Attached {
     pub(crate) shape_selected: Option<bool>,
     pub(crate) compared: Option<(Value, Value)>,
     pub(crate) notes: Vec<Note>,
+    /// The record's member `serving`, which a run whose owner served a Report window on a running clock states: the clock, the Report period and deadline, the Reports' counts and the answer times its turns observed.
+    pub(crate) serving: Option<Value>,
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
+    pub(crate) fills_in_flight: Option<u32>,
+    pub(crate) journal: Word,
     /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
-    pub(crate) bodies: (Word, Option<(Value, Value)>),
+    pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
 }
-
-pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
     #[cfg(test)]
@@ -150,9 +152,12 @@ impl Attached {
             shape_selected: None,
             compared: None,
             notes: Vec::new(),
+            serving: None,
             pool_bytes: None,
             concurrency: None,
-            bodies: (Word::Whole, None),
+            fills_in_flight: None,
+            journal: Word::Closed,
+            bodies: (super::arrival::Word::Whole, None),
         }
     }
 
@@ -364,6 +369,9 @@ fn ended_with(
         "cpus": {
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),
+            "node": provenance.cpus.node(),
+            "arena_node": provenance.cpus.memory_node(),
+            "storage_node": provenance.cpus.memory_node(),
         },
         "warm": {"install_run": provenance.install_run},
         "generator": provenance.generator,
@@ -396,12 +404,23 @@ fn ended_with(
     record["pool_bytes"] = json!(attached.pool_bytes);
     let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
     record["concurrency"] = json!(slots);
-    record["journal"] = json!(JOURNAL);
+    let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
+    record["fills_in_flight"] = json!(fills);
+    record["journal"] = json!(attached.journal.word());
+    if attached.journal == Word::Plan {
+        let read = ran.map(|ran| &ran.journal);
+        record["store"] = json!("memory");
+        record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
+        record["journal_phases"] = json!(read.map_or_else(Default::default, phased));
+    }
     let (word, laid) = &attached.bodies;
     let (bodies, fragments) = laid.clone().unzip();
     record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
     if let Some(fragments) = fragments {
         record["fragments"] = fragments;
+    }
+    if let Some(serving) = attached.serving {
+        record["serving"] = serving;
     }
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()
@@ -412,4 +431,25 @@ fn ended_with(
         measures,
         record,
     }
+}
+
+fn opening(opening: Opening) -> Value {
+    json!({
+        "region_blocks": opening.region,
+        "share_bytes": opening.share_bytes,
+        "share_interval_us": opening.share_interval,
+    })
+}
+
+/// The journal's counts of each phase: each reading less the reading before it in its tenure, whose first is the opening's.
+fn phased(read: &Journaled) -> serde_json::Map<String, Value> {
+    let mut last = Reading::default();
+    let mut phases = serde_json::Map::new();
+    for &(phase, reading) in &read.phases {
+        if phase != super::journal::OPENED {
+            phases.insert(phase.to_owned(), reading.since(&last));
+        }
+        last = reading;
+    }
+    phases
 }

@@ -137,6 +137,10 @@ fn capturing_over<'w>(
         periods(),
     )
     .capturing(policy, EngineBudget::unlimited())
+    .map(|mut duties| {
+        duties.margin_only = true;
+        duties
+    })
 }
 
 /// A fresh acquisition's store whose volume record's layout maps the attached volume's metadata prefix.

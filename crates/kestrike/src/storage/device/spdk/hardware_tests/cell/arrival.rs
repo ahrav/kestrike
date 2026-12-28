@@ -262,8 +262,8 @@ struct State {
     /// Each scheduled fill's next fragment: its landing in nanoseconds, the fill's `seq` and its place in `inbound`.
     due: BinaryHeap<Reverse<(u64, u64, usize)>>,
     seq: u64,
-    /// The place of the latest offer, which `begins` states the start of.
-    latest: Option<usize>,
+    /// The places of the fills offered since the last turn whose start `begins` has not stated.
+    pending: Vec<usize>,
     now_us: u64,
     copy_left: usize,
     counts: Counts,
@@ -362,7 +362,7 @@ impl Arrival {
                 free: Vec::new(),
                 due: BinaryHeap::new(),
                 seq: 0,
-                latest: None,
+                pending: Vec::new(),
                 now_us: 0,
                 copy_left: 0,
                 counts: Counts::default(),
@@ -405,27 +405,16 @@ impl Arrival {
                 state.inbound.len() - 1
             }
         };
-        state.latest = Some(slot);
+        state.pending.push(slot);
         if self.gap_ns == 0 {
             state.due.push(Reverse((0, state.seq, slot)));
         }
         true
     }
 
-    /// States the instant at which the latest offered fill, `id`, begins, for an offer at the caller's reading `at_us`: `at_us` with no pace, and under a pace the landing of its last fragment, whose first lands one gap behind `at_us`. A call for another fill answers `at_us`.
-    pub(crate) fn begins(&self, id: u64, at_us: u64) -> u64 {
-        let state = &mut *self.state.borrow_mut();
-        let latest = state.latest.take();
-        let Some((slot, inbound)) = latest.and_then(|slot| {
-            let inbound = state.inbound[slot].as_mut()?;
-            (inbound.id == id).then_some((slot, inbound))
-        }) else {
-            return at_us;
-        };
-        if self.gap_ns == 0 {
-            inbound.start_us = Some(at_us);
-            return at_us;
-        }
+    /// Under a pace, schedules the landings of the fill at `slot` behind an offer at `at_us` and returns the microsecond its last fragment lands in.
+    fn paced(&self, state: &mut State, slot: usize, at_us: u64) -> Option<u64> {
+        let inbound = state.inbound[slot].as_mut()?;
         let count = self.classes[inbound.object.2].count as u64;
         let offered_ns = at_us.saturating_mul(1000);
         let landed_ns = offered_ns.saturating_add(self.gap_ns.saturating_mul(count));
@@ -433,12 +422,38 @@ impl Arrival {
         inbound.start_us = Some(start_us);
         let first_ns = offered_ns.saturating_add(self.gap_ns);
         state.due.push(Reverse((first_ns, inbound.seq, slot)));
-        start_us
+        Some(start_us)
     }
 
-    /// Takes the reading ahead of a turn: the turn checks the fragments that landed by it.
+    /// States the instant at which the latest offered fill, `id`, begins, for an offer at the caller's reading `at_us`: `at_us` with no pace, and under a pace the landing of its last fragment, whose first lands one gap behind `at_us`. A call for another fill answers `at_us`.
+    pub(crate) fn begins(&self, id: u64, at_us: u64) -> u64 {
+        let state = &mut *self.state.borrow_mut();
+        let named = |slot: &usize| {
+            let inbound = state.inbound[*slot].as_ref();
+            inbound.is_some_and(|inbound| inbound.id == id)
+        };
+        let Some(slot) = state.pending.pop_if(|slot| named(slot)) else {
+            return at_us;
+        };
+        if self.gap_ns > 0 {
+            return self.paced(state, slot, at_us).unwrap_or(at_us);
+        }
+        if let Some(inbound) = state.inbound[slot].as_mut() {
+            inbound.start_us = Some(at_us);
+        }
+        at_us
+    }
+
+    /// Takes the reading ahead of a turn: the turn checks the fragments that landed by it. A fill offered since the last turn whose start no `begins` stated is paced from this reading.
     pub(crate) fn turn(&self, at_us: u64) {
-        self.state.borrow_mut().now_us = at_us;
+        let state = &mut *self.state.borrow_mut();
+        state.now_us = at_us;
+        for at in 0..state.pending.len() {
+            if self.gap_ns > 0 {
+                self.paced(state, state.pending[at], at_us);
+            }
+        }
+        state.pending.clear();
     }
 
     /// The fills offered and not yet through their checks.
@@ -580,7 +595,7 @@ impl Arrival {
         state.inbound.clear();
         state.free.clear();
         state.due.clear();
-        state.latest = None;
+        state.pending.clear();
     }
 
     /// The record's `bodies` member under this word, and its `fragments` member: the counts of each closed phase. `begins` is stated from what the run did: with no pace it reads [`AT_OFFER`] only where no fill's first check ran below its start, and null otherwise.

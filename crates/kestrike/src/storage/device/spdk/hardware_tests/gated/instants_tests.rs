@@ -1150,14 +1150,7 @@ fn the_lookup_of_an_earlier_start_at_the_last_ordinal_reads_the_open_records_tha
 fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
-    let path = std::env::temp_dir().join(format!("kestrike-hold-{}", std::process::id()));
-    let opened = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path);
-    let mut sink = opened.unwrap();
-    std::fs::remove_file(&path).unwrap();
+    let mut sink = super::instant_tests::unnamed_sink();
     let deferred = super::super::cell::said::Deferred::begin();
     let ran = crate::exact_child::on_standard_error(sink.as_fd(), body);
     let mut written = String::new();

@@ -18,6 +18,7 @@ pub(super) fn member(attach_budget: usize) -> Member {
         invalidate_share: (0, 1),
         replace_share: (0, 1),
         attach_budget,
+        spare_slots: 0,
     }
 }
 
@@ -35,7 +36,7 @@ fn the_watermarked_plan_holds_the_structural_floor_and_the_cell_s_other_values()
     let shape = shape();
     let (_, planned, _) = shape.plan(false).unwrap();
     let largest = planned.largest_geometry().total_units();
-    let made = watermarked(&shape, false, member.retired_units).unwrap();
+    let made = watermarked(&shape, false, member.retired_units, 0).unwrap();
     let marks = made.config.volume().maintenance.expect("watermarks");
     let reserve = planned.volume().reserve_units;
     let floor = reserve + u64::from(shape.concurrency) * largest + member.retired_units;
@@ -47,7 +48,7 @@ fn the_watermarked_plan_holds_the_structural_floor_and_the_cell_s_other_values()
     let mut unmarked = restated(&made.config);
     unmarked.volume.maintenance = None;
     assert_eq!(unmarked.validate(), Ok(planned));
-    let below = watermarked(&shape, false, largest - 1).map(|made| made.low_units);
+    let below = watermarked(&shape, false, largest - 1, 0).map(|made| made.low_units);
     let refused = below.unwrap_err();
     assert!(refused.starts_with("storage config: "), "{refused}");
 }

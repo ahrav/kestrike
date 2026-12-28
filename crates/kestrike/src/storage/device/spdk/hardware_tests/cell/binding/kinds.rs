@@ -1027,6 +1027,20 @@ fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
     Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the composed measure, a module of the test build, alone calls it"
+    )
+)]
+pub(crate) fn by_kind(var: Var<'_>, word: &str, binder: Binder) -> Result<Box<dyn Steps>, String> {
+    match word == super::KIND {
+        true => Ok(Box::new(binder)),
+        false => measuring(var, binder),
+    }
+}
+
 /// # Safety
 ///
 /// If `var("KESTRIKE_CELL_STEP")` returns a value, the caller transfers sole ownership of both descriptors named by that value.
@@ -1044,7 +1058,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &super::super::holds::owning(var, &kind))
 }
 
-/// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle, size and device, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.
+/// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle and size, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -1132,7 +1146,7 @@ fn noted(status: i32, case: &str) -> i32 {
     status
 }
 
-fn labelled(var: Var<'_>) -> Option<Assumed> {
+pub(crate) fn labelled(var: Var<'_>) -> Option<Assumed> {
     let stated = Stated::read(var, &Host::system()).ok()?;
     Some(assume_label(stated.kind))
 }

@@ -19,6 +19,7 @@ mod watermark;
 mod watermark_tests;
 
 pub(crate) use client::Naming;
+pub(crate) use client::Resends;
 #[cfg(test)]
 pub(crate) use client::plant;
 #[cfg(test)]

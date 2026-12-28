@@ -68,7 +68,7 @@
    "region": [{"row": "Required access"}],
    "in": ["`{directory_file}`, its `zone` and its `version` for the target proof",
           "for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record."]},
-  {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal", "document": "docs/runbooks/failover/RB-census.md", "region": [{"row": "Revision"}], "equals": "50"},
+  {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal", "document": "docs/runbooks/failover/RB-census.md", "region": [{"row": "Revision"}], "equals": "51"},
   {"case": "a_committed_cap_raise_restores_the_previous_configuration_only_behind_the_line_of_a_check_its_edit_failed",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3", "field": "Deviation"}],
@@ -518,5 +518,15 @@
    "region": [{"step": "3"}, {"after": "**Rollback or roll-forward:**"}, {"before": "- **Evidence:**"}],
    "in": ["read the unit's state ahead of the restart that returns the previous value",
           "while this step still holds `{directory_lock}`",
-          "leave it to the Deviation's first case"]}
+          "leave it to the Deviation's first case"]} ,
+  {"case": "a_wave_of_shards_whose_named_standby_reads_silent_takes_half_of_the_start_window",
+   "document": "docs/runbooks/failover/RB-census.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["The shards whose named standby the loop reads silent share half of the window, rounded up (`Zone::admit` in `failover/zone_loop/plan.rs`)",
+          "a wave of K such shards needs `attach_starts_per_window` of at least 2K-1",
+          "the row of a shard that waits behind that half alone, with the window short of `attach_starts_per_window` starts, prints `limit` as `null`"]},
+  {"case": "a_wave_of_shards_whose_named_standby_reads_silent_takes_half_of_the_start_window",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading the reconciler status"}, {"before": "### Reading a host report"}],
+   "in": ["A shard whose named standby the loop reads silent and whose start waits behind the half of the start window that such shards share reads `null` as well, while the window holds fewer than `attach_starts_per_window` starts."]}
 ]}

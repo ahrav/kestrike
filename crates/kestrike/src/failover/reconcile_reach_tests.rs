@@ -670,7 +670,7 @@ fn a_direct_abandon_refuses_a_single_reach_shard_and_keeps_the_receipt() {
         rewrite(&store, |record| ShardRecord { reach, ..record });
         let before = all_commits(&store);
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).abandon(&gate, sid(), &observed, &witness, 0);
+        let answer = recorded(&recorder).abandon(&gate, sid(), &observed, &witness, 0, false);
         let requests = recorder.take();
         if reach == Reach::Shared {
             let next = answer.unwrap();
@@ -708,7 +708,8 @@ fn release_refuses_a_single_reach_shard_behind_its_shard_read_and_keeps_the_cens
         };
         let before = all_commits(&store);
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_, _, _| true);
+        let answer =
+            recorded(&recorder).release(&gate, ZONE, sid(), held, |_, _, _| true, |_, _, _| false);
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert_eq!(answer, Ok(false));

@@ -172,10 +172,7 @@ fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_dr
     let bdf = &nvme.bdf;
     let host = CellHost::system();
     let (_, boot) = host.0.instance_and_boot().unwrap();
-    let marks = std::env::temp_dir().join(format!("kestrike-quiet-{}", std::process::id()));
-    let mut private = std::fs::DirBuilder::new();
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(&marks).unwrap();
+    let marks = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "quiet-route", 0o700);
     std::fs::write(marks.join(UNSTOPPED), &boot).unwrap();
     let began = Instant::now();
     let controller = Traced(

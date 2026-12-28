@@ -41,6 +41,17 @@ pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {
     std::process::exit(super::subcommands::LISTED)
 }
 
+/// `by_kind` returns the EBS binder for every workload kind. Its `attached` method checks the requested kind against `KIND` and reports the requested name on mismatch.
+pub(crate) fn by_kind(
+    _: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    _: &str,
+    binder: Binder,
+) -> Result<Box<dyn super::measure::Steps>, String> {
+    Ok(Box::new(binder))
+}
+
+pub(crate) fn labelled(_: &dyn Fn(&str) -> Option<std::ffi::OsString>) {}
+
 /// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.
 pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {
     marked(state, boot)
@@ -1634,14 +1645,6 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
-    fn start_settled_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_settled_listing(program, args)
-    }
-
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.kernel.solicit(netdev, hop)
     }
@@ -2215,11 +2218,23 @@ pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
     None
 }
 
+pub(crate) fn node_of(_processor: u32) -> Option<u32> {
+    None
+}
+
+pub(crate) fn platform_on(_node: Option<u32>) -> TestPlatform {
+    TestPlatform::heap(4096)
+}
+
 pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {
     super::super::TICK
 }
 
 pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {
+    None
+}
+
+pub(crate) fn puts(_kind: &str) -> Option<u32> {
     None
 }
 
@@ -2335,6 +2350,138 @@ impl HeldLog {
     }
 
     pub(crate) fn aside() {}
+}
+
+/// The start form's measure command draws the fixture authority, whose clock stays at 0 inside a window of `u64::MAX` microseconds, under the fixture's limits. `window_ended` and `serving_member` return `None`.
+pub(crate) use draw as draw_bounded;
+
+pub(crate) fn bounded_limits() -> ReservationLimits {
+    ReservationLimits::new(2, 2, 10, 10)
+        .expect("two registrants, two commands and deadlines above zero")
+}
+
+pub(crate) fn window_ended<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> Option<&'static str> {
+    None
+}
+
+pub(crate) fn serving_member() -> Option<serde_json::Value> {
+    None
+}
+
+pub(crate) enum Journal {}
+
+impl Journal {
+    pub(crate) fn opened<'a, R: super::owner::CellRig<'a>>(
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _plan: super::journal::Planned,
+        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),
+    ) -> Result<Self, super::owner::Cut> {
+        Err(super::owner::Cut::new("journal: the start form opens none"))
+    }
+
+    pub(crate) fn stopped<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),
+    ) -> Result<Option<super::journal::Ended>, super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn certify(
+        &mut self,
+        _storage: &Storage<TestPlatform>,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn refused(&mut self, _storage: &Storage<TestPlatform>) -> super::journal::Refused {
+        match *self {}
+    }
+
+    pub(crate) fn counts(&self) -> super::journal::Counts {
+        match *self {}
+    }
+
+    pub(crate) fn acked(&mut self, _records: u64, _bytes: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn staged(&mut self, _bytes: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn timed(&mut self, _span: Option<(u64, u64)>) {
+        match *self {}
+    }
+
+    pub(crate) fn record(&self) -> &crate::failover::records::ShardRecord {
+        match *self {}
+    }
+
+    pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub(crate) fn share(
+        _recovery: &crate::storage::RecoveryLimits,
+        _sized: (usize, usize),
+        _buffer_bytes: u32,
+    ) -> Result<crate::storage::HostShare, String> {
+        Err("journal: the start form opens none".to_owned())
+    }
+
+    pub(crate) fn planned(
+        _layout: crate::failover::records::Layout,
+        _storage: &Storage<TestPlatform>,
+    ) -> Option<super::journal::Planned> {
+        None
+    }
+
+    pub(crate) fn members(_storage: &Storage<TestPlatform>) -> usize {
+        0
+    }
+
+    pub(crate) fn drained<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn begun<'a, R: super::owner::CellRig<'a>>(
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _laid: (
+            crate::failover::records::Layout,
+            Option<&crate::failover::records::ShardRecord>,
+        ),
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<Self, super::owner::Cut> {
+        Err(super::owner::Cut::new("journal: the start form opens none"))
+    }
+
+    pub(crate) fn last<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<crate::storage::warm_cycle::Captured, super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn blocks(&self, _storage: &Storage<TestPlatform>) -> Option<u64> {
+        match *self {}
+    }
+
+    pub(crate) fn region(&self) -> u64 {
+        match *self {}
+    }
 }
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {

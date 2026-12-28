@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{ACKED, Composed};
+use super::{ACKED, Composed, FillsName};
 use crate::measure::samples::PHASES;
 
 const GOLDEN: &str = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/composed.jsonl";
@@ -129,4 +129,175 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
     let null = changed(&golden, "\"elapsed_us\":2838500", "\"elapsed_us\":null");
     let read = Composed::read(sealed(&null).as_bytes()).unwrap();
     assert_eq!(read.phases[3].elapsed_us, None);
+}
+
+const FILLS_LOAD: &str = include_str!("fixtures/fills-load.jsonl");
+const FILLS_READS: &str = include_str!("fixtures/fills-reads.jsonl");
+
+fn behind(text: &str, line: usize, added: &str) -> String {
+    let mut lines = String::new();
+    for (at, held) in text.split_inclusive('\n').enumerate() {
+        lines.push_str(held);
+        if at + 1 == line {
+            lines.push_str(added);
+        }
+    }
+    lines
+}
+
+#[test]
+fn a_phase_of_fills_reads_behind_the_load_and_behind_the_saturation_with_its_causes_by_name() {
+    let golden = golden();
+    let both = behind(&behind(&golden, 11, FILLS_READS), 2, FILLS_LOAD);
+    let read = Composed::read(sealed(&both).as_bytes()).unwrap();
+    let names: Vec<_> = read.phases.iter().map(|phase| phase.name).collect();
+    assert_eq!(names, PHASES);
+    let rows: Vec<usize> = read.phases.iter().map(|phase| phase.rows.len()).collect();
+    assert_eq!(rows, [0, 7, 0, 8, 0]);
+    let [load, reads] = &read.fills[..] else {
+        panic!("two phases of fills: {:?}", read.fills);
+    };
+    assert_eq!(
+        (load.name, load.issued, load.acked, load.refused),
+        (FillsName::Load, 903, 900, 3)
+    );
+    assert_eq!((load.restarted, load.caused, load.evicted), (62, 65, 880));
+    assert_eq!(
+        (load.fill_bytes, load.elapsed_us),
+        (61_430_400, Some(120_004_512))
+    );
+    assert_eq!((load.writes_failed, load.maintain_us), (0, 41_000));
+    let causes: Vec<(&str, u64)> = (load.causes.iter())
+        .map(|(cause, count)| (cause.as_str(), *count))
+        .collect();
+    assert_eq!(
+        causes,
+        [
+            ("reserve CleanReserve", 40),
+            ("reserve ObjectSlotsFull", 2),
+            ("reserve PayloadFull", 7),
+            ("reserve RetiredPressure", 11),
+            ("unrepeated", 5)
+        ]
+    );
+    assert_eq!(
+        (reads.name, reads.issued, reads.acked, reads.refused),
+        (FillsName::Reads, 250, 250, 0)
+    );
+    assert_eq!(reads.causes, [("reserve RetiredPressure".to_owned(), 4)]);
+    assert_eq!((reads.fill_bytes, reads.evicted), (17_062_400, 245));
+
+    let sampled = changed(
+        &golden,
+        "\"phase\":\"restart\",\"refused\":{}",
+        "\"phase\":\"restart\",\"refused\":{\"begin InProgress\":2,\"revoked\":3}",
+    );
+    let restart = &Composed::read(sealed(&sampled).as_bytes()).unwrap().phases[3];
+    assert_eq!(
+        restart.causes,
+        [
+            ("begin InProgress".to_owned(), 2),
+            ("revoked".to_owned(), 3)
+        ]
+    );
+    assert_eq!((restart.refused, restart.revoked), (5, 3));
+
+    let three: String = golden.split_inclusive('\n').take(11).collect();
+    for (text, fills) in [(three.clone(), 0), (format!("{three}{FILLS_READS}"), 1)] {
+        let read = Composed::read(sealed(&text).as_bytes()).unwrap();
+        let names: Vec<_> = read.phases.iter().map(|phase| phase.name).collect();
+        assert_eq!(names, PHASES[..3], "a file that ends behind the saturation");
+        assert_eq!(read.fills.len(), fills);
+    }
+}
+
+#[test]
+fn a_phase_of_fills_at_another_place_a_second_time_behind_a_row_or_of_another_form_is_refused() {
+    let golden = golden();
+    let order = |line: usize| format!("line {line}: the phase stands out of its order");
+    let row = "[5023500,5024250,5026500,\"replace\",0,4096,\"acked\"]\n";
+    for (line, added, refused) in [
+        (10, FILLS_LOAD.to_owned(), order(11)),
+        (11, FILLS_LOAD.to_owned(), order(12)),
+        (2, FILLS_READS.to_owned(), order(3)),
+        (10, FILLS_READS.to_owned(), order(11)),
+        (20, FILLS_READS.to_owned(), order(21)),
+        (21, FILLS_READS.to_owned(), order(22)),
+        (2, format!("{FILLS_LOAD}{FILLS_LOAD}"), order(4)),
+        (11, format!("{FILLS_READS}{FILLS_READS}"), order(13)),
+        (11, format!("{FILLS_READS}{FILLS_LOAD}"), order(13)),
+        (2, format!("{row}{FILLS_LOAD}"), "line 4".to_owned()),
+    ] {
+        let placed = behind(&golden, line, &added);
+        assert_eq!(refusal(&placed), refused, "behind line {line}");
+    }
+    let ahead = format!("{}{}", FILLS_LOAD, golden.split_once('\n').unwrap().1);
+    let first = golden.split_inclusive('\n').next().unwrap();
+    assert_eq!(refusal(&format!("{first}{ahead}")), order(2));
+    let counted_row = changed(FILLS_LOAD, "\"rows\":0", "\"rows\":1");
+    let with_its_row = behind(&golden, 2, &format!("{row}{counted_row}"));
+    assert_eq!(refusal(&with_its_row), "line 4", "a row the line counts");
+
+    for (from, to) in [
+        ("\"fill_bytes\":61430400,", ""),
+        ("\"fill_bytes\":61430400,", "\"fill_bytes\":\"61430400\","),
+        (
+            "\"fill_bytes\":61430400,",
+            "\"fill_bytes\":61430400,\"filled\":1,",
+        ),
+        ("\"restarted\":62,", ""),
+        ("\"open\":0,", "\"open\":1,"),
+        ("\"rows\":0,", "\"rows\":1,"),
+        ("\"held\":0,", "\"held\":1,"),
+        ("\"history\":0,", "\"history\":1,"),
+        ("{\"absent\":0,", "{\"absent\":1,"),
+        ("\"fill\":903,\"get\":0,", "\"fill\":903,\"get\":1,"),
+        (
+            "\"invalidate\":0,\"replace\":0}",
+            "\"invalidate\":1,\"replace\":0}",
+        ),
+        (
+            "\"invalidate\":0,\"replace\":0}",
+            "\"invalidate\":0,\"replace\":1}",
+        ),
+        ("\"acked\":900,\"error\":0,", "\"acked\":900,\"error\":1,"),
+        (
+            "\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":3}",
+            "\"hit\":1,\"mismatched\":0,\"miss\":0,\"refused\":3}",
+        ),
+        (
+            "\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":3}",
+            "\"hit\":0,\"mismatched\":1,\"miss\":0,\"refused\":3}",
+        ),
+        (
+            "\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":3}",
+            "\"hit\":0,\"mismatched\":0,\"miss\":1,\"refused\":3}",
+        ),
+        (
+            "\"refused\":3},\"get\":{\"acked\":0,",
+            "\"refused\":3},\"get\":{\"acked\":1,",
+        ),
+        ("\"unrepeated\":5}", "\"unrepeated\":\"5\"}"),
+        ("\"phase\":\"fills-load\"", "\"phase\":\"fills\""),
+    ] {
+        let other = behind(&golden, 2, &changed(FILLS_LOAD, from, to));
+        assert_eq!(refusal(&other), "line 3", "{to}");
+    }
+    let sampled = changed(
+        &golden,
+        "\"evicted\":0,\"held\":3,",
+        "\"evicted\":0,\"fill_bytes\":0,\"held\":3,",
+    );
+    assert_eq!(
+        refusal(&sampled),
+        "line 10",
+        "a sampled phase with fill_bytes"
+    );
+    let null = changed(
+        FILLS_LOAD,
+        "\"elapsed_us\":120004512",
+        "\"elapsed_us\":null",
+    );
+    let read = Composed::read(sealed(&behind(&golden, 2, &null)).as_bytes()).unwrap();
+    assert_eq!(read.fills[0].elapsed_us, None);
 }

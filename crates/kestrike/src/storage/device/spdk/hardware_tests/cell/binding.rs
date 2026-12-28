@@ -34,7 +34,14 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 mod kinds;
-pub(crate) use kinds::kinds_subcommand;
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "the composed measure, a module of the test build, alone calls `by_kind` and `labelled`"
+    )
+)]
+pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};
 
 pub(crate) mod proof;
 pub(crate) use proof::quiet;
@@ -2137,10 +2144,16 @@ pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), Str
 pub(crate) fn warm_clock<D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> Option<String> {
+    let (cause, reason) = {
+        let warm = &volume.recovery_report().warm;
+        (warm.cause, warm.reason)
+    };
+    if cause != Some(crate::storage::LoadCause::Clock) {
+        return None;
+    }
     if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
         return Some(format!("{cause:?}"));
     }
-    let reason = volume.recovery_report().warm.reason;
     reason.map(|reason| format!("warm load {reason:?}"))
 }
 
@@ -2190,6 +2203,20 @@ pub(crate) fn shape_of(kind: DeviceKind) -> crate::storage::AttachShape {
     plan_of(kind).shaped().shape
 }
 
+/// The memory node of `processor`, where the host states one.
+pub(crate) fn node_of(processor: u32) -> Option<u32> {
+    bind::node_of(&bind::Host::system(), processor)
+}
+
+/// The platform of a storage on the memory node `node`: its mappings lie on the node they are bound to. A run
+/// whose processor names no node takes a heap that binds nothing.
+pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {
+    node.map_or_else(
+        || TestPlatform::heap(4096),
+        |_| TestPlatform::placed_heap(4096),
+    )
+}
+
 /// The storage poll of the host's plan for a volume of `kind`.
 pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
     let plan = |kind| plan_of(kind).tick();
@@ -2200,6 +2227,10 @@ pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
 pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
     let shaped = DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped());
     shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
+}
+
+pub(crate) fn puts(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
 /// One turn of the host's plan for a volume of `kind`: the datagrams it receives, and the bytes it copies into the storage, which the plan sets to that batch and one fragment more.
@@ -2448,6 +2479,12 @@ pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
 
 mod held_log;
 pub(crate) use held_log::HeldLog;
+
+mod bounded;
+pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};
+
+mod journal;
+pub(crate) use journal::Journal;
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};

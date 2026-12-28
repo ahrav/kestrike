@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::cell::binding::{Records, attach};
+use super::cell::binding::{Records, attach, compared};
 use super::cell::device::{Spdk, io_shape};
 use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
 use super::cell::shape::Planner;
@@ -14,7 +14,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, warmed};
 use crate::storage::{
-    BufferArena, Disk, EngineBudget, PlacementConfig, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, Disk, EngineBudget, ReadEvent, ServingAuthority, Storage, Volume,
 };
 
 pub(super) trait Budgeted<'a>: CellRig<'a> {
@@ -93,21 +93,17 @@ pub(super) fn made() -> u64 {
 pub(super) fn substitute(
     shape: &Shape,
     warm: bool,
-    retired_units: u64,
+    (retired_units, spare_slots): (u64, usize),
 ) -> Result<&'static Storage<TestPlatform>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("shape")
     };
-    let planned = watermarked(shape, warm, retired_units).map_err(refused)?;
-    let placement = PlacementConfig { control_home: 0 };
-    let storage = Storage::initialize_indexed(
-        &planned.config,
-        planned.index,
-        &placement,
-        TestPlatform::heap(4096),
-    )
-    .map_err(|failure| refused(format!("storage: {:?}", failure.error)))?;
+    let planned = watermarked(shape, warm, retired_units, spare_slots).map_err(refused)?;
+    let placement = shape.placement();
+    let storage =
+        Storage::initialize_indexed(&planned.config, planned.index, &placement, shape.platform())
+            .map_err(|failure| refused(format!("storage: {:?}", failure.error)))?;
     storage.platform.ticks(&[Some(1)]);
     let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(storage));
     let mut kept = SUBSTITUTES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -124,6 +120,7 @@ pub(super) struct Composed<'r, R> {
     drawn: bool,
     made: Option<(bool, &'static Storage<TestPlatform>)>,
     attached: Option<&'static Storage<TestPlatform>>,
+    pub(super) compared: Option<(serde_json::Value, serde_json::Value)>,
 }
 
 impl<'r, R> Composed<'r, R> {
@@ -136,6 +133,7 @@ impl<'r, R> Composed<'r, R> {
             drawn: false,
             made: None,
             attached: None,
+            compared: None,
         }
     }
 
@@ -144,7 +142,8 @@ impl<'r, R> Composed<'r, R> {
     }
 
     fn make(&mut self, warm: bool) -> Result<&'static Storage<TestPlatform>, Refused> {
-        substitute(self.shape, warm, self.member.retired_units)
+        let marks = (self.member.retired_units, self.member.spare_slots);
+        substitute(self.shape, warm, marks)
     }
 }
 
@@ -246,8 +245,12 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
         };
         self.attached = Some(storage);
         let budget = self.member.attach_budget;
-        let volume: RigVolume<'static, 'a, Self::Disk> =
+        let mut volume: RigVolume<'static, 'a, Self::Disk> =
             self.rig.attach_under(storage, authority, budget)?;
+        let same = |(ran, product): &(serde_json::Value, serde_json::Value)| ran == product;
+        if self.compared.as_ref().is_none_or(same) {
+            self.compared = compared(&mut volume, self.rig.arena());
+        }
         Ok(volume)
     }
 

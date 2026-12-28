@@ -1,6 +1,8 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
 use super::arrival::{Arrival, Checked, Fragments};
+use super::binding::Journal;
+use super::journal::Refused;
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::seeded::SplitMix64;
@@ -133,6 +135,10 @@ pub(crate) trait Ops {
         None
     }
 
+    fn ended(&self) -> Option<String> {
+        None
+    }
+
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
 
     #[cfg(test)]
@@ -214,6 +220,7 @@ impl Pattern {
 pub(crate) const BLOCK: usize = 64;
 pub(crate) const BLOCKS: usize = 8192;
 pub(crate) const RUN_BYTES: usize = 1 << 31;
+pub(crate) const STEP: usize = 8192;
 pub(crate) const VERSIONS: u64 = 4;
 pub(crate) const WHOLE_IN: u64 = 64;
 const POOL_DRAW: u64 = 0x706f_6f6c_0000_0003;
@@ -224,7 +231,8 @@ pub(crate) struct Pool {
     heads: Vec<u8>,
     rests: Vec<u8>,
     longest: usize,
-    step: usize,
+    starts: usize,
+    stride: usize,
     /// With an arrival set, a fill takes its body in the arrival's fragments.
     pub(crate) arrival: Option<Arrival>,
 }
@@ -246,12 +254,27 @@ fn drawn(stream: &mut SplitMix64, len: usize) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+fn coprime(mut left: usize, mut right: usize) -> bool {
+    while right != 0 {
+        (left, right) = (right, left % right);
+    }
+    left == 1
+}
+
 impl Pool {
+    pub(crate) fn bytes(longest: usize, run: usize) -> Option<usize> {
+        let rests = run.checked_add(longest.saturating_sub(BLOCK))?;
+        rests.checked_add(BLOCKS * BLOCK)
+    }
+
     pub(crate) fn drawn(seed: u64, longest: usize, run: usize) -> Option<Self> {
-        let step = run / BLOCKS;
-        if step == 0 || !run.is_multiple_of(BLOCKS * BLOCK) {
+        let starts = run / STEP;
+        if starts == 0 || !run.is_multiple_of(BLOCKS * BLOCK) {
             return None;
         }
+        let apart = longest.div_ceil(STEP).max(1);
+        let stride =
+            (apart..=apart.checked_add(starts)?).find(|&stride| coprime(stride, starts))?;
         let rests = run.checked_add(longest.saturating_sub(BLOCK))?;
         let mut stream = SplitMix64::new(SplitMix64::new(seed ^ POOL_DRAW).next_u64());
         let heads = drawn(&mut stream, BLOCKS * BLOCK)?;
@@ -261,7 +284,8 @@ impl Pool {
             heads,
             rests,
             longest,
-            step,
+            starts,
+            stride: stride % starts,
             arrival: None,
         })
     }
@@ -276,19 +300,21 @@ impl Pool {
     }
 
     pub(crate) fn run_bytes(&self) -> u64 {
-        (BLOCKS * self.step) as u64
+        (self.starts * STEP) as u64
     }
 
     pub(crate) fn slice(&self, key: u64, version: u64, len: usize) -> Option<Slice> {
         if len > self.longest {
             return None;
         }
-        let pair = key.wrapping_mul(VERSIONS).wrapping_add(version % VERSIONS);
-        let blocks = BLOCKS as u64;
-        let (low, high) = (pair % blocks, pair / blocks % blocks);
+        let (starts, turned) = (self.starts as u64, version % VERSIONS);
+        let turn = (key / starts).wrapping_add(key).wrapping_mul(VERSIONS);
+        let block = turn.wrapping_add(turned) % BLOCKS as u64;
+        let along = u128::from(key % starts) * self.stride as u128;
+        let start = (along + u128::from(turned * (starts / VERSIONS))) % u128::from(starts);
         Some(Slice {
-            head: low as usize * BLOCK,
-            rest: ((high + low) % blocks) as usize * self.step,
+            head: block as usize * BLOCK,
+            rest: start as usize * STEP,
             len,
         })
     }
@@ -441,6 +467,7 @@ pub(crate) fn budget() -> WorkBudget {
 
 struct Filling<'s, 'a> {
     id: u64,
+    request: Request,
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
@@ -570,6 +597,12 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) pool: Option<&'t Pool>,
     pub(crate) timed: bool,
     compared: Compared,
+    pub(crate) journal: Option<&'t mut Journal>,
+    pub(crate) again: bool,
+    offered: Vec<(u64, Request)>,
+    ended: Option<String>,
+    /// The bytes of the fills in `settling`, which an acknowledgment over an open journal counts.
+    settling_bytes: u64,
     through: Vec<Checked>,
 }
 
@@ -635,6 +668,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 bytes: 0,
                 ns: Some(0),
             },
+            journal: None,
+            again: false,
+            offered: Vec::new(),
+            ended: None,
+            settling_bytes: 0,
             through: Vec::new(),
         })
     }
@@ -775,8 +813,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         match reserved {
             Ok(fill) => {
                 self.staged += content.len();
+                if let Some(journal) = self.journal.as_deref_mut() {
+                    journal.staged(content.len() as u64);
+                }
                 self.fills.push(Filling {
                     id,
+                    request,
                     fill,
                     body: content,
                     taken: 0,
@@ -804,11 +846,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             .invalidate(&key_bytes(key), TRIES, &mut budget())
         {
             Ok(_) => {}
-            Err(
-                InvalidateError::BudgetExhausted
-                | InvalidateError::Contended
-                | InvalidateError::History,
-            ) => {
+            Err(InvalidateError::History) => return self.declined(None),
+            Err(InvalidateError::BudgetExhausted | InvalidateError::Contended) => {
                 return Some(Outcome::Refused);
             }
             Err(_) => return Some(Outcome::Error),
@@ -823,8 +862,40 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    fn declined(&mut self, fill: Option<(u64, Request)>) -> Option<Outcome> {
+        let Some(journal) = self.journal.as_deref_mut() else {
+            return Some(Outcome::Refused);
+        };
+        let refused = journal.refused(self.storage);
+        let ends = match refused {
+            Refused::By(cause) => cause.ends(),
+            Refused::Closed => return Some(Outcome::Error),
+            Refused::Unread => None,
+        };
+        if let Some(word) = ends {
+            self.ended.get_or_insert_with(|| word.to_owned());
+            return None;
+        }
+        match fill {
+            Some(offer) if self.again => {
+                self.offered.push(offer);
+                None
+            }
+            _ => Some(Outcome::Refused),
+        }
+    }
+
+    fn offer(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for (id, request) in std::mem::take(&mut self.offered) {
+            self.prepare(request);
+            if let Some(outcome) = self.start(id, request) {
+                ended.push((id, outcome));
+            }
+        }
+    }
+
     /// A fill under a pool with an arrival is offered here: its fragments stand ready and the storage has no part in it until `checked` passed the last of them. A body the arena does not hold ends in error, and one past the staged bound is refused.
-    fn offered(
+    fn ready(
         &mut self,
         id: u64,
         request: Request,
@@ -892,8 +963,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 at += 1;
                 continue;
             }
-            let Filling { id, fill, body, .. } = self.fills.remove(at);
-            self.staged -= body.len();
+            let Filling {
+                id,
+                request,
+                fill,
+                body,
+                ..
+            } = self.fills.remove(at);
+            let bytes = body.len();
+            self.staged -= bytes;
             drop(body);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
@@ -905,13 +983,18 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 Ok(lease) => {
                     drop(lease);
                     self.settling.push(id);
+                    self.settling_bytes = self.settling_bytes.saturating_add(bytes as u64);
                     super::holds::published(id);
+                }
+                Err(FillPublishError::History) => {
+                    if let Some(outcome) = self.declined(Some((id, request))) {
+                        ended.push((id, outcome));
+                    }
                 }
                 Err(
                     FillPublishError::IndexFull
                     | FillPublishError::Contended
-                    | FillPublishError::BudgetExhausted
-                    | FillPublishError::History,
+                    | FillPublishError::BudgetExhausted,
                 ) => ended.push((id, Outcome::Refused)),
                 Err(_) => ended.push((id, Outcome::Error)),
             }
@@ -1062,6 +1145,13 @@ pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
     }
 }
 
+pub(super) fn recorded(live: bool, open: bool, metadata: MetadataOutcome) -> Outcome {
+    match (live && open, metadata) {
+        (true, MetadataOutcome::Open) => Outcome::Acked,
+        _ => Outcome::Error,
+    }
+}
+
 pub(super) fn settled(live: bool, journal: bool, metadata: MetadataOutcome) -> Option<Outcome> {
     match (live, journal, metadata) {
         (false, ..) => Some(Outcome::Error),
@@ -1119,7 +1209,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             (Op::Get, _) => self.get(id, request.key, class),
             (Op::Fill, None) => Some(Outcome::Refused),
             (Op::Fill, Some(body)) => match self.pool.and_then(Pool::arriving) {
-                Some((pool, arrival)) => self.offered(id, request, (pool, arrival)),
+                Some((pool, arrival)) => self.ready(id, request, (pool, arrival)),
                 None => self.fill(id, request, (class, body)),
             },
             (Op::Invalidate, _) => self.invalidate(id, request.key),
@@ -1156,12 +1246,25 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.rig.read_failure()
     }
 
+    fn ended(&self) -> Option<String> {
+        self.ended.clone()
+    }
+
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
+        self.offer(ended);
         self.advance(ended);
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
+        if let Some(journal) = self.journal.as_deref_mut() {
+            let began = clock_ns();
+            let stepped = journal.certify(self.storage);
+            journal.timed(began.zip(clock_ns()));
+            if let Err(cut) = stepped {
+                self.ended.get_or_insert(cut.what);
+            }
+        }
         let journaled = match self.settling.is_empty() {
             true => Some(false),
             false => journaled(self.storage),
@@ -1169,13 +1272,22 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         let Some(journaled) = journaled else {
             return;
         };
-        let live =
-            !journaled && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
-        let journal = self.volume.journal_settled();
-        let outcome = settled(live, journal, self.volume.metadata_outcome());
+        let live = !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
+        let metadata = self.volume.metadata_outcome();
+        let outcome = match self.journal.as_deref_mut() {
+            Some(journal) => {
+                let outcome = recorded(live, journaled, metadata);
+                if outcome == Outcome::Acked {
+                    journal.acked(self.settling.len() as u64, self.settling_bytes);
+                }
+                Some(outcome)
+            }
+            None => settled(live && !journaled, self.volume.journal_settled(), metadata),
+        };
         if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
+            self.settling_bytes = 0;
         }
     }
 }
