@@ -5,14 +5,16 @@
 //! and compare no row's digest with its file. They open no file outside the three directories: of the tools
 //! crate's other sources they ask only whether a file stands at a path.
 //!
-//! [`scan`] states what a file passes. It judges each `use` and each path written with `::`: outside a `use`
-//! it reads a name only where `::` stands behind it. Code that a text reaches with no such path passes the
-//! scan: a method whose `impl` stands in a file outside the list, a macro called by its bare name, a function
-//! of an `extern` block. So do a full path into another crate outside a `use`, an item that a listed module
-//! re-exports from a file the list lacks, and a declaration or a path that a macro's expansion writes, a
-//! visibility that the macro is given among them. The scan evaluates no `cfg`: a module that a text declares
-//! under a false one still opens a `use`, and of the `cfg` on a module of a `_tests.rs` file it reads the
-//! words alone. The cases hold the tools of the checkout to the list of the checkout and nothing more.
+//! [`scan`] states what a file passes. Of the names that reach other code it judges each `use`, each path
+//! written with `::`, each module's declaration and the names of [`LOADERS`]. Code that a text reaches by
+//! none of these passes the scan: a method whose `impl` stands in a file outside the list, a macro called by
+//! its bare name, the loaders aside, a function of an `extern` block. So do a full path into another crate
+//! outside a `use`, an item that a listed module re-exports from a file the list lacks, a declaration or a
+//! path that a macro's expansion writes, a visibility that the macro is given among them, and a `path`
+//! attribute in a file outside the three directories that names a `_tests.rs` file inside them. The scan
+//! evaluates no `cfg`: a module that a text declares under a false one still opens a `use`, and of the `cfg`
+//! on a module of a `_tests.rs` file it reads the words alone. The cases hold the tools of the checkout to
+//! the list of the checkout and nothing more.
 //!
 //! One name of another crate is admitted, in one file: [`ADMITTED`]. The scan takes the name and reads nothing
 //! behind it. The lock of the commit that the tools are built at selects the crate, and the order of a counted
@@ -83,8 +85,9 @@ fn listed(top: &Path) -> BTreeSet<String> {
     paths.map(|input| input.path().to_owned()).collect()
 }
 
-/// The list of the checkout at `top` without the files that the cases plant a path to: those of [`UNLISTED`]
-/// and the crate's root. A planted path is so refused whatever the workload file lists of them.
+/// The list of the checkout at `top` without the files that the cases plant as unlisted, those of
+/// [`UNLISTED`] and the crate's root, so that a path to one of them is refused whatever the workload file
+/// lists.
 fn listed_without_the_planted(top: &Path) -> BTreeSet<String> {
     let mut listed = listed(top);
     for file in UNLISTED.iter().map(|(_, _, file)| *file).chain(["lib.rs"]) {
@@ -431,8 +434,9 @@ impl<'t> Scan<'t> {
 ///    under `crate` or `super` is read with that `use`'s path in the name's place, and a name is bound by one
 ///    such path. A module of the crate is bound for its own text alone: not in a root, whose names the
 ///    files beside it read through `super`, and not behind `pub`; and no path names the text's own module,
-///    through which it would reach its own bound names unread, as a `use` of `self` alone does. No `use`
-///    holds a glob;
+///    through which it would reach its own bound names unread, as a `use` of `self` alone does. A name that
+///    another file of the directory binds to the text's own module falls to the two refusals ahead: the text
+///    reads such a name in its root or behind `pub` alone. No `use` holds a glob;
 /// 3. no path holds `super` behind its first name, and the root names no `super`;
 /// 4. each `path` of an attribute names a file of the same directory whose name ends in `_tests.rs`, and a
 ///    module of such a file, which a `path` or the module's own name gives it, stands under a `cfg`
@@ -442,7 +446,10 @@ impl<'t> Scan<'t> {
 /// 5. it holds none of [`LOADERS`], no `extern crate`, which names a crate anew, and no module in braces,
 ///    whose names would be read as the text's own.
 ///
-/// The crate of `pub(crate)` opens no path. A text the token reader refuses gives that refusal alone.
+/// A `use` binds a module of the crate where a file stands at its path under `crate` or under `super`, which
+/// stands for the tool's own module, and in a root where its path is one module that the root declares, by
+/// the module's name or under `self`. The crate of `pub(crate)` opens no path. A text the token reader
+/// refuses gives that refusal alone.
 fn scan(text: &str, file: &str, listed: &BTreeSet<String>, top: &Path) -> Vec<String> {
     let tokens = match rust_tokens::read(text) {
         Ok(tokens) => tokens,
@@ -536,12 +543,16 @@ fn scan(text: &str, file: &str, listed: &BTreeSet<String>, top: &Path) -> Vec<St
         } else {
             scan.judge(leaf.at, &leaf.path);
         }
-        let Some(name) = leaf.bound.filter(|_| matches!(first, "crate" | "super")) else {
+        let Some(name) = leaf.bound else {
             continue;
         };
-        let module = first == "crate" && scan.module(&leaf.path);
-        let parent = leaf.path == ["super"];
-        if (module || parent) && (ROOTS.contains(&name) || modules.contains(name)) {
+        let selfs = leaf.path.iter().take_while(|name| **name == "self");
+        let module = match first {
+            "crate" => scan.module(&leaf.path),
+            "super" => scan.module(&[&["crate", "tools", tool], &leaf.path[1..]].concat()),
+            _ => root && matches!(&leaf.path[selfs.count()..], [name] if modules.contains(name)),
+        };
+        if module && (ROOTS.contains(&name) || modules.contains(name)) {
             let what = format!("a module of the crate bound to {name}, a name that opens a use");
             scan.refuse(leaf.at, &what);
         }
@@ -550,9 +561,10 @@ fn scan(text: &str, file: &str, listed: &BTreeSet<String>, top: &Path) -> Vec<St
                 "a module of the crate bound in a root or behind pub, where another file reads it";
             scan.refuse(leaf.at, what);
         }
-        if bound
-            .insert(name, &leaf.path)
-            .is_some_and(|other| other != leaf.path)
+        if matches!(first, "crate" | "super")
+            && bound
+                .insert(name, &leaf.path)
+                .is_some_and(|other| other != leaf.path)
         {
             scan.refuse(
                 leaf.at,
@@ -742,6 +754,12 @@ fn the_scan_refuses_each_way_out_of_the_list_and_takes_the_forms_the_tools_use()
     let aliased = "use crate::hit_gate;\nuse super as core;\nuse core::gate::hit_gate::generator;";
     check(aliased, &[&format!("line 2: {}", named("core"))]);
     check(
+        "use super::rows as core;",
+        &[&format!("line 1: {}", named("core"))],
+    );
+    let tests = "#[cfg(test)]\n#[path = \"gate_tests.rs\"]\nmod tests;\nuse super as tests;";
+    check(tests, &[&format!("line 4: {}", named("tests"))]);
+    check(
         "mod inner { pub fn f() {} }",
         &["line 1: a module in braces"],
     );
@@ -827,6 +845,23 @@ fn the_scan_refuses_each_way_out_of_the_list_and_takes_the_forms_the_tools_use()
     );
     let item = "pub(crate) use crate::measure::workload::Workload;";
     assert_eq!(refused(item, "measure_pair/mod.rs"), [""; 0]);
+    // A text reads the names of its root, and behind `pub` the names of a file beside it. There a module
+    // that the root declares, a file beside the text and the parent module are refused as a module under
+    // `crate` is, and a path through a declared module to an item is taken.
+    for twin in [
+        "mod gate;\nuse gate as twin;",
+        "mod gate;\nuse self::gate as twin;",
+    ] {
+        assert_eq!(refused(twin, "measure_pair/mod.rs"), [shared(2)], "{twin}");
+    }
+    for text in [
+        "pub(super) use super::gate;",
+        "pub(super) use super as parent;",
+    ] {
+        assert_eq!(refused(text, "measure_pair/rows.rs"), [shared(1)], "{text}");
+    }
+    let reexported = "mod command;\npub use command::run;\npub use self::command::USAGE;";
+    assert_eq!(refused(reexported, "measure_pair/mod.rs"), [""; 0]);
     let own = "names the text's own module";
     let through = "use crate::hit_gate;\nfn f() { super::gate::hit_gate::generator::draw(); }";
     check(
@@ -861,18 +896,28 @@ fn the_scan_refuses_each_way_out_of_the_list_and_takes_the_forms_the_tools_use()
 
     // The fourth and the fifth rule: a module's file, and a file that a macro loads. A module of a file
     // that ends in `_tests.rs`, by a `path` or by its own name, is refused under no `cfg` and under one
-    // that `test` alone does not satisfy.
+    // that holds without `test`.
     for (text, line) in [
         ("#[path = \"helper_tests.rs\"]\nmod helper;", 2),
         (
             "#[cfg(any(test, unix))]\n#[path = \"helper_tests.rs\"]\nmod helper;",
             3,
         ),
+        (
+            "#[cfg_attr(not(test), path = \"helper_tests.rs\")]\nmod helper;",
+            2,
+        ),
     ] {
         check(text, &[&format!("line {line}: {untested}")]);
     }
     let bare = |text: &str| refused(text, "measure_pair/mod.rs");
-    assert_eq!(bare("mod helper_tests;"), [format!("line 1: {untested}")]);
+    for (text, line) in [
+        ("mod helper_tests;", 1),
+        ("#[cfg(not(test))]\nmod helper_tests;", 2),
+        ("#[cfg(test)]\nmod a_tests;\nmod helper_tests;", 3),
+    ] {
+        assert_eq!(bare(text), [format!("line {line}: {untested}")], "{text}");
+    }
     assert_eq!(bare("#[cfg(test)]\nmod helper_tests;"), [""; 0]);
     let sibling = |name: &str| {
         format!("line 1: a path of {name}, no file of the directory that ends in _tests.rs")
@@ -925,6 +970,7 @@ fn the_scan_refuses_each_way_out_of_the_list_and_takes_the_forms_the_tools_use()
         "use crate::measure::reader::{self, Value};\nfn f() -> Option<Value> { reader::parse(b\"1\").ok() }",
         "use crate::measure::{input as read, sha256 as _};\nfn f() { read::flags(&[], []); }",
         "use super::rows::ROWS;\nfn f() -> usize { ROWS.len() + super::NAME.len() }",
+        "use super::rows;\nfn f() -> usize { rows::ROWS.len() }",
         "mod command;\npub use command::run;\npub use self::command::USAGE;",
         "#[cfg(test)]\n#[path = \"plan_tests.rs\"]\npub(crate) mod tests;",
         "#[cfg(test)]\n/// The cases.\n#[path = \"plan_tests.rs\"]\nmod tests;",
