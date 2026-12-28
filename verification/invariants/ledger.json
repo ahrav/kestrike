@@ -786,14 +786,14 @@
     {
       "id": "i4-ebs-replayed-unit-matches-payload",
       "property": {
-        "text": "  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the\n  /// fault that resurrected it; its checked bytes then fail the hit's identity check. The exception holds per id: a\n  /// payload that a later removal of the same resurrected id released before its tombstone was durable falls under\n  /// it too, a release the hold in `evict` rules out.\n  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))",
+        "text": "  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))",
         "agreed": "panel",
         "source": {
           "kind": "quint-invariant",
           "ref": "RecoveredIntact",
           "path": "quint/suffix.qnt",
           "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
-          "quote": "  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the\n  /// fault that resurrected it; its checked bytes then fail the hit's identity check. The exception holds per id: a\n  /// payload that a later removal of the same resurrected id released before its tombstone was durable falls under\n  /// it too, a release the hold in `evict` rules out.\n  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))"
+          "quote": "  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))"
         }
       },
       "kind": "model",
@@ -803,7 +803,7 @@
         "text": "val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i4-ebs-replayed-unit-matches-payload --job quint --record suffix-dependency-safe-replay-model",
-      "bounds": "One record of the Quint lane, suffix-dependency-safe-replay-model, whose cases and controls the lane's judge credits together. The case suffix-RecoveredIntact checks the statement: TLC explores quint/suffix.qnt over the model's own step to the end of its reachable space, and the record's directed runs check the conjunction that names the statement over their recipes. The definition stands word for word at the baseline commit too. The control runs over the recipe of 13 actions of the case suffix-run-publishAfterRecordedRemoval, which passes on the unchanged model. The statement excepts an entry that a damaged tombstone of its own brought back, whose bytes then fail the hit's identity check: the rows of I1 on ebs hold that check. Under the mutant the lane's control breaks the invariant `RecoveredIntact`: the control suffix-mutant-cut-at-publish makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "bounds": "One record of the Quint lane, suffix-dependency-safe-replay-model, whose cases and controls the lane's judge credits together. The case suffix-RecoveredIntact checks the statement: TLC explores quint/suffix.qnt over the model's own step to the end of its reachable space, and the record's directed runs check the conjunction that names the statement over their recipes. The definition stands word for word at the baseline commit too. The control runs over the recipe of 13 actions of the case suffix-run-publishAfterRecordedRemoval, which passes on the unchanged model. The quote is the definition without the comment above it. The statement excepts an entry for which `tombDamaged` of the model holds: a block of a tombstone of that entry was damaged, and which of its tombstones count is that definition's to state. The bytes of such an entry fail the hit's identity check, which the rows of I1 on ebs hold. Under the mutant the lane's control breaks the invariant `RecoveredIntact`: the control suffix-mutant-cut-at-publish makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
       "assumptions": [
         "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
         "The model names no device kind; the row stands under ebs, the kind of the cell."
