@@ -292,35 +292,16 @@ const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
 const DRAIN_PASSES: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
-pub(super) const OBJECT_RIGHTS: usize = 45;
+pub(super) const OBJECT_RIGHTS: usize = 13;
 const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
-
-/// The shape with the fewest read operations among those [`AttachShape::select`] gives a volume of the soak's
-/// record chunk. `select` derives a shape from the power of two a grant rounds down to and gives the `ebs` shape
-/// to every grant of that shape's buffer or more, so the buffers from the chunk's length up to the `ebs` buffer
-/// name every shape a grant can select.
-const FEWEST_READS: AttachShape = {
-    let mut fewest = AttachShape::EBS;
-    let mut buffer = CHUNK;
-    while buffer <= AttachShape::EBS.buffer_bytes {
-        if let Ok(shape) = AttachShape::select(buffer, CHUNK)
-            && shape.read_ops < fewest.read_ops
-        {
-            fewest = shape;
-        }
-        buffer *= 2;
-    }
-    fewest
-};
 
 /// Refuses a configuration no run can carry out: a zero run closes before
 /// its first step, a zero patience parks the stop at the first quiesce that
 /// reports the controller still stopping, a pressure at or past the ledger
 /// capacity holds leases the ledger refuses and loops that long over keys
-/// it cannot acquire. The last check holds the ledger to the bounds of [`admit_reads`] under [`FEWEST_READS`]:
-/// both bounds grow with a shape's read operations, so it refuses what every shape a grant can select refuses and
-/// nothing else. The checks need no grant, so they stand ahead of the first build; [`attach_and_drive`] holds the
-/// ledger to the bounds of the shape the run serves under.
+/// it cannot acquire.
+///
+/// `pressure` leases, `SHAPE.read_ops` live reads, and one open fill occupy `held` ledger entries. `Soak::read` needs one spare entry to pass `room` before calling `Volume::read`.
 ///
 /// # Errors
 ///
@@ -338,6 +319,23 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
             config.pressure, config.capacity
         ));
     }
+    let read_ops = SHAPE.read_ops as usize;
+    let held = config
+        .pressure
+        .checked_add(read_ops + 1)
+        .ok_or("pressure: past the address space")?;
+    if held > OBJECT_RIGHTS {
+        return Err(format!(
+            "pressure: {} leases and the attach shape's {read_ops} read operations on one key leave none of its {OBJECT_RIGHTS} rights for the read the volume refuses",
+            config.pressure
+        ));
+    }
+    if config.capacity <= held {
+        return Err(format!(
+            "capacity: {} at or below the {held} entries that {} leases, the attach shape's {read_ops} read operations and one fill hold at once",
+            config.capacity, config.pressure
+        ));
+    }
     let reachable = bound
         .slots
         .checked_mul(OBJECT_RIGHTS)
@@ -346,51 +344,6 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
         return Err(format!(
             "capacity: {} past the {reachable} leases and reads the volume can hold",
             config.capacity
-        ));
-    }
-    let fewest = FEWEST_READS.read_ops as usize;
-    held_beside(
-        config,
-        fewest,
-        &format!("the {fewest} read operations of the attach shape that holds the fewest"),
-    )
-}
-
-/// The bounds that count the read operations of `shape`, the shape the run serves under. `pressure` leases,
-/// `shape.read_ops` live reads, and one open fill occupy `held` ledger entries. `Soak::read` needs one spare entry
-/// to pass `room` before calling `Volume::read`. [`attach_and_drive`] evaluates them once, behind the first
-/// attach, under the shape that attach's grant selects, ahead of a rebuild and of the attempt's bump, so a first
-/// build under another shape refuses nothing of them and a refused ledger meets no second attach.
-///
-/// # Errors
-///
-/// The refused field.
-pub(super) fn admit_reads(config: &SoakConfig, shape: &AttachShape) -> Result<(), String> {
-    let read_ops = shape.read_ops as usize;
-    held_beside(
-        config,
-        read_ops,
-        &format!("the attach shape's {read_ops} read operations"),
-    )
-}
-
-/// The two bounds of a ledger that holds `read_ops` live reads beside its leases; `reads` names those reads in
-/// the refusal's line.
-fn held_beside(config: &SoakConfig, read_ops: usize, reads: &str) -> Result<(), String> {
-    let held = config
-        .pressure
-        .checked_add(read_ops + 1)
-        .ok_or("pressure: past the address space")?;
-    if held > OBJECT_RIGHTS {
-        return Err(format!(
-            "pressure: {} leases and {reads} on one key leave none of its {OBJECT_RIGHTS} rights for the read the volume refuses",
-            config.pressure
-        ));
-    }
-    if config.capacity <= held {
-        return Err(format!(
-            "capacity: {} at or below the {held} entries that {} leases, {reads} and one fill hold at once",
-            config.capacity, config.pressure
         ));
     }
     Ok(())
@@ -537,8 +490,9 @@ pub(super) fn inspection_arena<P: Platform>(
     pooled(platform, &[reservation_pool(reservations)])
 }
 
+const READ_RESPONSES: u32 = 16;
 const _: () = assert!(
-    crate::net::BUFFERS_PER_READ > 1,
+    READ_RESPONSES > SHAPE.read_ops,
     "a read takes its response buffer ahead of its operation record, so the read past every read operation needs a buffer of its own"
 );
 
@@ -547,14 +501,10 @@ pub(super) fn arena_with<P: Platform>(
     reservations: Option<ReservationLimits>,
     shape: &AttachShape,
 ) -> Result<BufferArena<P>, String> {
-    // `BUFFERS_PER_READ` response buffers for each read operation of the shape. Under `AttachShape::EBS` that is the pool an owner's start asks of an arena that backs every read operation, where a soak read holds one buffer at a time. Under the shape a smaller grant selects it is 16 buffers.
-    let responses = crate::net::BUFFERS_PER_READ
-        .checked_mul(shape.read_ops)
-        .ok_or("arena config: the shape's read operations pass the response pool's count")?;
     let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
-            count: responses,
+            count: READ_RESPONSES,
             buffer_len: shape.buffer_bytes,
         },
         PoolSpec {
@@ -1088,14 +1038,10 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     let mut registration = steps.register(env, &arena)?;
     unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
-    let granted = AttachShape::granted(&disk, CHUNK);
-    // A grant that selects no shape holds the ledger to no shape's bounds: `run` refuses that grant's shape
-    // behind the activation. A ledger the selected shape refuses ends on this controller, with no rebuild.
-    let admitted = (granted.as_ref()).map_or(Ok(()), |shape| admit_reads(&config, shape));
-    let selected = match granted {
-        Ok(selected) if selected != first_shape && admitted.is_ok() => selected,
+    let selected = match AttachShape::granted(&disk, CHUNK) {
+        Ok(selected) if selected != first_shape => selected,
         _ => {
-            let first = (first_shape, admitted);
+            let first = (first_shape, Ok(()));
             let (outcome, watchdog) = drive_under(
                 &mut storage,
                 &arena,

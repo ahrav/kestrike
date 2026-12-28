@@ -340,15 +340,9 @@ fn the_fixture_s_composition_ends_the_served_case_s_start_up_with_the_shape_s_re
     let refusal = ShapeRefusal::Departs {
         member: ShapeMember::ReadOps,
         held: 4,
-        shape: 40,
+        shape: 8,
     };
     let fixture = (&storage(1), &arena(BUFFER, BUFFER), DEPTH);
     let granting = (u32::from(EBS.table_depth), EBS.buffer_bytes);
-    refused_before_the_attach(
-        fixture,
-        granting,
-        refusal,
-        &HostGate::qualified(),
-        "the start-up passed the shape's admission",
-    );
+    refused_before_the_attach(fixture, granting, refusal, &HostGate::qualified());
 }

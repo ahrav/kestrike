@@ -10,11 +10,11 @@ use crate::storage::volume_fixture::{MEDIA, facts};
 const CHUNK: u32 = 8192;
 
 const EBS: AttachShape = AttachShape {
-    read_ops: 40,
-    read_commands: 32,
+    read_ops: 8,
+    read_commands: 8,
     read_ahead: 0,
     buffer_bytes: 262_144,
-    table_depth: 40,
+    table_depth: 16,
     metadata_commands: 1,
     write_join: 0,
 };

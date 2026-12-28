@@ -1268,13 +1268,27 @@ fn reserving_soak<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     validate_bytes: usize,
 ) -> (ReservingSoak<'s, 'a>, SimControl) {
+    let (soak, control, _registry) = reserving_soak_registered(storage, arena, validate_bytes);
+    (soak, control)
+}
+
+/// [`reserving_soak`] with the reserving driver's registry, which counts what each ring of a pick released.
+fn reserving_soak_registered<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    validate_bytes: usize,
+) -> (
+    ReservingSoak<'s, 'a>,
+    SimControl,
+    crate::storage::gate_fixture::Control,
+) {
     use crate::storage::{gate_fixture, volume_fixture};
     let tick = crate::storage::TickConfig {
         validate_bytes,
         ..volume_fixture::TICK
     };
     let authority = crate::storage::ServingAuthority::fixture();
-    let (volume, control, _registry) =
+    let (volume, control, registry) =
         gate_fixture::attach_reserving_ticked(storage, arena, authority, tick);
     let reader = storage.register().unwrap();
     let config = SoakConfig {
@@ -1295,7 +1309,7 @@ fn reserving_soak<'s, 'a>(
         "premise: the soak's volume is live: {:?}",
         soak.failure()
     );
-    (soak, control)
+    (soak, control, registry)
 }
 
 /// Starts a read of key `n` and holds its first command at the device.
@@ -1376,6 +1390,72 @@ fn a_grant_held_through_a_deadline_s_collection_goes_to_the_read_that_is_not_due
         ),
         (2, 1, Some(stalled), 4),
         "(the reads the ledger holds, the reads marked Stalled, the failure, the read commands the device accepted)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(stalled));
+}
+
+/// No take of a deadline's collection releases a command the collection's poll wrote. A read of two commands
+/// has its first command's completion posted as the clock reaches its deadline, with two reads of one command
+/// posted behind it, and each pick of the driver hands over one completion. From there on the driver leaves
+/// each submit unrung until a pick's ring, as the shipped queue pair does, and the device finishes what a ring
+/// releases before the next pick. The poll that reads the clock at the deadline rings once, at its own pick,
+/// where nothing stands written. It takes the first buffer and submits the read's second command, and that
+/// command stands unrung at the device through the two takes that take the other reads, through the idle take
+/// and through the judgment: the read ends Stalled, and the two reads behind it are credited. A soak whose
+/// takes ring releases the command at its first take, takes its completion at its third and credits the read:
+/// it ends with no read left and no failure, behind a ring that released one.
+#[test]
+fn a_command_the_poll_at_a_deadline_writes_stays_unrung_through_the_takes_and_its_read_ends_stalled()
+ {
+    let _uncapped = Uncapped;
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control, registry) = reserving_soak_registered(
+        &storage,
+        &arena,
+        crate::storage::volume_fixture::TICK.validate_bytes,
+    );
+    publish_sized(&mut soak, 0, 20_000..=21_000);
+    publish_sized(&mut soak, 1, 1..=100);
+    let due = held_first(&mut soak, &control, 0);
+    let read = &soak.reads[0];
+    let (deadline, stalled) = (
+        read.deadline,
+        SoakFailure::Stalled {
+            run: read.run,
+            id: read.id,
+            op: read.op,
+            deadline: read.deadline,
+        },
+    );
+    let behind = [(); 2].map(|()| held_first(&mut soak, &control, 1));
+    for token in [due, behind[0], behind[1]] {
+        control.release(token);
+        control.post(token);
+    }
+    {
+        let mut registry = registry.borrow_mut();
+        registry.unrung = true;
+        registry.completes_rung = true;
+    }
+    let picks = registry.borrow().rung.len();
+    soak.clock = Some(super::stepped::Stepped::by(deadline, 1));
+    crate::storage::gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    crate::storage::gate_fixture::PICK_CAP.set(None);
+    let rung = registry.borrow().rung[picks..].to_vec();
+    let unrung = control.unrung().len();
+    {
+        let mut registry = registry.borrow_mut();
+        registry.unrung = false;
+        registry.completes_rung = false;
+    }
+    assert_eq!(
+        (rung, unrung, soak.reads.len(), soak.stalled, soak.failure()),
+        (vec![0], 1, 1, 1, Some(stalled)),
+        "(the commands each ring of the poll released, the commands that stand unrung behind it, the reads the \
+         ledger holds, the reads marked Stalled, the failure)"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, Some(stalled));

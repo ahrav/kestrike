@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 112 |
+| Revision | 113 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -2811,20 +2811,10 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   of the order of two runs or of a run and another event; one cut line for each window; the
   lifecycle line, whose `metadata_failed` counts the metadata commands that ended failed, a write the volume
   then wrote again among them, so that a count above 0 beside a pass says the device failed a write; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
-  failure, or `error` with the error. A run may attach twice. `AttachShape::granted` is the rule: it gives the
-  first shape of the record's kind where the driver's largest transfer holds that shape's buffer, and
-  otherwise the shape that transfer selects. A second attach can then follow, on a kind the soak admits, only where
-  three things hold: the smaller transfer's buffer still holds the record chunk, the run's ledger is admitted
-  under the selected shape, and the first controller stopped. The run then attaches again under the shape
-  that transfer selects and serves under that attach only where the attach's own checks pass, the shape's
-  check and the identity of the first attach among them; it writes one run line, behind the second
-  attach, and writes none where it is refused ahead of that line, between the two attaches or behind the
-  second. A transfer whose buffer is below the record chunk, a ledger the selected shape refuses and a stop
-  of the first controller that fails each end the run with no second attach. For a volume of kind `ebs` a
-  second attach comes only under a largest transfer below 262,144 bytes, and it
-  asks for 24 commands where the first asked for 40; an instance's NVMe disk, kind `nvme`, attaches once, at
-  24, under a largest transfer of 131,072 bytes or more, 196,608 and 262,144 among them, and a second time,
-  at 24 again, only under a smaller one. A receipt of a build that wrote no `attach` member holds the other members alone. A line
+  failure, or `error` with the error. A run may attach twice: under a largest transfer below 262,144 bytes
+  whose buffer holds the record chunk it stops its first controller and attaches again under the shape that
+  transfer selects, writes one run line, behind the second attach, and writes none where it is refused ahead
+  of that line, between the two attaches or behind the second. A receipt of a build that wrote no `attach` member holds the other members alone. A line
   `kestrike-soak: identity:` says that the second attach did not name the serial and the namespace that the
   first named: the run served nothing and exits 2; start no further run, keep the line and escalate to
   `{escalation_owner}`. A run refused ahead of its run line writes nothing to its receipt, and a
@@ -2944,9 +2934,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   it for a write that a power loss cuts, and neither the file system's type nor the acceptance mode's capture
   of the cache volume shows it. Where no such statement stands: `TBD - BLOCKS EXECUTION`, and escalate to
   `{escalation_owner}` ahead of the first soak.
-- The pages: at every `KESTRIKE_N_REG` the run admits, the soak's arena built under the `ebs` attach shape maps
-  twelve 2 MiB hugepages on NUMA node 0; in IOMMU mode its registration needs a memlock limit of at least the
-  arena's extent, 24 MiB, with room beside
+- The pages: at every `KESTRIKE_N_REG` the run admits the soak's arena maps four 2 MiB hugepages on NUMA node 0;
+  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
   it for the memory DPDK itself locks for the device. That limit is the soft `RLIMIT_MEMLOCK` of the running
   thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
   capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
@@ -2959,13 +2948,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   limit), and run again. Every other `arena:` line states its failure with no act: escalate
   with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
-  the extent (raise it to at least the extent, with room beside it for the memory DPDK itself locks for the
-  device, and run again); where both held, run again only once a list is free as well.
+  the extent (raise it to the extent and run again); where both held, run again only once a list is free as
+  well.
 - An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
-  effective queue that takes fewer commands than the selected shape's table: for a volume of kind `ebs` the
-  table holds 40 at a largest transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the
-  record chunk, and for an instance's NVMe disk, kind `nvme`, it holds 24 at each transfer whose buffer holds
-  the record chunk; where both hold, the
+  effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
+  transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
   transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.

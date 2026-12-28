@@ -894,38 +894,16 @@ fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -
 }
 
 #[test]
-fn a_soak_arena_refused_its_hugepages_names_twelve_pages_of_2_mib_on_node_0_and_the_act() {
+fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
     assert_eq!(
         refused_arena(Some(reservation_limits()), &EBS),
         format!(
-            "arena: the Map of 12 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
              there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
-             reserve 12 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
+             reserve 4 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
              raise that limit, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
-    );
-}
-
-/// A shape whose read operations pass the response pool's count is refused ahead of any mapping. A product formed with no check wraps in a build without overflow checks and lays a pool of two buffers.
-#[test]
-fn a_shape_whose_read_operations_pass_the_response_pool_s_count_is_refused_ahead_of_any_mapping() {
-    let (platform, arena_log) = logged_platform(None);
-    let passing = AttachShape {
-        read_ops: 2_147_483_649,
-        ..EBS
-    };
-    let error = arena_with(platform, Some(reservation_limits()), &passing)
-        .expect_err("the arena refuses the count");
-    assert_eq!(
-        error,
-        "arena config: the shape's read operations pass the response pool's count"
-    );
-    assert!(
-        arena_log
-            .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
-            .is_empty(),
-        "no mapping ahead of the refusal"
     );
 }
 
@@ -1178,7 +1156,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
         capacity: held,
         ..SMOKE
     };
-    let error = admit_reads(&filled, &EBS).expect_err("a capacity the held entries fill");
+    let error = admit(&filled, &QUICK_BOUND).expect_err("a capacity the held entries fill");
     assert_eq!(
         error,
         format!(
@@ -1186,20 +1164,16 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
             SMOKE.pressure, EBS.read_ops
         )
     );
-    assert_eq!(
-        (held, SMOKE.capacity),
-        (45, 48),
-        "the smoke ledger holds the shape's 45 entries and three more"
-    );
-    for (pressure, capacities) in [(3, [43, 44, 45]), (4, [44, 45, 46])] {
-        let held = pressure + 41;
+    assert!(SMOKE.capacity > held, "the smoke ledger holds the shape");
+    for (pressure, capacities) in [(3, [11, 12, 13]), (4, [12, 13, 14])] {
+        let held = pressure + 9;
         for capacity in capacities {
             let config = SoakConfig {
                 pressure,
                 capacity,
                 ..SMOKE
             };
-            let refused = admit_reads(&config, &EBS).err().map(|error| {
+            let refused = admit(&config, &QUICK_BOUND).err().map(|error| {
                 error.starts_with(&format!(
                     "capacity: {capacity} at or below the {held} entries"
                 ))
@@ -1217,7 +1191,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
         ..SMOKE
     };
     assert_eq!(
-        admit_reads(&wide, &EBS),
+        admit(&wide, &QUICK_BOUND),
         Err("pressure: past the address space".to_owned())
     );
 }
@@ -1225,7 +1199,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
 #[test]
 fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error() {
     let reachable = QUICK_BOUND.slots * OBJECT_RIGHTS;
-    assert_eq!(reachable, 64 * 45, "64 slots of 45 rights");
+    assert_eq!(reachable, 64 * 13, "64 slots of 13 rights");
     let at = SoakConfig {
         capacity: reachable,
         ..SMOKE
@@ -1248,38 +1222,6 @@ fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error
         admit(&SMOKE, &slots),
         Err("slots: past the address space".to_owned())
     );
-}
-
-/// A ledger that every attach shape refuses is refused ahead of the first build. The shape a grant below 262,144
-/// bytes selects holds 8 read operations, the fewest of any shape, and both bounds of `admit_reads` grow with
-/// that count. At a pressure of 4 the leases, 8 reads and one fill hold 13 entries, so a capacity of 13 is
-/// refused and 14 passes; 37 leases beside 8 reads leave none of a key's 45 rights, so a pressure of 37 is
-/// refused and 36 passes. An `admit` that reads no shape passes all four on to the first build and its attach.
-#[test]
-fn a_ledger_that_every_attach_shape_refuses_is_a_configuration_error_ahead_of_the_first_build() {
-    let ledger = |pressure, capacity| SoakConfig {
-        pressure,
-        capacity,
-        ..SMOKE
-    };
-    assert_eq!(
-        admit(&ledger(4, 13), &QUICK_BOUND),
-        Err(
-            "capacity: 13 at or below the 13 entries that 4 leases, the 8 read operations of the attach shape \
-             that holds the fewest and one fill hold at once"
-                .to_owned()
-        )
-    );
-    assert_eq!(admit(&ledger(4, 14), &QUICK_BOUND), Ok(()));
-    assert_eq!(
-        admit(&ledger(37, 64), &QUICK_BOUND),
-        Err(
-            "pressure: 37 leases and the 8 read operations of the attach shape that holds the fewest on one \
-             key leave none of its 45 rights for the read the volume refuses"
-                .to_owned()
-        )
-    );
-    assert_eq!(admit(&ledger(36, 64), &QUICK_BOUND), Ok(()));
 }
 
 type Reserved<'s, 'a> = Soak<'s, 'a, TestPlatform, Reserving, Vec<u8>>;
@@ -1372,7 +1314,6 @@ fn publish(soak: &mut Reserved<'_, '_>, n: u8) {
     );
 }
 
-/// Starts `count` reads of key `n` and holds at the device the command of each read that reaches it. Each of the shape's read commands carries one read; a read past them holds a read operation and waits for a command.
 fn held_reads(
     soak: &mut Reserved<'_, '_>,
     control: &SimControl,
@@ -1380,16 +1321,14 @@ fn held_reads(
     count: u32,
 ) -> Vec<CommandToken> {
     (0..count)
-        .filter_map(|started| {
+        .map(|_| {
             let last = last_read(control);
             assert_eq!(soak.read(n), Ok(()));
-            let token = last_read(control).filter(|token| Some(*token) != last);
-            assert_eq!(
-                token.is_some(),
-                started < EBS.read_commands,
-                "premise: read {started} reaches the device while a read command is free"
-            );
-            token.inspect(|token| control.hold(*token))
+            let token = last_read(control)
+                .filter(|token| Some(*token) != last)
+                .expect("premise: the read reached the device");
+            control.hold(token);
+            token
         })
         .collect()
 }
@@ -1482,7 +1421,7 @@ fn the_smoke_ledger_leaves_a_read_past_every_held_entry_to_the_volume_s_own_refu
             failure: None,
             closed_with: None,
         },
-        "the capacity `admit_reads` refuses under the `ebs` shape is one the ledger refuses a read at"
+        "the capacity `admit` refuses is one the ledger refuses a read at"
     );
 }
 
@@ -1500,14 +1439,14 @@ fn a_pressure_burst_on_one_key_reaches_the_volume_s_refusal_with_a_read_on_every
             pressure,
             ..PATIENT
         };
-        let admitted = admit_reads(&config, &EBS);
+        let admitted = admit(&config, &SMOKE_BOUND);
         if reaches {
             assert_eq!(admitted, Ok(()), "pressure {pressure}");
         } else {
             assert_eq!(
                 admitted,
                 Err(format!(
-                    "pressure: {pressure} leases and the attach shape's 40 read operations on one key leave none of its 45 rights for the read the volume refuses"
+                    "pressure: {pressure} leases and the attach shape's 8 read operations on one key leave none of its 13 rights for the read the volume refuses"
                 ))
             );
         }
@@ -1894,9 +1833,8 @@ fn a_run_whose_thread_pauses_past_its_patience_keeps_its_read_and_its_fill() {
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
-/// A poll applies at most eight newly taken terminals and verifies at most 1,048,576 bytes of the reads that arrived. The two budgets stand apart: a poll also finishes a read whose verification an earlier poll left, so the terminal burst alone bounds no count of reads a poll retires. Over this case's small bodies, which fit eight to a tick's verification and leave none behind, each poll retires eight, and four polls retire a read on each of the shape's 32 read commands.
 #[test]
-fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
+fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
     let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
     {
@@ -1906,24 +1844,21 @@ fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
         };
         let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
         publish(&mut soak, 0);
-        let tokens = held_reads(&mut soak, &control, 0, EBS.read_commands);
+        let tokens = held_reads(&mut soak, &control, 0, EBS.read_ops);
         soak.poll();
         assert_eq!(
             soak.reads.len(),
-            EBS.read_commands as usize,
+            EBS.read_ops as usize,
             "premise: the device holds every read"
         );
         for token in tokens {
             control.release(token);
         }
-        let left = [(); 4].map(|()| {
-            soak.poll();
-            soak.reads.len()
-        });
+        soak.poll();
         assert_eq!(
-            (left, soak.failure()),
-            ([24, 16, 8, 0], None),
-            "each poll delivers the chunk and the outcome of eight reads"
+            (soak.reads.len(), soak.failure()),
+            (0, None),
+            "one poll delivers the chunk and the outcome of all eight reads"
         );
         let ended = soak.close();
         assert_eq!(ended.failure, None);
@@ -1932,15 +1867,17 @@ fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
-/// What a close records whose read-back reads nine keys back while the device holds every read. Nine keys are
-/// published, and the read-back issues one single-command read for each. The device holds all nine; as the
-/// read-back's patience passes at a pass's head, it releases the first `released` of them and keeps the rest.
-/// Returns the close's failure, whether it drained, and the reads its cancels met, in their order: each read's
-/// identity, its key and whether it stood Stalled at its cancel.
-fn closed_over_nine_held_read_back_reads(
+/// What a close records whose read-back reads eight keys back while the device holds every read, one on each
+/// read operation of the shape the soak attaches with. Eight keys are published, and the read-back issues one
+/// single-command read for each. The device holds all eight; as the read-back's patience passes at a pass's
+/// head, it releases the first `released` of them and keeps the rest, and from there on each pick of the driver
+/// hands over one completion, as a driver may. Returns the close's failure, whether it drained, and the reads
+/// its cancels met, in their order: each read's identity, its key and whether it stood Stalled at its cancel.
+fn closed_over_eight_held_read_back_reads(
     released: usize,
 ) -> (Option<SoakFailure>, bool, Vec<(u64, u8, bool)>) {
-    const KEYS: u8 = 9;
+    const KEYS: u8 = 8;
+    let _uncapped = Uncapped;
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
     let patience = Duration::from_millis(200);
@@ -1976,6 +1913,7 @@ fn closed_over_nine_held_read_back_reads(
             for token in holds.borrow().iter().take(released) {
                 device.release(*token);
             }
+            gate_fixture::PICK_CAP.set(Some(1));
             std::thread::sleep(patience);
             passes.set(true);
         }
@@ -1987,7 +1925,7 @@ fn closed_over_nine_held_read_back_reads(
     super::AT_EXPIRY.take();
     assert!(
         passed.get(),
-        "premise: the device held nine read-back reads, and the patience passed at a pass's head"
+        "premise: the device held eight read-back reads, and the patience passed at a pass's head"
     );
     (
         ended.failure,
@@ -2017,142 +1955,42 @@ impl Drop for Uncapped {
 }
 
 /// The read-back's deadline credits every read whose completion stands ready at the device. The device releases
-/// nine read-back reads as the patience passes, so nine completions stand ready at the deadline's poll, one more
-/// than the 8 terminals a poll applies, and the close ends with no failure and drains. A read-back that sweeps
-/// its deadline behind one poll marks the ninth read Stalled.
+/// eight read-back reads as the patience passes, one on each read operation of the shape, and each pick of the
+/// driver hands over one completion, so seven completions stand ready behind the pick of the deadline's poll.
+/// The close ends with no failure and drains. A read-back that sweeps its deadline behind one poll marks the
+/// seven reads behind its pick Stalled.
 #[test]
-fn nine_reads_whose_completions_stand_ready_at_the_read_back_s_deadline_are_each_credited() {
+fn eight_reads_whose_completions_stand_ready_at_the_read_back_s_deadline_are_each_credited_by_picks_of_one()
+ {
     assert_eq!(
-        closed_over_nine_held_read_back_reads(9),
+        closed_over_eight_held_read_back_reads(8),
         (None, true, Vec::new())
     );
 }
 
-/// The read-back's deadline waits for no completion that has not come. The device releases eight of nine
-/// read-back reads as the patience passes and keeps the ninth, whose completion never stands ready, and the close
-/// ends Stalled with that read: the one read its cancels meet is the read of the ninth key, it stands Stalled at
-/// its cancel, and the failure carries its identity. A read-back that polls until its ledger holds no read never
-/// ends here, one that credits every read of its ledger at the deadline ends with no failure, and one that marks
-/// a read it had credited names another identity.
+/// The read-back's deadline waits for no completion that has not come. The device releases seven of eight
+/// read-back reads as the patience passes and keeps the eighth, whose completion never stands ready, and each
+/// pick of the driver hands over one completion. The close ends Stalled with that read: the one read its cancels
+/// meet is the read of the eighth key, it stands Stalled at its cancel, and the failure carries its identity. A
+/// read-back that polls until its ledger holds no read never ends here, one that credits every read of its
+/// ledger at the deadline ends with no failure, one that sweeps behind one poll leaves its cancels seven reads,
+/// and one that marks a read it had credited names another identity.
 #[test]
-fn a_read_the_device_keeps_beside_eight_ready_ones_at_the_read_back_s_deadline_ends_the_close_stalled()
+fn a_read_the_device_keeps_beside_seven_ready_ones_at_the_read_back_s_deadline_ends_the_close_stalled()
  {
-    let (failure, _drained, cancelled) = closed_over_nine_held_read_back_reads(8);
+    let (failure, _drained, cancelled) = closed_over_eight_held_read_back_reads(7);
     let [(kept, key, stalled)] = cancelled[..] else {
         panic!("the close cancels the one read the device kept: {cancelled:?}");
     };
     assert_eq!(
         (key, stalled),
-        (8, true),
-        "the read of the ninth key stands Stalled at its cancel"
+        (7, true),
+        "the read of the eighth key stands Stalled at its cancel"
     );
     assert!(
         matches!(failure, Some(SoakFailure::Stalled { id, .. }) if id == kept),
         "{failure:?} names read {kept}"
     );
-}
-
-/// A workload read whose completion stands ready at the device as its patience passes is credited. Nine reads of
-/// one key are held at the device and released as the clock reaches their deadlines, so nine completions stand
-/// ready at the poll that reads the clock there, one more than the 8 terminals a poll of the volume applies. That
-/// poll of the soak ends with no read left and no failure. A poll that sweeps its deadlines behind one poll of
-/// the volume marks the ninth read Stalled.
-#[test]
-fn nine_workload_reads_whose_completions_stand_ready_as_their_patience_passes_are_each_credited() {
-    let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
-    let arena = sim_arena();
-    {
-        let config = SoakConfig {
-            patience: PATIENT.patience,
-            ..SMALL_BODIES
-        };
-        let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
-        publish(&mut soak, 0);
-        let tokens = held_reads(&mut soak, &control, 0, 9);
-        soak.poll();
-        assert_eq!(
-            (soak.reads.len(), soak.failure()),
-            (9, None),
-            "premise: the device holds every read"
-        );
-        let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("nine reads");
-        for token in tokens {
-            control.release(token);
-        }
-        soak.clock = Some(Stepped::by(due, SOAK_STEP));
-        soak.poll();
-        assert_eq!(
-            (soak.reads.len(), soak.failure()),
-            (0, None),
-            "each of the nine completions that stood ready as the deadlines came is credited"
-        );
-        let ended = soak.close();
-        assert_eq!(ended.failure, None);
-        assert!(matches!(ended.closed, Closed::Drained(_)));
-    }
-    assert_eq!(drain(&mut storage), Ok(()));
-}
-
-/// The close compares every workload read whose completion stands ready at the device ahead of its cancels. Nine
-/// workload reads of one key are held at the device through the read-back and released as it ends, so nine
-/// completions stand ready at the close's polls behind it. The soak expects another generation of the last of
-/// them, so its bytes fail the compare, and the close ends with that key's `Bytes` failure. A close that polls
-/// once ahead of its cancels applies 8 terminals, cancels the ninth read with its bytes unread, and ends with no
-/// failure.
-#[test]
-fn the_close_compares_a_workload_read_past_the_eighth_completion_that_stands_ready_ahead_of_its_cancels()
- {
-    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
-    let arena = sim_arena();
-    let config = SoakConfig {
-        patience: PATIENT.patience,
-        ..SMALL_BODIES
-    };
-    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
-    publish(&mut soak, 0);
-    assert!(
-        soak.witnesses.served,
-        "premise: the volume served, so the close reads its key back"
-    );
-    let tokens = held_reads(&mut soak, &control, 0, 9);
-    soak.poll();
-    assert_eq!(
-        (soak.reads.len(), soak.failure()),
-        (9, None),
-        "premise: the device holds every read"
-    );
-    let last = soak.reads.last_mut().expect("nine reads");
-    last.generation += 1;
-    let misread = SoakFailure::Bytes {
-        key: 0,
-        generation: last.generation,
-    };
-    let passes = Rc::new(Cell::new(0_u32));
-    let (heads, device) = (Rc::clone(&passes), control.clone());
-    super::AT_EXPIRY.set(Some(Box::new(move |head| {
-        let reads = |command: &crate::storage::device::sim::HeldCommand| {
-            command.operation == Operation::Read && !command.posted
-        };
-        // The second pass's head stands behind the read-back's one read, which no hold kept at the device.
-        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 9 {
-            heads.set(heads.get() + 1);
-            if heads.get() == 2 {
-                // Posted in the order of their submits, the last read's completion is the ninth a pick takes.
-                for token in &tokens {
-                    device.release(*token);
-                    device.post(*token);
-                }
-            }
-        }
-    })));
-    let ended = soak.close();
-    super::AT_EXPIRY.take();
-    assert_eq!(
-        passes.get(),
-        2,
-        "premise: the device released the nine reads at the head of the read-back's last pass"
-    );
-    assert_eq!(ended.failure, Some(misread));
 }
 
 /// A completion that first stands ready behind the poll at a read's deadline earns no credit. One read is out
@@ -2230,56 +2068,12 @@ fn a_read_whose_completion_stands_posted_ahead_of_the_poll_at_its_deadline_is_cr
     assert_eq!(ended.failure, None);
 }
 
-/// A count of polls is no proof that what stood ready was taken. Nine workload reads of one key stand posted at
-/// the device as the clock reaches their deadlines, and each pick of the driver hands over one completion of the
-/// device, as a driver may. The poll that reads the clock there ends with no read left and no failure: it goes on
-/// taking while a pick hands a terminal over. A soak that counts its polls from the tick's burst of 8 terminals
-/// stops at six picks and ends the reads behind them Stalled.
-#[test]
-fn nine_posted_workload_reads_are_each_credited_at_their_deadlines_by_picks_of_one_completion() {
-    let _uncapped = Uncapped;
-    let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
-    let arena = sim_arena();
-    {
-        let config = SoakConfig {
-            patience: PATIENT.patience,
-            ..SMALL_BODIES
-        };
-        let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
-        publish(&mut soak, 0);
-        let tokens = held_reads(&mut soak, &control, 0, 9);
-        soak.poll();
-        assert_eq!(
-            (soak.reads.len(), soak.failure()),
-            (9, None),
-            "premise: the device holds every read"
-        );
-        let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("nine reads");
-        for token in tokens {
-            control.release(token);
-            control.post(token);
-        }
-        soak.clock = Some(Stepped::by(due, SOAK_STEP));
-        gate_fixture::PICK_CAP.set(Some(1));
-        soak.poll();
-        gate_fixture::PICK_CAP.set(None);
-        assert_eq!(
-            (soak.reads.len(), soak.stalled, soak.failure()),
-            (0, 0, None),
-            "each of the nine completions that stood posted as the deadlines came is credited"
-        );
-        let ended = soak.close();
-        assert_eq!(ended.failure, None);
-        assert!(matches!(ended.closed, Closed::Drained(_)));
-    }
-    assert_eq!(drain(&mut storage), Ok(()));
-}
-
-/// Control: a deadline's takes reach their bound at a pick of one. A read stands posted on each of the shape's 32 read
-/// commands as the clock reaches their deadlines, and each pick of the driver hands over one completion. The poll
-/// that reads the clock there credits all 32 behind 32 picks, one for each completion; the ledger then holds no
-/// read, which ends the taking. A soak whose takes number fewer than the command slots the table holds occupied
-/// ends the reads behind its last take Stalled.
+/// Control: a deadline's takes reach their bound at a pick of one. A read stands posted on each of the shape's
+/// eight read commands as the clock reaches their deadlines, and each pick of the driver hands over one
+/// completion. The poll that reads the clock there credits all eight behind eight picks, one for each
+/// completion; the ledger then holds no read, which ends the taking. A soak that sweeps its deadlines behind one
+/// poll of the volume ends the seven reads behind that poll's pick Stalled, and so does one whose takes number
+/// fewer than the command slots the table holds occupied, for the reads behind its last take.
 #[test]
 fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_one_completion() {
     let _uncapped = Uncapped;
@@ -2299,7 +2093,8 @@ fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_o
             (EBS.read_commands as usize, None),
             "premise: the device holds every read"
         );
-        let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("32 reads");
+        let due = (soak.reads.iter().map(|read| read.deadline).max())
+            .expect("a read on every read command");
         for token in tokens {
             control.release(token);
             control.post(token);
@@ -2317,7 +2112,7 @@ fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_o
                 events.iter().filter(picks).count()
             ),
             (0, 0, None, EBS.read_commands as usize),
-            "each of the 32 completions that stood posted as the deadlines came is credited: {events:?}"
+            "each completion that stood posted on a read command as the deadlines came is credited: {events:?}"
         );
         let ended = soak.close();
         assert_eq!(ended.failure, None);
@@ -2326,141 +2121,13 @@ fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_o
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
-/// Forty reads of key 0 of which the device holds the 32 that have a command, with their completions posted in
-/// the order of their submits, and eight wait for a command. From the call's end the driver leaves each submit
-/// unrung until a pick's ring, as the shipped queue pair does, and the device finishes what a ring releases
-/// before the next pick. The clock reads the last read's deadline. Returns the soak, the device's control, the
-/// registry and the identities of the eight reads that waited, in ascending order.
-fn forty_due_reads_of_which_32_stand_posted<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    arena: &'a BufferArena<TestPlatform>,
-) -> (
-    Reserved<'s, 'a>,
-    SimControl,
-    gate_fixture::Control,
-    Vec<u64>,
-) {
-    let config = SoakConfig {
-        patience: PATIENT.patience,
-        ..SMALL_BODIES
-    };
-    let (mut soak, control, registry) = reserved_soak(storage, arena, config);
-    publish(&mut soak, 0);
-    let tokens = held_reads(&mut soak, &control, 0, EBS.read_ops);
-    soak.poll();
-    assert_eq!(
-        (soak.reads.len(), tokens.len(), soak.failure()),
-        (EBS.read_ops as usize, EBS.read_commands as usize, None),
-        "premise: the device holds a read on every read command, and eight reads wait for one"
-    );
-    let waited = &soak.reads[EBS.read_commands as usize..];
-    let mut waited: Vec<u64> = waited.iter().map(|read| read.id).collect();
-    waited.sort_unstable();
-    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("forty reads");
-    for token in tokens {
-        control.release(token);
-        control.post(token);
-    }
-    {
-        let mut registry = registry.borrow_mut();
-        registry.unrung = true;
-        registry.completes_rung = true;
-    }
-    soak.clock = Some(Stepped::by(due, SOAK_STEP));
-    (soak, control, registry, waited)
-}
-
-/// The identities of the reads the ledger holds, in ascending order.
-fn ledger(soak: &Reserved<'_, '_>) -> Vec<u64> {
-    let mut held: Vec<u64> = soak.reads.iter().map(|read| read.id).collect();
-    held.sort_unstable();
-    held
-}
-
-/// A read that waited its whole patience for a command ends Stalled, and no take of a deadline's collection
-/// releases a submission. Of forty due reads 32 stand posted and eight wait for a command. The poll that reads
-/// the clock at their deadline rings once, at its own pick, where nothing stands written. It then gives the
-/// eight their commands, and those eight stand unrung at the device through every take and through the judgment:
-/// the poll credits the 32 and ends the eight that waited Stalled, by identity. A soak whose takes ring releases
-/// the eight at its first take and credits what the device then finishes: it ends with no read left and no
-/// failure, behind a ring that released eight.
-#[test]
-fn forty_due_reads_of_which_32_stand_posted_end_with_the_eight_that_waited_stalled_and_no_command_released()
- {
-    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
-    let arena = sim_arena();
-    let (mut soak, control, registry, waited) =
-        forty_due_reads_of_which_32_stand_posted(&storage, &arena);
-    let picks = registry.borrow().rung.len();
-    soak.poll();
-    let rung = registry.borrow().rung[picks..].to_vec();
-    let unrung = control.unrung().len();
-    {
-        let mut registry = registry.borrow_mut();
-        registry.unrung = false;
-        registry.completes_rung = false;
-    }
-    let marked = soak.reads.iter().filter(|read| read.stalled).count();
-    assert_eq!(
-        (rung, unrung, ledger(&soak), marked, soak.stalled),
-        (vec![0], 8, waited.clone(), 8, 8),
-        "(the commands each ring of the poll released, the commands that stand unrung behind it, the reads the \
-         ledger holds, how many of them stand Stalled, the reads the soak marked Stalled): {:?}",
-        soak.failure()
-    );
-    assert!(
-        matches!(soak.failure(), Some(SoakFailure::Stalled { id, .. }) if waited.contains(&id)),
-        "{:?} names one of the reads that waited, {waited:?}",
-        soak.failure()
-    );
-    let ended = soak.close();
-    assert!(matches!(ended.failure, Some(SoakFailure::Stalled { .. })));
-}
-
-/// The close's collection ahead of its cancels releases no submission either, and compares what stood ready. Of
-/// the same forty due reads the soak expects another generation of the ninth posted one. The case makes the
-/// close's collection as the close makes it and then closes: the collection rings once, at its own pick, the
-/// eight commands it then writes stand unrung behind it, the eight reads that waited stand in the ledger for the
-/// cancels, and the run ends with that key's `Bytes` failure. A soak whose takes ring releases the eight at its
-/// first take and leaves the cancels no read.
-#[test]
-fn the_close_s_collection_over_forty_reads_of_which_32_stand_posted_releases_no_command_and_compares_the_ninth()
- {
-    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
-    let arena = sim_arena();
-    let (mut soak, control, registry, waited) =
-        forty_due_reads_of_which_32_stand_posted(&storage, &arena);
-    let ninth = &mut soak.reads[8];
-    ninth.generation += 1;
-    let misread = SoakFailure::Bytes {
-        key: 0,
-        generation: ninth.generation,
-    };
-    let picks = registry.borrow().rung.len();
-    soak.collect_ready(None, true, None, true);
-    let rung = registry.borrow().rung[picks..].to_vec();
-    let unrung = control.unrung().len();
-    {
-        let mut registry = registry.borrow_mut();
-        registry.unrung = false;
-        registry.completes_rung = false;
-    }
-    assert_eq!(
-        (rung, unrung, ledger(&soak), soak.failure()),
-        (vec![0], 8, waited, Some(misread)),
-        "(the commands each ring of the collection released, the commands that stand unrung behind it, the \
-         reads the ledger holds for the cancels, the failure)"
-    );
-    let ended = soak.close();
-    assert_eq!(ended.failure, Some(misread));
-}
-
 /// Control: a command written ahead of a deadline's poll is released by that poll's own pick and by no take. A
-/// read stands on each of the shape's 32 read commands: 31 completions are posted, and the last read's command
-/// was written and stands unrung, as a submit behind the pick of the poll before leaves it. The device finishes
-/// what a ring releases before the next pick. The first ring of the poll that reads the clock at the deadline,
-/// its own pick's, releases that one command, no later ring releases any, and the takes behind it credit all 32.
-/// A soak that gave its first pick the takes' reap would leave the command unrung and end its read Stalled.
+/// read stands on each of the shape's eight read commands: seven completions are posted, and the last read's
+/// command was written and stands unrung, as a submit behind the pick of the poll before leaves it. The device
+/// finishes what a ring releases before the next pick. The first ring of the poll that reads the clock at the
+/// deadline, its own pick's, releases that one command, no later ring releases any, and the takes behind it
+/// credit all eight. A soak that gave its first pick the takes' reap would leave the command unrung and end its
+/// read Stalled.
 #[test]
 fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_alone() {
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
@@ -2483,9 +2150,10 @@ fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_
     assert_eq!(
         (soak.reads.len(), control.unrung().len(), soak.failure()),
         (EBS.read_commands as usize, 1, None),
-        "premise: 32 reads are out, and the last one's command stands unrung at the device"
+        "premise: a read is out on every read command, and the last one's command stands unrung at the device"
     );
-    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("32 reads");
+    let due =
+        (soak.reads.iter().map(|read| read.deadline).max()).expect("a read on every read command");
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
     registry.borrow_mut().completes_rung = true;
     let picks = registry.borrow().rung.len();
@@ -2607,14 +2275,14 @@ fn a_take_whose_reap_took_a_completion_of_no_command_does_not_end_the_taking() {
     assert_eq!(ended.failure, None);
 }
 
-/// The close compares the ninth of nine posted workload reads where each pick of the driver hands over one
-/// completion of the device. The reads are held through the read-back and posted in the order of their submits
-/// as it ends, and from there on a pick takes one. The soak expects another generation of the last read, so its
-/// bytes fail the compare, and the close ends with that key's `Bytes` failure. A close that counts its polls from
-/// the tick's burst of 8 terminals stops at six picks, cancels the ninth read with its bytes unread, and ends
-/// with no failure.
+/// The close compares the last of seven posted workload reads where each pick of the driver hands over one
+/// completion of the device. Seven reads are held through the read-back, whose one read takes the shape's eighth
+/// read operation, and posted in the order of their submits as it ends, and from there on a pick takes one. The
+/// soak expects another generation of the last read, so its bytes fail the compare, and the close ends with that
+/// key's `Bytes` failure. A close that polls once ahead of its cancels takes one completion, cancels the last
+/// read with its bytes unread, and ends with no failure.
 #[test]
-fn the_close_compares_the_ninth_posted_workload_read_under_picks_of_one_completion() {
+fn the_close_compares_the_seventh_posted_workload_read_under_picks_of_one_completion() {
     let _uncapped = Uncapped;
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
@@ -2628,14 +2296,14 @@ fn the_close_compares_the_ninth_posted_workload_read_under_picks_of_one_completi
         soak.witnesses.served,
         "premise: the volume served, so the close reads its key back"
     );
-    let tokens = held_reads(&mut soak, &control, 0, 9);
+    let tokens = held_reads(&mut soak, &control, 0, 7);
     soak.poll();
     assert_eq!(
         (soak.reads.len(), soak.failure()),
-        (9, None),
+        (7, None),
         "premise: the device holds every read"
     );
-    let last = soak.reads.last_mut().expect("nine reads");
+    let last = soak.reads.last_mut().expect("seven reads");
     last.generation += 1;
     let misread = SoakFailure::Bytes {
         key: 0,
@@ -2648,7 +2316,7 @@ fn the_close_compares_the_ninth_posted_workload_read_under_picks_of_one_completi
             command.operation == Operation::Read && !command.posted
         };
         // The second pass's head stands behind the read-back's one read, which no hold kept at the device.
-        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 9 {
+        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 7 {
             heads.set(heads.get() + 1);
             if heads.get() == 2 {
                 for token in &tokens {
@@ -2664,20 +2332,22 @@ fn the_close_compares_the_ninth_posted_workload_read_under_picks_of_one_completi
     assert_eq!(
         passes.get(),
         2,
-        "premise: the device posted the nine reads at the head of the read-back's last pass"
+        "premise: the device posted the seven reads at the head of the read-back's last pass"
     );
     assert_eq!(ended.failure, Some(misread));
 }
 
 /// The terminal of a cancelled command takes a place of a pick, so the commands the soak abandoned count among
-/// what a deadline's taking must get through. Twenty-five reads of one key are out and the soak cancels the first
-/// twenty-four, whose commands the table keeps abandoned. The device posts those twenty-four completions and
-/// then the last read's, and the poll that reads the clock at that read's deadline credits it. A soak that counts
-/// its polls from the commands the table holds attached, one here, stops at three picks of eight abandoned
-/// terminals and ends the read Stalled.
+/// what a deadline's taking must get through. Eight reads of one key are out, one on each read command of the
+/// shape, and the soak cancels the first seven, whose commands the table keeps abandoned. The device posts those
+/// seven completions and then the last read's, each pick of the driver hands over one completion, and the poll
+/// that reads the clock at that read's deadline credits it. A soak that sweeps behind one poll of the volume
+/// ends the read Stalled behind one abandoned terminal, and so does one that counts its takes from the commands
+/// the table holds attached, one here, behind two.
 #[test]
-fn a_posted_read_behind_the_terminals_of_twenty_four_cancelled_reads_is_credited_at_its_deadline() {
-    const ABANDONED: usize = 24;
+fn a_posted_read_behind_the_terminals_of_seven_cancelled_reads_is_credited_at_its_deadline() {
+    const ABANDONED: usize = 7;
+    let _uncapped = Uncapped;
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
     let config = SoakConfig {
@@ -2704,7 +2374,9 @@ fn a_posted_read_behind_the_terminals_of_twenty_four_cancelled_reads_is_credited
     }
     let due = soak.reads[0].deadline;
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    gate_fixture::PICK_CAP.set(Some(1));
     soak.poll();
+    gate_fixture::PICK_CAP.set(None);
     assert_eq!(
         (soak.reads.len(), soak.stalled, soak.failure()),
         (0, 0, None),
@@ -2716,10 +2388,12 @@ fn a_posted_read_behind_the_terminals_of_twenty_four_cancelled_reads_is_credited
 }
 
 /// A poll at which no read's deadline has come picks the device's completions once: a further take belongs to a
-/// deadline alone. Nine reads stand posted and none is due: the one pick takes eight, the tick's burst, and the
-/// ninth waits for the next poll.
+/// deadline alone. Eight reads stand posted, one on each read command of the shape, none is due, and each pick
+/// of the driver hands over one completion: the one pick takes one, and the seven behind it wait for the next
+/// polls.
 #[test]
 fn a_poll_at_which_no_read_is_due_picks_the_device_s_completions_once() {
+    let _uncapped = Uncapped;
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
     let config = SoakConfig {
@@ -2728,12 +2402,14 @@ fn a_poll_at_which_no_read_is_due_picks_the_device_s_completions_once() {
     };
     let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
     publish(&mut soak, 0);
-    let tokens = held_reads(&mut soak, &control, 0, 9);
+    let tokens = held_reads(&mut soak, &control, 0, 8);
     for token in tokens {
         control.release(token);
         control.post(token);
     }
+    gate_fixture::PICK_CAP.set(Some(1));
     let ((), events) = gate_fixture::traced(|| soak.poll());
+    gate_fixture::PICK_CAP.set(None);
     let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
     assert_eq!(
         (
@@ -2741,8 +2417,8 @@ fn a_poll_at_which_no_read_is_due_picks_the_device_s_completions_once() {
             soak.reads.len(),
             soak.failure()
         ),
-        (1, 1, None),
-        "one pick, which takes eight of the nine completions: {events:?}"
+        (1, 7, None),
+        "one pick, which takes one of the eight completions: {events:?}"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, None);
@@ -2778,31 +2454,10 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
                 pools.pool(PoolKind::Reservation).buffer_len,
                 pools.backing_len()
             ),
-            (4096, 25_165_824),
-            "with two reservation buffers of 4 KiB the soak's arena maps twelve 2 MiB hugepages"
-        );
-        assert_eq!(
-            pools.pool(PoolKind::ReadResponse).count,
-            80,
-            "two response buffers for each of the shape's 40 read operations"
+            (4096, 8_388_608),
+            "with two reservation buffers of 4 KiB the soak's arena maps four 2 MiB hugepages"
         );
     }
-    let smaller = arena_with(
-        TestPlatform::heap(4096),
-        Some(reservation_limits()),
-        &selected(131_072),
-    )
-    .expect("the soak's arena under the shape a 131,072 grant selects");
-    let pools = smaller.config();
-    assert_eq!(
-        (
-            pools.pool(PoolKind::ReadResponse).count,
-            pools.pool(PoolKind::ReadResponse).buffer_len,
-            pools.backing_len()
-        ),
-        (16, 131_072, 4_194_304),
-        "under the shape a 131,072 grant selects, 16 response buffers in two 2 MiB hugepages"
-    );
 
     let (storage, arena) = (smoke_storage(), sim_arena());
     let (disk, _control) = sim_device();
@@ -2833,12 +2488,12 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
     assert_eq!(
         volume.write_share(),
         5,
-        "behind 32 read commands, 1 metadata command and the driver's 2 reservation commands, fills' writes take 5 of the table's 40 slots"
+        "behind 8 read commands, 1 metadata command and the driver's 2 reservation commands, fills' writes take 5 of the table's 16 slots"
     );
 }
 
 #[test]
-fn the_soak_s_arena_maps_twelve_hugepages_at_every_registrant_count_the_input_check_admits() {
+fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_check_admits() {
     let env = Environment::detached();
     for (registrants, report, buffer) in [
         (1, 192, 4096),
@@ -2862,11 +2517,11 @@ fn the_soak_s_arena_maps_twelve_hugepages_at_every_registrant_count_the_input_ch
                 pools.pool(PoolKind::Reservation).buffer_len,
                 pools.backing_len()
             ),
-            (buffer, 25_165_824),
+            (buffer, 8_388_608),
             "{registrants} registrants"
         );
-        let registered = registration_tests::registered_within(&env, &arena, 24 << 20)
-            .expect("the arena registers under a memlock limit of 24 MiB");
+        let registered = registration_tests::registered_within(&env, &arena, 8 << 20)
+            .expect("the arena registers under a memlock limit of 8 MiB");
         let _ = registration_tests::undone(registered);
         assert_eq!(release(arena), Ok(()), "{registrants} registrants");
     }
@@ -2899,12 +2554,12 @@ fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_me
         registration_tests::registered_within(&env, &serving, 4 << 20).err(),
         Some(RegistrationStep::Capacity(Capacity::Memlock(Memlock {
             limit: 4 << 20,
-            extent: 24 << 20,
+            extent: 8 << 20,
         }))),
-        "the soak run's arena of 24 MiB is refused under that limit"
+        "the soak run's arena of 8 MiB is refused under that limit"
     );
-    let registered = registration_tests::registered_within(&env, &serving, 24 << 20)
-        .expect("the soak run's arena registers under a memlock limit of 24 MiB");
+    let registered = registration_tests::registered_within(&env, &serving, 8 << 20)
+        .expect("the soak run's arena registers under a memlock limit of 8 MiB");
     let _ = registration_tests::undone(registered);
     assert_eq!(release(serving), Ok(()));
 }
@@ -2926,12 +2581,19 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
             Some(&gate_log()[..]),
             "the gate registered, acquired and read its Report"
         );
-        let (mut healed_at, mut held_at) = (None, None);
+        let (mut healed_at, mut held_at, mut quiet_at) = (None, None, None);
         for step in 0..2_000 {
             let (before, cuts) = (soak.witnesses(), soak.windows());
             let _ = soak.step();
             let after = soak.witnesses();
             let (cut, live) = (soak.windows() > cuts, soak.reads.len());
+            if cut && live == 0 && !before.held_read {
+                assert!(
+                    !after.held_read,
+                    "step {step}: a cut with no read live leaves the witness unset"
+                );
+                quiet_at = quiet_at.or(Some(step));
+            }
             if after.healed && !before.healed {
                 let read = soak.heal.expect("a heal read was issued");
                 assert!(
@@ -2949,6 +2611,10 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
                 held_at = Some(step);
             }
         }
+        assert!(
+            matches!((quiet_at, held_at), (Some(quiet), Some(held)) if quiet < held),
+            "premise: a cut with no read live, at step {quiet_at:?}, ran ahead of the first cut over a live read, at step {held_at:?}"
+        );
         assert_eq!(soak.failure(), None);
         let reached = soak.witnesses();
         assert!(
@@ -3032,41 +2698,6 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
     }
     assert_eq!(drain(&mut storage), Ok(()));
     assert_eq!(storage.phase(), Phase::Drained);
-}
-
-/// A cut with no read live leaves the `held_read` witness unset. The smoke's workload runs here with a window cut
-/// at 40 settled operations where `SMOKE` cuts at 64: under the shape's 40 read operations the first cut at 64
-/// is over a live read, so no cut with no read live runs ahead of it, and at 40 one does.
-#[test]
-fn a_cut_of_the_smoke_workload_with_no_read_live_leaves_the_held_read_witness_unset() {
-    let (storage, arena) = (smoke_storage(), sim_arena());
-    let config = SoakConfig {
-        cut_every: 40,
-        ..SMOKE
-    };
-    let (mut soak, _control, _registry) = reserved_soak(&storage, &arena, config);
-    let (mut held_at, mut quiet_at) = (None, None);
-    for step in 0..2_000 {
-        let (before, cuts) = (soak.witnesses(), soak.windows());
-        let _ = soak.step();
-        let after = soak.witnesses();
-        let (cut, live) = (soak.windows() > cuts, soak.reads.len());
-        if cut && live == 0 && !before.held_read {
-            assert!(
-                !after.held_read,
-                "step {step}: a cut with no read live leaves the witness unset"
-            );
-            quiet_at = quiet_at.or(Some(step));
-        }
-        if after.held_read && !before.held_read {
-            held_at = Some(step);
-        }
-    }
-    assert!(
-        matches!((quiet_at, held_at), (Some(quiet), Some(held)) if quiet < held),
-        "premise: a cut with no read live, at step {quiet_at:?}, ran ahead of the first cut over a live read, at step {held_at:?}"
-    );
-    assert_eq!(soak.failure(), None);
 }
 
 #[test]
@@ -3322,8 +2953,8 @@ fn a_device_whose_queue_grants_fewer_commands_than_the_table_ends_the_run_with_t
             address,
             (16, 262_144),
             closed,
-            "the driver's effective queue takes 12 commands, fewer than the shape's 40; \
-             Table(DepthExceedsDevice { depth: 40, queue_depth: 12 })",
+            "the driver's effective queue takes 12 commands, fewer than the shape's 16; \
+             Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
         );
     }
 }
@@ -5846,8 +5477,7 @@ fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_so
 /// The scripted run's steps for [`attach_and_drive`]. Attach `k` takes its queue entries and largest transfer from
 /// `grants[k]` and records the requested queue depth. Each attach after the first applies any configured `renamed`
 /// serial and `renumbered` nsid.
-/// Each build records its shape and keeps its storage's log. `activations` counts the calls of the activation
-/// step that [`attached_from`] gives the run.
+/// Each build records its shape and keeps its storage's log.
 struct Steps {
     address: &'static str,
     kind: DeviceKind,
@@ -5867,8 +5497,6 @@ struct Steps {
     builds: Vec<(AttachShape, Log)>,
     first: Log,
     first_shape: AttachShape,
-    config: SoakConfig,
-    activations: Rc<Cell<usize>>,
     receipt: Vec<u8>,
     served_buffer: Option<u32>,
     seen_at_second: Option<(usize, bool)>,
@@ -5914,8 +5542,6 @@ impl Steps {
             builds: Vec::new(),
             first: first.clone(),
             first_shape: EBS,
-            config: PATIENT,
-            activations: Rc::default(),
             receipt: Vec::new(),
             served_buffer: None,
             seen_at_second: None,
@@ -6029,9 +5655,7 @@ fn attached_from(
         BufferArena<TestPlatform>,
     ),
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
-    let activations = Rc::clone(&steps.activations);
     attached_with(steps, built, |shape| {
-        activations.set(activations.get() + 1);
         Ok(super::bound::Activated {
             session: crate::storage::next_session(),
             records: None,
@@ -6056,12 +5680,11 @@ fn attached_with<'c>(
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
     let env = Environment::detached();
     let mut receipt = Vec::new();
-    let config = steps.config;
     let ended = attach_and_drive(
         &env,
         built,
         steps,
-        config,
+        PATIENT,
         (serving(), begin),
         &QUICK_BOUND,
         &mut receipt,
@@ -6197,7 +5820,7 @@ fn a_run_of_the_ebs_kind_over_a_131_072_grant_attaches_twice_the_second_at_24_an
                 "scripted:soak-two-attaches",
                 first,
                 131_072,
-                [40, 24],
+                [16, 24],
                 131_072,
             );
         },
@@ -6282,141 +5905,29 @@ fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_
 }
 
 #[test]
-fn a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_40() {
+fn a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_40",
+        "soak::bound_tests::a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16",
         Duration::from_secs(120),
         || {
             let kind = DeviceKind::Hdd;
             let first = (kind, AttachShape::expected(kind, CHUNK));
-            attaches_once("scripted:soak-hdd-one-attach", first, 262_144, 40, 262_144);
+            attaches_once("scripted:soak-hdd-one-attach", first, 262_144, 16, 262_144);
         },
     );
 }
 
 #[test]
-fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_40() {
+fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_40",
+        "soak::bound_tests::a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16",
         Duration::from_secs(120),
         || {
             let kind = DeviceKind::Ebs;
             let first = (kind, AttachShape::expected(kind, CHUNK));
-            attaches_once("scripted:soak-one-attach", first, 262_144, 40, 262_144);
+            attaches_once("scripted:soak-one-attach", first, 262_144, 16, 262_144);
         },
     );
-}
-
-/// The rights of a key and the ledger's capacity are held to the read operations of the shape the run serves
-/// under. A ledger of 16 entries at a pressure of 4 holds the 13 entries of the shape a 131,072 grant selects
-/// and not the 45 of the `ebs` shape. The checks ahead of the first build hold the ledger to the 8 read operations
-/// of the shape that holds the fewest and pass it, and the shipped build under the `ebs` shape builds its storage,
-/// so neither refuses a ledger of the shape the grant then selects.
-#[test]
-fn a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_072_grant_selects_and_refused_under_the_ebs_shape()
- {
-    crate::exact_child::run(
-        "soak::bound_tests::a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_072_grant_selects_and_refused_under_the_ebs_shape",
-        Duration::from_secs(120),
-        || {
-            let config = SoakConfig {
-                capacity: 16,
-                ..PATIENT
-            };
-            assert_eq!(config.pressure, 4, "premise: the smoke's pressure");
-            assert_eq!(
-                admit(&config, &QUICK_BOUND),
-                Ok(()),
-                "the checks ahead of the first build hold the ledger to no bound of the `ebs` shape"
-            );
-            let mut shipped = storage(&config, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
-                .unwrap_or_else(|refused| {
-                    panic!("the shipped build under the `ebs` shape refused the ledger: {refused}")
-                });
-            assert_eq!(drain(&mut shipped), Ok(()));
-            let grant = (QUEUE_ENTRIES, 131_072);
-            let (storage, mut steps) =
-                first_steps("scripted:soak-ledger-smaller-shape", &[grant, grant]);
-            steps.config = config;
-            let outcome = attached_over(&mut steps, storage)
-                .expect("the controller stopped, so the run hands its outcome back");
-            assert_eq!(
-                (outcome, steps.served_buffer),
-                (Ok(Some(SoakFailure::NeverServing)), Some(131_072)),
-                "under the shape a 131,072 grant selects the soak ran its workload and closed its volume"
-            );
-            assert_eq!(steps.requests, [40, 24]);
-            let grant = (QUEUE_ENTRIES, 262_144);
-            let (storage, mut steps) = first_steps("scripted:soak-ledger-ebs-shape", &[grant]);
-            steps.config = config;
-            let outcome = attached_over(&mut steps, storage)
-                .expect("the controller stopped, so the run hands its outcome back");
-            assert_eq!(
-                outcome,
-                Err("capacity: 16 at or below the 45 entries that 4 leases, the attach shape's 40 read \
-                     operations and one fill hold at once"
-                    .to_owned())
-            );
-            assert_eq!(steps.requests, [40], "no second attach");
-            assert_no_run_line(&steps);
-        },
-    );
-}
-
-/// A ledger that the shape the first grant selects refuses ends the run on the first controller. Over a grant of
-/// 131,072 bytes, whose shape holds 8 read operations, a ledger of 13 entries at a pressure of 4 is refused with
-/// that shape's capacity line behind one attach: no rebuild, no activation and no run line. Under that shape the
-/// leases, the reads and one fill hold `pressure + 9` entries, so a capacity of 12 is refused and 13 passes at a
-/// pressure of 3, and 13 is refused and 14 passes at a pressure of 4. A run that holds the ledger to its bounds
-/// only behind the second attach asks for 40 commands and then 24, and builds a second storage first. The case
-/// enters below the shipped preflight: `admit` refuses a ledger of 13 entries at a pressure of 4 ahead of the
-/// first build, under the shape that holds the fewest read operations, so no shipped run reaches an attach with
-/// it, and the case hands that ledger to the attach's steps to hold `attach_and_drive` to its own check.
-#[test]
-fn a_ledger_that_the_first_grant_s_shape_refuses_ends_the_run_on_the_first_controller_with_no_rebuild()
- {
-    const ADDRESS: &str = "scripted:soak-ledger-refused-ahead-of-a-rebuild";
-    let shape = selected(131_072);
-    for (pressure, capacity, admitted) in
-        [(3, 12, false), (3, 13, true), (4, 13, false), (4, 14, true)]
-    {
-        let config = SoakConfig {
-            pressure,
-            capacity,
-            ..PATIENT
-        };
-        assert_eq!(
-            admit_reads(&config, &shape).is_ok(),
-            admitted,
-            "pressure {pressure}, capacity {capacity}"
-        );
-    }
-    let grant = (QUEUE_ENTRIES, 131_072);
-    let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
-    steps.config = SoakConfig {
-        capacity: 13,
-        ..PATIENT
-    };
-    let outcome = attached_over(&mut steps, storage)
-        .expect("the controller stopped, so the run hands its outcome back");
-    assert_eq!(
-        outcome,
-        Err(
-            "capacity: 13 at or below the 13 entries that 4 leases, the attach shape's 8 read operations \
-             and one fill hold at once"
-                .to_owned()
-        )
-    );
-    assert_eq!(steps.requests, [40], "no second attach");
-    assert!(steps.builds.is_empty(), "no rebuild");
-    assert_eq!(
-        steps.activations.get(),
-        0,
-        "a refused ledger spends no attempt"
-    );
-    assert_no_run_line(&steps);
-    assert_unmapped_in_reverse(&steps.first);
-    assert!(!scripted_attached(ADDRESS));
 }
 
 #[test]
@@ -6434,7 +5945,7 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
              Table(DepthExceedsDevice {{ depth: 24, queue_depth: 12 }}) of {shape:?}; {ACT}"
         ))
     );
-    assert_eq!(steps.requests, [40, 24]);
+    assert_eq!(steps.requests, [16, 24]);
     assert_no_run_line(&steps);
     assert!(
         !scripted_device_commanded(),
@@ -6485,7 +5996,7 @@ fn a_second_attach_of_another_device_ends_the_run(
         .expect("the controller stopped, so the run hands its outcome back");
     let error = outcome.expect_err("a second attach of another device serves nothing");
     assert!(error.starts_with(words), "{error}");
-    assert_eq!(steps.requests, [40, 24]);
+    assert_eq!(steps.requests, [16, 24]);
     assert_no_run_line(&steps);
     assert!(
         !scripted_device_commanded(),
@@ -6522,7 +6033,7 @@ fn a_second_attach_at_another_grant_ends_the_run_with_the_member_that_departs() 
         (
             "scripted:soak-second-grant-above",
             262_144,
-            "Departs { member: ReadOps, held: 8, shape: 40 }",
+            "Departs { member: ReadCommands, held: 16, shape: 8 }",
         ),
         (
             "scripted:soak-second-grant-below",
@@ -6540,7 +6051,7 @@ fn a_second_attach_at_another_grant_ends_the_run_with_the_member_that_departs() 
             Err(format!("attach shape: {words} of {shape:?}; {ACT}")),
             "a second grant of {again}"
         );
-        assert_eq!(steps.requests, [40, 24]);
+        assert_eq!(steps.requests, [16, 24]);
         assert_no_run_line(&steps);
         assert!(
             !scripted_device_commanded(),
@@ -6566,47 +6077,13 @@ fn a_run_over_a_grant_below_the_record_chunk_ends_with_the_shape_s_refusal_behin
              HeaderFit {{ granted: 4096, chunk: 8192 }} of {EBS:?}; {ACT}"
         ))
     );
-    assert_eq!(steps.requests, [40], "no second attach");
+    assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
     assert_no_run_line(&steps);
     assert!(
         !scripted_device_commanded(),
         "a refused shape reaches the device with no command"
     );
-    assert_unmapped_in_reverse(&steps.first);
-    assert!(!scripted_attached(ADDRESS));
-}
-
-/// A grant that selects no shape holds the ledger to no shape's bounds. Over a grant of 4,096 bytes, below the
-/// record chunk, a ledger of 16 entries at a pressure of 4 ends as a ledger of 48 does: the run activates, which
-/// spends its attempt, and ends with the shape's refusal. A run that holds the ledger to the first build's `ebs`
-/// shape there ends with that shape's capacity line, for 45 entries, and never activates.
-#[test]
-fn a_grant_below_the_record_chunk_ends_a_run_of_a_ledger_the_ebs_shape_refuses_with_the_shape_s_refusal()
- {
-    const ADDRESS: &str = "scripted:soak-header-fit-small-ledger";
-    let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 4096)]);
-    steps.config = SoakConfig {
-        capacity: 16,
-        ..PATIENT
-    };
-    let outcome = attached_over(&mut steps, storage)
-        .expect("the controller stopped, so the run hands its outcome back");
-    assert_eq!(
-        outcome,
-        Err(format!(
-            "attach shape: the driver's largest usable transfer of 4096 bytes selects a buffer below the record chunk of 8192 bytes; \
-             HeaderFit {{ granted: 4096, chunk: 8192 }} of {EBS:?}; {ACT}"
-        ))
-    );
-    assert_eq!(
-        steps.activations.get(),
-        1,
-        "the run activated ahead of the shape's refusal"
-    );
-    assert_eq!(steps.requests, [40], "no second attach");
-    assert!(steps.builds.is_empty(), "no rebuild");
-    assert_no_run_line(&steps);
     assert_unmapped_in_reverse(&steps.first);
     assert!(!scripted_attached(ADDRESS));
 }
@@ -6620,7 +6097,7 @@ fn a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_
     let error = attached_over(&mut steps, storage)
         .expect_err("the first registration keeps a device that proved no stop");
     assert!(error.starts_with("unregister: "), "{error}");
-    assert_eq!(steps.requests, [40], "no second attach");
+    assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
     assert_no_run_line(&steps);
     assert!(
@@ -6641,7 +6118,7 @@ fn cleanup_refused_between_the_attaches(
     let mut steps = Steps::new(address, &[grant, grant], &log);
     let error = attached_from(&mut steps, (EBS, storage, arena))
         .expect_err("a cleanup that failed between the attaches ends the run");
-    assert_eq!(steps.requests, [40], "no second attach");
+    assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
     assert_no_run_line(&steps);
     assert!(!scripted_attached(address));
@@ -6970,7 +6447,7 @@ fn a_device_whose_atomic_unit_exceeds_its_command_ends_the_run_at_the_volume_att
                 .to_owned()
         )
     );
-    assert_eq!(steps.requests, [40, 24]);
+    assert_eq!(steps.requests, [16, 24]);
     assert_no_run_line(&steps);
     assert_unmapped_in_reverse(&steps.builds[0].1);
     assert!(!scripted_attached(ADDRESS));
@@ -7343,12 +6820,11 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                 let (mut client, mut written) = (None, Vec::new());
                 let env = Environment::detached();
                 let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
-                let config = steps.config;
                 let outcome = super::bound::attach_and_bump(
                     &env,
                     (EBS, storage, serving_arena()),
                     &mut steps,
-                    config,
+                    PATIENT,
                     (serving(), prepared, &mut client, line),
                     &QUICK_BOUND,
                     &mut written,
@@ -7518,7 +6994,7 @@ fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_
     );
     assert_eq!(
         steps.requests,
-        [40],
+        [16],
         "the one attach stood ahead of the bump"
     );
     assert!(
@@ -7777,7 +7253,7 @@ fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_n
                 attached_over(&mut steps, storage),
                 Err("SIGHUP: the soak run stopped ahead of an attach".to_owned())
             );
-            assert_eq!(steps.requests, [40], "the second attach is not made");
+            assert_eq!(steps.requests, [16], "the second attach is not made");
             assert_unmapped_in_reverse(&steps.first);
             assert!(
                 !scripted_attached(SECOND),

@@ -4334,7 +4334,7 @@
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_once_at_24",
         "host::gate::tests::a_device_whose_queue_grants_fewer_commands_than_the_table_is_refused_before_the_attach",
         "host::gate::tests::a_device_whose_queue_grants_fewer_commands_than_the_selected_table_is_refused_before_the_attach",
-        "soak::bound_tests::a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_40",
+        "soak::bound_tests::a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16",
         "storage::device::spdk::hardware_tests::gated::hold_tests::a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind",
         "storage::device::spdk::withheld_tests::an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect",
         "storage::device::shape_tests::the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand",
@@ -10270,25 +10270,6 @@
       ],
       "controls": [],
       "reference": "the documentation's words for the panic; the deadline start read from the worker's state, equal to the standing clock's reading after the first and the third rearm and empty before the first rearm and after the disarm; and the supervisor's count of containments"
-    },
-    {
-      "id": "ebs-shape-admits-thirty-two-live-gets-of-one-client",
-      "property": "O5.128; HOST-GATE; SHAPE-IS-EXACT",
-      "transition": "a start and a tenure under the serving gate over the ebs shape: a restart over a warm volume of 32 resident objects of 44 bytes each, four of metadata and a body of 40, with the shape's storage, a device that grants the shape's table of 40 commands and an arena of 80 response buffers, under a request table of 40 slots that one peer may fill and a PUT cap of two, then 32 GETs of 32 keys from one client while the device executes no command, and the device's run; a start under the same PUT cap with 43 request slots over an arena of 82 response buffers; the gate's admission of a composition that departs from the shape in one member, for each member; and a start over a composition of eight read operations, eight read commands and a table of 16 on a device of that grant",
-      "invariant": "under the serving gate an attach is admitted only where its storage, its arena's buffer lengths and its table depth hold the shape's members exactly, 40 read operations, 32 read commands, no read-ahead, buffers of 262,144 bytes, a table of 40 slots, one metadata command and no write joining: a composition that departs in one member is refused Departs with that member, the value it holds and the shape's, and a composition of eight read operations, eight read commands and a table of 16 is refused at its read operations, the first member that departs, with the driver returned and no volume attached; over the shape an owner of 40 request slots under a PUT cap of two starts, and with 43 slots, one more past the cap than the 40 read operations, the start is refused Capacity over the read operations alone and returns the volume, whose table is 40 deep, whose write share is 5 and whose read shape holds 40 records; under the started owner one client holds 32 GETs of 32 keys live at once: while the device executes no command it holds a command of 32 distinct read operations, the owner's census reads 32 active requests and no GET is refused for pressure, and once the device runs each GET completes with its object's bytes",
-      "job": "workspace",
-      "tests": [
-        "host::gate::tests::thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate_and_each_completes_with_its_bytes",
-        "host::gate::tests::an_attach_under_the_serving_gate_runs_with_the_ebs_bounds",
-        "host::gate::tests::the_serving_gate_refuses_each_input_that_departs_from_the_shape"
-      ],
-      "controls": [
-        {
-          "test": "host::gate::tests::a_composition_of_eight_read_operations_is_refused_under_the_serving_gate_at_its_first_departing_member",
-          "violation": "a composition of eight read operations started under the serving gate"
-        }
-      ],
-      "reference": "the simulated device's own held commands against the volume's record of the read operation each is bound to, the owner's request census and pressure refusals, and the client's outcomes and bytes against the objects the warm volume was written with; the start's fault text and the returned volume's write share against literals, and its table depth and read shape against the shape's members, which the case states as literals; the gate's refusals against the member and against values read from the shape the case is given"
     },
     {
       "id": "ena-driver-fault-situations-reached",

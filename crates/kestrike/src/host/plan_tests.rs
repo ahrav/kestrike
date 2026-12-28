@@ -446,7 +446,7 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
-/// hold the attach shape every serving gate compares, over a device that grants 40 queued commands of 256 KiB.
+/// hold the attach shape every serving gate compares, over a device that grants 16 queued commands of 256 KiB.
 #[test]
 fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let plan = planned(&configured()).expect("the lab configuration plans");
@@ -456,7 +456,7 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let (disk, _control) = attached(SimConfig {
         seed: 7,
         capacity: MEDIA,
-        queue_depth: 40,
+        queue_depth: 16,
         max_transfer: 262_144,
         form: StatusForm::Kernel,
         mode: Mode::Direct,
@@ -610,11 +610,11 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
 #[test]
 fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
     let ebs = AttachShape {
-        read_ops: 40,
-        read_commands: 32,
+        read_ops: 8,
+        read_commands: 8,
         read_ahead: 0,
         buffer_bytes: 262_144,
-        table_depth: 40,
+        table_depth: 16,
         metadata_commands: 1,
         write_join: 0,
     };
@@ -1152,7 +1152,7 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 
 /// A reservation command count is held to the attach's own rule ahead of the arena: the read, metadata and
 /// reservation shares of the command table stay under its depth, so a write keeps a slot. The attach shape holds
-/// 32 read commands and one metadata command over a depth of 40. Two reservation commands, the loader's
+/// eight read commands and one metadata command over a depth of 16. Two reservation commands, the loader's
 /// count, and five are planned beside the lab's two clients, and the reservation pool holds a buffer for each.
 /// Seven reach the depth and are refused in the plan's words, and so are eight, a sum above the depth,
 /// and the widest count of the limits' type, whose sum with the other shares passes that type. The refusal
@@ -1181,8 +1181,8 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
             ..configured()
         };
         let words = format!(
-            "{commands} reservation commands leave a write no slot of the command table of 40 slots beside \
-             its 32 read and 1 metadata commands; the count is the command reserve, which no key of the \
+            "{commands} reservation commands leave a write no slot of the command table of 16 slots beside \
+             its 8 read and 1 metadata commands; the count is the command reserve, which no key of the \
              configuration sets"
         );
         assert_eq!(refusal(&past), (Vec::new(), words.clone()));
@@ -1196,7 +1196,7 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
 
 /// A client count that the write share does not cover is refused with the clients' key, behind the endpoint's
 /// constructor. The owner's start asks a write command of the attached volume for each of its peers, and the
-/// write share is what the table's depth of 40 leaves beside its 32 read commands, its metadata command
+/// write share is what the table's depth of 16 leaves beside its eight read commands, its metadata command
 /// and the reservation commands. Six reservation commands leave one: one client plans, and the lab's two are
 /// refused in the plan's words, which name the share and say that no key sets the reservation commands'
 /// count. Five leave two, and the two clients plan. A plan that held the count to the attach's rule alone
@@ -1227,7 +1227,7 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         .pool(PoolKind::Reservation);
     assert_eq!(reports.count, 6);
     assert!(planned(&sized(5, 2)).is_ok());
-    let words = "2 clients pass the write share of 1 that the command table of 40 slots leaves beside its 32 \
+    let words = "2 clients pass the write share of 1 that the command table of 16 slots leaves beside its 8 \
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
         commands' count is the command reserve, which no key of the configuration sets";
     assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));

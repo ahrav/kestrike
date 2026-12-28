@@ -74,7 +74,7 @@ fn the_run_line_states_the_run_the_device_the_host_the_session_and_the_shape_of_
     assert_eq!(
         written(&base),
         format!(
-            "{AHEAD_OF_THE_ATTACH}, \"attach\": {{\"buffer_bytes\": 262144, \"table_depth\": 40, \"read_ahead\": 0}}}}}}"
+            "{AHEAD_OF_THE_ATTACH}, \"attach\": {{\"buffer_bytes\": 262144, \"table_depth\": 16, \"read_ahead\": 0}}}}}}"
         ),
         "a grant of 262,144 bytes or more"
     );
