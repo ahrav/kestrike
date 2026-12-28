@@ -126,8 +126,10 @@
 //! prefix, the `prefix` variable of its libdpdk metadata, read at the prefix
 //! of the record the install selects. An install whose headers differ from
 //! that record's in their prefix alone has the record's digest and passes the
-//! header check, and one whose headers differ in a byte outside the quoted
-//! lead of a path at its prefix is refused.
+//! header check. The digest is the SHA-256 of the stream of each header's
+//! name, a NUL byte and the header's bytes, in byte order of the names, with
+//! no length of a header in it. The check holds an install to that stream and
+//! claims no more: two sets of headers that give one stream pass alike.
 //! The record's prefix is its include root without the final `/include`;
 //! where the install's include root is another path than its prefix and
 //! `/include`, or the record's does not end in `/include`, the build compares

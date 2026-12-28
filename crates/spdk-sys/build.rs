@@ -120,8 +120,9 @@
 //! names fails the build. The header digest is taken with the install's
 //! prefix replaced by the record's in each quoted path that opens with it,
 //! so an install that holds the record's headers under another prefix passes
-//! this check, and one whose headers differ in a byte outside the quoted
-//! lead of such a path fails the build. A path that a header holds as a
+//! this check. The digest is the SHA-256 of the stream of each header's
+//! name, a NUL byte and the header's bytes, and the check claims no more
+//! than that the install's stream is the record's. A path that a header holds as a
 //! fixed literal under one of the two prefixes is read the same way, and
 //! "Prerequisite install" of `src/lib.rs` states which installs that refuses
 //! and which it accepts.

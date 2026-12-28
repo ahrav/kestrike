@@ -3,6 +3,10 @@
 # includes, in byte-sorted path order, each as "<path relative to includedir>\0<bytes>".
 # Usage: header-digest.sh [--prefixes <install prefix> <record prefix>] <includedir> <cflags...>
 #
+# The digest is the SHA-256 of the stream of each header's name, a NUL byte and the header's bytes, with no
+# length of a header in it. It tells two installs apart by their headers' names and bytes as that stream holds
+# them, and claims no more: two sets of headers whose streams are equal digest alike.
+#
 # With --prefixes, a header's bytes are hashed with every occurrence of the
 # quoted lead of a path at the install's prefix, `"<install prefix>/`,
 # replaced by the same lead at the record's prefix, `"<record prefix>/`. An
@@ -17,13 +21,40 @@
 # record's digest without the option, so a record holds the raw digest of
 # the install it was taken from.
 #
+# The compiler that lists the headers starts as the shim's compile starts (build.rs, compile_shim): in the crate
+# directory, with -Inative ahead of the install's flags and the source by its path native/bindings.h, under PATH,
+# HOME and TMPDIR alone. A forced include or a header of a relative search directory, which a compiler looks up
+# from its working directory, is so the same file to both. The shim's compile searches the build's copy of the
+# selected output as well, which this script cannot name, since its digest selects that output; a header that
+# only that copy holds fails this compile. The include root is an absolute path: a relative one
+# names one directory to the compiler and another to this script's caller.
+#
+# cc writes the listing, a text this script does not write. The listing's closed form is this table, and the
+# script refuses every listing outside it by the row it does not meet, ahead of any read of a header:
+#
+# | Row | The closed form of the listing |
+# | --- | --- |
+# | L1 | The driver `cc` is GCC, whose form of a listing the rows below state: it preprocesses `__GNUC__` to a number and leaves `__clang__` and `__clang_version__` as they stand. Clang writes a slash where a name holds a backslash, so no row below would see such a name. |
+# | L2 | The listing holds at most LISTING_BYTES_MAX bytes, a working value: the listing of a pinned install holds 13,686. The read ends one byte past the bound. |
+# | L3 | The listing is one Make rule, and its first line opens with the rule's one target and a colon, `x:`. |
+# | L4 | Each line of the rule but its last ends in a space and a backslash, the continuation as GCC writes it, and the rule's last line is the listing's last. A line behind the rule's end is refused: a phony target of `-MP`, a second rule, a blank line, and the rest of a name that holds a line feed. |
+# | L5 | Ahead of its continuation a line holds names parted by spaces, and no backslash and no dollar sign: GCC writes a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. A name with such a byte, or with a backslash of its own, is refused by the name, since split at spaces it falls into parts, and a file at a part's name would be hashed in the header's place. A backslash that ends a line with no space ahead of it is the last byte of such a name and no continuation. |
+# | L6 | Each file the flags force in with `-include` is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a flag forced in: a name outside the include root that is a forced word, or ends in a slash and one, is refused as that include. |
+#
 # One pipe carries each header's name record and then the header's bytes to
 # sha256sum, so the script keeps no file between its compiler and its digest.
 set -euo pipefail
+# A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
+# to case. With the option off, every match of this script reads the bytes it names.
+shopt -u nocasematch
 export LC_ALL=C
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # directory, and Bash prints that path before the digest.
 unset CDPATH
+# The most bytes of a listing (row L2), 1 MiB.
+LISTING_BYTES_MAX=1048576
+# The words behind each refusal of a listing.
+TABLE="of the table of the listing in crates/spdk-sys/native/header-digest.sh)"
 # A relative TMPDIR resolves against the caller's working directory. Bash keeps the path of that directory as it
 # read it at its start, the text PWD shows, and that path names another directory once the caller's was renamed:
 # the program `pwd` reads the directory the process stands in. A plain assignment ends the script where `pwd`
@@ -42,8 +73,8 @@ if [ -n "${PATH+set}" ]; then
 fi
 # Bash forms a logical `cd` from that kept path as well. A physical `cd` hands the relative operand to the kernel,
 # which resolves it from the directory the process stands in, so a script started by a relative path reads the
-# bindings of the checkout it was started in.
-cd -P -- "$(dirname -- "$0")"
+# bindings of the checkout it was started in. The directory is the crate's, where the shim's compile runs.
+cd -P -- "$(dirname -- "$0")/.."
 from='' to=''
 if [ "${1:-}" = --prefixes ]; then
   [ $# -ge 4 ] && [[ $2$3 != *$'\n'* ]] \
@@ -53,37 +84,91 @@ if [ "${1:-}" = --prefixes ]; then
 fi
 includedir=$1
 shift
+[[ $includedir == /* ]] \
+  || { echo "header-digest.sh: the include root $includedir opens with no slash; the compiler would resolve it from the crate directory" >&2; exit 1; }
 physical=$(cd -P -- "$includedir" && pwd) \
   || { echo "header-digest.sh: $includedir is no directory this user can enter" >&2; exit 1; }
 kept=("PATH=${PATH-}")
 [ -z "${HOME+set}" ] || kept+=("HOME=$HOME")
 [ -z "${TMPDIR+set}" ] || kept+=("TMPDIR=$TMPDIR")
-# cc writes its listing as a Make rule: names between spaces, a backslash at the end of each line but the last,
-# a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. Split at its
-# spaces, a name with such a backslash, or with a backslash of its own, falls into parts, and a name with a dollar
-# sign reads as another name; a file that stands at a part's name or at the doubled name would be hashed in the
-# header's place. So a line that holds a dollar sign, or a backslash anywhere but at its end, is refused by the
-# name that holds it. The listing's last line ends in no backslash of cc's, so one that does ends in a name's own
-# and is refused by that name. The program keeps the first name it refuses and prints the one refusal at its
-# end. Of every other line, the install's headers are the names that open with the include root as spelled, or
+# Row L1. The driver preprocesses three names, and what it makes of them names it in the refusal: Clang gives
+# its version for the third.
+driver=$(env -i "${kept[@]}" cc -E -P -x c - <<<'__GNUC__ __clang__ __clang_version__') || driver=
+[[ $driver =~ ^[0123456789]+\ __clang__\ __clang_version__$ ]] \
+  || { echo "header-digest.sh: cc is not GCC, whose listing alone the digest reads: it preprocesses \`__GNUC__ __clang__ __clang_version__\` to \`$driver\` (row L1 $TABLE" >&2; exit 1; }
+# Row L6. The names the flags force in: the word behind `-include`, and the rest of a word that opens with it.
+forced= named=
+for flag in "$@"; do
+  if [ -n "$named" ]; then
+    forced+=$flag$'\n' named=
+  elif [ "$flag" = -include ]; then
+    named=1
+  elif [[ $flag == -include?* ]]; then
+    forced+=${flag#-include}$'\n'
+  fi
+done
+# Row L2. The listing is read to one byte past the bound, and the read's end closes the pipe. The final `.`
+# keeps the listing's last line feeds, which a command substitution drops, so the count is the listing's own.
+failed=0
+listing=$(set +o pipefail
+  env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h | head -c "$((LISTING_BYTES_MAX + 1))"
+  status=${PIPESTATUS[0]}
+  echo .
+  exit "$status") || failed=$?
+listing=${listing%.}
+[ "${#listing}" -le "$LISTING_BYTES_MAX" ] \
+  || { echo "header-digest.sh: cc lists more than $LISTING_BYTES_MAX bytes (row L2 $TABLE" >&2; exit 1; }
+# A compiler that failed said why on standard error, and its listing is no rule to read.
+[ "$failed" -eq 0 ] || exit "$failed"
+# Rows L3 to L6. The program keeps the first refusal and prints it at its end, in the place of every name. Of a
+# listing inside the form, the install's headers are the names that open with the include root as spelled, or
 # with its physical path, and a slash: cc names a header under the path it opened, and GCC shortens a system
 # header's path to its physical one. Each is kept by its path below the root. awk compares a name with either
 # root as strings of bytes, in the C locale this script sets, so no byte of a root is read as syntax: a `.` or a
 # `[` in the root stands for itself. A listing with no such file fails.
-relative=$(env -i "${kept[@]}" cc "$@" -I. -M -MT x bindings.h | ROOT="$includedir/" PHYSICAL="$physical/" awk -F'[ ]' '
-  match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/) { unread = substr($0, RSTART, RLENGTH); exit }
+relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FORCED="$forced" TABLE="$TABLE" awk '
+  ended { row = "L4"; what = "cc lists a line behind the end of its one rule: " $0; exit }
+  NR == 1 {
+    if ($0 !~ /^x:( |$)/) { row = "L3"; what = "cc lists no rule of the one target x on its first line: " $0; exit }
+    $0 = substr($0, 3)
+  }
   {
-    last = $0
-    sub(/\\$/, "")
-    for (i = 1; i <= NF; i++)
-      if (index($i, ENVIRON["ROOT"]) == 1) print substr($i, length(ENVIRON["ROOT"]) + 1)
-      else if (index($i, ENVIRON["PHYSICAL"]) == 1) print substr($i, length(ENVIRON["PHYSICAL"]) + 1)
+    if ($0 ~ / \\$/) $0 = substr($0, 1, length($0) - 2)
+    else ended = 1
+    if (index($0, "\\") || index($0, "$")) {
+      unread = $0
+      if (match($0, /([^ \\]|\\.)*(\\.|\\$|[$])([^ \\]|\\.)*/)) unread = substr($0, RSTART, RLENGTH)
+      row = "L5"
+      what = "cc lists a file whose name holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: " unread
+      exit
+    }
+    count = split($0, names, /[ ]/)
+    for (i = 1; i <= count; i++) {
+      listed[names[i]] = 1
+      if (index(names[i], ENVIRON["ROOT"]) == 1) print substr(names[i], length(ENVIRON["ROOT"]) + 1)
+      else if (index(names[i], ENVIRON["PHYSICAL"]) == 1) print substr(names[i], length(ENVIRON["PHYSICAL"]) + 1)
+    }
   }
   END {
-    if (unread == "" && last ~ /\\$/) { unread = last; sub(/^.* /, "", unread) }
-    if (unread != "") {
-      print "header-digest.sh: cc lists a file whose name holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: " \
-        unread >"/dev/stderr"
+    if (row == "" && NR > 0 && !ended) { row = "L4"; what = "cc lists a rule whose last line ends in a continuation" }
+    count = split(ENVIRON["FORCED"], forced, "\n")
+    for (i = 1; i < count && row == ""; i++) {
+      found = 0
+      for (name in listed) {
+        if (name != forced[i] && substr(name, length(name) - length(forced[i])) != ("/" forced[i])) continue
+        if (index(name, ENVIRON["ROOT"]) == 1 || index(name, ENVIRON["PHYSICAL"]) == 1) found = 1
+        else {
+          row = "L6"
+          what = "cc lists the forced include " forced[i] " as " name ", outside the include root"
+        }
+      }
+      if (row == "" && !found) {
+        row = "L6"
+        what = "cc lists the forced include " forced[i] " under neither " ENVIRON["ROOT"] " nor " ENVIRON["PHYSICAL"]
+      }
+    }
+    if (row != "") {
+      print "header-digest.sh: " what " (row " row " " ENVIRON["TABLE"] >"/dev/stderr"
       exit 1
     }
   }')
