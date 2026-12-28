@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-one-bound-on-the-free-units",
+  "kind": "contract-change",
+  "changed": "The invariant of the record placeable-headroom-evicts-until-whole-charges-free in its clauses on the counted units, on the kept run and on a pass of the window, with its transition and its tests. The counted units are the placeable ones on a slot table of any length, and while the free units are at most a 32nd of the payload; the bound of 4,096 slots and the term of twice the mark are gone. The kept run reads short whenever the longest free run is shorter than it, whatever stands in flight. A pass reads the lists by place of its span, at most 512 members a call, where it read 4,096 slot records, and a round with no position rests twelve calls. The case of three steps is now one of sixteen calls that build the lists. The record takes one case more, and two cases have new names.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "The bound of 4,096 slots stood for the calls of a pass over the slot table, and a pass over the lists is one call. Twice the mark let the policy sweep a volume of a few thousand units where the window makes the run. The low-unit mark passes its value by up to one victim less a unit, and the credit gave those units to a run that did not stand: 18 of 21 fills at the cap gave up with it."
+  }
+}

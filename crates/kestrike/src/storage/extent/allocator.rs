@@ -568,11 +568,7 @@ impl<'t> ExtentAllocator<'t> {
         } else {
             0
         };
-        let after = if end == high {
-            self.free_after(end)
-        } else {
-            0
-        };
+        let after = if end == high { self.free_after(end) } else { 0 };
         (start - before, end + after)
     }
 

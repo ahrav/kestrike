@@ -643,3 +643,42 @@ fn an_expired_resident_stands_with_room_and_leaves_charged_apart_once_the_volume
         drop(lookup(&mut reader, &key(n), 4).unwrap());
     }
 }
+
+#[test]
+fn a_service_call_whose_every_retired_slot_waits_for_its_block_probes_no_word() {
+    let storage = storage_with(1, Some(marks(4, 4, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 1..=2 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let free = charges(&storage).2;
+    for n in 1..=2 {
+        let mut budget = WorkBudget::new(1 << 20);
+        storage.invalidate(&key(n), 4, &mut budget).unwrap();
+    }
+    serve(&storage);
+    let waiting = storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
+    assert_eq!(
+        (
+            waiting.probes,
+            waiting.visited,
+            waiting.awaiting_journal,
+            waiting.pending,
+            waiting.budget_exhausted
+        ),
+        (0, 0, 2, true, false),
+        "both retired slots stand in the waiting set, so the call reads no summary word"
+    );
+    assert_eq!(charges(&storage), (2, 0, free), "no unit returned");
+    settle(&storage, &mut dev.volume, &dev.control);
+    let returned = storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
+    assert_eq!(
+        (returned.serviced, returned.awaiting_journal),
+        (2, 0),
+        "the call behind the block's write visits both slots and returns them"
+    );
+    assert_eq!(charges(&storage), (0, 0, free + 2));
+}

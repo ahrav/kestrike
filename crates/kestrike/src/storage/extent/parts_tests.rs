@@ -297,7 +297,10 @@ fn the_lookup_of_the_longest_of_64_runs_reads_two_index_nodes_and_the_best_fit_r
     let mut allocator = tables.of_parts(64);
     allocator.work = 0;
     let found = allocator.index_part_fit(10).expect("a long run");
-    assert_eq!((allocator.work, found.key), (2, super::plan::run_key(63_000, 1000)));
+    assert_eq!(
+        (allocator.work, found.key),
+        (2, super::plan::run_key(63_000, 1000))
+    );
     let mut tables = Tables::new(64_000, 4096);
     let mut allocator = tables.of_parts(1);
     allocator.work = 0;

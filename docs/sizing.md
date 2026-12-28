@@ -36,11 +36,13 @@ a lost host's, is a sum of the zone loop's constants
 An owner's start is planned from three keys of its configuration:
 `volume_bytes`, `keys_max` and `object_bytes`. `keys_max` is the key count
 the owner is sized for: the layout's entries, its delta blocks and the floor
-of free slots follow from it. Maintenance evicts down to the lesser of
-`keys_max` and the objects that the volume's units hold. The layout's
-`entries` are `keys_max` and 64 more: on a full cache those slots stay free,
-and a PUT takes one while the slot of the object it evicts waits for the
-journal's block.
+of free slots follow from it. Maintenance evicts down to the lesser of the
+slots the free-slot floor leaves and the objects that the volume's units
+hold. The layout's `entries` are `keys_max` and 64 more. On a full cache the
+floor's slots stay free: those 64, or one slot in 1,024 of the entries where
+that is more, up to 1,024, so an owner of 1,048,576 entries or more rests at
+most `keys_max` less 960 objects. A PUT takes a free slot while the slot of
+the object it evicts waits for the journal's block.
 
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
@@ -75,25 +77,27 @@ holds 4 puts in all.
 bodies. Each count of objects is for objects that are all of that size. An
 object of that size takes 2, 5, 17 and 63 units of 4,096 bytes in the four
 columns. A smaller object takes fewer units, so more of them rest, up to
-`keys_max`. Each count is the rule's upper bound, which a fresh
+the slots the floor leaves. Each count is the rule's upper bound, which a fresh
 volume reaches: free space in separate runs holds fewer, and no volume was
 filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT found no run for, and makes it by evicting the residents of one
-window around its longest free run. On a simulated device, on a volume whose
-units bind, objects of one unit under an `object_bytes` of 253,888 held 90
-percent of the units or more at every publication behind the fill.
+window around its longest free run, or, where middle and large objects fill
+all but a thirty-second of the volume, by the policy's order. On a simulated
+device, on a volume whose units bind, objects of one unit under an
+`object_bytes` of 253,888 held 90 percent of the units or more at every
+publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 426,561 | 170,617 | 50,173 | 13,530 |
-| 16 GiB | 1,831,821 | 1,831,821 | 799,823 | 235,233 | 63,467 |
-| 20 GiB | 1,830,647 | 1,830,647 | 1,009,562 | 296,921 | 80,112 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 975,486 | 263,217 |
-| 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,220 |
-| 1 TiB | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 |
+| 4 GiB | 1,834,944 | 426,459 | 170,515 | 50,071 | 13,432 |
+| 16 GiB | 1,831,821 | 1,830,861 | 799,721 | 235,131 | 63,365 |
+| 20 GiB | 1,830,647 | 1,829,687 | 1,009,460 | 296,819 | 80,010 |
+| 64 GiB | 1,817,612 | 1,816,652 | 1,816,652 | 975,384 | 263,115 |
+| 256 GiB | 1,760,879 | 1,759,919 | 1,759,919 | 1,759,919 | 1,062,118 |
+| 1 TiB | 1,533,878 | 1,532,918 | 1,532,918 | 1,532,918 | 1,532,918 |
 
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
   million, and a lower one on a larger volume.** The storage's memory, with
@@ -103,7 +107,18 @@ percent of the units or more at every publication behind the fill.
   for fewer keys.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
-  64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
+  64 GiB on the count is `keys_max` less 960, and the rest of the volume
+  stays empty.
+- **The plan holds units free for the objects an owner removes.** The units
+  of an evicted or invalidated object return once the journal block that
+  holds its REMOVE record is durable, and until then they count against the
+  retired allowance, at which every fill is refused. The allowance is the
+  units of 8 objects of the largest size and one unit, or one payload unit in
+  128 where that is more, up to the units of 110 such objects and one unit:
+  two journal blocks hold the REMOVE records of 110 objects. Where the
+  largest object is 253,888 bytes the allowance reaches that value from
+  887,168 payload units on. The low-unit mark holds the allowance free, so
+  the counts of the table where the units bind are lower by it.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
@@ -144,9 +159,11 @@ from the layout's entries, `keys_max` and 64 more:
   start's charges: the storage's estimate of the checkpoint slot's decode
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
-  policy's side list, the arena's backing, and a thirty-second of that sum.
-  The recovery's input bytes hold the warm load's guard, so this budget
-  follows the volume's units as well.
+  policy's side list, the arena's backing, the pool's lists of slots by
+  place, and a thirty-second of that sum. The lists take 8 bytes an entry
+  and 4 bytes for each 256 payload units, and the volume's attach allocates
+  them. The recovery's input bytes hold the warm load's guard, so this
+  budget follows the volume's units as well.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
@@ -155,8 +172,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 7,693 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 15,868 MB.
+allowance is about 7,858 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,033 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -200,7 +217,10 @@ each takes:
   `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum. A larger owner's three budgets are larger, and so
+  stand beside that sum. Near the most keys of the first table a warm
+  start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
+  on 1 GiB the start's allowance is 1,083,740,381 bytes and the three
+  budgets hold 2,425,917,661 bytes. A larger owner's three budgets are larger, and so
   is the start budget of a volume whose guard lifts a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
@@ -645,11 +665,11 @@ steps for both.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,612
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,816,652
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,512 objects, under 4 percent of the workload.
+1 TiB rest 6,131,672 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
@@ -668,7 +688,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
   the first standbys of 111 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,612 objects takes at least 111 tenures, and 112 where each rolls
+  1,816,652 objects takes at least 111 tenures, and 112 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each
