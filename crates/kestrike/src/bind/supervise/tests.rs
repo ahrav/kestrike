@@ -3034,8 +3034,9 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
 }
 
 /// The run of a bind command returns the command's status and the first line of its standard output,
-/// whatever the command prints behind that line. The first command prints one line, then a megabyte with
-/// no line feed, sixteen times what a pipe holds, and exits 75 only where that megabyte was written
+/// whatever the command prints behind that line. The first command prints one line, then two mebibytes
+/// with no line feed, more than a pipe takes while nobody reads it (a pipe holds sixteen pages, a
+/// mebibyte where a page is 64 KiB), and exits 75 only where those bytes were written
 /// whole: a run that stopped reading behind the first line would leave the command waiting on its pipe,
 /// and the case's process would pass its deadline, and a run that closed its end of the pipe there would
 /// end the write short and the command at another status. The command runs in the caller's working
@@ -3052,7 +3053,7 @@ fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_outp
                 let words = ["-c", script].map(OsString::from);
                 super::ran("/bin/sh".as_ref(), &words).expect("the run of the shell")
             };
-            let flood = "echo 'bound Mappings { boot: 7 }'; head -c 1048576 /dev/zero && exit 75";
+            let flood = "echo 'bound Mappings { boot: 7 }'; head -c 2097152 /dev/zero && exit 75";
             let (status, line) = shell(flood);
             assert_eq!(status.code(), Some(75));
             assert_eq!(line, b"bound Mappings { boot: 7 }");
