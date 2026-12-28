@@ -602,7 +602,9 @@ impl OwnerLock {
             looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
         HeldDirectory::open(state_dir).is_ok_and(|directory| {
-            absent(&directory, LOCK_NAME) && absent(&directory, MAPPINGS_NAME)
+            directory.is_local()
+                && absent(&directory, LOCK_NAME)
+                && absent(&directory, MAPPINGS_NAME)
         })
     }
 
