@@ -1313,6 +1313,8 @@ pub(crate) use recovery::checkpoint::{
 pub(crate) use recovery::checkpoint_tests::{later_unit_0, unit_0_parts};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta::room as delta_room;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta_replay::BOUNDS_CHARGED as SUFFIX_BOUNDS_CHARGED;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1327,6 +1329,8 @@ pub(crate) use recovery::label_tests::Reset as RootPlant;
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::BOUND_VERSION as SUFFIX_BOUND_VERSION;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

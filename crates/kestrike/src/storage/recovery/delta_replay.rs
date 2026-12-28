@@ -45,6 +45,7 @@ use super::delta::{
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
 };
+use super::suffix::BOUND_VERSION;
 
 /// A hole in a suffix: the first block that failed and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -678,6 +679,12 @@ pub fn bytes(blocks: u64, extents: usize) -> Option<usize> {
         .checked_add(PARTS)?
         .checked_add(usize::try_from(records).ok()?)
 }
+
+/// At a warm start, this build charges the full suffix for [`BOUND_VERSION`] values in the inclusive range
+/// `BOUNDS_CHARGED`.
+pub const BOUNDS_CHARGED: (u32, u32) = (1, 2);
+
+const _: () = assert!(BOUNDS_CHARGED.0 <= BOUND_VERSION && BOUND_VERSION <= BOUNDS_CHARGED.1);
 
 type Records = (
     Vec<CaptureEntry>,

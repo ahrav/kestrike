@@ -1947,6 +1947,8 @@
             "failover::rollout::tests::rule_rows::the_wave_grade_s_answers_stand_beside_its_version",
             "failover::rollout::tests::landed::a_rule_number_that_moved_with_no_recorded_break_is_reported",
             "failover::rollout::tests::rule_rows::control_the_generation_wait_s_row_taken_out_admits_each_pair_that_this_row_alone_refuses",
+            "failover::rollout::tests::rule_rows::a_build_that_charges_a_start_the_records_of_1_027_blocks_is_refused_beside_one_that_records_to_the_region_s_end",
+            "failover::rollout::tests::rule_rows::control_the_suffix_bound_s_row_taken_out_admits_the_older_build_beside_one_that_records_to_the_region_s_end",
             "failover::rollout::tests::own_build::control_own_build_unread_fails_the_own_build_scenario",
             "failover::rollout::tests::rules::each_basic_evidence_clause_keeps_the_first_action_unreleased",
             "failover::rollout::tests::rules::each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_that_finds_it_cleared",

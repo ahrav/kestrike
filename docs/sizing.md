@@ -748,8 +748,11 @@ the device posted:
   key, slot and units, and it applies the records around it. An
   earlier build held a tenure's records above one cut to the room of 1,027
   blocks and charged a suffix the records of that many blocks alone, while it
-  reads every block: over a suffix of this build that holds more it starts warm and holds memory it did not charge, and no row of the
-  format set refuses that pair.
+  reads every block: over a suffix of this build that holds more it would
+  start warm and hold memory it did not charge, so the deploy gate refuses
+  that pair by the row `SuffixBound` of the format set, which this build
+  writes at version 2 and such a build reads at version 1 alone
+  (`crates/kestrike/src/failover/rollout/formats.rs`).
   A checkpoint pass is due ahead of the blocks, as the paragraphs on the
   end of a tenure state below, and on a shard of single reach the settled
   publication of that pass gives the tenure the blocks below its cut again.
