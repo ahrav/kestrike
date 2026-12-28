@@ -471,14 +471,18 @@ pub(crate) struct CurrentMark(File);
 impl OwnerLock {
     /// Callers can check the mark before acquiring `OwnerLock`. `boot_mark_ahead` returns `true` when the mark
     /// entry at `state` marks the supplied, well-formed `boot` as current. A malformed `boot`, an absent
-    /// entry, or a nonmatching mark yields `false` after successful I/O.
+    /// entry, or a nonmatching mark yields `false` after successful I/O. The entry is opened as an admission
+    /// opens it ([`HeldDirectory::regular_placed`]): one that the directory's mount does not hold is no mark
+    /// the check reads, whatever the file there holds.
     ///
     /// # Errors
     ///
     /// The check propagates errors opening `state`, errors other than `NotFound` opening the mark entry, and
-    /// the entry's read error.
+    /// the entry's read error. The open's error is `InvalidData` with the entry's name for an entry on
+    /// another mount than its directory, as a file mounted over the mark's name is, for one whose mount ID
+    /// the kernel does not give and for one whose mount does not read.
     pub(crate) fn boot_mark_ahead(state: &std::path::Path, boot: &str) -> io::Result<bool> {
-        let file = match HeldDirectory::open(state)?.regular(name(), false) {
+        let file = match HeldDirectory::open(state)?.regular_placed(name(), false) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
@@ -487,8 +491,12 @@ impl OwnerLock {
         Ok(formed_boot_id(boot) && MarkedBoot::of(&held, boot) == MarkedBoot::Current)
     }
 
+    /// `current_boot_mark` returns the mark's file where the entry at the mark's name, opened as an admission
+    /// opens it ([`HeldDirectory::regular_placed`]), holds the well-formed `boot`. It returns `None` for
+    /// every other entry and for a name that links nothing: an entry that the directory's mount does not
+    /// hold is no mark of the boot, whatever the file there holds.
     pub(crate) fn current_boot_mark(&self, boot: &str) -> Option<CurrentMark> {
-        let file = self.directory().regular(name(), false).ok()?;
+        let file = self.directory().regular_placed(name(), false).ok()?;
         let held = held(&file).ok()?;
         let current = formed_boot_id(boot) && MarkedBoot::of(&held, boot) == MarkedBoot::Current;
         current.then_some(CurrentMark(file))
