@@ -566,17 +566,18 @@ fn fill() {
     let (mappings, lock) = mappings();
     eprintln!("fill: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
-    served_alone(&mappings, lock, (CLIENT_PORT, &owner), fill_the_keys);
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), move |dataplane| {
+        fill_the_keys(dataplane, &load)
+    });
 }
 
-fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, load: &Load) -> EnaPort<'e> {
     let Dataplane {
         transport: burst,
         view,
         arena,
         ..
     } = dataplane;
-    let load = stated();
     let mut budget = EngineBudget::new(1 << 24);
     let releases = Releases::new(4, &mut budget).unwrap();
     let sources = super::super::memory::sources(arena, SOURCES, &mut budget).unwrap();
@@ -584,13 +585,9 @@ fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> 
     let mut client = carried_client(view, &releases, sources, burst, &mut pump)
         .map_err(|_| "no session")
         .expect("the session opened");
-    let ended = loaded(
-        &mut client,
-        &mut pump,
-        &load,
-        (WAIT_US, SETTLE_US),
-        |pass| eprintln!("fill: pass {pass} published"),
-    );
+    let ended = loaded(&mut client, &mut pump, load, (WAIT_US, SETTLE_US), |pass| {
+        eprintln!("fill: pass {pass} published")
+    });
     let (report, burst) = client.close(pump.now_us());
     eprintln!("close {report:?}");
     let mut port = burst.into_port();
@@ -607,11 +604,14 @@ fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> 
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS, its open file named by KESTRIKE_OPEN_LINE and the KESTRIKE_EXERCISE_* values of the module's text"]
 fn check() {
+    let started = Instant::now();
     let load = read_load();
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
-    served_alone(&mappings, lock, (CLIENT_PORT, &owner), check_the_keys);
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), move |dataplane| {
+        check_the_keys(dataplane, &load, started)
+    });
 }
 
 /// The load `check` reads: the keys from 0 at the stated generation. The two words that only `fill`
@@ -622,24 +622,32 @@ fn read_load() -> Load {
     Load::of(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
 }
 
-fn check_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+/// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
+/// first hit's time holds the bring-up that ran ahead of the body.
+fn check_the_keys<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    load: &Load,
+    started: Instant,
+) -> EnaPort<'e> {
     let Dataplane {
         transport: burst,
         view,
         ..
     } = dataplane;
-    let load = read_load();
     let file = std::env::var_os("KESTRIKE_OPEN_LINE")
         .expect("set KESTRIKE_OPEN_LINE; see the module docs");
     let line = std::fs::read_to_string(file).ok();
     let line = line.as_deref().and_then(OpenLine::read);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
-    let mut pump = Wall::new();
+    let mut pump = Wall {
+        start: started,
+        corpus: Corpus::new(),
+    };
     let (found, burst) = match accepted(line.as_ref()) {
         Err(found) => (found, burst),
         Ok(open) => match carried_client(view, &releases, Box::default(), burst, &mut pump) {
             Ok(mut client) => {
-                let found = checked(open, &mut client, &mut pump, &load, WAIT_US);
+                let found = checked(open, &mut client, &mut pump, load, WAIT_US);
                 let (report, burst) = client.close(pump.now_us());
                 eprintln!("close {report:?}");
                 (found, burst)
