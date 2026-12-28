@@ -3445,6 +3445,82 @@ fn the_hardware_case_keeps_the_order_of_its_body() {
     }
 }
 
+/// SPAN: the rig adds no allocation to a rate part. A rate part of reads and one of writes at depth 2 each run
+/// twice, on two scripted disks made alike: once through the rig, and once with the rig's commands handed
+/// straight to the driver by the case, a submit for each submit of the rig's log of native calls and a pick
+/// for each of its polls, from buffers, a list of free entries and a list of completions made ahead. The case
+/// holds the two logs of native calls equal, so the second run is the first with no rig between and asks the
+/// driver for no less, and then holds the two counts of allocations equal. The count is held by difference:
+/// the scripted driver allocates in a poll that delivers a completion, in both runs alike, so no count of a
+/// part reads zero. Each count is the calling thread's own: [`crate::instrument::allocations`] reads a
+/// counter of the thread that calls it, so an allocation of another case's thread enters neither. A rig that
+/// allocated for a command, a completion or a row would count above the driver's own.
+#[test]
+fn the_rig_adds_no_allocation_to_a_rate_part_of_reads_or_of_writes() {
+    for (write, cases) in [
+        (false, ["heap-r1", "heap-r2"]),
+        (true, ["heap-w1", "heap-w2"]),
+    ] {
+        let (arena, mut disk) = scripted(cases[0], 256 << 10);
+        let mut rig = rigged(&mut disk, &arena, 4096);
+        let section = tape().saturation;
+        let (logged, taken) = (calls().len(), submitted().len());
+        let before = crate::instrument::allocations();
+        let ended = rig.closed(&section, write, 2, 40_000, &stepped());
+        let by_rig = crate::instrument::allocations() - before;
+        assert!(ended.is_ok() && rig.rows.len() > 8, "write {write}");
+        let (log, commands) = (calls().split_off(logged), submitted().split_off(taken));
+        drop(rig);
+        drop(disk);
+        drop(arena);
+        // The same commands with no rig between, an entry of the queue for each as the rig gives it one.
+        let (arena, mut disk) = scripted(cases[1], 256 << 10);
+        let slots = disk.geometry().queue_depth;
+        let taken = (0..slots).map(|_| arena.acquire(PoolKind::ReadResponse));
+        let buffers: Vec<_> = taken.map(|buffer| buffer.unwrap()).collect();
+        let mut free: Vec<u32> = (0..slots).rev().collect();
+        let mut done = Vec::with_capacity(slots as usize);
+        let mut next = commands.iter();
+        let (logged, mut sent) = (calls().len(), 0);
+        let before = crate::instrument::allocations();
+        for call in &log {
+            match call {
+                Call::Submit => {
+                    let (_, lba, count) = next.next().expect("a command for each submit");
+                    let slot = free.pop().expect("a free entry, as the rig found one");
+                    let range = DeviceRange::new(lba * 512, count * 512).unwrap();
+                    let memory = buffers[slot as usize].range(count * 512).unwrap();
+                    let token = CommandToken::from_raw(sent * u64::from(slots) + u64::from(slot));
+                    sent += 1;
+                    // SAFETY: the range and the memory hold the command's bytes, whole blocks of the
+                    // device. The buffer is the entry's alone until the command's completion is picked,
+                    // and the case holds every buffer to its end; the scripted driver reaches no
+                    // command's memory. The token names a submit and its entry, which no other
+                    // outstanding command holds.
+                    let taken = unsafe {
+                        match write {
+                            true => disk.submit_write(token, range, memory),
+                            false => disk.submit_read(token, range, memory),
+                        }
+                    };
+                    taken.expect("the driver takes the command, as it took the rig's");
+                }
+                Call::Poll => {
+                    done.clear();
+                    disk.pick_completions(&mut CompletionSink::new(&mut done, slots as usize));
+                    let picked = done.iter().map(|completion| completion.token.raw());
+                    free.extend(picked.map(|token| (token % u64::from(slots)) as u32));
+                }
+                _ => {}
+            }
+        }
+        let by_driver = crate::instrument::allocations() - before;
+        assert_eq!(calls()[logged..], log[..], "one run twice, write {write}");
+        assert!(next.next().is_none() && idle(), "write {write}");
+        assert_eq!(by_rig, by_driver, "the rig's allocations, write {write}");
+    }
+}
+
 /// INPUTS: the tape's bound is stated from the plan's population at the widest lines the case's readers take.
 /// A header of a kind of 32 bytes and a seed of 20 digits is read, and so is each section's opening with
 /// counts of 20 digits: 166, 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each
