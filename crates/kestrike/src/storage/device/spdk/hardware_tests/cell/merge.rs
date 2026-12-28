@@ -732,6 +732,12 @@ fn phased(phases: &[String]) -> bool {
 struct Owned {
     owner: u64,
     recovery: u64,
+    #[serde(default)]
+    node: Option<u64>,
+    #[serde(default)]
+    arena_node: Option<u64>,
+    #[serde(default)]
+    storage_node: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1295,7 +1301,10 @@ impl Pages {
 impl Owned {
     fn admitted(&self) -> bool {
         let owner = self.owner < u64::from(spdk_sys::RTE_MAX_LCORE);
-        owner && (1..MAX_CPUS as u64).contains(&self.recovery)
+        let node = self.node.unwrap_or(0);
+        let placed = [self.arena_node, self.storage_node];
+        let placed = placed.iter().flatten().all(|stated| *stated == node);
+        owner && placed && (1..MAX_CPUS as u64).contains(&self.recovery)
     }
 }
 
