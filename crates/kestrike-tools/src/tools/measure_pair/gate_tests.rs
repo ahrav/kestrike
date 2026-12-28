@@ -995,11 +995,12 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
 
 /// A header that plans more requests than one run of the cell plans is refused by that count
 /// ahead of its lines, also where the workload file's rate and `steady_s` give the same count.
-/// At 838,861 a second for 5 seconds the header's 4,194,305 requests agree with the workload
+/// At 10,565 a second for 397 seconds the header's 4,194,305 requests agree with the workload
 /// file and stand one above the cell's limit of 4,194,304, the smallest count above it; at
-/// 1,000,000 a second for 8 seconds its 8,000,000 do. A plan of exactly the limit, 524,288 a
-/// second for 8 seconds, passes the header, so a file that holds that header and no line is
-/// refused by its count of lines. With `--record` each refusal is the same and leaves no entry
+/// 10,000 a second for 800 seconds its 8,000,000 do. A plan of exactly the limit, 8,192 a
+/// second for 512 seconds, passes the header, so a file that holds that header and no line is
+/// refused by its count of lines. Each rate stands under the ceiling the command holds a
+/// workload file to. With `--record` each refusal is the same and leaves no entry
 /// at the record's path.
 #[test]
 fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
@@ -1011,11 +1012,11 @@ fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
     };
     let above = "the header's requests are above 4194304, the most one run of the cell plans";
     for (rate, steady_s, reason) in [
-        (838_861, 5, above),
-        (1_000_000, 8, above),
+        (10_565, 397, above),
+        (10_000, 800, above),
         (
-            524_288,
-            8,
+            8_192,
+            512,
             "the file holds 0 samples where its header plans 4194304",
         ),
     ] {

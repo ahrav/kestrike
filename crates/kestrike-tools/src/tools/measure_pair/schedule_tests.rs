@@ -637,7 +637,8 @@ fn the_most_requests_in_flight_count_each_request_through_its_end() {
 ///
 /// Three workload files whose tape would hold more than 800,000 rows, a text of more than
 /// 16 MiB, refuse the fixture under their own digest: 1,048,576 keys by the count of the load
-/// rows, 800,000 steady GETs by the count of the steady GETs, and a `restart_span_s` of 2,000
+/// rows, 800,000 steady GETs, 10,000 a second for 80 seconds, by the count of the steady GETs,
+/// and a `restart_span_s` of 2,000
 /// seconds by its place above `steady_s`, each for less than 1 KiB. A `restart_span_s` one
 /// second above `steady_s` is refused the same way.
 ///
@@ -684,8 +685,10 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     );
     let rate = wide(
         "\"requests_per_second\": 400",
-        "\"requests_per_second\": 100000",
-    );
+        "\"requests_per_second\": 10000",
+    )
+    .replace("\"steady_s\": 8", "\"steady_s\": 80");
+    assert!(rate.contains("\"steady_s\": 80"), "the steady seconds");
     let (far, near, under) = (restart(2000), restart(9), restart(4));
     let hit = late_hit(&base);
     let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));

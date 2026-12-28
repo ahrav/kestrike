@@ -251,6 +251,7 @@ raw_flush false
 /// A workload is admitted where the workload reader takes its bytes and its open part holds no more rows than a
 /// part of a raw samples file may: the fixture workload is admitted and planned, one of exactly 33,554,432 open
 /// rows is admitted, and one of a row more is refused with the sentence the run prints behind the file's path.
+/// Both rates stand under the plan's ceiling, 8,192 a second for 4,096 seconds and 12,153 for 2,761.
 /// Bytes that are no workload are refused with the workload reader's sentence, and a flag given twice is a usage
 /// fault with its sentence.
 #[test]
@@ -260,11 +261,14 @@ fn a_workload_is_admitted_up_to_the_rows_of_a_part() {
     assert!(text.starts_with("object_bytes 8192 15743 241011 8076\n"));
     assert!(text.ends_with("saturation_s 1\nraw_flush false\n"));
     assert_eq!(text.lines().count(), 8);
-    let most = admitted(paced(524_288, 64).as_bytes());
+    let most = admitted(paced(8_192, 4_096).as_bytes());
     let most = most.expect("an open part of 33,554,432 rows is admitted");
-    assert_eq!((most.requests_per_second(), most.steady_s()), (524_288, 64));
-    assert!(plan::text(&most).contains("\nsteady_s 64\n"));
-    let over = admitted(paced(133_683, 251).as_bytes()).map(|_| ());
+    assert_eq!(
+        (most.requests_per_second(), most.steady_s()),
+        (8_192, 4_096)
+    );
+    assert!(plan::text(&most).contains("\nsteady_s 4096\n"));
+    let over = admitted(paced(12_153, 2_761).as_bytes()).map(|_| ());
     let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
                     samples file holds at most 33554432";
     assert_eq!(over, Err(sentence.to_owned()));
@@ -834,9 +838,9 @@ mod on_files {
         let text = WORKLOAD
             .replace(
                 "\"requests_per_second\":500",
-                "\"requests_per_second\":133683",
+                "\"requests_per_second\":12153",
             )
-            .replace("\"steady_s\":6", "\"steady_s\":251");
+            .replace("\"steady_s\":6", "\"steady_s\":2761");
         let over = scratch.0.join("over.json");
         fs::write(&over, text).unwrap();
         let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
@@ -848,6 +852,44 @@ mod on_files {
             scratch.0.join("no-wire.samples"),
         ];
         assert_eq!(decided("linux", "aarch64", &lines(&absent, None)), refused);
+    }
+
+    /// A workload file above a ceiling of the plan ends both words at status 1 with a sentence under the file's
+    /// path, as a refusal of the workload reader does: a span of 96 GiB and a rate of 13,901 requests a second,
+    /// each named by its place in the file with its value and the ceiling. `lines` ends there ahead of its
+    /// samples files, which are absent. The file at each ceiling, 95 GiB and 13,900 a second, gives its plan.
+    #[test]
+    fn a_workload_file_above_a_ceiling_of_the_plan_ends_both_words_under_its_path() {
+        let scratch = Scratch::new("raw-pair-ceilings");
+        for (place, key, fixture, ceiling) in [
+            ("sizes", "volume_gib", 1, 95_u64),
+            ("rates", "requests_per_second", 500, 13_900),
+        ] {
+            let stated = format!("\"{key}\":{fixture}");
+            assert_eq!(WORKLOAD.matches(&stated).count(), 1, "{stated}");
+            let planned = |value: u64| {
+                let text = WORKLOAD.replace(&stated, &format!("\"{key}\":{value}"));
+                let path = scratch.0.join(format!("{key}-{value}.json"));
+                fs::write(&path, text).unwrap();
+                let mut args = words(&["plan", "--workload"]);
+                args.push(path.clone().into());
+                (decided("linux", "aarch64", &args), path)
+            };
+            let (taken, _) = planned(ceiling);
+            assert!(taken.is_ok(), "{key} at {ceiling}: {taken:?}");
+            let above = ceiling + 1;
+            let (refused, path) = planned(above);
+            let sentence =
+                format!("{path:?}: {place}.{key}: {above} is above the ceiling of {ceiling}");
+            assert_eq!(refused, Err((1, sentence.clone())), "{key}");
+            let absent = [
+                path,
+                scratch.0.join("no-volume.samples"),
+                scratch.0.join("no-wire.samples"),
+            ];
+            let refused = decided("linux", "aarch64", &lines(&absent, None));
+            assert_eq!(refused, Err((1, sentence)), "{key}");
+        }
     }
 
     /// The wire's fixture file of seed 3 with the first `rows` rows of its part `hit`, at depth 4, started at
@@ -1710,14 +1752,15 @@ mod on_files {
         assert!(usage().contains(&queue), "the usage states the queue");
     }
 
-    /// `lines` ends at status 1 at a volume's file of a workload whose span is above the 95 GiB the raw volume
-    /// case prefills, with the file's path, line 1 and the sentence on standard error, standard output
-    /// unwritten and no record made. A matching pair of the fixture workload with a span of 96 GiB is refused,
+    /// `lines` ends at status 1 at a workload file whose span is above the 95 GiB the raw volume case prefills,
+    /// with the file's path and the member, its value and the ceiling on standard error, standard output
+    /// unwritten and no record made: the command refuses the workload ahead of the volume's file, whose reader
+    /// holds the same span. A matching pair of the fixture workload with a span of 96 GiB is refused,
     /// and one with a span of 95 GiB gives the seven lines and the record. Each pair matches its workload in
     /// all else: each header names the workload's digest and the digests of its plan and of its tape. The
     /// usage states the span.
     #[test]
-    fn lines_ends_at_a_volume_s_file_of_a_span_above_the_case_s() {
+    fn lines_ends_at_a_workload_file_of_a_span_above_the_case_s() {
         let (scratch, _) = planted("raw-pair-span");
         let record = scratch.0.join("record.json");
         let planned = |text: String| sha256::hex(text.as_bytes());
@@ -1747,12 +1790,8 @@ mod on_files {
         let above = spanned(96);
         let (status, out, err) = recorded_run(&above, &record);
         assert_eq!((status, out.as_str()), (1, ""));
-        let reason = "belongs to a workload with a span of 96 GiB, more than the 95 GiB the raw volume case \
-                      prefills";
-        assert_eq!(
-            err,
-            format!("measure-raw-pair: {:?}: line 1: {reason}\n", above[1])
-        );
+        let reason = "sizes.volume_gib: 96 is above the ceiling of 95";
+        assert_eq!(err, format!("measure-raw-pair: {:?}: {reason}\n", above[0]));
         assert!(absent(&record), "no record for a refused pair");
         let (status, out, _) = recorded_run(&spanned(95), &record);
         assert_eq!((status, out), (0, printed()), "a span of 95 GiB");

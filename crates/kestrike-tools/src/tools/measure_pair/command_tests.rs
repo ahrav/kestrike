@@ -119,6 +119,39 @@ fn the_hit_gate_s_file_prints_the_four_hit_latency_lines() {
     assert_eq!(uncounted(&gate), note);
 }
 
+/// A workload file above a ceiling of the raw path's plan is refused under the file's path, as
+/// a refusal of the workload reader is, at exit 1 with no line: a span of 96 GiB and a rate of
+/// 13,901 requests a second, each named by its place in the file with its value and the
+/// ceiling, beside the fixture's samples file, which the command does not reach. The file at
+/// each ceiling, 95 GiB and 13,900 a second, is taken: beside the hit gate's file made for it,
+/// the command prints lines at exit 0.
+#[test]
+fn a_workload_file_above_a_ceiling_of_the_raw_path_s_plan_is_refused_under_its_path() {
+    let desk = Desk::new();
+    for (place, key, fixture, ceiling) in [
+        ("sizes", "volume_gib", 1, 95_u64),
+        ("rates", "requests_per_second", 400, 13_900),
+    ] {
+        let stated = format!("\"{key}\": {fixture}");
+        assert_eq!(WORKLOAD.matches(&stated).count(), 1, "{stated}");
+        let valued = |value: u64| WORKLOAD.replace(&stated, &format!("\"{key}\": {value}"));
+        let at = valued(ceiling);
+        desk.put("workload.json", &at);
+        let at = Workload::read(at.as_bytes()).expect("the workload reads");
+        let ended = desk.lines(&gate_of(&at, SEED), &[]);
+        assert_eq!(ended.code, 0, "{key} at {ceiling}: {:?}", ended.err);
+        assert!(ended.out.starts_with("MEASURE "), "{key} at {ceiling}");
+        let path = desk.put("workload.json", &valued(ceiling + 1));
+        let ended = desk.lines(&gate(), &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{key}");
+        let above = ceiling + 1;
+        let refusal = format!(
+            "measure-pair: {path:?}: {place}.{key}: {above} is above the ceiling of {ceiling}"
+        );
+        assert_eq!(ended.err, [refusal], "{key}");
+    }
+}
+
 /// A driver's file made from the tape, with 368 counting samples or more for each p99 row, gives
 /// the kind's seven lines in the rows' order, each with its value inside its bounds and no
 /// members, and one note that counts the samples that count for no measure.

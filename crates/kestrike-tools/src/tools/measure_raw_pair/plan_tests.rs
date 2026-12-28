@@ -1,6 +1,7 @@
-//! The plan's case: the text for a workload, byte for byte as the raw cases of the cache crate read it.
+//! The plan's cases: the text for a workload, byte for byte as the raw cases of the cache crate read it, and the
+//! two ceilings a workload is refused above.
 
-use super::{NAMES, text};
+use super::{NAMES, text, within_ceilings};
 use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::raw::tests::workload;
 
@@ -86,4 +87,37 @@ saturation_s 5
 raw_flush false
 ";
     assert_eq!(text(&varied), expected);
+}
+
+/// A span of 95 GiB is taken and one of 96 GiB is refused by its place in the workload file, its value and the
+/// ceiling. The value rules of the kind `io2-served` state the ceiling under "The workload's figures", in the
+/// item on `volume_gib` and `population_objects`: the span ends at 95 GiB from the volume's start at the most.
+#[test]
+fn a_span_of_95_gib_is_taken_and_one_of_96_gib_is_refused_by_its_member_and_value() {
+    let spanned = |gib: u64| {
+        let text = SMALL.replace("\"volume_gib\": 1", &format!("\"volume_gib\": {gib}"));
+        let read = Workload::read(text.as_bytes()).expect("the workload reads");
+        assert_eq!(read.volume_gib(), gib);
+        within_ceilings(&read)
+    };
+    assert_eq!(spanned(95), Ok(()));
+    let refusal = "sizes.volume_gib: 96 is above the ceiling of 95";
+    assert_eq!(spanned(96), Err(refusal.to_owned()));
+}
+
+/// A rate of 13,900 requests a second is taken and one of 13,901 is refused by its place in the workload file,
+/// its value and the ceiling. The value rules of the kind `io2-served` state the ceiling under "The workload's
+/// figures", in the item on `requests_per_second`: the rate is 13,900 at the most.
+#[test]
+fn a_rate_of_13900_a_second_is_taken_and_one_of_13901_is_refused_by_its_member_and_value() {
+    let paced = |rate: u64| {
+        let stated = format!("\"requests_per_second\": {rate}");
+        let text = SMALL.replace("\"requests_per_second\": 8", &stated);
+        let read = Workload::read(text.as_bytes()).expect("the workload reads");
+        assert_eq!(read.requests_per_second(), rate);
+        within_ceilings(&read)
+    };
+    assert_eq!(paced(13_900), Ok(()));
+    let refusal = "rates.requests_per_second: 13901 is above the ceiling of 13900";
+    assert_eq!(paced(13_901), Err(refusal.to_owned()));
 }

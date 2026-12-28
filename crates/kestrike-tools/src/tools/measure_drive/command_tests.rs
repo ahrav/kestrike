@@ -500,6 +500,33 @@ fn plan_refuses_a_workload_whose_restart_span_is_above_its_steady_phase_in_measu
     }
 }
 
+/// `plan` refuses a workload file above a ceiling of the raw path's plan under the file's path, as it
+/// passes on a refusal of the workload reader: a span of 96 GiB and a rate of 13,901 requests a
+/// second give no plan, each named by its place in the file with its value and the ceiling, and
+/// the file at each ceiling, 95 GiB and 13,900 a second, gives one.
+#[test]
+fn plan_refuses_a_workload_file_above_a_ceiling_of_the_raw_path_s_plan() {
+    let scratch = Scratch::new("measure-drive-ceilings");
+    for (place, key, fixture, ceiling) in [
+        ("sizes", "volume_gib", 1, 95_u64),
+        ("rates", "requests_per_second", 30, 13_900),
+    ] {
+        let stated = format!("\"{key}\": {fixture}");
+        assert_eq!(WORKLOAD.matches(&stated).count(), 1, "{stated}");
+        for value in [ceiling, ceiling + 1] {
+            let text = WORKLOAD.replacen(&stated, &format!("\"{key}\": {value}"), 1);
+            let workload = written(&scratch.0, &format!("{key}-{value}.json"), &text);
+            let made = plan(&workload, OsStr::new("case"));
+            let refusal =
+                format!("{workload:?}: {place}.{key}: {value} is above the ceiling of {ceiling}");
+            match value > ceiling {
+                false => assert!(made.is_ok(), "{key} at {value}: {made:?}"),
+                true => assert_eq!(made, Err(refusal), "{key} at {value}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the_same_bytes() {
     let scratch = Scratch::new("measure-drive");

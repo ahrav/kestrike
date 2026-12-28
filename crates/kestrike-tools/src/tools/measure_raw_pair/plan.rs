@@ -1,9 +1,16 @@
 //! [`text`] prints the plan of a workload: the figures the raw cases run by, one line each, a name and its values
-//! separated by single spaces, in the order of [`NAMES`].
+//! separated by single spaces, in the order of [`NAMES`]. [`within_ceilings`] refuses a workload above the two
+//! ceilings the measuring cell and the hit gate's client set, for this tool and for the two beside it that read
+//! a workload file.
 
 use std::fmt::Write;
 
+use super::raw::SPAN_GIB_MAX;
 use crate::measure::workload::Workload;
+
+/// The most requests a second of a workload that a measured run executes: past it the hit gate's client, which
+/// plans 4,194,304 GETs in a run at the most, does not hold the rate for 300 steady seconds.
+const REQUESTS_PER_SECOND_MAX: u64 = 13_900;
 
 /// The names of the plan's lines, in the plan's order.
 pub const NAMES: [&str; 8] = [
@@ -41,6 +48,32 @@ pub fn text(workload: &Workload) -> String {
         writeln!(plan, "{name} {value}").expect("a string takes every write");
     }
     plan
+}
+
+/// Refuses a workload that no measured run executes: a span that ends above [`SPAN_GIB_MAX`] GiB from the
+/// volume's start, behind which the measuring cell keeps blocks of its own, and a rate above 13,900 requests a
+/// second. The workload reader holds neither member to these ceilings, so each tool that computes a figure
+/// from a workload file calls this function directly behind its read of the file, whatever kind the file
+/// names.
+///
+/// # Errors
+///
+/// The first member above its ceiling, by its place in the workload file, with its value and the ceiling.
+pub fn within_ceilings(workload: &Workload) -> Result<(), String> {
+    let held = [
+        ("sizes.volume_gib", workload.volume_gib(), SPAN_GIB_MAX),
+        (
+            "rates.requests_per_second",
+            workload.requests_per_second(),
+            REQUESTS_PER_SECOND_MAX,
+        ),
+    ];
+    match held.into_iter().find(|(_, value, ceiling)| value > ceiling) {
+        Some((member, value, ceiling)) => Err(format!(
+            "{member}: {value} is above the ceiling of {ceiling}"
+        )),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

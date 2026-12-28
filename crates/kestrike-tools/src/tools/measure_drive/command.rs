@@ -37,6 +37,7 @@ use crate::measure::input;
 use crate::measure::workload::Workload;
 use crate::python::hex;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
+use crate::tools::measure_raw_pair::plan::within_ceilings;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const TAPE_MAX_BYTES: u64 = 1 << 32;
@@ -173,11 +174,13 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
 }
 
 /// The plan of the run `run` on the workload file at `workload`, read by the workload reader,
-/// with the SHA-256 of the file's bytes as that reader computes it.
+/// with the SHA-256 of the file's bytes as that reader computes it. A workload above a ceiling
+/// of the raw path's plan is refused under the file's path, as the reader's refusals are.
 pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
     let named = |reason: String| format!("{workload:?}: {reason}");
     let bytes = input::file(workload, FILE_MAX_BYTES).map_err(named)?;
     let read = Workload::read(&bytes).map_err(|refusal| named(refusal.to_string()))?;
+    within_ceilings(&read).map_err(named)?;
     if read.restart_span_s() > read.steady_s() {
         return Err(named(SPARE.to_owned()));
     }

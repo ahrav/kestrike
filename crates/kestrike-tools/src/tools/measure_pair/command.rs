@@ -30,6 +30,7 @@ use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 use crate::tools::measure_drive::{Plan, printed};
 use crate::tools::measure_raw_pair::behind::Behind;
+use crate::tools::measure_raw_pair::plan::within_ceilings;
 use crate::verify_receipts::{DESCRIPTORS, open_followed};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
@@ -529,12 +530,14 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
 ///
 /// # Errors
 ///
-/// The reason of an input refused or unread, or of a record not written.
+/// The reason of an input refused or unread, a workload file above a ceiling of the raw path's
+/// plan among them, or of a record not written.
 fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
         .map_err(|refusal| named(&asked.workload, refusal.to_string()))?;
+    within_ceilings(&workload).map_err(|reason| named(&asked.workload, reason))?;
     let targets = match &asked.targets {
         Some(path) => {
             let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind());
