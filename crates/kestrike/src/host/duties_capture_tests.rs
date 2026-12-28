@@ -3076,6 +3076,7 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
         let mut filling: Filling<'_> = None;
         let (mut proved, mut refusal, mut filled) = (None, None, None);
         let mut opened_after = None;
+        let (mut refused_at, mut opened_at) = (None, None);
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -3093,8 +3094,12 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
                     armed.set(true);
                 }
                 refusal = refusal.or(capture.refusal);
+                if refusal.is_some() {
+                    refused_at.get_or_insert(now);
+                }
                 if refusal.is_some() && log_open(storage) && opened_after.is_none() {
                     opened_after = Some((capture.published, shard_record(&store).checkpoint));
+                    opened_at = Some(now);
                 }
                 if refusal.is_some() && log_open(storage) && filled.is_none() {
                     filled = fill_step(owner, storage, &mut filling, 9);
@@ -3117,6 +3122,12 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
             opened_after,
             Some((1, proved)),
             "the suffix opened over the lost reply's checkpoint, which the Confirm counted as published"
+        );
+        let waited_us = opened_at.unwrap() - refused_at.unwrap();
+        assert!(
+            10 * waited_us < VIEW_US,
+            "the suffix opened {waited_us} microseconds behind the lost reply, of a view period of {VIEW_US}: \
+             the view behind a Publish that may have committed is due at once"
         );
         assert_eq!(
             filled,
@@ -3343,7 +3354,8 @@ struct TimedOut {
     starts: Vec<(bool, u64)>,
     /// Each pass's end, with the Publishes settled and the last Publish's refusal by then.
     ends: Vec<(u64, u64, Option<WriteRefused>)>,
-    /// The slots quarantined, and the slots quarantined or held for an unsettled write, as the first pass ended.
+    /// `slots` records two counts: quarantined slots, then slots either quarantined or held for an unsettled write.
+    /// The fixture reads them on the first turn that finds the first Publish ended and the set on the owner thread.
     slots: (usize, u64),
     /// The turn the open stood opened again behind the store error.
     reopened: u64,
@@ -3411,12 +3423,14 @@ fn a_cold_first_publish_times_out(ceiling_us: u64, commit: bool) -> TimedOut {
                         (true, false) => starts.push((capture.serving_due, now)),
                         (false, true) => {
                             ends.push((now, capture.published, capture.refusal));
-                            if let (None, super::Set::Here(possible)) = (slots, &duties.possible) {
-                                slots =
-                                    Some((possible.quarantined().len(), possible.unresolved().0));
-                            }
                         }
                         _ => {}
+                    }
+                    let ended = capture.refusal.is_some();
+                    if let (None, true, super::Set::Here(possible)) =
+                        (slots, ended, &duties.possible)
+                    {
+                        slots = Some((possible.quarantined().len(), possible.unresolved().0));
                     }
                     let confirmed = commit && capture.published == 1 && ends.len() == 1;
                     if confirmed && settled.is_none() {
@@ -3433,7 +3447,7 @@ fn a_cold_first_publish_times_out(ceiling_us: u64, commit: bool) -> TimedOut {
             opened: opened_at.expect("the open settles"),
             starts,
             ends,
-            slots: slots.expect("the set is on the owner thread as the first pass ends"),
+            slots: slots.expect("the set is on the owner thread behind the first Publish"),
             reopened: reopened.expect("the open runs again from the view and stands opened"),
             settled,
             named: shard_record(&store).checkpoint.is_some(),
