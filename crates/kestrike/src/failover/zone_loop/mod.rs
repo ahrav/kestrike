@@ -99,6 +99,9 @@ pub struct ZoneLoop<S, L> {
     /// whose admission fails included.
     ticks: u64,
     counted_us: Option<u64>,
+    /// The shard the next call's shard reads start at while the directory lists it (READ-ROTATION in `observe`).
+    /// `None` in a new loop and behind a call whose store reads read each shard behind its start.
+    read_from: Option<Shard>,
     resends: u32,
     resent_us: u64,
     observed_us: Option<u64>,
@@ -197,6 +200,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             instances,
             ticks: 0,
             counted_us: None,
+            read_from: None,
             resends: observe::RESENDS_A_TICK,
             resent_us: 0,
             observed_us: None,
