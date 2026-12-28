@@ -209,7 +209,11 @@ fn full_journaled(kind: &'static str, facts: fn(u64) -> Option<AttachFacts>) -> 
         ..TWO_SECONDS
     };
     composed.spared(fills, concurrency).unwrap();
-    plan.shape.record = Some(Record::journaled(None, concurrency, kind));
+    plan.shape.record = Some(Record::journaled(
+        Record::selected(kind).unwrap(),
+        concurrency,
+        kind,
+    ));
     let tape = Taped::read(&full_tape(&text, population), None).unwrap();
     let plan = composed.sized(&plan, &tape).unwrap();
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
