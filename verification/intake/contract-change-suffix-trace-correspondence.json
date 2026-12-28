@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-trace-correspondence",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record suffix-trace-correspondence states what the replay compares once it drives the store steps and the capture pass beside the log's steps. It holds at the initial state and after each of 221 driven steps, in the place of 130. It gains the clause on the store's record: its cut, whether it names a checkpoint, the tenure's own suffix and the chain ahead of it, the slot it names as the tenure's one possibly named slot, the entries the slot reader loads from that slot, and the phase. Its clause on the step behind the driven ones reads that this step is none that the replay drives, or that the run is driven to its last state: two runs are, and one run stops at a land of a block behind the front pending one, while the replay drives a land of the front one. No other clause changes, and neither do the model text and the committed traces.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-trace-correspondence",
+    "reason": "The store steps certify the durable prefix, extend the reservation and publish a cut, and no check held them to the suffix model. storage::suffix_replay_tests::committed_suffix_traces_replay now applies each certify, extend, publish, startPass and publishPass ahead of a trace's stop to the code and compares the record behind it. storage::suffix_replay_tests::a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_their_states drops an extension, a certified end and the record's write of each, publishes a pass at its own head and leaves a removed entry unsaved, and each fails at a named state."
+  }
+}

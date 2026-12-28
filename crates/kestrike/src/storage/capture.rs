@@ -913,6 +913,11 @@ impl<P: Platform> Storage<P> {
         self.live_pool()
             .map_or(0, |pool| pool.suffix_stamp.load(Ordering::Relaxed))
     }
+
+    pub(crate) fn members(&self) -> usize {
+        self.live_pool()
+            .map_or(0, |pool| pool.eligible.load(Ordering::Relaxed))
+    }
     /// Ends pass `counter`, abandoned or complete, then calls `policy.finished()` so its triggers can start the next pass.
     ///
     /// # Errors
