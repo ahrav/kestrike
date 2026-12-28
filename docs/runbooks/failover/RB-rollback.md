@@ -537,15 +537,10 @@ Beside this step: [what the code does](#the-code-at-step-1).
   range the earlier artifact's set declares, as it does for a set that reads `0x8004` alone, a device the zone
   retains may hold a `0x8005` root that build wrote, which the artifact does not decode: the procedure ends here
   the same way.
-  The stop on a record header or a clock contract version: where a build of the second list declares writes of a
-  version of the row `family=RecordHeader` or of the row `family=ClockContract` that lies outside the range the
-  earlier artifact's set declares it reads in that row, an entry whose kind reads unknown among them, a device
-  the zone retains may hold a cached record, a suffix block or a root's deadlines of that version, which the
-  artifact does not decode: the procedure ends here the same way. Each build of this revision reads and writes
-  record header version 3 and clock contract version 2 alone, so between two builds of this revision the stop
-  ends no rollback. The deploy gate holds one more form by itself: a restart onto a build that reads fewer
-  checkpoint unit versions than the owner host's build waits for the owner's own checkpoint
-  ([RB-wave](RB-wave.md), What the code does).
+  The stop on a record header or a clock contract version: where a build of the second list declares writes
+  of a `family=RecordHeader` or `family=ClockContract` version outside the range that the earlier artifact's
+  set reads, the procedure ends here the same way ([RB-wave](RB-wave.md), What the code does, which also
+  states the gate's own hold of a restart over an earlier tenure's checkpoint slot).
   The stop on a writer of a wide shard format reads both lists: where a build of either list declares
   writes of shard record format 5, 6 or 7 and the shard record read range the earlier artifact's set declares
   ends below 7, as it does for a set that reads shard formats 2 to 4,

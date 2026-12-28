@@ -466,13 +466,20 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   captured holds a version that its build writes, which the comparison above covers. This hold clears with
   the owner's next checkpoint: a serving owner whose record names another tenure's checkpoint starts a capture
   pass at the 60 s time ceiling of its capture policy at the latest, once it is ready (`CAPTURE_CEILING_NS` in
-  `host/plan.rs`, `checkpoint_current` in `host/duties_capture.rs`). A handoff stands outside the rule: its
+  `host/plan.rs`, `checkpoint_current` in `host/duties_capture.rs`). Where a refused host's shard record still
+  names another session on its `checkpoint:` line once the row `checkpoint-stale` or `publication-stuck` of
+  [RB-route-recovery](RB-route-recovery.md) fires for that shard, follow that row. A handoff stands outside the rule: its
   owner withdraws only behind a checkpoint that its own drain publishes.
   The rule holds the checkpoint unit alone. A volume also keeps, from an earlier build, its root pair with the
   clock contract of the roots' deadlines, and the header of each cached record and of each suffix block. No
   record names the build that wrote one of those, the gate reads no device, and it compares none of them with a
   build that no fresh report names: step 1's stop on the root versions and its stop on a record header or a
-  clock contract version hold them, by the list of the builds that have attached a device of the zone. Of the
+  clock contract version hold them, by the list of the builds that have attached a device of the zone. A
+  device that the zone retains may hold a cached record, a suffix block or a root's deadlines of a version
+  that such a build wrote, an entry whose kind reads unknown among them, which a target that reads another
+  range does not decode. Each build of this
+  revision reads and writes record header version 3 and clock contract version 2 alone, so between two builds
+  of this revision that stop ends no wave. Of the
   steps of a format that this tree records as owed a migration (`BREAKS` in
   `crates/kestrike/src/failover/rollout_tests/landed.rs`), those of the link, of the host report and of the
   client protocol's frame are of forms that no volume holds; the one step of a volume form is the checkpoint
@@ -739,12 +746,9 @@ Beside this step: [what the code does](#the-code-at-step-1).
   among them, and `0x8005` lies outside the recovery block read
   range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
   the target does not decode: the wave ends here the same way. A build of this revision declares writes of `0x8005` in every build, so each entry of one counts as a possible writer by its declared range, and while a host reports such a build the gate's own comparison refuses a target whose declared read range leaves `0x8005` out.
-  The stop on a record header or a clock contract version: where a build of the second list declares writes of a
-  version of the row `family=RecordHeader` or of the row `family=ClockContract` that lies outside the range the
-  target's set declares it reads in that row, an entry whose kind reads unknown among them, a device the zone
-  retains may hold a cached record, a suffix block or a root's deadlines of that version, which the target does
-  not decode: the wave ends here the same way. Each build of this revision reads and writes record header
-  version 3 and clock contract version 2 alone, so between two builds of this revision the stop ends no wave.
+  The stop on a record header or a clock contract version: where a build of the second list declares writes
+  of a `family=RecordHeader` or `family=ClockContract` version
+  outside the range that the target's set reads, the wave ends here the same way (What the code does).
   Where a listed build's declared format set cannot
   be read, the wave ends here the same way: a set that was not read shows none of that build's writes. The stop
   on a list that cannot be read holds whatever the target's set declares, also for a target that reads volume
@@ -1451,9 +1455,9 @@ Beside this step: [what the code does](#the-code-at-step-4).
   successor's rebuild restored, record the hosts under a move and escalate to `{escalation_owner}`. The store's own input holds ahead of that rule, so a failed read, or a record read absent under a census slot, beside a standing move is the first cause and the move a second one: the `HostMoved` then clears nothing until the store's reads answer. Whenever a wave admits nothing, read `gate.moves`, whatever reason stands: above zero a move outside the gate stands, which can be the second cause of `store`. The count names no host and no cause: those read from the controller's record of its moves (Required access). The hold stops no progress bound, whose halt (step 5) outlasts the `HostMoved`. A `no-standby` for a
   host that owns a shard of `Instance` or `Attached` reach has no input that clears: step 1's Deviation names
   the act. `incompatible` as a hold is a refused candidate or retry: a shard's stored format against a
-  write range, the builds at the two ends of a restart or of a resumed handoff's retry, or a restart over a checkpoint slot that an earlier tenure wrote (What the code does).
+  write range, the builds at the two ends of a restart or of a resumed handoff's retry, or a restart over an earlier tenure's checkpoint slot (What the code does).
   `digest` as a hold is a resumed handoff's retry between two hosts on two builds on a gate that holds no release
-  ([RB-handoff](RB-handoff.md) step 3). For a shard's stored format step 1's park list names the act for that shard, listed or not. A restart over an earlier tenure's checkpoint slot clears with the owner's next checkpoint: read the `checkpoint:` line of each shard record of the refused host against the record's own session, and where one still names another session once the row `checkpoint-stale` or `publication-stuck` of [RB-route-recovery](RB-route-recovery.md) fires for that shard, follow that row. Neither of the other two clears by waiting while those builds stand: record the digests
+  ([RB-handoff](RB-handoff.md) step 3). For a shard's stored format step 1's park list names the act for that shard, listed or not. A restart over an earlier tenure's checkpoint slot clears with the owner's next checkpoint (What the code does). Neither of the other two clears by waiting while those builds stand: record the digests
   and escalate to `{escalation_owner}`. Step 5's entries for `digest` and `incompatible` are the halt's. `inventory` on a restart or a retry has four causes (`Gate::check`). One: a fresh report of the
   candidate's host, or of a handoff's target, lists a volume of a shard the directory omits whose
   `entries.volume_state` reads neither `retired` nor `deleted`, an unread state included, so the gate cannot read
