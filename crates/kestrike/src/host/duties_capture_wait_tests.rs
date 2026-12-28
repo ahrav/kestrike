@@ -606,3 +606,139 @@ fn a_pass_starved_behind_idle_ceilings_fires_checkpoint_stale_once() {
     assert!(aged.busy.is_some_and(|busy| busy > 0), "{aged:?}");
     assert_eq!(aged.published, 2, "{aged:?}");
 }
+
+/// The interval of [`paced_storage`]'s recovery I/O share, in microseconds.
+const SHARE_US: u64 = 100_000;
+
+/// The warm volume's storage under a recovery I/O share that holds every charge and drains over [`SHARE_US`].
+fn paced_storage() -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
+    let io = crate::storage::HostShare {
+        bytes: 1 << 30,
+        interval: SHARE_US,
+        owners: 1,
+    };
+    crate::storage::warm_sim::storage_shared(1, io)
+}
+
+/// What a tenure's second pass left of its unit writes.
+#[derive(Debug)]
+struct Apart {
+    /// The units of the pass's stage.
+    units: u64,
+    /// The turn times at which the pass's first and second unit writes were staged.
+    staged_at: (Option<u64>, Option<u64>),
+    published: u64,
+}
+
+/// Runs a capturing tenure over the warm volume under [`paced_storage`]. Its first pass publishes the checkpoint
+/// its record then names. One record more enters the log, and the tenure's second pass starts on the byte trigger
+/// once that record is durable, over a log whose head stands. With `waited_on` the tenure's roll is due from the
+/// second pass's start. The duties step at the period alone, as in [`pass_with`].
+fn second_pass(waited_on: bool) -> Apart {
+    use crate::host::recover_tests::own_holds;
+    use crate::host::serve::loop_tests::staged_over_on;
+    staged_over_on(
+        warm_volume_certified(0),
+        own_holds(),
+        paced_storage,
+        |mut stage| {
+            let policy = Some(policy_every(NEVER));
+            let mut duties = step_duties_on(&stage, stage.store.clone(), policy, 2 * ROUND_US);
+            duties.period_only = true;
+            let storage = stage.storage;
+            let (mut records, mut asked) = (0_u64, 0_u64);
+            let mut read = Apart {
+                units: 0,
+                staged_at: (None, None),
+                published: 0,
+            };
+            let ended = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let opened = duties.open == Open::Opened;
+                    let named = duties.own_cut(owner).is_some();
+                    let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
+                    let capture = duties.capture.as_mut().unwrap();
+                    let passes = capture.published + capture.abandoned;
+                    let resting = matches!(capture.pass, Pass::Idle);
+                    if let Pass::Writing { staged, unit, .. } = &capture.pass
+                        && passes == 1
+                    {
+                        read.units = staged.units().len() as u64;
+                        match unit {
+                            Unit::Written(0) => read.staged_at.0 = read.staged_at.0.or(Some(now)),
+                            Unit::Written(1) => read.staged_at.1 = read.staged_at.1.or(Some(now)),
+                            _ => {}
+                        }
+                    }
+                    if opened && records < QUIET {
+                        let appended = storage.probe_append(now * 1_000);
+                        assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                        records += 1;
+                    } else if opened && resting && idle && asked == passes && passes < 2 {
+                        if passes == 1 && records == QUIET {
+                            if !named {
+                                return exit;
+                            }
+                            let appended = storage.probe_append(now * 1_000);
+                            assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                            records += 1;
+                            return exit;
+                        }
+                        capture.policy.changed_bytes(u64::MAX);
+                        asked += 1;
+                        if passes == 1 && waited_on {
+                            duties.roll_due = true;
+                        }
+                    } else if passes == 2 && resting {
+                        ended.set(true);
+                    }
+                    tick_fills(storage, now + ROUND_US);
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            let capture = duties.capture.as_ref().unwrap();
+            assert_eq!(capture.abandoned, 0, "each pass was kept");
+            read.published = published(&duties);
+            read
+        },
+    )
+}
+
+/// A tenure's second pass over a log whose head stands spreads its unit commands over five intervals of its share:
+/// two units make four unit commands, the first write and its read-back are half of them, and the second write
+/// is staged half of 500,000 us behind the first. With the tenure's roll due the same pass stages its second
+/// write as soon as the first unit read back equal.
+#[test]
+fn a_second_pass_over_a_standing_head_spreads_its_unit_writes_and_a_due_roll_gets_them_at_once() {
+    let spread = second_pass(false);
+    let (Some(first), Some(second)) = spread.staged_at else {
+        panic!("the second pass staged two unit writes: {spread:?}");
+    };
+    assert_eq!((spread.units, spread.published), (2, 2), "{spread:?}");
+    let apart = 5 * SHARE_US / spread.units;
+    assert!(
+        (apart - 20 * ROUND_US..=apart + 20 * ROUND_US).contains(&(second - first)),
+        "the second write follows the first by half of five intervals: {spread:?}"
+    );
+    let waited_on = second_pass(true);
+    let (Some(first), Some(second)) = waited_on.staged_at else {
+        panic!("the second pass staged two unit writes: {waited_on:?}");
+    };
+    assert_eq!(
+        (waited_on.units, waited_on.published),
+        (2, 2),
+        "{waited_on:?}"
+    );
+    assert!(
+        second - first <= 20 * ROUND_US,
+        "a pass that a due roll waits on runs at the policy's interval: {waited_on:?}"
+    );
+}
