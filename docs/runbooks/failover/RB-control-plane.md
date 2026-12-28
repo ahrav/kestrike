@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -977,7 +977,7 @@
     made ahead of a restart as well. Where the restart command exits above 0, or has not returned at 600 s, the
     unit's `TimeoutStopSec` of 300 s and a start's 300 s, no run is shown, as behind a start command.
 
-    A wave at work. Ahead of a start, and ahead of the restart of a running unit, read `gate` in the last `status.json` of the run that ended or is to end ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it is an object record it whole: its `state`, `reason`, `halt`, `unreleased`, `moves` and `release`. `null` shows a run that opened no deploy phase, as each run of this tree's service does, and the start ends no wave. An object shows the deploy gate of that run, which ends with the run ([What the code does](#what-the-code-does)): the new run's documents read `gate` `null` until a deploy controller opens its phase, and the gate of that phase holds no command that the earlier run had queued. Behind the start read `gate` in each document that counts, and take the wave up at [RB-wave](RB-wave.md) step 5, by the page `wave-halted` or by the first document whose `gate` is an object. This step sends the gate no command.
+    A wave at work. Ahead of a start, and ahead of the restart of a running unit, read `gate` in the last `status.json` of the run that ended or is to end ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it is an object record it whole: its `state`, `reason`, `halt`, `unreleased`, `moves` and `release`. `null` shows no deploy phase at that document alone. Where no controller serves the zone, as on this tree's service, the start ends no wave. Where one does, ask the wave's owner, also where the unit restarted by itself: the new run's first document has then replaced the last one of the run that ended. An object shows the deploy gate of that run, which ends with the run ([What the code does](#what-the-code-does)): the new run's documents read `gate` `null` until a deploy controller opens its phase, and the gate of that phase holds no command that the earlier run had queued. Behind the start read `gate` in each document that counts, and take the wave up at [RB-wave](RB-wave.md) step 4 or step 5, by its state, at the page `wave-halted` or at the first document whose `gate` is an object. Where the documents go on reading `null`, escalate to `{escalation_owner}` with the object recorded ahead of the start. This step sends the gate no command.
 
     Two runs in a row, for the Deviation. Another `InvocationID`, or another last `Started` line, shows a
     later run and does not show the next one. Two runs that ended by exit 1, by another status outside 2
@@ -1674,7 +1674,7 @@
     (`sudo kill -TERM <pid>`; it reads only, as this step's effect states), wait until `sudo lsof {state_dir}`
     lists no process, then start the
     unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
-    nothing and return to step 1. A holder you cannot name, one that a service other than the unit owns, since a
+    nothing and return to step 1. A reconciler process that the `unit` column gives to this unit and that is not the unit's main process, as the process of an earlier run that outlived the unit's stop: the unit's restart policy reads its main process alone, so stop it the same way, and where `sudo lsof {state_dir}` still lists it 300 s behind the signal, the unit's `TimeoutStopSec`, keep the unit stopped and escalate to `{escalation_owner}` with the listing. A holder you cannot name, one that a service other than the unit owns, since a
     signal to its PID leaves that service's restart policy in force and the service starts it again, or one on
     another host: keep the unit stopped and escalate to `{escalation_owner}` with the listing.
   - 4 with ``the entry `<name>` could not be compared with the input files: <error>``: the check that holds the

@@ -146,6 +146,12 @@
   },
   {
    "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"flat": true}],
+   "in": ["still lists it 300 s behind the signal, the unit's `TimeoutStopSec`"]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
    "document": "docs/agents/reconciler.md",
    "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
    "in": [
