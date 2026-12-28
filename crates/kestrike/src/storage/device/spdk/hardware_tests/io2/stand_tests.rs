@@ -495,6 +495,18 @@ fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_ex
     assert_eq!(kind.matches("forward_located!").count(), 1);
 }
 
+/// Both forms hold one type of the name `AdmittedDevice`, the answer of a rig's `device_dir`, which a rig of the module's cases names in its signature. The comparison of the forms' functions reads no type, and a build of this tree compiles one form, so a form that lost the type would stop the start tree's build alone.
+#[test]
+fn both_forms_of_the_cell_s_calls_hold_the_type_of_a_rig_s_device_directory() {
+    for form in [
+        include_str!("cell_form.rs"),
+        include_str!("cell_form.start.rs"),
+    ] {
+        let held = form.matches("\npub(super) type AdmittedDevice<'d> = ");
+        assert_eq!(held.count(), 1);
+    }
+}
+
 /// The start commit's form of the scratch rule takes its trusted user from `libc::geteuid()`, the calling thread's effective user, which the form this build compiles hands the crate's rule, and reads no status file of the process: that file states the users of the thread group's leader, which can be other than the calling thread's, and its text can hold bytes outside UTF-8. No build of this tree compiles that form, so the case holds it by its text: the body of its `scratch_checked` binds `owner` once, to that call, and no code line of the file names `/proc/self/status`. A comment may name the path, so the lines that are comments are left out.
 #[test]
 fn the_start_form_s_scratch_rule_takes_its_owner_from_the_calling_thread_s_effective_user() {

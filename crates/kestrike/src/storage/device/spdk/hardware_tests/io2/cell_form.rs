@@ -1,14 +1,20 @@
-//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`). It holds six such functions, `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, and `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, and `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
+//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`), and for the answer of a rig's `device_dir`, which is a type (`AdmittedDevice`). It holds these functions: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench over the stand's volume, a plan of the cell's five phases and the open record of a refused open, each with members in this tree's cell that the start commit's cell lacks, `held_in_flight`, the count of gets that a run of the five phases states, which the start commit's cell states nowhere, and `refused`, `unresolved`, `path_of` and `fitted`, the refusals of an input by its variable, whose words this tree's cell holds and the start form states itself, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
-use super::super::cell::binding::Recorded;
+use super::super::cell::binding::{Host, Recorded};
+use super::super::cell::device::{Bound, Sessions, Spdk};
+use super::super::cell::inputs::Reader;
 use super::super::cell::measure::{self, Steps, Tenures};
 use super::super::cell::ops::Outcome;
-use super::super::cell::owner::Shape;
+use super::super::cell::owner::{ENGINE_BUDGET, Opened, Shape};
+use super::super::cell::phases::{Plan, Ran};
 use super::super::cell::record::Unjudged;
+use super::super::cell::rules::{Clock, Composition, Opening};
 use super::super::cell::state;
+use super::stand::Volume;
 use crate::storage::Storage;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -84,6 +90,124 @@ pub(super) fn membership(
 pub(super) fn failed_gets() -> &'static [Outcome] {
     &[Outcome::Error, Outcome::Mismatched]
 }
+
+/// A fresh rig of the cell over the stand's `volume`, whose drivers borrow the stand's owner lock shared. It does not read the volume's stop state: `Volume::rigged` alone calls it, behind that call's refusal of a stand that an unproven stop left. It takes the volume's sessions drawn and not taken and the reports of the drivers it started, and holds no registration, record, figure or stop state of an earlier rig. The tick and the engine budget are the ones that the start commit's cell attaches every volume with, and the tenancy is the fixture's: this tree's cell states the three in members of its rig, and the start commit's cell holds the first two as constants and knows no other tenancy, so a rig attaches a volume alike over both.
+pub(super) fn rig<'a, 'l>(volume: &'l mut Volume<'a, '_>) -> Spdk<'a, 'l> {
+    Spdk {
+        lock: &*volume.lock,
+        host: Host::system(),
+        env: volume.env,
+        arena: volume.arena,
+        registration: None,
+        authorities: std::mem::take(&mut volume.drawn),
+        pair: crate::storage::gate_fixture::own(),
+        records: None,
+        failed: None,
+        closed: 0,
+        serial: volume.serial.clone(),
+        run: volume.run.clone(),
+        cycle: volume.cycle,
+        bytes: volume.bytes,
+        depth: volume.depth,
+        tick: super::super::TICK,
+        bounded: false,
+        budget: ENGINE_BUDGET,
+        unstopped: false,
+        io: None,
+        started: std::mem::take(&mut volume.started),
+        limits: None,
+    }
+}
+
+/// The cell's bench of the five phases over the stand's `volume`, which borrows the stand's owner lock exclusively and draws its own sessions. It starts from the volume's stop state and takes its figures and the reports of the drivers it started. The tick, the engine budget and the tenancy are the ones [`rig`] states.
+pub(super) fn bench<'a, 'b>(volume: &'b mut Volume<'a, '_>) -> Bound<'a, 'b> {
+    Bound {
+        sessions: Sessions::new(volume.lock),
+        env: volume.env,
+        arena: volume.arena,
+        serial: volume.serial.clone(),
+        run: volume.run.clone(),
+        cycle: volume.cycle,
+        bytes: volume.bytes,
+        depth: volume.depth,
+        tick: super::super::TICK,
+        bounded: false,
+        budget: ENGINE_BUDGET,
+        unstopped: volume.unstopped,
+        io: volume.io.take(),
+        started: std::mem::take(&mut volume.started),
+    }
+}
+
+/// A plan of the cell's five phases: `population` objects at `rate` gets a second, the seconds of the steady phase, of the saturation, of the restart's span and at most of the refill, and the bounds of the clock and of the samples text. This tree's plan can state another count of fills in flight than the shape's record holds, and states none here; the start commit's plan has no member for one.
+pub(super) fn plan(
+    shape: Shape,
+    run: &str,
+    (population, rate): (u64, u64),
+    [steady_s, saturation_s, restart_span_s, refill_cap_s]: [u64; 4],
+    (limit_us, samples_limit): (u64, u64),
+) -> Plan {
+    Plan {
+        shape,
+        run: run.to_owned(),
+        population,
+        rate,
+        steady_s,
+        saturation_s,
+        restart_span_s,
+        refill_cap_s,
+        limit_us,
+        samples_limit,
+        fills: None,
+    }
+}
+
+/// The open record of the fixture composition for a refused open of `run` in `cycle` with the reason `code`: it names no session, no generation and no owner file. This tree's record names the physical clock's provider, here the scripted one, which a record with no word on it stands for; the start commit's record has no member for it.
+pub(super) fn refused_open((run, cycle): (&str, u64), code: &str) -> Opening {
+    Opening {
+        open: Opened::Refused,
+        reason_code: code.to_owned(),
+        generation: None,
+        session: None,
+        owner_file: false,
+        run: run.to_owned(),
+        cycle,
+        format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: Composition::Fixture,
+        clock: Clock::Scripted,
+    }
+}
+
+/// The count of gets that `ran`, a run of the five phases, held in flight, which its record then states. The start commit's cell states the count in neither, and its form answers `None`.
+pub(super) fn held_in_flight(ran: &Ran) -> Option<u32> {
+    Some(ran.concurrency)
+}
+
+/// The refusal of the input variable `KESTRIKE_CELL_{short}` that holds `value`, by the `rule` the value breaks. The value's control characters are escaped, and of a value above 200 bytes the first 200 are shown, less a character they would cut, with the two lengths behind them. The start commit's cell refuses a variable by its name alone, and its form states these words itself: the refusal reads the same over both.
+pub(super) fn refused(short: &str, value: &str, rule: &str) -> String {
+    Reader::refused(short, value, rule)
+}
+
+/// The refusal of the state directory `state`, whose path did not resolve, by the kind of its error, in the words both forms state alike.
+pub(super) fn unresolved(state: &Path, kind: std::io::ErrorKind) -> String {
+    Reader::misplaced(state, Some(kind))
+}
+
+/// The absolute path that the input variable `KESTRIKE_CELL_{short}` of `var` names, or the refusal of a variable that is unset, is no UTF-8 or names no absolute path, in the words both forms state alike.
+pub(super) fn path_of(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    short: &str,
+) -> Result<PathBuf, String> {
+    Reader(var).path(short)
+}
+
+/// Whether a volume of `size` bytes holds a span of `bytes` with one block of 4,096 bytes behind it, or its refusal by the bytes' variable, in the words both forms state alike.
+pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
+    measure::fitted(bytes, size)
+}
+
+/// What a rig of the cell answers for its device directory: its path beside the directory held there. The start commit's rig answers the path alone. A rig of the module's cases names this type in the signature of its `device_dir` and hands on the answer of the cell's rig under it.
+pub(super) type AdmittedDevice<'d> = super::super::cell::owner::AdmittedDevice<'d>;
 
 /// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item; it is a macro since a method joins an impl only as an item of that impl. This tree's `Reads` holds `located`, which the read behind a release asks for the serial's controller. The binder answers it from its host's typed failure, which states a model or a PCI pair that could not be read as unread, and the read then checks the listing and asks again. The trait's default takes the failure from `resolved`'s text, which states neither as unread, and the read would end at that answer. The start commit's `Reads` ends at `resolved`, and its form of this macro expands to no item.
 macro_rules! forward_located {

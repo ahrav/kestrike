@@ -1,14 +1,19 @@
-//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. A fourth, `serial_shown`, the serial the kernel shows at a sysfs attribute, states the read itself, since the start commit's cell has no item for it; both forms keep it alike, to one signature and one answer for one attribute. A fifth, `removed_as_read`, the removal of an entry as the file whose bytes were read, makes the removal from that cell's steps with a second read between the move aside and the unlink, since that cell's `remove_read` reads once. A sixth, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, lists the error alone, since that cell ends a get whose read handed off other bytes as an error. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the start commit's method of the pool for that try, which settles a poisoned mutex itself and returns the guard alone. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. A fourth, `serial_shown`, the serial the kernel shows at a sysfs attribute, states the read itself, since the start commit's cell has no item for it; both forms keep it alike, to one signature and one answer for one attribute. A fifth, `removed_as_read`, the removal of an entry as the file whose bytes were read, makes the removal from that cell's steps with a second read between the move aside and the unlink, since that cell's `remove_read` reads once. A sixth, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, lists the error alone, since that cell ends a get whose read handed off other bytes as an error. Four leave out what this cell has no member for: `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench over the stand's volume, a plan of the cell's five phases and the open record of a refused open. `held_in_flight`, the count of gets that a run of the five phases states, answers none, since this cell's run states none. Four state the words of a refusal themselves, since that cell refuses an input by its variable's name alone: `refused`, `unresolved`, `path_of` and `fitted`. The type `AdmittedDevice`, what a rig answers for its device directory, is that cell's answer, the path alone. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the start commit's method of the pool for that try, which settles a poisoned mutex itself and returns the guard alone. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
-use super::super::cell::binding::{Files, Recorded};
+use super::super::cell::binding::{Files, Host, Recorded};
+use super::super::cell::device::{Bound, Sessions, Spdk};
 use super::super::cell::measure::{self, Steps, Tenures};
 use super::super::cell::ops::Outcome;
-use super::super::cell::owner::Shape;
+use super::super::cell::owner::{Opened, Shape};
+use super::super::cell::phases::{Plan, Ran};
 use super::super::cell::record::Unjudged;
+use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::state;
+use super::stand::Volume;
 use crate::storage::Storage;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -155,6 +160,139 @@ pub(super) fn membership(
 pub(super) fn failed_gets() -> &'static [Outcome] {
     &[Outcome::Error]
 }
+
+/// A fresh rig of the cell over the stand's `volume`, whose drivers borrow the stand's owner lock shared. It does not read the volume's stop state: `Volume::rigged` alone calls it, behind that call's refusal of a stand that an unproven stop left. It takes the volume's sessions drawn and not taken and the reports of the drivers it started, and holds no registration, record, figure or stop state of an earlier rig. The start commit's cell attaches every volume with its own constants for the tick and the engine budget and knows the fixture's tenancy alone, so its rig has no member for the three.
+pub(super) fn rig<'a, 'l>(volume: &'l mut Volume<'a, '_>) -> Spdk<'a, 'l> {
+    Spdk {
+        lock: &*volume.lock,
+        host: Host::system(),
+        env: volume.env,
+        arena: volume.arena,
+        registration: None,
+        authorities: std::mem::take(&mut volume.drawn),
+        pair: crate::storage::gate_fixture::own(),
+        records: None,
+        failed: None,
+        closed: 0,
+        serial: volume.serial.clone(),
+        run: volume.run.clone(),
+        cycle: volume.cycle,
+        bytes: volume.bytes,
+        depth: volume.depth,
+        unstopped: false,
+        io: None,
+        started: std::mem::take(&mut volume.started),
+        limits: None,
+    }
+}
+
+/// The cell's bench of the five phases over the stand's `volume`, which borrows the stand's owner lock exclusively and draws its own sessions. It starts from the volume's stop state and takes its figures and the reports of the drivers it started. The start commit's bench has no member for the three values that [`rig`] names.
+pub(super) fn bench<'a, 'b>(volume: &'b mut Volume<'a, '_>) -> Bound<'a, 'b> {
+    Bound {
+        sessions: Sessions::new(volume.lock),
+        env: volume.env,
+        arena: volume.arena,
+        serial: volume.serial.clone(),
+        run: volume.run.clone(),
+        cycle: volume.cycle,
+        bytes: volume.bytes,
+        depth: volume.depth,
+        unstopped: volume.unstopped,
+        io: volume.io.take(),
+        started: std::mem::take(&mut volume.started),
+    }
+}
+
+/// A plan of the cell's five phases: `population` objects at `rate` gets a second, the seconds of the steady phase, of the saturation, of the restart's span and at most of the refill, and the bounds of the clock and of the samples text. The start commit's plan has no member for a count of fills in flight.
+pub(super) fn plan(
+    shape: Shape,
+    run: &str,
+    (population, rate): (u64, u64),
+    [steady_s, saturation_s, restart_span_s, refill_cap_s]: [u64; 4],
+    (limit_us, samples_limit): (u64, u64),
+) -> Plan {
+    Plan {
+        shape,
+        run: run.to_owned(),
+        population,
+        rate,
+        steady_s,
+        saturation_s,
+        restart_span_s,
+        refill_cap_s,
+        limit_us,
+        samples_limit,
+    }
+}
+
+/// The open record of the fixture composition for a refused open of `run` in `cycle` with the reason `code`: it names no session, no generation and no owner file. The start commit's record has no member for the physical clock's provider.
+pub(super) fn refused_open((run, cycle): (&str, u64), code: &str) -> Opening {
+    Opening {
+        open: Opened::Refused,
+        reason_code: code.to_owned(),
+        generation: None,
+        session: None,
+        owner_file: false,
+        run: run.to_owned(),
+        cycle,
+        format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: Composition::Fixture,
+    }
+}
+
+/// The count of gets that a run of the five phases held in flight, where the cell states it: the start commit's cell states it in neither the run nor its record, so this form answers `None`.
+pub(super) fn held_in_flight(ran: &Ran) -> Option<u32> {
+    let _ = ran;
+    None
+}
+
+/// The refusal of the input variable `KESTRIKE_CELL_{short}` that holds `value`, by the `rule` the value breaks. The value's control characters are escaped, and of a value above 200 bytes the first 200 are shown, less a character they would cut, with the two lengths behind them. The start commit's cell refuses a variable by its name alone, so this form states the words itself, as the later tree's cell states them.
+pub(super) fn refused(short: &str, value: &str, rule: &str) -> String {
+    let kept = &value[..value.floor_char_boundary(200)];
+    let mut shown = String::new();
+    for character in kept.chars() {
+        match character.is_control() {
+            true => shown.extend(character.escape_default()),
+            false => shown.push(character),
+        }
+    }
+    if kept.len() < value.len() {
+        shown += &format!(" (the first {} of {} bytes)", kept.len(), value.len());
+    }
+    format!("KESTRIKE_CELL_{short}: {shown}: {rule}")
+}
+
+/// The refusal of the state directory `state`, whose path did not resolve, by the kind of its error, in the words both forms state alike.
+pub(super) fn unresolved(state: &Path, kind: std::io::ErrorKind) -> String {
+    let rule = format!("a path that resolves: the read gave {kind:?}");
+    refused("STATE", &state.display().to_string(), &rule)
+}
+
+/// The absolute path that the input variable `KESTRIKE_CELL_{short}` of `var` names, or the refusal of a variable that is unset, is no UTF-8 or names no absolute path, in the words both forms state alike.
+pub(super) fn path_of(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    short: &str,
+) -> Result<PathBuf, String> {
+    let name = format!("KESTRIKE_CELL_{short}");
+    let value = var(&name).ok_or_else(|| format!("{name} is not set"))?;
+    let text = value
+        .into_string()
+        .map_err(|value| refused(short, &value.to_string_lossy(), "a value in UTF-8"))?;
+    match Path::new(&text).is_absolute() {
+        true => Ok(PathBuf::from(text)),
+        false => Err(refused(short, &text, "an absolute path")),
+    }
+}
+
+/// Whether a volume of `size` bytes holds a span of `bytes` with one block of 4,096 bytes behind it, as the start commit's cell reads it, or its refusal by the bytes' variable, in the words both forms state alike.
+pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
+    let rule = format!("at least 4096 bytes below the device's size, {size} bytes");
+    let fits = measure::fits(bytes, size).then_some(());
+    fits.ok_or_else(|| refused("BYTES", &bytes.to_string(), &rule))
+}
+
+/// What a rig of the start commit's cell answers for its device directory: its path alone. A rig of the module's cases names this type in the signature of its `device_dir` and hands on the answer of the cell's rig under it.
+pub(super) type AdmittedDevice<'d> = &'d Path;
 
 /// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item. The start commit's `Reads` ends at `resolved`, which the read behind its release asks for the serial's controller, so this form expands to no item.
 macro_rules! forward_located {

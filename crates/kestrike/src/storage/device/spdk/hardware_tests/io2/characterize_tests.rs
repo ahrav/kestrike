@@ -14,6 +14,7 @@ use super::super::cell::record::{Binding, Ended};
 use super::super::cell::state;
 use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
+use super::cell_form::{path_of, refused};
 use super::characterize::{
     Collected, FIO_BYTES, JOB, NAMED_ELSEWHERE, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums,
     class_admitted, executable_sha256, fio_listed, fio_named, fio_named_by, fio_of, fio_placed,
@@ -1479,6 +1480,23 @@ fn a_limit_at_or_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable(
         "the greatest limit equals the sum"
     );
     assert_eq!(limit_admitted(u64::MAX, (u64::MAX / 3 - 1, 1)), Ok(()));
+}
+
+/// A refused value is shown with its control characters escaped, whole up to 200 bytes and above that cut to them at a character's start with the two lengths behind the cut, and a value outside UTF-8 is refused with its bytes replaced. The start commit's cell holds none of these words, so its form states them itself, and the case holds each form over its own cell.
+#[test]
+fn a_refused_value_is_shown_escaped_and_cut_by_the_cell_s_form() {
+    use std::os::unix::ffi::OsStringExt;
+    let shown = |value: &str| refused("FIO", value, "a rule");
+    let escaped = "KESTRIKE_CELL_FIO: /a\\n\\u{1b}b: a rule";
+    assert_eq!(shown("/a\n\u{1b}b"), escaped);
+    let whole = "é".repeat(100);
+    assert_eq!(shown(&whole), format!("KESTRIKE_CELL_FIO: {whole}: a rule"));
+    let kept = format!("/{}", "é".repeat(99));
+    let cut = format!("KESTRIKE_CELL_FIO: {kept} (the first 199 of 301 bytes): a rule");
+    assert_eq!(shown(&format!("/{}", "é".repeat(150))), cut);
+    let bytes = |_: &str| Some(OsString::from_vec(b"/\xff".to_vec()));
+    let unread = "KESTRIKE_CELL_FIO: /\u{fffd}: a value in UTF-8";
+    assert_eq!(path_of(&bytes, "FIO"), Err(unread.to_owned()));
 }
 
 /// `fio_of` returns the path from `KESTRIKE_CELL_FIO` and the file's SHA-256 digest. It reports `KESTRIKE_CELL_FIO` if the variable is unset; the path is relative, contains `=`, or names a state-directory entry the cell run writes, the measure case's capture samples, or their staging entry; or the target is missing, is a directory, or lacks an execute bit. Checking `=` before any tool starts enforces `fio-run`'s program-path restriction.
