@@ -1526,6 +1526,9 @@ What the read does not see:
     with no record removed, no count read and no stage called, and a service that hosts the client through
     the library reads the same refusal from its start. That line is a reason to keep custody and lifts
     nothing: do not remove the file, which a start in the next boot removes itself.
+    Put neither `{bind_state_dir}` nor a client's state directory back from a copy while the boot runs in
+    which one of their processes ended, since a copy from ahead of that process's start holds no mark and the
+    next start is admitted, and behind a restore of either reboot the host ahead of the first start.
     A start whose own state directory holds an `end` record that names a held stage, as the same unit's next
     start does where the held release published its record, ends first with that record's line,
     `kestrike-client: the state directory: its end record names run=<run>, whose release held at <stage>: that stop is unresolved, and a start begins here only once that record is gone`,

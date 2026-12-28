@@ -290,6 +290,12 @@ no name that it links, and lifts it by a rename and a removal. So that
 directory's file system takes `O_TMPFILE` as well, and the unit's mount
 namespace lets the start create, link, rename and remove an entry there.
 
+Put neither `--state` nor the directory of `--mappings` back from a copy
+while the boot runs in which one of their processes ended, since a copy
+from ahead of that process's start holds no mark of the boot and the next
+start is admitted, and behind a restore of either reboot the host ahead of
+the first start.
+
 A step works in the directory that check judged and holds it open from the
 check on. `serve`, `start-fail` and `check` take their lock in that
 directory, and refuse a path that leads to another directory once they hold
