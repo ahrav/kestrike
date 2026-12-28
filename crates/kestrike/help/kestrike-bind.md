@@ -320,8 +320,18 @@ while it stands, whichever device it is. The `ip` of iproute2
 6.2.0 prints a tunnel encapsulation as the string `encap` with the
 encapsulation's members among the route's own, and 6.3.0 and newer
 print the object: on a host whose `ip` is 6.2.0, an IPv6 route with a
-tunnel encapsulation, on whatever device, refuses each bind with
-`routes` until the route is gone or the host holds 6.3.0 or newer. The
+tunnel encapsulation, on whatever device, refuses each bind until the
+route is gone or the host holds 6.3.0 or newer. It refuses with `ip`
+where a member of the encapsulation repeats a member name of the
+object it is printed into, since the form takes no name twice in one
+object, as the `dst` of an `mpls`, `ip` or `ip6` encapsulation does in
+a route's own object; and with `routes` where the string `encap` is the
+only fault of an output inside the form, as with a `seg6local`
+encapsulation of the action `End.DX6`, and with an `mpls`, `ip` or
+`ip6` encapsulation in an item of `nexthops`, which holds no `dst` of
+its own. An encapsulated route of the ENI itself refuses under every
+`ip`, as each route of the ENI other than the kernel's own entries
+does. The
 three arrays share the 1 MiB a tool may print: a device's object takes
 about 500 bytes of it and an IPv6 route's about 125, so about 8,000
 IPv6 routes fit beside a few devices, and a host whose links, IPv6

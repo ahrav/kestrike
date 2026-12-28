@@ -51,7 +51,13 @@
 //! reads as JSON, an annotation is one string inside the object `encap`
 //! and takes no member of its route. The tool prints that object from
 //! iproute2 6.3.0 on; under 6.2.0 it prints the string `encap` with the
-//! encapsulation's members among the route's own, and the capture refuses
+//! encapsulation's members among the route's own. The closed form takes
+//! each member name once in an object. The `dst` of an `mpls`, `ip` or
+//! `ip6` encapsulation repeats the `dst` of a route's object, and the
+//! capture refuses the duplicate with `"ip"`. In an item of `nexthops`
+//! the encapsulation supplies the only `dst`. Where the member names of
+//! each object are distinct, a string `encap` reaches the route's row,
+//! and the capture refuses
 //! a listing that holds one with `"routes"`, on whatever device the route
 //! stands. It also refuses with `"routes"`
 //! for a device-less route of the main or local table, or of a table a
@@ -740,7 +746,8 @@ pub enum EniError {
     Management,
     /// A route or neighbor table or the device's network state is
     /// unreadable, the device's address listing is outside the binder's
-    /// closed form, is of another device or holds no `addr_info`, or the
+    /// closed form, is of another device or holds no `addr_info`,
+    /// or a route object contains a duplicate member name, or the
     /// IPv6 program's output is outside that form or holds a link outside
     /// its row (`"ip"`),
     /// the MTU is zero or malformed, an address has a `broadcast`
