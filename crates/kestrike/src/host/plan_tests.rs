@@ -224,6 +224,29 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(layout.check_created_on(1 << 18), Ok(()));
 }
 
+#[test]
+fn a_session_s_wire_slots_less_a_peer_s_put_places_stay_within_its_get_places_and_all_six_for_one_client_alone()
+ {
+    for (clients, slots, places) in [(1, 6, 8), (2, 6, 4), (3, 6, 4)] {
+        let owner = super::owner(7, clients);
+        let get_places = owner.peer_requests - owner.peer_put_reserve;
+        assert_eq!(
+            (owner.caps.slots, get_places),
+            (slots, places),
+            "{clients} clients"
+        );
+        assert!(
+            owner.caps.slots - owner.put.peer_puts <= get_places,
+            "{clients} clients"
+        );
+        assert_eq!(
+            owner.caps.slots <= get_places,
+            clients == 1,
+            "{clients} clients"
+        );
+    }
+}
+
 /// A plan of 1,984 keys reserves one visible index entry for each of the storage volume's 2,048 object slots.
 #[test]
 fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_of_that_limit() {
