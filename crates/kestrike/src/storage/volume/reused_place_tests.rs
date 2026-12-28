@@ -808,3 +808,180 @@ fn a_removal_on_the_media_or_a_cold_open_keeps_a_later_fill_s_cut_first_command_
         }
     }
 }
+
+const NVME_COMMAND: usize = 131_072;
+
+const NVME_BODY: usize = 200_000;
+
+fn read_in_order<'s>(
+    device: &mut crate::storage::volume_fixture::Device<'s, '_>,
+    lease: &crate::storage::ExtentLease<'s, crate::storage::test_platform::TestPlatform>,
+    extent: &std::ops::Range<u64>,
+    second_first: bool,
+) -> (ReadStatus, Vec<u8>) {
+    use crate::storage::volume_fixture::{drive, step};
+    device.control.clear_capture();
+    let op = (device.volume)
+        .read(lease.duplicate(), u64::MAX)
+        .expect("premise: the volume admits the read");
+    assert!(
+        matches!(
+            device.volume.grant_read(op),
+            Ok(crate::storage::Grant::Added)
+        ),
+        "premise: the grant in the read's first turn is taken"
+    );
+    let asked: Vec<_> = (device.control.capture().events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Read,
+                device: range,
+                ..
+            } if extent.contains(&range.start()) => Some((token, range.start() - extent.start)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked.iter().map(|asked| asked.1).collect::<Vec<_>>(),
+        [0, NVME_COMMAND as u64],
+        "premise: the read asks the object's two commands in its first turn"
+    );
+    if second_first {
+        device.control.hold(asked[0].0);
+        let mut out = Vec::with_capacity(8);
+        for _ in 0..4 {
+            step(&mut device.volume, &device.control, &mut out);
+            assert!(
+                out.is_empty(),
+                "the volume hands off no event while the header's command is out: {out:?}"
+            );
+        }
+        assert_eq!(
+            device.control.outstanding(),
+            1,
+            "premise: the second command ended and the header's command is held"
+        );
+        device.control.release(asked[0].0);
+    }
+    let delivered = drive(&mut device.volume, &device.control, op);
+    (delivered.status, delivered.bytes)
+}
+
+#[test]
+fn on_nvme_a_later_fill_s_first_command_cut_between_two_units_or_two_sectors_hands_off_none_of_that_fill_s_bytes_in_either_order_of_the_object_s_two_reads()
+ {
+    use crate::bind::DeviceKind;
+    use crate::storage::owner_fixture::{CHUNK_LEN, storage_of_extents};
+    use crate::storage::publish_tests::{TRIES, budget, key};
+    use crate::storage::test_platform::TestPlatform;
+    use crate::storage::volume_fixture::{Device, OfKind, device_byte, maintenance_len, pools_on};
+    use crate::storage::writable_tests::{bytes, reserve, reserve_at};
+    use crate::storage::{AttachFacts, AttachShape, CacheVersion};
+    let shape = AttachShape::expected(DeviceKind::Nvme, CHUNK_LEN);
+    assert_eq!(
+        shape.buffer_bytes as usize, NVME_COMMAND,
+        "premise: a command of the kind nvme moves 131,072 bytes"
+    );
+    let storage = storage_of_extents(shape);
+    let buffer = shape.buffer_bytes;
+    let arena = pools_on(
+        TestPlatform::heap(4096),
+        (16, buffer),
+        (16, buffer),
+        maintenance_len(),
+    );
+    let nvme: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Nvme;
+    let kind = OfKind::hold(nvme);
+    let mut device = Device::shaped(&storage, &arena, shape);
+    drop(kind);
+    let (old, later) = (bytes(NVME_BODY, 1), bytes(NVME_BODY, 2));
+    let placed = |slot: usize| {
+        let locator = storage.live_pool().unwrap().records()[slot].locator();
+        (
+            device_byte(&storage, locator),
+            locator.len_units() as usize * IO_UNIT,
+        )
+    };
+    let mut fill =
+        reserve(&storage, &key(1), 0, NVME_BODY).expect("premise: the object is admitted");
+    let (at, len) = placed(fill.id().slot_index());
+    device.fill(&mut fill, &old);
+    let lease = fill
+        .publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
+        .expect("premise: the object publishes");
+    let held = device.control.device(at, len);
+    let mut next = reserve_at(&storage, &key(1), CacheVersion(1), 0, NVME_BODY)
+        .expect("premise: the later fill of the key is admitted");
+    let (next_at, next_len) = placed(next.id().slot_index());
+    device.fill(&mut next, &later);
+    let record = device.control.device(next_at, next_len);
+    next.abort();
+    assert!(
+        len == next_len && len > NVME_COMMAND && record != held,
+        "premise: both records take the same units, more than one command, and differ"
+    );
+    let layout = storage.record.layout(0, NVME_BODY as u32);
+    let extent = at as u64..(at + len) as u64;
+    let mut ends = [0usize; 4];
+    for grain in [IO_UNIT, SECTOR] {
+        let grains = NVME_COMMAND / grain;
+        let runs = (1..grains).flat_map(|cut| {
+            [
+                Landing::Run { from: 0, to: cut },
+                Landing::Run {
+                    from: cut,
+                    to: grains,
+                },
+            ]
+        });
+        for landing in runs.chain((0..64).map(Landing::Drawn)) {
+            for rest in [false, true] {
+                let mut laid = held.clone();
+                lay(
+                    &mut laid[..NVME_COMMAND],
+                    &record[..NVME_COMMAND],
+                    grain,
+                    landing,
+                );
+                if rest {
+                    laid[NVME_COMMAND..].copy_from_slice(&record[NVME_COMMAND..]);
+                }
+                device.control.write_device(at, &laid);
+                let owed = owes(&layout, &[held.clone(), laid]);
+                for second_first in [false, true] {
+                    let (status, read) = read_in_order(&mut device, &lease, &extent, second_first);
+                    let agrees = match (owed, status) {
+                        (Owed::NothingBehindTheHeader, ReadStatus::HeaderMismatch(_)) => {
+                            read.is_empty()
+                        }
+                        (Owed::ChunksAheadOf(index), ReadStatus::ChunkMismatch { index: at }) => {
+                            let chunk = layout.chunk(index).expect("a chunk of the record");
+                            at == index && read[..] == old[..chunk.start as usize]
+                        }
+                        (Owed::Whole, ReadStatus::Complete) => read == old,
+                        _ => false,
+                    };
+                    assert!(
+                        agrees,
+                        "grains of {grain} bytes, {landing:?}, the later fill's second command {rest}, the \
+                         second read first {second_first}: the object read {status:?}, {} bytes, where the \
+                         extent owes {owed:?}",
+                        read.len()
+                    );
+                }
+                ends[match owed {
+                    Owed::NothingBehindTheHeader => 0,
+                    Owed::ChunksAheadOf(0) => 1,
+                    Owed::ChunksAheadOf(_) => 2,
+                    Owed::Whole => 3,
+                }] += 1;
+            }
+        }
+    }
+    assert!(
+        ends[..3].iter().all(|&count| count >= 64),
+        "too few landings ended a read at the header, at the first chunk or behind whole chunks of the \
+         object: {ends:?}"
+    );
+}
