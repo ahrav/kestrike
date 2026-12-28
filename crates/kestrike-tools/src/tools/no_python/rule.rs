@@ -1590,7 +1590,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 }
 
 /// The most bytes that the pieces of one Rust source and the lists read from them take while
-/// the rule reads it.
+/// the rule reads it, and, counted apart from those, the most that the list of a shell text's
+/// lines takes in [`forms`].
 pub const SCRATCH: usize = 1 << 27;
 
 /// Why [`bounded`] gives no findings, [`faults_within`] no lines and [`listed`] no rows.
@@ -1601,7 +1602,8 @@ pub enum Spent {
     /// or the place of a fault line of a range's comparison in its list.
     Room,
     /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
-    /// bytes, or their memory is refused.
+    /// bytes, or the list of a shell text's lines that [`forms`] makes does, or the memory for
+    /// either is refused.
     Scratch,
     /// The rows of a port list and the lists made of them take more than the room given,
     /// [`LISTED`] bytes for a tree, or their memory is refused.
@@ -2057,7 +2059,8 @@ pub fn copied(bytes: &[u8]) -> Result<Vec<u8>, Spent> {
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
 /// link, a submodule and every other entry, which the rule reads by its path alone. It charges
 /// the findings to no room and gives the cause where [`bounded`] gives one: a Rust source whose
-/// pieces or lists it does not hold has no list of findings, and no empty one.
+/// pieces or lists it does not hold, and a shell text whose list of lines it does not hold,
+/// have no list of findings, and no empty one.
 pub fn findings(path: &[u8], held: Option<&[u8]>) -> Result<Vec<Finding>, Spent> {
     let mut room = u64::MAX;
     bounded(path, held, &mut room)
