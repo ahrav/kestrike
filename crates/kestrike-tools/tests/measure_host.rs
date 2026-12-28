@@ -26,6 +26,7 @@ const MERGE: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GENERATOR: &str = "{\"pattern_bytes\":67108864,\"pattern_us\":2660739,\"hit_bytes\":6303744,\"compared_bytes\":6305472,\"span_us\":1000000,\"share_ppm\":249999}";
+const FIVE: &str = "[\"load\",\"steady\",\"saturation\",\"restart\",\"refill\"]";
 const FIRST: &str = "vol0a1";
 const SECOND: &str = "vol0b2";
 const THIRD: &str = "vol0c3";
@@ -132,6 +133,10 @@ impl Unit {
             ("measures", "8".to_owned()),
             ("limit", "null".to_owned()),
             ("exit", "0".to_owned()),
+            ("clock", quoted("scripted")),
+            ("compare", quoted("edges")),
+            ("journal", quoted("closed")),
+            ("phases", FIVE.to_owned()),
         ];
         let identity = [
             ("bytes", "1073741824".to_owned()),
@@ -283,15 +288,12 @@ fn numbers(record: &Value, rows: &[(&str, u64)]) {
 #[test]
 fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() {
     let mut case = Case::new();
-    let stated = [
-        ("clock", "\"scripted\"".to_owned()),
-        ("shape_selected", "true".to_owned()),
-    ];
+    let stated = ("shape_selected", "true".to_owned());
     let reordered = changed(SHAPE, "\"read_ops\":8,", "");
     let reordered = changed(&reordered, "\"sha256\":\"4", "\"sha256\":\"5");
     let reordered = changed(&reordered, "\"}", "\",\"read_ops\":8}");
     set(&mut case.units[1].record, "shape", &reordered);
-    case.units[1].record.extend(stated);
+    case.units[1].record.push(stated);
     case.units[0].named = "vol-0a1".to_owned();
     case.write();
     let (code, out, err, record) = case.run();
@@ -377,9 +379,12 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("phases.0.owners.0.serial", text(FIRST)),
         ("owners.1.namespace", text("nvme5n1")),
         ("owners.1.samples_sha256", text(&samples)),
-        ("owners.0.clock", Value::Null),
+        ("owners.0.clock", text("scripted")),
+        ("clock", text("scripted")),
+        ("compare", text("edges")),
+        ("journal", text("closed")),
+        ("run_phases.4", text("refill")),
         ("owners.0.shape_selected", Value::Null),
-        ("owners.1.clock", text("scripted")),
         ("owners.1.shape_selected", Value::Bool(true)),
         ("condition", Value::Null),
         ("ceiling", Value::Null),
@@ -536,6 +541,10 @@ fn held(case: &Case, word: &str, serial: &str, reason: &str) {
         "seed",
         "tools_sha256",
         "shape",
+        "compare",
+        "run_phases",
+        "clock",
+        "journal",
         "bytes",
         "latency",
         "delivered",
@@ -563,6 +572,11 @@ missing | cell-record | tools_sha256 | "made" | no SHA-256 as the member tools_s
 missing | cell-record | shape | 256 for 0 | read_ahead
 missing | cell-record | shape | "made" for "read_ahead" | made
 missing | cell-record | shape | "g for "4 | no SHA-256 as the member sha256
+missing | cell-record | compare | 7 | another form of clock, compare
+missing | cell-record | journal | ["closed"] | another form of clock, compare
+missing | cell-record | phases | "five" | as the member phases
+unlike | cell-record | phases | ["load","steady","saturation"] | reads phases ["load", "steady", "saturation"] and not ["load"
+unlike | cell-record | phases | [] | reads phases [] and not ["load"
 missing | cell-identity | namespace | "nvme 2n1" | no name of letters and digits
 missing | cell-identity | namespace | "" | no name of letters and digits
 another-drive | cell-identity | serial | "vol0c3" | names the drive "vol0c3"
@@ -612,14 +626,9 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
         case.units[1].record.retain(|(key, _)| *key != "seed");
     });
     let text = ("shape_selected", "\"true\"".to_owned());
-    refused(
-        "missing",
-        SECOND,
-        "form of clock or shape_selected",
-        |case| {
-            case.units[1].record.push(text);
-        },
-    );
+    refused("missing", SECOND, "journal or shape_selected", |case| {
+        case.units[1].record.push(text);
+    });
     refused("missing", SECOND, "with the unsynced \"made\"", |case| {
         case.units[1]
             .record
@@ -739,11 +748,11 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
 #[test]
 fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
-        .split_once("const COMPARED: [&str; 11] = [")
+        .split_once("const COMPARED: [&str; 14] = [")
         .expect("the keys");
     let (keys, _) = behind.split_once("];").expect("the end of the keys");
     let keys: Vec<&str> = keys.split('"').skip(1).step_by(2).collect();
-    assert_eq!(keys.len(), 11, "{keys:?}");
+    assert_eq!(keys.len(), 14, "{keys:?}");
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
     let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
@@ -757,10 +766,34 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
             "kind" => ("unlike", "\"another\""),
             "class" => ("unlike", "\"noise\""),
             "shape" => ("unlike", shape.as_str()),
+            "clock" => ("unlike", "\"segment\""),
+            "compare" => ("unlike", "\"whole\""),
+            "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };
         refused(word, SECOND, key, |case| {
             set(&mut case.units[1].record, key, value)
+        });
+    }
+}
+
+#[test]
+fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_unlike() {
+    let keys = ["compare", "phases", "clock", "journal"];
+    let mut case = Case::new();
+    for unit in &mut case.units {
+        unit.record.retain(|(key, _)| !keys.contains(key));
+    }
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    for key in ["compare", "run_phases", "clock", "journal"] {
+        let unstated = Value::Text("unstated".to_owned());
+        assert_eq!(*at(&record, key), unstated, "{key}");
+    }
+    for key in ["compare", "clock", "journal"] {
+        refused("unlike", SECOND, &format!("in {key}"), |case| {
+            case.units[1].record.retain(|(name, _)| *name != key);
         });
     }
 }

@@ -235,9 +235,8 @@ impl Figures {
                 shared.bytes.push(bytes);
             }
         }
-        phases
-            .iter()
-            .try_for_each(|shared| shared.admitted(asked))?;
+        let mut shared = phases.iter();
+        shared.try_for_each(|shared| shared.admitted(asked))?;
         let p99 = &QUANTILES[2..];
         let latencies = [
             Latency::of("request-latency", &timed, &QUANTILES, |_| true),

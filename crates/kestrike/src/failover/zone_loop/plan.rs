@@ -5219,7 +5219,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.returned(now_us);
         let mut observation = self.observe(directory, sources, now_us);
         if let Ok(view) = &mut observation.zone {
-            self.prove(view, now_us);
+            self.prove(view, now_us, sources);
         }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.clocked(sources);

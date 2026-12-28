@@ -7,6 +7,7 @@ use std::path::Path;
 use super::command::Call;
 use crate::hardware_host::{self, BOOT_ID, Clocks, System};
 use crate::measure::reader::{self, Value};
+use crate::measure::samples::PHASES;
 use crate::measure::tape::quoted;
 use crate::measure::workload::Shape;
 use crate::measure::{input, sha256};
@@ -17,7 +18,7 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: [&str; 4] = ["class", "seed", "tools_sha256", "shape"];
+const ALIKE: &str = "class seed tools_sha256 shape clock compare journal";
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
 const TEXT_MAX_BYTES: u64 = 1 << 20;
@@ -200,6 +201,10 @@ impl Members {
     }
 }
 
+pub(super) fn listed(items: impl Iterator<Item = String>) -> String {
+    format!("[{}]", items.collect::<Vec<_>>().join(", "))
+}
+
 fn shown(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
@@ -207,7 +212,8 @@ fn shown(value: &Value) -> String {
         Value::Integer(number) => number.to_string(),
         Value::Text(text) => quoted(text),
         Value::Object(held) => object(held.iter().map(|(key, held)| (key.clone(), shown(held)))),
-        Value::Decimal(_) | Value::Array(_) => "a value of another form".to_owned(),
+        Value::Array(held) => listed(held.iter().map(shown)),
+        Value::Decimal(_) => "a value of another form".to_owned(),
     }
 }
 
@@ -260,6 +266,10 @@ impl Unit {
             return Err(format!("{RECORD} reads exit {exit}{failed}").into());
         }
         record.text("kernel_read", "text", |_| true)?;
+        if record.member("phases").is_ok() {
+            let five = PHASES.map(|phase| text(phase.word()));
+            record.holds("phases", Value::Array(five.into()), "unlike")?;
+        }
         if record.number("measures")? == 0 {
             return Err(format!("{RECORD} reads exit 0 with no judged line").into());
         }
@@ -286,9 +296,11 @@ impl Unit {
         record.text("tools_sha256", "SHA-256", sha256::is_hex)?;
         record.number("seed")?;
         let given = |key: &str| record.member(key).unwrap_or(&Value::Null);
-        let clock = matches!(given("clock"), Value::Null | Value::Text(_));
-        if !clock || !matches!(given("shape_selected"), Value::Null | Value::Bool(_)) {
-            return Err(format!("{RECORD} holds another form of clock or shape_selected").into());
+        let mut words = ["clock", "compare", "journal"].iter();
+        let words = words.all(|key| matches!(given(key), Value::Null | Value::Text(_)));
+        if !words || !matches!(given("shape_selected"), Value::Null | Value::Bool(_)) {
+            let why = "holds another form of clock, compare, journal or shape_selected";
+            return Err(format!("{RECORD} {why}").into());
         }
         let cpus = record.object("cpus")?;
         let cpus = cpus.ok_or(format!("{RECORD} names no owner processor"))?;
@@ -321,8 +333,8 @@ impl Unit {
             let why = format!("its {what} is that of the unit {named}");
             return Err(refusal("doubled", why));
         }
-        let differs = |key: &&&str| self.stated(key) != other.stated(key);
-        let differs = ALIKE.iter().find(differs);
+        let differs = |key: &&str| self.stated(key) != other.stated(key);
+        let differs = ALIKE.split(' ').find(differs);
         let why = differs.map(|key| format!("it differs from the unit {named} in {key}"));
         why.map_or(Ok(()), |why| Err(refusal("unlike", why)))
     }

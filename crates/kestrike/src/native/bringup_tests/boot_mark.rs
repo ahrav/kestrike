@@ -317,3 +317,31 @@ fn a_refused_start_with_no_function_left_running_lifts_its_mark() {
         assert_eq!(state.mark(), None, "{fail:?}: the mark is lifted");
     }
 }
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_lift_fails_ends_as_released_and_its_mark_refuses_the_next_start() {
+    let _live = Live::enter();
+    let state = State::new();
+    let mut process = state.process();
+    let failed = vec![(RecordStep::Rename, Outcome::Errno(libc::EIO))];
+    let taken = watched(&process, failed);
+    let (ended, _) = process.served(None, None);
+    SCRIPT.set(None);
+    ended.body.expect("the start comes up");
+    let report = ended.release.expect("the release ran to its end");
+    let stopped = report.stages.contains(&ReleaseStage::PortStop);
+    assert!(stopped, "the premise: {:?}", report.stages);
+    let whole = process.script.counted.read();
+    assert_eq!(at(&taken, RecordStep::Rename), [whole], "the lift's rename");
+    assert_eq!(state.mark(), laid(), "a failed lift leaves the mark");
+    let mut next = Process::new();
+    next.lock = process.lock.take();
+    let (ended, log) = next.served(None, None);
+    let line = refusal(&next, ended, &log);
+    assert!(line.contains(REBOOT), "{line}");
+    assert_eq!(state.mark(), laid(), "the refused start");
+}

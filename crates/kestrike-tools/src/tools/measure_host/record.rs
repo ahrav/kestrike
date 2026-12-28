@@ -1,6 +1,6 @@
 use super::command::Call;
 use super::figure::{Figures, Latency, Shared};
-use super::unit::{Refusal, Unit};
+use super::unit::{Refusal, Unit, listed};
 use crate::measure::judge::Verdict;
 use crate::measure::samples::PhaseName;
 use crate::measure::tape::quoted;
@@ -20,10 +20,6 @@ fn or_null<T: ToString>(value: Option<T>) -> String {
     value.map_or("null".to_owned(), |value| value.to_string())
 }
 
-fn listed(items: impl Iterator<Item = String>) -> String {
-    format!("[{}]", items.collect::<Vec<_>>().join(", "))
-}
-
 fn latency(latency: &Latency) -> String {
     let [submit, intended] = latency.submit_intended.each_ref().map(|side| {
         object(side.iter().map(|(name, ranks)| {
@@ -36,10 +32,8 @@ fn latency(latency: &Latency) -> String {
 }
 
 fn owner((unit, verdict): &(Unit, Verdict)) -> String {
-    let lines = verdict.text();
-    let lines = lines
-        .lines()
-        .map(|line| line.trim_start_matches("MEASURE ").to_owned());
+    let lines = verdict.text().replace("MEASURE ", "");
+    let lines = lines.lines().map(str::to_owned);
     let notes = verdict.notes().iter().map(|note| quoted(note));
     object(members! {
         "serial": unit.stated("serial"), "namespace": unit.stated("namespace"),
@@ -74,6 +68,11 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
     let alike = ["class", "seed", "tools_sha256", "shape", "bytes"];
     let first = figures.map(|figures| &figures.owners[0].0);
     let alike = alike.map(|key| (key.to_owned(), or_null(first.map(|unit| unit.stated(key)))));
+    let run = ["compare", "phases", "clock", "journal"].map(|key| {
+        let held = first.map(|unit| Some(unit.stated(key)).filter(|held| held != "null"));
+        let held = held.map(|held| held.unwrap_or(quoted("unstated")));
+        (key.replace("phases", "run_phases"), or_null(held))
+    });
     let owners = figures.into_iter().flat_map(|figures| &figures.owners);
     let phases = figures.into_iter();
     let phases = phases.flat_map(|figures| figures.phases.iter().map(|one| phase(one, figures)));
@@ -98,7 +97,7 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
         "delivered": or_null(delivered), "condition": "null", "ceiling": "null", "share": "null",
         "exit": u8::from(judged.is_err()), "refusal": or_null(refusal),
     };
-    let record = named.into_iter().chain(alike).chain(outcome);
+    let record = named.into_iter().chain(alike).chain(run).chain(outcome);
     format!("{}\n", object(record))
 }
 

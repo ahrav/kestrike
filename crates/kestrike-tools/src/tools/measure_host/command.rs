@@ -49,8 +49,9 @@ A refusal prints one word, the unit's serial and the reason:
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
-  unlike         a form other than 1; another kind, workload digest or drive span than FILE's; or units
-                 that differ in class, seed, tools digest or the members of the shape
+  unlike         a form other than 1; another kind, workload digest or drive span than FILE's; other phases
+                 than a whole run's five; units that differ in class, seed, tools digest, shape, clock,
+                 compare or journal
   generator      a null generator, one whose share its members do not give, one of another saturation
                  than the samples', or a share at or above PPM
   judge          a samples file of another digest, run or seed than its record's; one that the reader, the
