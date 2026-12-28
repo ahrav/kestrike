@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 90 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1097,21 +1097,28 @@ later record that closed either. With no such record, or where one of the reads 
   whose PCI function has left, and a bind in that record's state directory refuses with `AlreadyBound` until a
   release removes the record. That release is
   `kestrike-bind --release --volume <volume id> --detached --state-dir {stray_state_dir}`, with
-  `--other-state-dir {other_state_dir}` for each other owner's state directory on that instance, and in this
-  step it is `TBD - BLOCKS EXECUTION`: the repository records 0 runs of it on a host
-  ([What has been run](RB-bind-volume.md#what-has-been-run) of RB-bind-volume), and no game day of
-  `verification/readiness/gamedays.json` rehearses it. That one mark is `{runbook_owner}`'s. A revision of
-  this runbook lifts it once that section records a run of this release, by this step's text and with
-  `--detached` in its command, on an instance
-  whose volume was detached inside the boot: the run's listing before and after the detach, the record
-  condition's read on the instance, and a release that printed the skip's line of the Expected invariant and
-  exited 0. A run over a record that reads `eni.id=none` lifts the mark for a release over a record that
-  names no ENI, and for no other: a record that names an ENI is a stop, as the ENI condition below states.
+  `--other-state-dir {other_state_dir}` for each other owner's state directory on that instance. Over a
+  record that reads `eni.id=none` this step runs that release, under its own approval and behind its target
+  proof, both below: [What has been run](RB-bind-volume.md#what-has-been-run) of RB-bind-volume records 1
+  run of it on a host, on 2026-12-28, on one virtualized instance whose EBS volume was detached inside the
+  boot, with the listing before and after the detach, the record condition's read on the instance, and a
+  release that printed the skip's line of the Expected invariant and exited 0. That run lifted the
+  release's mark for a record that names no ENI, and for no other. It was a rehearsal and no run of this
+  step: `{runbook_owner}` approved it, on an instance that served no shard; the one who ran it wrote neither
+  this runbook nor the list of the run's commands, and nobody observed it beside him. No game day of
+  `verification/readiness/gamedays.json` rehearses the release. Over a record that names an ENI the release
+  is `TBD - BLOCKS EXECUTION`: the repository records 0 runs of it on a host over such a record
+  ([What has been run](RB-bind-volume.md#what-has-been-run) of RB-bind-volume), and a record that names an
+  ENI is a stop, as the ENI condition below states. That one mark is `{runbook_owner}`'s. A revision of
+  this runbook lifts it once that section records a run of this release over a record that names an ENI,
+  with `--detached` in its command, on an instance whose volume was detached inside the boot, and once the
+  ENI condition below names the read that it lacks.
   The run that lifts the mark is a rehearsal and no run of this step: while the mark stands,
   `{runbook_owner}` approves it, on an instance that serves no shard, and no approval of this step covers it.
-  Stop here and escalate to `{escalation_owner}` with the listing before and after the detach. This
-  step runs no release while the mark stands: the approval of the detach does not cover it, and the
-  conditions below, once confirmed, do not lift the mark. This revision fixes the rest of what a release
+  Over a record that names an ENI, stop here and escalate to `{escalation_owner}` with the listing before
+  and after the detach: this step runs no release over such a record while the mark stands, and the
+  conditions below, once confirmed, do not lift the mark. The approval of the detach covers no release.
+  This revision fixes the rest of what a release
   takes. Its approval is its own: `{oncall}` requests it behind the detach that the listing confirms, and
   `{approver}` approves it apart from the detach, behind a check of the release's target proof. Its target
   proof on the instance is the four conditions below, each confirmed on the instance and recorded right
@@ -1180,7 +1187,8 @@ later record that closed either. With no such record, or where one of the reads 
   shows that, so read the active volume's record: a live entry of the host turns ended, and an ended one takes its
   mark, or turns gone where it holds no recorded pair. `part.events.alarms.foreign` counts every shard of the zone:
   another shard's alarm moves it, so its rise or its standstill says nothing of this shard alone.
-  This step runs no release while its mark stands. A release of this step's command, which carries
+  This step runs no release over a record that names an ENI while its mark stands. A release of this step's
+  command, which carries
   `--detached`, ends with exit 0 over a record of the running boot in one way.
   Where no function stands at the
   recorded controller's address when the release runs, and each other check of the release passes, it writes
@@ -1209,9 +1217,14 @@ later record that closed either. With no such record, or where one of the reads 
   there, and the skip serves a record of the running boot alone, so once the function has left, the same command
   comes ahead of any reboot.
   `released` is no end of this step's command: a release with `--detached` restores no controller, so
-  that line shows a release that was run without the option and goes to the Deviation. No run of this release on a host
-  stands behind this step: the cases of `bind/attachment_change_tests.rs` run it on the bind module's
-  fixture, a file tree and a fake kernel.
+  that line shows a release that was run without the option and goes to the Deviation. One run of this release
+  on a host stands behind this step, the rehearsal of 2026-12-28 that
+  [What has been run](RB-bind-volume.md#what-has-been-run) of RB-bind-volume records: over a record that read
+  `eni.id=none` it printed the skip's line with the recorded address and exited 0, and ahead of it two releases
+  of the same command refused with `NotRecorded` and kept the record, one over the bound controller ahead of the
+  detach and one over another volume's controller on `nvme` at the address behind it. Each other end that this
+  field states rests on the cases of `bind/attachment_change_tests.rs`, which run the release on the bind
+  module's fixture, a file tree and a fake kernel.
 - **Timeout:** `{detach_wait}` for the detach. The release has a wait of its own: `{bind_wait}`, on the
   operator's clock, from the start of its command to its return, as
   [RB-bind-volume step 4](RB-bind-volume.md#step-4-route-an-owners-refused-attach) gives its release. The
@@ -1629,7 +1642,8 @@ one page together: step F1 reads every shard of the zone.
   (`takeover-reservation-provider-premises` in `verification/obligations.json`). A mappings record that a
   bind of the volume left on the fenced instance is left in place by this step, as behind step 7's detach.
   [Step 7](#step-7-detach-a-stray-attachment-that-no-entry-binds)'s Action states the release that removes
-  such a record, its conditions and its `TBD - BLOCKS EXECUTION`: this step runs no release, and its
+  such a record, its conditions and the mark that it keeps over a record that names an ENI: this step runs
+  no release, and its
   approval covers none.
 - **Timeout:** `{detach_wait}` for the row, then two settle periods and two ticks for the mark.
 - **Deviation:** the row keeps the attachment: escalate to `{escalation_provider}`. The row omits it and no mark
