@@ -4408,6 +4408,9 @@ struct Fleet<'c> {
     /// The kept-owner case's knob: every teardown after a `Rerun` or `Held` exit reads as one whose owner kept its
     /// custody, as a teardown that ran past its patience does.
     kept_owner: bool,
+    /// `metadata_fails` identifies the target cell and tenure for a one-shot `-EIO` on a checkpoint-slot or
+    /// delta-block write.
+    metadata_fails: Option<(usize, Tenure)>,
     /// For each cell whose tenure named an exit with a GET in flight at the cell: that tenure, and the round at which
     /// [`Fleet::tear_down_ended`] first held its teardown for the GET.
     exit_waits: std::collections::BTreeMap<usize, (Tenure, u64)>,
@@ -4673,6 +4676,7 @@ impl<'c> Fleet<'c> {
             horizon: hosts::HORIZON_ROUNDS,
             witness_hold: None,
             kept_owner: false,
+            metadata_fails: None,
             exit_waits: std::collections::BTreeMap::new(),
             park_unpublished: false,
             restart_in_sweep: false,
@@ -5285,6 +5289,7 @@ impl<'c> Fleet<'c> {
         }
         self.stall_watch(live);
         self.ended_round(live);
+        self.fail_metadata_write(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
@@ -5408,6 +5413,39 @@ impl<'c> Fleet<'c> {
                 if serving.control.try_fault(token, failed).is_ok() {
                     self.volumes.errored += 1;
                 }
+            }
+        }
+    }
+
+    /// When the target tenure steps unfenced, [`Fleet::fail_metadata_write`] injects `-EIO` before one pending
+    /// write executes if its starting unit lies in a checkpoint slot or delta block.
+    fn fail_metadata_write(&mut self, live: &Live<'_>) {
+        use crate::storage::device::DeviceStatus;
+        use crate::storage::device::sim::{Fault, Stage};
+        const EIO: i32 = 5;
+        let Some((at, tenure)) = self.metadata_fails else {
+            return;
+        };
+        let serving = live[at].as_ref().filter(|serving| serving.tenure == tenure);
+        let Some(serving) = serving.filter(|_| self.stepping(at)) else {
+            return;
+        };
+        if serving.fenced(serving.deposed()) {
+            return;
+        }
+        let metadata = records::FIRST_SLOT_UNIT..layout().units;
+        let ready = serving.control.ready(Stage::Execute);
+        let candidates = serving.control.candidates(Stage::Execute);
+        for (token, candidate) in ready.into_iter().zip(candidates) {
+            let [.., write, _, _, high, mid, low] = candidate.0;
+            let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+            let failed = Fault::Status(DeviceStatus::Kernel(-EIO));
+            if write == 1
+                && metadata.contains(&unit)
+                && serving.control.try_fault(token, failed).is_ok()
+            {
+                self.metadata_fails = None;
+                return;
             }
         }
     }
