@@ -11952,10 +11952,13 @@ on the hold; `D` differs from `W` in the lock as well:
 | H3 | N acknowledges an invalidation while `canAdmit` holds for F. |
 | H4 | F admits a hit after N's acknowledgment in event order. |
 
-None is the return of a hit admitted earlier. The span between a hit's
-admission and its reply is omitted: an admitted device read runs to
-completion, and a bound on that span goes to the maintainers as a candidate
-statement.
+None is the return of a hit admitted earlier. In the code the owner's send
+round takes a `Reply` admission on a clock reading of its own ahead of each
+transport call (FRESH-AT-EFFECT in `storage/volume/authority.rs`), and `fHit`
+stands for that admission as for the hit's. So a hit's last reply admission
+stands in F's window, and in `W` ahead of N's acknowledgment. The model omits
+the time from that admission to the datagram's leaving the host, and the code
+bounds it nowhere.
 
 ### Premises, configurations and bounds
 

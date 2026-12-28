@@ -1,7 +1,6 @@
 //! The availability withhold of the serving gate: a tenure answers every GET as a miss while its own shard-record
-//! read is older than [`W_US`] and an admitted peer in its availability zone reports a successful shard-record read
-//! that is more than [`M_US`] after this tenure's first failed shard-record read since its last success and at most
-//! [`P_US`] old.
+//! read is older than [`W_US`] and an admitted peer in the observer's availability zone reports a successful shard-record read.
+//! The peer's read is more than [`M_US`] after a failed shard-record read of this tenure and at most [`P_US`] old.
 //!
 //! - AVAILABILITY-ONLY: the rule withholds hits and nothing else; it adds or removes no coverage, validates no
 //!   candidate and licenses no step, so its timing carries no safety.
@@ -30,8 +29,7 @@ pub struct Withhold {
     /// The last refresh of the tenure's freshness clock: a shard-record read or own CAS showing the own
     /// `(g, owner, E)`.
     refreshed_at: Option<u64>,
-    /// The first-failure mark: the earliest send time among the failed shard-record reads sent after the last
-    /// refresh.
+    /// The mark records the send time of a failed shard-record read sent after the last refresh. A call to [`Self::refresh`] with a send time between the earliest and latest recorded failures moves the mark to the latest failure's send time.
     failed_at: Option<u64>,
     /// The latest send time among those failed reads, which a refresh sent between two of them makes the mark.
     latest_failed_at: Option<u64>,
@@ -104,8 +102,8 @@ impl Withhold {
     }
 }
 
-/// `anchor` marks the tenure's first failed shard-record read since its last success; `peer` timestamps an admitted
-/// zone peer's successful shard-record read.
+/// `anchor` marks a failed shard-record read of the tenure; `peer` timestamps an admitted zone peer's successful
+/// shard-record read.
 pub(crate) fn exceeds(
     now: u64,
     refreshed: Option<u64>,
@@ -121,3 +119,6 @@ pub(crate) fn exceeds(
         _ => false,
     }
 }
+
+#[cfg(kani)]
+mod mark_kani;

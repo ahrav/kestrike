@@ -6,7 +6,7 @@
 //!
 //! # Pacing and the boost
 //!
-//! Side-list pressure switches submissions from the paced interval to the fast interval. A capacity covering `n_max` keeps the paced interval because the whole snapshot fits the side list.
+//! Side-list pressure switches submissions from the paced interval to the fast interval. A capacity covering `n_max` keeps the paced interval because a whole snapshot of one-extent members fits the side list.
 //!
 //! # Sizing
 //!
