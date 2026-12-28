@@ -764,17 +764,27 @@ Pull requests and pushes to `main` run, in dependency order:
    and `cargo test --locked --manifest-path <manifest>`: four commands in
    one shell under the step's one deadline, started as the step `measure`
    starts its two. The two packages are the driver and the check of the
-   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   performance contracts `campaign-perf/` and `campaign-perf/nvme/`. Each is a Cargo workspace of its
    own, so `clippy --workspace` and `test --workspace` build neither. A
    case of the check holds `campaign-perf/bench/workload.json` to the
    sealed `verification/measurement/targets/workload-ebs.json` but for
    five values, so a change to that file's `inputs` fails the step until
-   the copy follows. The step's `env` unsets
+   the copy follows. A second case holds
+   `campaign-perf/nvme/bench/workload.json` to the sealed
+   `verification/measurement/targets/workload-nvme.json` but for three
+   values in the same way. A third case holds
+   `campaign-perf/nvme/bench/shape.json` to the line that
+   `verification/measurement/targets/shape-records.md` states for the
+   `nvme` cells. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
    lane exports. No case needs that: the check's build refuses an
-   environment that sets one of the three, and its cases either run it in
-   a child with a cleared environment or take that refusal. Neither
+   environment that sets one of the three, and a case that calls it does
+   one of three things. It runs the build in a child with a cleared
+   environment, or it takes that refusal, or its call in the test process
+   ends ahead of the environment check: at a `target` that is no
+   directory, at a turn that another holder keeps, or at a sync that the
+   case makes fail. Neither
    package holds a build script or a procedural macro, so the first
    variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
@@ -787,7 +797,11 @@ Pull requests and pushes to `main` run, in dependency order:
    so the step adds nothing to the sum of the lane's deadlines. No
    pre-push row starts the four commands. The step is their one automatic
    run, and no runner runs the lane today: run them before pushing a
-   change under `campaign-perf/` or to that sealed file.
+   change under `campaign-perf/`, to either sealed file, to
+   `shape-records.md`, to `merge.rs`, `subcommands.rs`,
+   `start-commit-recipe.md` or the merged samples fixture
+   `fixtures/merged.jsonl` of the cell, or to the tools `measure-symbols`
+   and `cargo-config`, whose words the cases read.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
@@ -2129,10 +2143,23 @@ when the step's test selection or the nightly pin changes.
   covers, for each member, its `deadline_seconds` and the inventory's
   `member_drain_seconds`, the longest the member's two output pipes hold the
   guest case after the member ends. The guest needs a Linux 5.14 or later
-  kernel, `ip`
-  with JSON output, `unshare`, `mount`, `umount`, the dummy and veth link
+  kernel, an `ip` of iproute2 6.2.0 or newer as the first `ip` of
+  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, with
+  the `ip` on `PATH` printing the same version line, `unshare`, `mount`,
+  `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
-  namespaces; a guest without them fails the lane. A measured run over 360
+  namespaces; a guest without them fails the lane. The binder refuses an
+  older `ip`, a bind of an ENI with `Eni(Unverifiable("version"))` ahead of
+  its first capture and a release that restores an ENI at its `network` step
+  ahead of its first driver write. The guest campaign of
+  `bind::network_tests` reads `ip -V` through the binder's runner ahead of
+  its first namespace case, fails where the binder would refuse the line,
+  prints `guest-binder: ip version <line>`, and fails where the `ip` on its
+  `PATH` prints another line, so the lane's console shows the version of the
+  tool a capture starts. The cases of the workspace lane are scripted and
+  run no `ip`; the read of the tool below 6.10.0 rests on the upstream
+  source at the tags `v6.1.0`, `v6.2.0` and `v6.10.0` and on the reader's
+  refusals, and no distribution's package was read. A measured run over 360
   seconds needs a separately reviewed
   harness-bound change. The lane step holds two 15-minute listings, the
   15-minute build, and the guest deadline plus one minute; the job adds the
@@ -7744,7 +7771,9 @@ pull request that cites a mutation report, follow
   and environment ahead of the command:
   `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
-  to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
+  to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, and for a lane of the jobs
+  `isa-aarch64`, `barriers` and `tag-compare-aarch64` set to
+  `/opt/spdk-v25.05.1-aarch64/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
   `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and

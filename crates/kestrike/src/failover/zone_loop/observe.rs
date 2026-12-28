@@ -782,6 +782,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.counted_us = Some(now_us);
             self.resends = RESENDS_A_TICK;
             self.resent_us = 0;
+            self.relost.turn();
         }
         let tick = self.ticks;
         let tick_us = self.bounds.config().tick_us;
@@ -1137,7 +1138,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> T {
         let mut clock = || sources.spent_us();
         let spent = (self.resent_us, self.bounds.config().tick_us);
-        let mut resends = Resends::timed(self.resends, spent, &mut clock);
+        let mut resends = Resends::timed(self.resends, spent, &mut clock).over(&mut self.relost);
         let read = read(&mut self.reconciler, &mut resends);
         (self.resends, self.resent_us) = (resends.left(), resends.took_us());
         read
