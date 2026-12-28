@@ -4761,7 +4761,7 @@ Three words of the same tool are sized by the drive. Each destroys the data of t
 | Word | What it does |
 | --- | --- |
 | `measure-raw sweep` | climbs over depth and queues to the plateau of each load and size on one drive, and names what bound each |
-| `measure-raw point` | measures one load at one request size, depth and count of queues, on one or more drives at the same time |
+| `measure-raw point` | measures one load at one depth and count of queues, at one request size or at a workload's sizes, on one or more drives at the same time |
 | `measure-raw condition` | puts one or more drives into a stated condition and measures nothing |
 
 ```sh
@@ -4814,11 +4814,11 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   cut can have changed the drive too and is not there, but for a step of overwrites, which holds its
   finished runs. A rung or a point holds its rates, the count of requests and the milliseconds
   behind them, the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a
-  queue's mean share of its processor, which can read up to 105; `parts` holds the same for each
-  size with fio's own depth levels. A rung of N queues ran on the first N of its drive's
-  `processor_queues`, which pairs each processor with its device queue, each over `region_bytes`.
-  `device_in_flight` is a bound worked out from the queue's entries and no reading. `exit` is 1 and
-  `refusal` holds the cause where the command ended early or a climb is unsettled.
+  queue's mean share of its processor, which can read up to 105; `parts` holds the rates, the counts
+  and the percentiles of each size with fio's own depth levels. A rung of N queues ran on the first
+  N of its drive's `processor_queues`, which pairs each processor with its device queue, each over
+  `region_bytes`. `device_in_flight` is a bound worked out from the queue's entries and no reading.
+  `exit` is 1 and `refusal` holds the cause where the command ended early or a climb is unsettled.
 
 ## The tool lane-supervise
 

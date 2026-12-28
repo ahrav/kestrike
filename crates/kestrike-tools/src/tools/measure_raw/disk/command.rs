@@ -60,6 +60,7 @@ struct Command<'c> {
     unit: u64,
     end: Instant,
     behind: Cell<Option<Vec<Counts>>>,
+    cutoff: Cell<Option<Instant>>,
 }
 
 #[derive(Default)]
@@ -332,7 +333,10 @@ impl Command<'_> {
             return foreign("between two runs of fio".to_owned());
         }
         let (reaped, begun) = (own()?, Instant::now());
-        let output = self.ended(&arguments, own_s.map(|own| own + SLACK))?;
+        let phase = self.cutoff.get();
+        let phase = phase.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
+        let limits = own_s.map(|own| own + SLACK).into_iter().chain(phase);
+        let output = self.ended(&arguments, limits.min())?;
         let elapsed = (self.host.clock)(begun, own_s.unwrap_or_default());
         let (spent, after) = (own()?, self.counts()?);
         if !output.status.success() {
@@ -520,6 +524,7 @@ impl Command<'_> {
             rate: None,
         };
         let (begun, mut runs) = (Instant::now(), Vec::new());
+        self.cutoff.set(begun.checked_add(limits.most));
         let ended = overwritten(limits, &mut runs, || {
             let start = begun.elapsed();
             let rungs = self.rungs(point, (0, OVERWRITE_S), 0)?;
@@ -529,6 +534,7 @@ impl Command<'_> {
                 rates: rungs.iter().map(|rung| rung.bytes_per_s).collect(),
             })
         });
+        self.cutoff.set(None);
         let took = begun.elapsed().as_secs_f64();
         let window = runs.last_chunk::<WINDOW_RUNS>();
         let window = window.map(|last| last[WINDOW_RUNS - 1].start.saturating_sub(last[0].start));
@@ -893,6 +899,7 @@ fn admitted<'c>(
         unit: MIB,
         end,
         behind: Cell::new(None),
+        cutoff: Cell::new(None),
     };
     command.fits(word)?;
     let drives = command.drives.iter().enumerate();

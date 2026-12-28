@@ -1182,6 +1182,26 @@ fn a_workload_that_does_not_read_ends_the_command_at_its_limit_ahead_of_any_writ
 }
 
 #[test]
+fn a_preconditioned_sweep_passes_over_the_drive_twice_and_once_alone() {
+    let cell = Cell::new("measure-raw-preconditioned");
+    cell.write("behavior", "echo \"$2\" >> \"$dir/order\"\n");
+    let line = format!("{} --condition preconditioned {COMMON}", cell.drive(0));
+    cell.run(Word::Sweep, &line).expect("the sweep ends");
+    let record = cell.record();
+    let steps = items(of(&record, "condition.steps")).iter();
+    let steps: Vec<_> = steps.map(|step| of(step, "step").clone()).collect();
+    assert_eq!(steps, [text("pass"), text("pass")]);
+    let order = kept(&cell, "order");
+    let passes = order.lines().map(|name| name == "--name=drive-0-pass");
+    let places: Vec<usize> = passes
+        .enumerate()
+        .filter(|pass| pass.1)
+        .map(|pass| pass.0)
+        .collect();
+    assert_eq!(places, [0, 1]);
+}
+
+#[test]
 fn processors_that_get_other_queues_under_the_command_refuse_it() {
     let cell = Cell::new("measure-raw-remapped");
     let mq = "$dir/sys/dev/block/259:0/mq";
@@ -1314,7 +1334,7 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
     cell.write("behavior", "cap=$((count % 2 * 2 + 2))\n");
     cell.host.overwrites = Limits {
         runs_least: 5,
-        most: Duration::ZERO,
+        most: Duration::from_secs(60),
     };
     let refusal = cell
         .run(Word::Sweep, &line)
@@ -1329,6 +1349,17 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
 
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
+    cell.write("behavior", "[ \"$count\" = 4 ] && exec sleep 60\n");
+    cell.host.overwrites.most = Duration::from_secs(5);
+    let refusal = cell
+        .run(Word::Sweep, &line)
+        .expect_err("a run past the phase");
+    assert!(refusal.contains("and was killed"), "{refusal}");
+    let record = cell.record();
+    assert_eq!(*of(&record, "condition.steps.2.runs"), Value::Integer(1));
+    fs::remove_file(cell.at("record")).expect("the record goes");
+    fs::remove_file(cell.at("starts")).expect("the count goes");
+    cell.host.overwrites.most = Duration::from_secs(60);
     cell.write("behavior", "cap=$count\n[ \"$count\" = 5 ] && error=5\n");
     let refusal = cell.run(Word::Sweep, &line).expect_err("a failed run");
     assert!(refusal.contains("ended with error 5"), "{refusal}");

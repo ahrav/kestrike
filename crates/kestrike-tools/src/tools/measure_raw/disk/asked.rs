@@ -325,10 +325,11 @@ refused.",
                   four processors. They go on for 1,800 s of runs or more and until the last five
                   runs settle: their range is at most 20 percent of their mean, and the best line
                   through them moves by at most 10 percent of it. Those are the bounds of the SNIA
-                  test specification; the five runs one behind the other are this command's. Their
-                  starts span five minutes, which the record names as window_s, so a rate that still
-                  falls by 2 percent a run passes. The record holds the rate of each run. A drive
-                  that has not settled 5,400 s behind the first start ends the command with exit 1.
+                  Solid State Storage Performance Test Specification 2.0.1, 2.1.24; the five runs
+                  one behind the other are this command's. Their starts span five minutes, which the
+                  record names as window_s, so a rate that still falls by 2 percent a run passes.
+                  The record holds the rate of each run. A drive that has not settled 5,400 s behind
+                  the first start ends the command with exit 1.
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
 overwrites run again until five runs settle. The condition is the drive's state ahead of the first
 climb of a load; each later climb finds what the climbs before it wrote. Each rung writes in order
