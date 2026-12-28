@@ -627,7 +627,14 @@ fn replayed_by_the_takeover(lost: bool) {
             tick(&mut dev.volume, &dev.control);
             dev.volume.take_unit_for(&mut stage)
         });
-        assert_eq!(done, Some(UnitDone::Read { slot, unit }));
+        assert_eq!(
+            done,
+            Some(UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            })
+        );
     }
     let predecessor = Suffix {
         session,

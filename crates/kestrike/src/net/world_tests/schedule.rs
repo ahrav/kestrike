@@ -26,7 +26,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::oracle::Obligation;
+use crate::oracle::{Obligation, RuleText};
 use crate::sim::choice::{Candidate, ChoiceError, Draw, draws};
 use crate::sim::manifest::Manifest;
 use crate::sim::trace::{Loaded, RECORD, Tag, Terminal, load};
@@ -242,7 +242,7 @@ impl Requirement {
 pub(super) struct Enabling {
     pub(super) name: &'static str,
     profile: &'static str,
-    failure: (Obligation, &'static str),
+    failure: (Obligation, RuleText),
     steps: &'static [&'static str],
     raised: &'static str,
     lost_middle: bool,
@@ -253,7 +253,7 @@ pub(super) const HISTORICAL: [Enabling; 3] = [
     Enabling {
         name: "i3-lost-middle-after-single-upload",
         profile: "i3-put-hole",
-        failure: (Obligation::Custody, LOST_SOURCE_RELEASED),
+        failure: (Obligation::Custody, rule!(LOST_SOURCE_RELEASED)),
         steps: &["arm-drop", "put-begin", "put-prepare", "put-supply"],
         raised: "lost-held",
         lost_middle: true,
@@ -261,7 +261,7 @@ pub(super) const HISTORICAL: [Enabling; 3] = [
     Enabling {
         name: "s3-injected-then-counted",
         profile: "s3-d-19",
-        failure: (Obligation::Contain, MOVED_MORE),
+        failure: (Obligation::Contain, rule!(MOVED_MORE)),
         steps: &["setup", "effect"],
         raised: "check",
         lost_middle: false,
@@ -269,7 +269,7 @@ pub(super) const HISTORICAL: [Enabling; 3] = [
     Enabling {
         name: "s3-mutated-premise",
         profile: "s3-d-19-mutated",
-        failure: (Obligation::Contain, MOVED_MORE),
+        failure: (Obligation::Contain, rule!(MOVED_MORE)),
         steps: &["setup", "effect"],
         raised: "check-mutated",
         lost_middle: false,

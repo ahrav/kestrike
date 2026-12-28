@@ -926,7 +926,7 @@
    "region": [{"after": "let advances = match (state, receipt) {"}, {"before": "if !advances {"}],
    "order": ["(_, Some(receipt)) if receipt.held => false,",
           "_ if held => false,",
-          "(ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => true,",
+          "(ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => {",
           "(ShardState::Replacing { .. }, _) if inflight < max => {"]},
   {"case": "a_committed_zone_return_clears_the_hold_beside_a_replacement_that_waits_for_it_alone",
    "document": "crates/kestrike/src/failover/zone_loop/config.rs",

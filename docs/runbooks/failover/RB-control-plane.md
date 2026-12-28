@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1407,7 +1407,20 @@
   - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's
     status line behind that tick's publish, a tick makes its reads in series, and no deadline bounds a whole
     tick ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): a tick of many shards
-    under slow reads prints no status line for its whole length while each read answers. Read two ages at one
+    under slow reads prints no status line for its whole length while each read answers. This branch reads
+    `status.json` by step 1's rule, on what the journal proves of the file. Where the journal of the running
+    invocation holds a status line, the run has published, and each publish puts a file that the run created
+    under the name: `observed_at_us` and `tick` below are then that run's own, also where the journal fell
+    silent behind the line. Where that journal holds no status line, as ahead of a long first tick's publish
+    and under a stream that refused from the unit's start, which read alike, nothing proves whose file stands
+    under the name: make neither read of `status.json`, read the age of the journal's last line alone, wait
+    the interval below once, or, where it is longer, the time that the reconciler guide gives for the zone's
+    tick, from the unit's `Started` line, with step 1's reply of `systemctl show` at each end, and make the match of
+    [reading the reconciler status](README.md#reading-the-reconciler-status) once more. A status line then is
+    the proof, and step 1's Action reads the unit from there. No line then, behind two replies that read
+    `active` under one `InvocationID`: record the cause as unknown, leave the unit running and escalate to
+    `{escalation_owner}` with both replies, what both matches printed, that age, `tick_us` and the
+    interval. Read two ages at one
     moment on `{reconciler_host}`, in one
     command line. `journalctl -u kestrike-reconciler -n 1 -o short-unix` prints the time of the journal's last
     line, which the journal stamps on the host's wall clock, in seconds since the Unix epoch;
@@ -1421,8 +1434,7 @@
     progress by publications across an interval taken from `tick_us`: two tick periods or, where the journal
     holds an overrun line behind the unit's last `Started` line, the `<d>` of the last such line and one tick
     period. A run whose ticks fit their period, or take no longer than that `<d>`, publishes a document inside
-    the interval. Where step 1's match prints no status line of the running invocation, read no `tick`: leave
-    the unit running and escalate to `{escalation_owner}` with step 1's reply and the journal's last lines. At each end of the interval take step 1's reply of `systemctl show` and the `tick` of
+    the interval. At each end of the interval take step 1's reply of `systemctl show` and the `tick` of
     `status.json`. The wait is that one interval, taken once: the second reading ends this branch by one of the
     three outcomes below, and the branch waits for no further interval and no later document. Both replies read `active` under one `InvocationID` and the second `tick` is the higher:
     the run published, so its loop works. [A late status](#a-late-status) reads its lines; where the journal
@@ -1762,9 +1774,10 @@
     run's last 50; else of the
     journal's last lines (`journalctl -u kestrike-reconciler -n 50`) those of that run alone, which stand
     behind its `Started` line, and no line of an earlier run. Where the journal's `Main process exited` line of
-    that run reads `code=dumped`, the kernel made a core dump of the run, as it does where a drop-in changed the
-    unit's core limit of 1 byte (`LimitCORE=1`) or
-    the installed unit file sets none ([the reconciler guide](../../agents/reconciler.md#deployment)): a dump
+    that run reads `code=dumped`, the kernel made a core dump of the run, as it does where a drop-in set the
+    unit's core limit of 1 byte (`LimitCORE=1`) to zero, which the program keeps, where a privileged act
+    raised the running process's limit, or where a build that sets no limit of its own ran under a unit file
+    that sets none ([the reconciler guide](../../agents/reconciler.md#deployment)): a dump
     holds the directory's keys, the key that seals the status and the role's credentials, so leave what the
     host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s; when it is stopped,
     start it once, by the start rule above. When the next run also ends by exit 1, by another
@@ -1817,7 +1830,9 @@
   `{evidence_store}`. For a repaired state directory, the journal's line, the reading of its path, its owner
   and mode before and after, and both persons. For a running unit that prints no line, the three readings,
   both ages, `tick_us`, the interval, the reply of `systemctl show` and the document's `tick` at each end of
-  it, and the publication read or the words that the cause is unknown, with the escalation. For a `Log`
+  it, and the publication read or the words that the cause is unknown, with the escalation; where the
+  invocation's journal holds no status line, what both matches printed in the place of the document's
+  readings. For a `Log`
   withdrawal whose watermark reads a link count of 1, the reply of the read of the unit's descriptor limit.
   For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
   and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
