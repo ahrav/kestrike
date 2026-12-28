@@ -302,7 +302,7 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// 1 MiB or without the one line of that form; a record whose `Archive: `
 /// lines are other than the ones the lane that started the build measured
 /// of the linked archives; an install whose printed
-/// prefix is empty or relative, or whose library directory is another than
+/// prefix is relative, or whose library directory is another than
 /// that prefix and `/lib`; a library directory, a linked archive or an
 /// entry in that directory under the archive name of a library the link
 /// takes by a bare name that resolves, through links, outside the `lib` of
