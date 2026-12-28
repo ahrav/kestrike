@@ -788,7 +788,67 @@ fn a_journal_runs_under_the_bounds_that_the_host_s_plan_holds_for_its_device_s_k
     let nvme = under(Some("nvme"));
     let stated = (nvme.limits.uncertified, nvme.step, nvme.margin, nvme.limits.flush_ns);
     assert_eq!(stated, (256, 256, 128, 250_000));
+    let hdd = under(Some("hdd"));
+    let stated = (hdd.limits.uncertified, hdd.limits.queue_blocks, hdd.step, hdd.margin);
+    assert_eq!(stated, (256, 144, 256, 128));
     assert_eq!(under(None), planned_suffix("ebs"));
+}
+
+#[test]
+fn a_journal_on_hdd_sends_64_blocks_in_one_command_while_the_plan_s_wait_has_not_ended() {
+    use super::shape::Record;
+    use crate::storage::volume_fixture::facts_for;
+    let mut shape = planned_shape(4_096);
+    let selected = Record::selected("hdd").unwrap();
+    shape.record = Some(Record::journaled(selected, shape.concurrency));
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    sim.facts = Some(|capacity| {
+        let mut facts = facts_for(capacity, 262_144);
+        (facts.kind, _) = crate::host::plan::planned_shape("hdd");
+        Some(facts)
+    });
+    zero(&mut sim, scratch.path(), &shape).unwrap();
+    let control = watched(&mut sim);
+    let (_, clocks) = clocks_stepping(4_000);
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let layout = shape.admitted().unwrap();
+    let (volume, _) = tenure.parts();
+    let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    let region = journal_units(&layout);
+    let sent_blocks = || -> Vec<usize> {
+        let submitted = control.borrow().as_ref().unwrap().capture();
+        assert!(!submitted.overflow, "the capture holds every event");
+        let blocks = |event: &Captured| match *event {
+            Captured::Submitted { operation: Operation::Write, device, .. }
+                if region.contains(&device.start()) =>
+            {
+                Some(device.byte_len() as usize / IO_UNIT)
+            }
+            _ => None,
+        };
+        submitted.events.iter().filter_map(blocks).collect()
+    };
+    let (mut filled, mut commands) = (0, Vec::new());
+    while commands.is_empty() && filled < 4_096 {
+        for n in filled..filled + 512 {
+            let request = fill(n, 1);
+            let ended = sent(&mut ops, n, request, &mut || {});
+            assert_eq!(ended, Some(Outcome::Acked), "fill {n}");
+        }
+        filled += 512;
+        commands = sent_blocks();
+    }
+    drop(ops);
+    assert_eq!(commands.first(), Some(&64), "behind {filled} fills: {commands:?}");
+    stop(&mut rig, tenure).unwrap();
 }
 
 #[test]

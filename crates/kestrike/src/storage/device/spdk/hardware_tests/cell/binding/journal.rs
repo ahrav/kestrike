@@ -269,7 +269,7 @@ impl Journal {
                 flush_ns,
                 (
                     AttachShape::suffix_uncertified(facts.kind),
-                    SUFFIX.limits.queue_blocks,
+                    AttachShape::suffix_queue(facts.kind),
                 ),
                 region,
             )
