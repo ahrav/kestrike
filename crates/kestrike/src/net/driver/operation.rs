@@ -591,6 +591,11 @@ impl Operation {
         (self.pending() && held && admission.accepted == turn.accepted).then_some(admission.now_us)
     }
 
+    pub(super) fn rests(&self, unheard: Option<u64>) -> Option<u64> {
+        let rests = unheard.is_none() && self.pending() && self.get().is_some();
+        rests.then_some(self.deadline_us)
+    }
+
     /// Ends a pending invalidate `Acknowledged` at `now_us`.
     pub(super) fn acknowledge(&mut self, now_us: u64) {
         self.end(Ending::replied(Outcome::Acknowledged), now_us);

@@ -172,6 +172,8 @@ pub(super) enum Plant {
     QuestionEachPurge,
     HolderInTheRing,
     LentKept,
+    /// The poll touched the request slot and left it unread.
+    TouchedUnread,
 }
 
 thread_local! {
