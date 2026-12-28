@@ -148,6 +148,7 @@ pub(super) struct Capture {
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     pub(super) paced: Option<(u64, u64)>,
+    spanned: Option<(u64, u64)>,
     pub(super) rates: [(u64, u64, u64); 2],
     came: u64,
     turns: u64,
@@ -407,6 +408,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             paced: None,
+            spanned: None,
             rates: [(0, 0, 0); 2],
             came: 0,
             turns: 0,
@@ -636,7 +638,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
-                (capture.paced, capture.paid_from) = (None, None);
+                (capture.spanned, capture.paid_from) = (capture.paced.take(), None);
                 (capture.came, capture.turns) = (0, 0);
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
@@ -712,6 +714,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let spare = matches!(&self.possible, Set::Here(set) if set.spare_slot());
         let margin = self.bounds.margin;
         let capture = self.counts();
+        // The first read after a pass measures block growth from the start of the pacing window that the pass closed.
+        if let Some((since_us, since_head)) = capture.spanned.take() {
+            let span_us = now.saturating_sub(since_us).max(view_us);
+            capture.rates = [(head.saturating_sub(since_head), 0, span_us); 2];
+        }
         let (mut from_us, from_head) = *capture.paced.get_or_insert((now, head));
         let seen = capture.paid_from.replace(paid).unwrap_or(paid);
         if paid < seen {
