@@ -465,6 +465,9 @@ free of a `0x8005` root.
   The earlier artifact stores no record of that format, and an owner's first write over the record keeps its format, so no owner under the earlier artifact takes a tenure over the record: the shard serves no hit behind its owner's restart, and each rerun ends the same way.
   An owner under a build that holds this revision's limit check against a last LSN of `2^32 - 2` parks at its first record check with no write (What the code does).
   A record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the earlier artifact's limit check.
+  The format sets hold no key of an owner's configuration. A build's loader refuses a file that holds a key it does not know (`ConfigError::Unknown`), so an earlier artifact that reads no `engine_bytes` refuses each owner's file that holds the key, and that owner starts no tenure under it.
+  `kestrike-inspect plan` with no `--engine-bytes` plans under the 268,435,456 bytes of an absent key. Where it exits 1, the file without the key has no plan, and a start on it ends with status 2, which neither the supervisor nor the unit starts again, under the build that serves now as well.
+  An earlier artifact that enters no processor in the host's table of owner budgets places each owner's memory on NUMA node 0, where a host of more than one node must hold the arena's hugepages for that owner's start ([RB-activation](RB-activation.md), step 9).
 - **Deviation:** The wave restarts no host that owns a shard of `Instance` or `Attached` reach and can stand `Held` on it, so such a host keeps running its build with the device attached (What the code does).
   The rollback changes no record of it.
 
@@ -657,11 +660,12 @@ Beside this step: [what the code does](#the-code-at-step-1).
   new list holds a shard the accepted one lacks, `{oncall}` withholds that act until `{approver}` has accepted
   the new list on record. The park's repair is an artifact whose declared shard record write range holds the
   stored format of each listed shard, and the act that starts a parked owner under it is
-  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. The format sets hold no key of an
-  owner's configuration. A build's loader refuses a file that holds a key it does not know (`ConfigError::Unknown`),
-  so an earlier artifact that reads no `engine_bytes` refuses each owner's file that holds
-  the key, and that owner starts no tenure under it. Ahead of the send, read each owner's file for the key; where
-  a file holds it and the earlier artifact does not read it, send no `Rollback` until the key is out of that file.
+  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. Ahead of the send, read each owner's
+  file for the key `engine_bytes` (The code at step 1). Where a file holds it and the earlier artifact does not read
+  it, run `kestrike-inspect plan` with the file's three sizing values and no `--engine-bytes`. At exit 0, take the
+  key out, and send no `Rollback` until it is out. At exit 1 this owner has no rollback to that artifact: leave the
+  key, send no `Rollback` and escalate to `{escalation_owner}` with the tool's line. Where the earlier artifact
+  enters no processor in the host's table, hold each arena's hugepages on node 0 ahead of the send.
 - **Expected invariant:** each build reads every version the other writes, in every compared family but `Link`, where each present build reads every version the earlier artifact writes, against every
   reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
   against the store, it reads shard record format 4 where a build that declares writes of it has run against

@@ -1152,7 +1152,6 @@ impl Plan {
     }
 }
 
-/// The mask of node 0, on which the plan places the volume's memory and the arena.
 fn node_zero() -> NodeMask {
     let mut nodes = NodeMask::default();
     // Node 0 lies inside every mask, so the insert's answer carries nothing.

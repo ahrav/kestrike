@@ -210,10 +210,12 @@ higher than each of the four allows on the host:
   for itself;
 - its CPUs, less one: each role polls on a CPU of its own, which an owner's
   start takes in the host's table of owner budgets, and its helpers run on
-  the permitted CPUs that no running owner's entry names
+  the permitted CPUs that no running owner's entry named at its start
   (`OwnerBudgets::enter` in `crates/kestrike/src/bind/owner_budgets.rs`); a
-  start that finds fewer than two such CPUs is refused, so the last role on
-  a host needs two;
+  later owner can take one of them. A start that finds one such CPU takes it
+  and runs its helpers on the permitted CPUs that running owners poll on,
+  and a start that finds none is refused. With a role for each CPU the last
+  role's helpers share polled CPUs, so keep one CPU more than roles;
 - the volume attachments of the instance type;
 - its memory, at what the list above gives one role.
 
