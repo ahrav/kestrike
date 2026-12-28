@@ -1537,14 +1537,6 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
     requests.collect()
 }
 
-/// `None` for every path. A ring reading opens each record itself, as
-/// [`Host::regular`] opens a file, which refuses a FIFO at the record's
-/// path.
-#[cfg(test)]
-pub(super) fn piped_record(_record: &Path) -> Option<io::Result<File>> {
-    None
-}
-
 /// Holds one read end of each FIFO that appears at `fifos` until
 /// `finished` answers true, so a writer that opens one of them after the
 /// check has ended, or makes it again, still opens. A path that names no

@@ -628,7 +628,8 @@ pub enum Reason {
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
     /// A renewed tenure's warm load ended refused, or reports slot damage, a suffix whose first hole is damage, or
-    /// omitted entries. The final entry of a hold on a `collided` or `metadata-failed` load
+    /// omitted entries; or the tenure counts a read defect, or opened cold where the record named a checkpoint at
+    /// the action's admission. The final entry of a hold on a `collided` or `metadata-failed` load
     /// ([`VolumeEntry::held_unrefused_load`]) grades none of these, whatever its account reports.
     LoadDamage,
     /// The reconciler's store client raised a regression alarm.
@@ -1307,7 +1308,12 @@ impl Admitted {
     }
 
     fn clean(&self) -> bool {
-        matches!(self.latched, Latched::Shown(_)) && self.resumed_us.is_none()
+        self.unlatched() && self.resumed_us.is_none()
+    }
+
+    /// A row in [`Latched::Shown`] remains eligible to record a takeover regardless of `resumed_us`.
+    fn unlatched(&self) -> bool {
+        matches!(self.latched, Latched::Shown(_))
     }
 
     fn countered(&self, before: &Self) -> bool {
@@ -1315,9 +1321,17 @@ impl Admitted {
     }
 
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
-        if target(&self.action).is_some() {
-            let read = graded(&self.action, observation, bounds, false);
-            (self.latched).against(&self.action, observation, read);
+        match target(&self.action) {
+            Some(_) => {
+                let read = graded(&self.action, observation, bounds, false);
+                (self.latched).against(&self.action, observation, read);
+            }
+            None => {
+                let taken = Grade::Unhealthy(Reason::Takeover);
+                if grade(&self.action, observation, bounds) == taken {
+                    self.latched = Latched::Taken;
+                }
+            }
         }
         self.rebooted |= rebooted(&self.action, observation);
         if resumed(&self.action, observation) {
@@ -2790,8 +2804,11 @@ impl Gate {
         for admitted in &mut self.actions {
             let pending = omitted.contains(&admitted.action.id.bytes());
             let taken = Grade::Unhealthy(Reason::Takeover);
-            if pending && admitted.clean() && grade(&admitted.action, observation, bounds) == taken
-            {
+            let open = match target(&admitted.action) {
+                Some(_) => admitted.clean(),
+                None => admitted.unlatched(),
+            };
+            if pending && open && grade(&admitted.action, observation, bounds) == taken {
                 admitted.latched = Latched::Taken;
                 self.ended_taken = true;
             }
@@ -3129,7 +3146,7 @@ impl Gate {
             let dropped = self.began.ended.contains(&admitted.action.id.bytes());
             if dropped && !transfer {
                 let read = grade(&admitted.action, observation, &self.bounds);
-                against |= read == Grade::Unhealthy(Reason::Takeover) && admitted.clean();
+                against |= read == Grade::Unhealthy(Reason::Takeover) && admitted.unlatched();
                 continue;
             }
             let ended = transfer && dropped;
@@ -5648,7 +5665,8 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
         | Family::Mappings
         | Family::Link
         | Family::Heartbeat
-        | Family::Probe => (false, false),
+        | Family::Probe
+        | Family::GenerationWait => (false, false),
     }
 }
 

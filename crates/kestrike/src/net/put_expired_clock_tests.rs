@@ -52,7 +52,7 @@ struct Seen {
 /// The end of a GET of the uploaded key.
 #[derive(Debug, PartialEq, Eq)]
 enum Got {
-    /// The owner holds no live object for the key, and the GET handed out no byte.
+    /// The owner's reply returned no live object for the key, and the GET handed out no byte.
     Missing,
     /// The GET completed with exactly the uploaded bytes.
     Object,

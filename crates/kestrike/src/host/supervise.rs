@@ -106,7 +106,7 @@ pub const PUBLISH_TRIES: u32 = 3;
 /// The values a [`Policy`] is built from. Every time is in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Terms {
-    /// The first backoff, which is also the backoff after an incarnation that published `Serving`.
+    /// The backoff for a streak of zero or one ([`Policy::backoff_us`]).
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,

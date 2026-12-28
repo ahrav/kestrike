@@ -63,7 +63,7 @@ pub struct AsanArgs {
     pub compilers: Text,
     pub configure: Text,
     pub archives: Text,
-    /// With `Some(rows)`, the envelope records the SHA-256 of the archive-rows file in `native.archives_sha256`.
+    /// With `Some(rows)`, the envelope records the archive-rows file's SHA-256 in `native.archives_sha256`.
     pub archive_rows: Option<ArchiveRows>,
     pub lineage: Text,
     pub runtime: Text,
@@ -101,7 +101,7 @@ impl Accel {
 pub struct QemuArgs {
     pub artifact: Text,
     /// If the reference contains `archives_sha256`, the envelope requires `Some(rows)` and checks
-    /// the SHA-256 of the archive-rows file against that digest.
+    /// the archive-rows file's SHA-256 against that digest.
     pub archive_rows: Option<ArchiveRows>,
     pub compilers: Text,
     pub configure: Text,
@@ -227,8 +227,8 @@ fn native(
 ///
 /// # Errors
 ///
-/// If the reference contains `archives_sha256`, `bound_rows` requires `Some(rows)` and a matching
-/// file digest.
+/// If the reference contains `archives_sha256`, `bound_rows` requires `rows` to be `Some` and the
+/// archive-rows file's SHA-256 digest to equal `archives_sha256`.
 fn bound_rows(
     named: Option<&Text>,
     reference: &Text,

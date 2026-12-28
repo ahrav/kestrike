@@ -612,7 +612,8 @@ mod verification {
             (Some(mark), Phase::Created(made)) => mark.volume != made,
             (Some(_), Phase::Open | Phase::Issued) => false,
         };
-        let one_mark = next.fence.is_none() || next.judged.is_none();
+        let one_mark =
+            next.judged.is_none() || (next.fence.is_none() && matches!(next.cause, Cause::Loss));
         if later.generation.get() < earlier.generation.get() || !mark_valid || !one_mark {
             return Err(SuccessorRule::State);
         }
@@ -657,12 +658,17 @@ mod verification {
         let unheld = prior.held && !next.held;
         let cause_kept = next.cause == prior.cause;
         let kept = release_kept && cause_kept && unheld == first_release;
-        let ended = next.attempt > prior.attempt
+        let stepped = match prior.phase {
+            Phase::Open => next.attempt == prior.attempt,
+            Phase::Issued => false,
+            Phase::Created(_) => next.attempt > prior.attempt && next.attempt - prior.attempt == 1,
+        };
+        let ended = stepped
             && matches!(prior.cause, Cause::OwnerLostUnfenced { .. })
             && next.cause == Cause::Loss
             && next.phase == Phase::Open
             && !prior.held
-            && !next.held
+            && (!next.held || next.attempt == prior.attempt)
             && !next.released;
         if attempt_kept && tenure_kept && (kept || ended) {
             Ok(())
@@ -747,13 +753,18 @@ mod verification {
             }
             let ended = prior.cause != Cause::Loss && next.cause == Cause::Loss;
             if ended {
-                assert!(next.attempt > prior.attempt && next.phase == Phase::Open);
-                assert!(!prior.held && !next.held && !next.released);
+                assert!(next.phase == Phase::Open && prior.phase != Phase::Issued);
+                let raised = u32::from(matches!(prior.phase, Phase::Created(_)));
+                assert!(next.attempt - prior.attempt == raised);
+                assert!(!prior.held && !next.released);
+                assert!(!next.held || prior.phase == Phase::Open);
             } else {
                 assert!(next.released || !prior.released);
                 assert_eq!(next.cause, prior.cause);
             }
             kani::cover!(ended && prior.released);
+            kani::cover!(ended && prior.phase == Phase::Open);
+            kani::cover!(ended && next.held);
             assert!(next.attempt >= prior.attempt);
             if let Phase::Created(made) = prior.phase
                 && next.attempt == prior.attempt

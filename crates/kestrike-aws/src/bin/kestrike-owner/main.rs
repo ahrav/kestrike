@@ -35,10 +35,11 @@
 //! first acquisition.
 //! The last two words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
-//! child `run`, reads each end through the child's process descriptor and starts the next behind it, after a
+//! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
+//! cell, reads each end through the child's process descriptor and starts the next behind it, after a
 //! backoff, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
-//! device. `status` reads the supervisor's record, prints its newest start and its newest end, and opens no
-//! device.
+//! device. `status` reads the supervisor's record, prints its newest start with that start's latest phase,
+//! its newest end and the lines that start's child left in it, and opens no device.
 
 use std::io::Write;
 use std::process::ExitCode;

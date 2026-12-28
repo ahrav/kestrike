@@ -4705,8 +4705,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let (entries, max_transfer) = self.grants.remove(0);
         let grant = (config.queue_depth, entries, max_transfer);
         let mut disk = scripted_silent_over(self.address, registration, 1 << 22, grant);
+        if self.unpaired == Some(self.requests.len()) {
+            disk = disk.without_pair();
+        }
         scripted_registers(self.fatal == Some(self.requests.len()));
-        let unpaired = self.unpaired == Some(self.requests.len());
         if self.watched {
             let log = self.builds.last().map_or(&self.first, |(_, log)| log);
             self.seen = watch(&mut disk, self.address, log);
@@ -4727,10 +4729,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
             // SAFETY: `raise` takes the signal's number by value and sends it to the calling thread.
             assert_eq!(unsafe { libc::raise(signal) }, 0);
         }
-        Ok(match unpaired {
-            true => disk.without_pair(),
-            false => disk,
-        })
+        Ok(disk)
     }
 
     fn build(
@@ -5284,14 +5283,26 @@ fn shipped<'l, 'r>(
     setup: &'l crate::bind::authority_tests::Setup,
     nvme: &'r NvmeBinding,
 ) -> super::bound::Shipped<'l, 'r, crate::storage::device::Scripted> {
+    let claim = crate::storage::device::DeviceClaim::acquire(setup.host(), nvme)
+        .expect("the run's claim of the recorded device");
+    shipped_under(setup, nvme, (Some(reservation_limits()), claim))
+}
+
+fn shipped_under<'l, 'r>(
+    setup: &'l crate::bind::authority_tests::Setup,
+    nvme: &'r NvmeBinding,
+    (limits, claim): (
+        Option<ReservationLimits>,
+        crate::storage::device::DeviceClaim,
+    ),
+) -> super::bound::Shipped<'l, 'r, crate::storage::device::Scripted> {
     super::bound::Shipped {
         host: setup.host().clone(),
         lock: &setup.lock,
         metadata: Box::new(|| Ok(Box::new(crate::bind::authority_tests::Placement))),
         nvme,
-        limits: Some(reservation_limits()),
-        claim: crate::storage::device::DeviceClaim::acquire(setup.host(), nvme)
-            .expect("the run's claim of the recorded device"),
+        limits,
+        claim,
         policy: crate::native::DmaPolicy {
             allow_no_iommu: true,
         },
@@ -5888,10 +5899,11 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     None,
                 ),
                 (
-                    "the last attach's driver holds no pair, so its reservation enable refuses",
+                    "the last attach's driver refuses the reservation enable",
                     |steps| steps.unpaired = Some(1),
                     Ok(Err(
-                        "reservation DMA: SubmitRefusal { reason: NotVerified, code: None }".to_owned(),
+                        "reservation DMA: SubmitRefusal { reason: NotVerified, code: None }"
+                            .to_owned(),
                     )),
                     1,
                     None,
@@ -5951,6 +5963,127 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     "{name}: the persisted attempt counter"
                 );
             }
+        },
+    );
+}
+
+struct SingleReach<'l, 'r> {
+    shipped: super::bound::Shipped<'l, 'r, crate::storage::device::Scripted>,
+    built: Steps,
+}
+
+impl<'l> Attaching<'l, TestPlatform, crate::storage::device::Scripted> for SingleReach<'l, '_> {
+    fn register<'a>(
+        &mut self,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        self.built.register(env, arena)
+    }
+
+    fn attach(
+        &mut self,
+        registration: &mut ArenaRegistration<'_>,
+        config: crate::storage::SpdkConfig,
+    ) -> Result<SpdkDisk<'l, crate::storage::device::Scripted>, String> {
+        let disk = Attaching::<crate::storage::LinuxPlatform, _>::attach(
+            &mut self.shipped,
+            registration,
+            config,
+        )?;
+        (0..1 << 16).for_each(|_| scripted_registers(false));
+        Ok(disk)
+    }
+
+    fn build(
+        &mut self,
+        shape: &AttachShape,
+    ) -> Result<(Storage<TestPlatform>, BufferArena<TestPlatform>), String> {
+        self.built.build(shape)
+    }
+
+    fn first_shape(&self) -> AttachShape {
+        Attaching::<crate::storage::LinuxPlatform, _>::first_shape(&self.shipped)
+    }
+}
+
+#[test]
+fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_record_read_opens_the_medium()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_record_read_opens_the_medium",
+        Duration::from_secs(120),
+        || {
+            use super::store::tests::shard_record;
+            use crate::failover::records::Reach;
+            use crate::storage::device::{Live, recorded_attach};
+            const BDF: &str = "0000:5d:12.0";
+            let mut setup = recorded_attach(1, Live::Recorded, BDF);
+            let host = setup.host().clone();
+            let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+            let (nvme, reach, prepared, claim) =
+                super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+            assert_eq!(reach, Reach::Instance, "premise: a store of single reach");
+            let claim = claim.expect("premise: the open of a single-reach store takes the claim");
+            let mut steps = SingleReach {
+                shipped: shipped_under(&setup, &nvme, (None, claim)),
+                built: Steps::new(BDF, &[], &Log::default()),
+            };
+            let built = super::bound::first_build(&mut steps).expect("the first build");
+            let (mut client, mut written) = (None, Vec::new());
+            let env = Environment::detached();
+            let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+            let bound = BoundConfig {
+                run: Duration::from_millis(200),
+                ..QUICK_BOUND
+            };
+            let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+            let outcome = super::bound::attach_and_bump(
+                &env,
+                built,
+                &mut steps,
+                PATIENT,
+                (wide, prepared, &mut client, line),
+                &bound,
+                &mut written,
+            )
+            .map(|(outcome, _watchdog, arena)| {
+                assert_eq!(release(arena), Ok(()));
+                outcome
+            });
+            assert_eq!(
+                outcome,
+                Ok(Ok(Some(SoakFailure::NeverServing))),
+                "the silent device ends no command, so the run closes short of serving"
+            );
+            let persisted = shard_record(&setup.state);
+            assert_eq!(
+                (persisted.generation.get(), persisted.attempts),
+                (1, 1),
+                "the persisted bump"
+            );
+            let written = String::from_utf8(written).expect("a receipt of text");
+            assert_eq!(
+                written.lines().next(),
+                Some("{\"tenure_session\": 4294967298}"),
+                "the receipt's first line names the session g * 2^32 + 2E of generation 1 and E = 1"
+            );
+            let commands = calls();
+            let submits = commands
+                .iter()
+                .filter(|call| **call == Call::Submit)
+                .count();
+            assert!(
+                submits > 0,
+                "the loop read the shard record through the run's store handle, which opened the record window \
+                 for the volume's first medium command"
+            );
+            assert_eq!(
+                gate_commands(),
+                [0; 3],
+                "a run on single reach sends no reservation command"
+            );
+            assert!(!scripted_attached(BDF), "the driver detached");
         },
     );
 }

@@ -360,6 +360,17 @@ names the member at fault as a path from the index's top.
   step 1 in the same change; the case
   `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
   `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
+- A step of RB-wave, RB-rollback or RB-emergency-stop holds what a person reads, waits for, decides, records,
+  sends and escalates, with the condition of each act. A rule for the deploy controller's own record, reads,
+  waits and sends stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
+  step's name, and a sentence that states what the code does and gives nobody an act stands in the runbook's
+  section "What the code does" under the heading "The code at step" with the step's number. The step links
+  both. A sentence moves between the three places word for word, with the rows of the word tables that hold
+  it. A change to a step's part of that document revises the runbook in the same change and raises its
+  revision, as a change to the step does: the document stands outside the digest that a rehearsal records.
+  The case `a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words` of the same command holds
+  the words of each runbook's steps to the number in its hand row of
+  `crates/kestrike-tools/tests/readiness_words/tables/RB-wave.json`.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
@@ -575,7 +586,10 @@ with the `kind` of the failed open or read
 nothing. A row's `limit` names
 the limit of the configuration that its shard's start or attach step waits
 behind, `AttachStartsPerWindow` or `EnrollInflightMax`, and reads `null` for
-every other row. `unit_holders` lists the shard and host of each unit the
+every other row. A shard whose named standby the loop reads silent and whose
+start waits behind the half of the start window that such shards share reads
+`null` as well, while the window holds fewer than `attach_starts_per_window`
+starts. `unit_holders` lists the shard and host of each unit the
 tick's admission counted against `enroll_inflight_max`
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both
 members). A document carries `limit` and
@@ -1119,7 +1133,7 @@ what the one sample showed and pass nothing; with an input that did not open it
 prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
 prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose record
 names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
-probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
+probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. On an x86-64 host whose segment's file stands on another file system than a tmpfs, a wait ends at the first reading whose cause is `UnorderedWriter`, and a run with no bound whose reading has that cause prints read 3 as failed with it. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe
@@ -1402,32 +1416,40 @@ shell-quoted word:
 unset -n kept new && unset -v kept new && [ -z "${kept+set}${new+set}" ] && echo reset
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
 # 2. The file's zone and version, then the reading: the reply, the match on a status line, the document, the reply. Go on only where the target proof holds.
+{
 sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" and . < 9007199254740992 then . else "no number this edit takes" end' -- {directory_file}
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
   journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
-  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), .directory_version, (.directory_read | tojson), .holds.operator, (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
+} 9>&-
 # 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
+{
 /usr/local/bin/kestrike-reconciler --help | grep -c '^ *kestrike-reconciler install ' &&
   new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
   sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
   echo "prepared $new"
+} 9>&-
 # 4. The check. Go on only behind exit 0 and a first line that names {directory_file} as the file last admitted and holds this step's edit alone.
+{
 refusal=$(mktemp) &&
   checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 printf '%s\n' "$checked"
+} 9>&-
 # 5. The install, the clock and the reading. Behind the "installed" line and exit 0, take the reading again until the edit ends.
-refusal=$(mktemp) &&
-  sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
+refusal=$(mktemp 9>&-) &&
+  sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 9>&- 2> "$refusal"
+{
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 date -u +%s
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
   journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
-  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), .directory_version, (.directory_read | tojson), .holds.operator, (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
+} 9>&-
 # 6. The release, behind the edit's end or a stop.
 exec 9>&-
 ```
@@ -1450,6 +1472,9 @@ of the edit in a directory in which only root and the operators can make or repl
 `reset` shows that `kept` and `new` name no file of an earlier edit in this shell, whose repair can have kept its
 `$kept`. Without it, as over a read-only `kept`, remove no file, release the lock where it was taken, and stop. A
 caller that already holds the lock on descriptor 9 of this shell runs the reset line alone and goes on at part 2.
+Parts 2 to 5 close descriptor 9 for each command that they start (`9>&-`), and `install` holds the lock as its standard
+input alone: a process that such a command leaves running would otherwise keep the lock past part 6. The shell itself
+keeps the lock through those braces. A command of the operator's own between two parts takes `9>&-` as well.
 Part 5 hands descriptor 9 to `install`, which takes the lock through it: exit 6 says that another holds the lock, or
 that a `sudo` policy put a pipe of its own in the place of standard input. Stop there, and release no lock to let a
 second run pass: the stop's own release ends this edit, and a new one begins at part 1 once the other holder is gone or
@@ -1461,9 +1486,11 @@ The last command of parts 2 and 5 is one reading: the unit's reply, the match on
 document and the reply again. The match is the one that
 [reading the reconciler status](#reading-the-reconciler-status) gives. It lets `dd` read the document only behind the
 proof that the invocation of the reply has published: where it prints no line, the command ends ahead of `dd`. Take
-every value from one reading, since a second can meet a later tick's document. A document **counts** where its `format`
-reads 8 or above, both replies read `ActiveState=active` and print one `InvocationID`, its `run.invocation` equals
-that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its
+every value from one reading, since a second can meet a later tick's document. Behind `run` it prints
+`directory_version`, the version that the loop works by, or `null` where it holds none, then `directory_read`, and then
+`holds.operator`, the `zone_hold` of that version, so a restore of the hold is counted by the first and the last. A
+document **counts** where its `format` reads 8 or above, both replies read `ActiveState=active` and print one
+`InvocationID`, its `run.invocation` equals that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its
 `run.directory` reads `{directory_file}`, character for character. Each tick rereads the path that
 `run.directory` prints
 ([Parameters](#parameters) states where the file stands so that the unit sees it). Where the running unit's own

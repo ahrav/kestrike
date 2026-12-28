@@ -6758,8 +6758,9 @@ fn a_stored_page_past_its_cap_or_a_record_of_other_pages_is_refused_sizing_pages
         page_cap: past.try_into().unwrap(),
         ..*read.value()
     };
+    let key = Key::Shard(wide.shard);
     let bytes = crate::failover::records::Record::encode(&wide);
-    crate::soak::planted(&setup.lock, Key::Shard(wide.shard), read.version(), bytes);
+    crate::soak::planted(&setup.lock, key, read.version(), bytes);
     let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
     assert!(
         (tenured.reason.as_deref())

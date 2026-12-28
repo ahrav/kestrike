@@ -285,6 +285,7 @@ impl Scene {
                 entry: *entry,
                 verdict: self.verdicts[&entry.host.get()],
                 answered: true,
+                read: true,
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
                 advanced_us: (self.advanced.get(&entry.host.get()).copied())
                     .unwrap_or(Some(u64::MAX)),
@@ -5397,7 +5398,15 @@ fn a_slot_s_failure_leaves_with_the_shard_s_active_volume() {
     let read = [0, wait_us + 1, stuck_us + 1].map(|at_us| failed(&scene, at_us));
     assert_eq!(read, [0, 0, 1], "the loop recorded no report of host 12");
     (scene.shards[0].record.active, scene.shards[0].active.volume) = (volume(2), volume(2));
-    assert_eq!(failed(&scene, stuck_us + 2), 0);
+    let at_us = START + stuck_us + 2;
+    assert!(cell.zone.survey.slots.failed(shard(1), host(12)));
+    let _ = cell.zone.silent(&scene.observation(), at_us);
+    let left = !cell.zone.survey.slots.failed(shard(1), host(12));
+    assert!(
+        left,
+        "the silent reading reads the failure that the plan reads"
+    );
+    assert_eq!(cell.zone.slots(&scene.observation(), at_us).len(), 0);
 }
 
 #[test]
@@ -5413,7 +5422,15 @@ fn a_slot_s_failure_leaves_with_the_host_s_instance() {
     assert_eq!([0, stuck_us + 1].map(|at_us| failed(&scene, at_us)), [0, 1]);
     let mut hosts = scene.listing.hosts.iter_mut();
     hosts.find(|entry| entry.host == host(12)).unwrap().instance = instance(112);
-    assert_eq!(failed(&scene, stuck_us + 2), 0);
+    let at_us = START + stuck_us + 2;
+    assert!(cell.zone.survey.slots.failed(shard(1), host(12)));
+    let _ = cell.zone.silent(&scene.observation(), at_us);
+    let left = !cell.zone.survey.slots.failed(shard(1), host(12));
+    assert!(
+        left,
+        "the silent reading reads the failure that the plan reads"
+    );
+    assert_eq!(cell.zone.slots(&scene.observation(), at_us).len(), 0);
 }
 
 #[test]
@@ -9444,7 +9461,62 @@ fn an_exit_the_survey_does_not_admit_keeps_its_step_and_leaves_the_zone_s_unit()
             [1],
             "{phase:?}"
         );
+        let mut unread = exit_scene(HostEvidence::Lost, PageZero::Unfenced, phase);
+        unread.shards[0].page_zero = Some(Err(StoreError::Unavailable));
+        let mut renamed = exit_scene(HostEvidence::Lost, PageZero::Unfenced, phase);
+        let cause = &mut renamed.shards[0].receipt.as_mut().unwrap().cause;
+        *cause = crate::failover::loss::Cause::OwnerLostUnfenced {
+            owner: host(OWNER + 1),
+            attempts: 0,
+            run: 1,
+        };
+        let stopped = [
+            (unread, &[1][..], "unread"),
+            (renamed, &[1, 2], "another owner"),
+        ];
+        for (mut stopped, steps, why) in stopped {
+            lost(&mut stopped);
+            let planned = replaced_shards(&stopped.plan_under(&bounds));
+            assert_eq!(planned, steps, "{phase:?}, {why}");
+        }
     }
+    let holds = |scene: &mut Scene| {
+        lost(scene);
+        scene.shards[1].receipt = Some(crate::failover::loss::Receipt {
+            phase: Phase::Created(VolumeId::new("vol-0d").unwrap()),
+            ..receipt()
+        });
+    };
+    let host_of = |plan: &Plan| {
+        let found = plan.steps.iter().find_map(|step| match *step {
+            Step::Replace { shard, host, .. } if shard.get() == 1 => Some(host),
+            _ => None,
+        });
+        found.expect("a replace step of shard 1")
+    };
+    let mut returning = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Created(made));
+    holds(&mut returning);
+    let planned = replaced_shards(&returning.plan_under(&bounds));
+    assert_eq!(
+        planned,
+        [2],
+        "an admitted exit waits for the unit another holds"
+    );
+    let mut retired = volume_record();
+    (retired.volume, retired.state) = (made, VolumeState::Retired);
+    for owner in [HostEvidence::Live, HostEvidence::Lost] {
+        let mut parked = exit_scene(owner, PageZero::Unfenced, Phase::Created(made));
+        parked.shards[0].replacement = Some(retired.clone());
+        lost(&mut parked);
+        let plan = parked.plan_under(&bounds);
+        assert_eq!(replaced_shards(&plan), [1, 2], "{owner:?}");
+        assert_eq!(host_of(&plan), None, "{owner:?}");
+    }
+    let mut waiting = exit_scene(HostEvidence::Live, PageZero::Unfenced, Phase::Created(made));
+    lost(&mut waiting);
+    assert_eq!(host_of(&waiting.plan_under(&bounds)), None);
+    let going = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Created(made));
+    assert!(host_of(&going.plan_under(&bounds)).is_some());
 }
 
 #[test]
@@ -9498,7 +9570,7 @@ fn an_open_exit_s_hold_latch_keeps_its_step_while_another_receipt_holds_the_zone
     let scene_of = |others: usize| {
         let mut scene = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Open);
         let judged = &mut scene.shards[0].judgement;
-        (judged.health, judged.complete, judged.others) = (Some(Health::Lost), false, others);
+        (judged.health, judged.complete, judged.others) = (Some(Health::Lost), true, others);
         scene.shards[1].judgement.health = Some(Health::Lost);
         scene.shards[1].receipt = Some(Receipt {
             phase: Phase::Created(made),
@@ -13312,4 +13384,178 @@ fn the_takeover_fence_s_held_detach_of_an_ended_owner_keeps_its_line_under_a_tra
         "the hold keeps no step of the fence back, so the fence's line stands"
     );
     assert_eq!(refused_under(&scene, OWNER, detach, &[(1, 13)]), held);
+}
+
+/// The plan of `observed` at `START` with no silent shard, no unit and no start credit but `starts`, under the
+/// slot memory `slots`.
+fn plan_marked(
+    observed: &Observation,
+    bounds: &ZoneBounds,
+    starts: &BTreeMap<(Shard, Host, VolumeId), u64>,
+    slots: &Slots,
+) -> Plan {
+    let marks = (&BTreeSet::new(), slots);
+    plan_seen(observed, bounds, starts, marks, &[], (&Moves::NONE, &[]))
+}
+
+/// LISTED-STANDBY over a volume whose record names another shard. The named, enrolled standby 13 has failed by
+/// its slot's clock, a whole listing omits its instance and the directory lists no third host, so the
+/// enrollment reserves nobody and the standby keeps its `Attach` request. HOLD-UNDER-NAMED-SHARD holds that
+/// step back, and `Plan::refused` names it once. A plan that lists the standing request beside the step it
+/// already held back names it twice, and the tick counts two refusals of one step.
+#[test]
+fn a_timed_out_standby_s_attach_over_a_volume_of_another_shard_is_refused_once() {
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume_record())]);
+    scene.shards[0].active.shard = Some(shard(2));
+    scene.volumes = vec![listed(volume(1), &[OWNER])];
+    let kept = |entry: &HostEntry| [OWNER, 13].contains(&entry.host.get());
+    scene.listing.hosts.retain(kept);
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(13),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let bounds = bounds_with(|_| {});
+    let inside = plan_silent_under(&scene, &bounds, &BTreeSet::new(), &[]);
+    assert_eq!(
+        (&inside.steps[..], &inside.refused[..]),
+        (&[][..], &[attach][..]),
+        "control"
+    );
+    let failed = [(shard(1), host(13))];
+    let past = plan_silent_under(&scene, &bounds, &BTreeSet::new(), &failed);
+    assert_eq!(
+        (&past.steps[..], &past.refused[..]),
+        (&[][..], &[attach][..])
+    );
+}
+
+/// LISTED-STANDBY behind a failed successor. The named, enrolled standby 13 has failed by its slot's clock and a
+/// whole listing omits its instance. Host 12, reserved in its place, holds the census entry and an enrolled
+/// attach, and has failed for the slot in its turn; the directory lists no further host. The enrollment then
+/// reserves nobody, so the standby's `Attach` request stands on the survey. A plan that counts the census
+/// entry of a failed host as a displacement gives the shard no step until the standby's failure expires.
+#[test]
+fn a_timed_out_standby_keeps_its_attach_request_behind_a_successor_that_failed_in_its_turn() {
+    let mut active = volume_record();
+    live_attach(&mut active, 12, true);
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), active)]);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    scene.volumes = vec![listed(volume(1), &[OWNER, 12])];
+    let kept = |entry: &HostEntry| [OWNER, 12, 13].contains(&entry.host.get());
+    scene.listing.hosts.retain(kept);
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(13),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let attaches = |plan: &Plan| -> Vec<Step> {
+        let attach = |step: &&Step| matches!(step, Step::Attach { .. });
+        plan.steps.iter().filter(attach).copied().collect()
+    };
+    let bounds = bounds_with(|_| {});
+    let standby = [(shard(1), host(13))];
+    let resumed = plan_silent_under(&scene, &bounds, &BTreeSet::new(), &standby);
+    assert_eq!(
+        attaches(&resumed),
+        [],
+        "control: the successor's enrollment goes on"
+    );
+    let both = [(shard(1), host(13)), (shard(1), host(12))];
+    let plan = plan_silent_under(&scene, &bounds, &BTreeSet::new(), &both);
+    assert_eq!(attaches(&plan), [attach], "{:?}", state_of(&plan, 1));
+}
+
+/// The scene of `a_start_reserves_the_host_whose_first_record_leaves_the_owner_s_mark_its_row`: fifteen of sixteen
+/// event rows, where the first record of host 16 alone leaves the owner's mark a row. Host 16 failed for the
+/// slot and its failure has stood out its two bounds, so the failure's time alone still ranks it. The start
+/// reserves host 16: a record that fits ranks ahead of the failure's time. An order that reads the failure
+/// first reserves host 12, whose record leaves the fence no row for the owner's mark.
+#[test]
+fn a_start_ranks_a_first_record_that_fits_ahead_of_a_failure_that_stood_out_its_bounds() {
+    use crate::failover::records::MAX_EVENTS;
+    let scene = start_scene(MAX_EVENTS - 1, None, &[OWNER], None);
+    let observed = scene.observation();
+    let bounds = bounds_with(|_| {});
+    let untried = plan_marked(&observed, &bounds, &BTreeMap::new(), &Slots::default());
+    assert_eq!(reserves(&untried), [(1, 16)], "control");
+    let ranked = Slots::default().failed_at((shard(1), host(16)), volume(1), 0, false);
+    let plan = plan_marked(&observed, &bounds, &BTreeMap::new(), &ranked);
+    assert_eq!(reserves(&plan), [(1, 16)]);
+    let out = Slots::default().failed_at((shard(1), host(16)), volume(1), 0, true);
+    let plan = plan_marked(&observed, &bounds, &BTreeMap::new(), &out);
+    assert_eq!(
+        reserves(&plan),
+        [(1, 12)],
+        "a failure inside its bounds is no candidate"
+    );
+}
+
+/// Three hosts can take shard 1's new attach and rank alike but for their marks: host 12 carries the move mark,
+/// host 16 the time of a failure that stood out its bounds, host 18 neither. The start window of one start is
+/// full with host 16's own start, which the window still holds. The admission tries the order with both marks,
+/// which names host 18 and which the window stops, then the order without the failure's time, which names
+/// host 16, whose start is paid: the plan reserves host 16 and admits no start beyond the one the window
+/// held. An admission that falls back to the order without both marks alone names host 12, which the window
+/// stops as well, and reserves nobody.
+#[test]
+fn a_full_window_admits_the_paid_start_of_a_host_that_only_its_failure_s_time_ranks_behind() {
+    let scene = Scene::standby_needs(1);
+    let observed = scene.observation();
+    let bounds = bounds_with(|config| config.attach_starts_per_window = 1);
+    let none = BTreeMap::new();
+    let marked = Slots::moved_to((shard(1), volume(1)), 1, &[host(12)]).failed_at(
+        (shard(1), host(16)),
+        volume(1),
+        0,
+        false,
+    );
+    let open = plan_marked(&observed, &bounds, &none, &marked);
+    assert_eq!(reserves(&open), [(1, 18)], "control: an open window");
+    let unmarked = plan_marked(&observed, &bounds, &none, &Slots::default());
+    assert_eq!(reserves(&unmarked), [(1, 12)], "control: no mark");
+    let paid = (shard(1), host(16), volume(1));
+    let starts = BTreeMap::from([(paid, START)]);
+    let plan = plan_marked(&observed, &bounds, &starts, &marked);
+    assert_eq!(reserves(&plan), [(1, 16)], "{:?}", plan.shards[0].limit);
+    assert_eq!(plan.starts, [paid]);
+}
+
+/// LISTED-STANDBY beside a live owner: the named, enrolled standby 13 has failed by its slot's clock, a whole
+/// listing omits its instance, and its held report states a takeover refused `Unfenced`. A statement with a
+/// `Report age`, in a report read within one period and one tick, keeps the standby its place and its `Attach`
+/// request for the takeover's bound (`fence_us + silent_us`) from the survey that failed it. A statement with
+/// no age, and one that stands past that bound, keep nothing: the standby reads timed out and the start reserves
+/// another host. A plan that reads the refusal's shape alone keeps a standby that can not attach in its place
+/// for as long as its process restates the refusal.
+#[test]
+fn a_refused_takeover_keeps_a_timed_out_standby_its_place_for_the_takeover_s_bound_alone() {
+    use super::takeover_fence::{FRESH_US, nominating};
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume_record())]);
+    scene.volumes = vec![listed(volume(1), &[OWNER])];
+    let record = scene.shards[0].record;
+    let bounds = bounds_with(|_| {});
+    let takeover_us = bounds.fence_us() + bounds.silent_us();
+    assert!(takeover_us < START);
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(13),
+        target: Target::of(&record),
+    };
+    let mut plan = |age_us: Option<u64>, failed_us: u64| {
+        let report = scene.reports.get_mut(&13).unwrap();
+        report.entries = vec![nominating(&record, age_us)];
+        let mut observed = scene.observation();
+        let views = &mut observed.zone.as_mut().unwrap().hosts;
+        let standby = views.iter_mut().find(|view| view.entry.host == host(13));
+        standby.unwrap().gap_us = Some(0);
+        let slots = Slots::default().failed_at((shard(1), host(13)), volume(1), failed_us, true);
+        plan_marked(&observed, &bounds, &BTreeMap::new(), &slots)
+    };
+    let waits = plan(FRESH_US, START - takeover_us);
+    assert_eq!(waits.steps, [attach], "control: inside the bound");
+    let unaged = plan(None, START - takeover_us);
+    assert_eq!(reserves(&unaged).len(), 1, "no age: {:?}", unaged.steps);
+    let late = plan(FRESH_US, START - takeover_us - 1);
+    assert_eq!(reserves(&late).len(), 1, "past the bound: {:?}", late.steps);
 }
