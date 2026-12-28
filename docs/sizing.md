@@ -228,7 +228,10 @@ the plan takes its command table, its request slots and its buffers from one
 rule: from the commands its driver keeps accepted at once, from the buffers
 the plan grants and from those rates. State the provisioned figures and none
 that the provider does not guarantee, and state them again where the volume
-or its rate changes. One key without the other is refused by both keys.
+or its rate changes. One key without the other is refused by both keys. The
+zone's adapter creates each volume as io2 with the IOPS of its spec, and the
+spec gives the two figures for that volume's owner (`VolumeSpec::rates`):
+the IOPS, and 0.256 MiB a second for each of them up to 4,000 MiB a second.
 
 For an io2 volume of 16,000 operations and 4,194,304,000 bytes a second,
 under a `report_deadline_us` of 100,000, the plan asks its driver for a table
