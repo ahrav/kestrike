@@ -22,9 +22,16 @@ use super::spread::{Spread, left, live, lose, records, settle, wait};
 /// The hosts that replace others are numbered from here on.
 const FRESH: u64 = 101;
 
-/// `old` reads retired and `fresh`, an empty host in its partition and color, joins the zone; the loop then places
-/// standbys until it places no more.
+/// [`join`], and the loop then places standbys until it places no more.
 fn replace(cell: &mut Cell, old: u64, fresh: u64) {
+    join(cell, old, fresh);
+    // The loop reads a joined host live from its second report on, and the settling counts no change before.
+    (0..6).for_each(|_| drop(cell.tick()));
+    settle(cell);
+}
+
+/// `old` reads retired and `fresh`, an empty host in its partition and color, joins the zone.
+fn join(cell: &mut Cell, old: u64, fresh: u64) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     listing.version += 1;
     let at = listing.hosts.iter().position(|row| row.host == host(old));
@@ -50,9 +57,6 @@ fn replace(cell: &mut Cell, old: u64, fresh: u64) {
     cell.fixture.reboot(fresh);
     cell.fixture.hosts = fresh;
     cell.silent.retain(|&number| number != fresh);
-    // The loop reads a joined host live from its second report on, and the settling counts no change before.
-    (0..6).for_each(|_| drop(cell.tick()));
-    settle(cell);
 }
 
 /// The roles of each live host: the shards it owns, and those it stands by for.
@@ -460,6 +464,79 @@ fn outside_replaced_hosts_and_then_a_lost_partition() {
             life.seed,
             hosts.len(),
             behind(&mut cell, &hosts),
+        )
+    });
+}
+
+/// One host is lost and its replacement takes attaches and never enrolls, at the loop's default rates: the shards with
+/// no standby at each 20th tick, the tick on which none is left, and the most census entries that name that host.
+#[test]
+fn outside_a_replacement_that_never_enrolls() {
+    if std::env::var_os("OZS_COUNTS").is_none() {
+        return eprintln!("not run: OZS_COUNTS asks for the counts");
+    }
+    let mut work = Vec::new();
+    for (hosts, partitions) in [(12, 4), (24, 4), (26, 4), (48, 4), (48, 8)] {
+        for cap in [6, 10] {
+            for lost in [1, 2, 3, 4] {
+                for sick in [false, true] {
+                    work.push((hosts, partitions, cap, lost, sick));
+                }
+            }
+        }
+    }
+    across(&work, |&(hosts, partitions, cap, lost, sick)| {
+        let shards = if hosts == 26 {
+            111
+        } else {
+            10 * (hosts / 2 - 1)
+        };
+        let life = Life {
+            zone: Spread {
+                hosts,
+                partitions,
+                colors: 2,
+            },
+            shards: shards as u32,
+            cap,
+            rounds: 0,
+            seed: 0,
+            shipped: true,
+            handed: 0,
+        };
+        let (mut cell, _) = lived(&life);
+        lose(&mut cell, &[lost]);
+        let ahead = left(&cell);
+        if sick {
+            cell.unenrolled.push(FRESH);
+        }
+        join(&mut cell, lost, FRESH);
+        let (mut reads, mut none, mut most) = (Vec::new(), None, 0);
+        for tick in 1..=600 {
+            wait(&mut cell, 1);
+            let now = left(&cell);
+            if tick % 20 == 0 {
+                reads.push(now);
+            }
+            if now == 0 && none.is_none() {
+                none = Some(tick);
+            }
+            let census = census_of(cell.store());
+            let named = records(&cell).filter(|(_, record)| {
+                let slot = census.as_ref().and_then(|census| census.slot(record.shard));
+                slot.is_some_and(|entry| entry.host == host(FRESH))
+            });
+            most = most.max(named.count());
+        }
+        // A second host goes down then, and its shards' standbys take over.
+        lose(&mut cell, &[lost + 4]);
+        let behind = (0..600).position(|_| {
+            wait(&mut cell, 1);
+            left(&cell) == 0
+        });
+        format!(
+            "SICK\thosts {hosts}\tpartitions {partitions}\tcap {cap}\tlost {lost}\tsick {sick}\tbare ahead {ahead}\tnone at {none:?}\tmost entries {most}\tthen none at {behind:?} of a further loss, left {}\t{reads:?}",
+            left(&cell)
         )
     });
 }
