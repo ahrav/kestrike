@@ -7444,3 +7444,52 @@ fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_
     let refusal = refused(&counted, None);
     assert!(refusal.ends_with(other), "counts beside whole: {refusal}");
 }
+
+/// A reader that counts a restart row by its place alone, or that takes its words from load's, reads other sums here.
+#[test]
+fn a_restart_holds_a_row_of_each_word_and_sums_the_hit_and_the_acknowledged_fill_alone() {
+    let first = "[9200050,9950000,9950280,\"get\",4,1048576,\"hit\"]\n";
+    let last = "[11866716,11866720,11867000,\"get\",1,1048576,\"hit\"]\n";
+    let (from, to) = (SAMPLES.find(first).unwrap(), SAMPLES.find(last).unwrap());
+    let words = [
+        ("get", "hit", 10),
+        ("get", "miss", 20),
+        ("get", "refused", 30),
+        ("get", "error", 40),
+        ("get", "mismatched", 50),
+        ("fill", "acked", 60),
+        ("fill", "refused", 70),
+        ("fill", "error", 80),
+    ];
+    let rows: String = (words.iter())
+        .map(|(op, word, bytes)| {
+            format!("[9200050,9950000,9950280,\"{op}\",4,{bytes},\"{word}\"]\n")
+        })
+        .collect();
+    let text = [&SAMPLES[..from], &rows, &SAMPLES[to + last.len()..]].concat();
+    let figures = |text: &str| -> Vec<(u64, u64, u64)> {
+        let parts = parts(text, &header()).unwrap();
+        let figures = parts.iter();
+        figures
+            .map(|part| (part.rows, part.hit_bytes, part.fill_bytes))
+            .collect()
+    };
+    let mut expected = figures(SAMPLES);
+    expected[3] = (8, 10, 60);
+    assert_eq!(figures(&text), expected);
+    let unread = "the samples file holds no whole restart in its place".to_owned();
+    for (op, word) in [
+        ("fill", "hit"),
+        ("fill", "miss"),
+        ("fill", "mismatched"),
+        ("get", "acked"),
+    ] {
+        let row = format!("[9200050,9950000,9950280,\"{op}\",4,10,\"{word}\"]\n");
+        let text = [&SAMPLES[..from], &row, &SAMPLES[to + last.len()..]].concat();
+        assert_eq!(
+            parts(&text, &header()).map(drop),
+            Err(unread.clone()),
+            "{op} {word}"
+        );
+    }
+}

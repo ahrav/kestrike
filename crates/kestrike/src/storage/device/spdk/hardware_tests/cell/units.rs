@@ -948,7 +948,7 @@ pub(crate) fn awaited_by(
 
 /// `ended` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
-/// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
+/// of those units, and between two listings it sleeps for the smaller of `POLL` and the time left to `limit_us`. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 ///
 /// After each listing, `ended` keeps a recorded unit and its reason if a row of that listing names the unit or
 /// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
@@ -999,13 +999,13 @@ pub(crate) fn ended_by(
         asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
-        if !clock().is_some_and(|now| now < limit_us) {
+        let Some(now) = clock().filter(|&now| now < limit_us) else {
             let late = match live.is_empty() {
                 true => "the cycle's units were listed at or past the limit",
                 false => "a unit of the cycle stayed active past the limit",
             };
             return Err(beside(late.to_owned(), &left));
-        }
+        };
         if live.is_empty() {
             return match left.is_empty() {
                 true => Ok(ended_now),
@@ -1040,7 +1040,7 @@ pub(crate) fn ended_by(
         if !refused.is_empty() {
             return Err(beside(refused.join("; "), &left));
         }
-        pause(POLL);
+        pause(POLL.min(Duration::from_micros(limit_us - now)));
     }
 }
 
