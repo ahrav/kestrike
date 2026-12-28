@@ -23,7 +23,6 @@ use crate::args::Parsed;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python;
-use crate::quint_check::forms::opening_end;
 use crate::stream::{catch_file_size_signal, emit};
 
 pub struct Model {
@@ -494,9 +493,9 @@ pub(super) fn read_model(
     source: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Vec<u8>, String> {
-    let (mut bytes, _) = bounded(source, close).map_err(at(source))?;
-    bytes.truncate(opening_end(&bytes));
-    Ok(bytes)
+    bounded(source, close)
+        .map(|(bytes, _)| bytes)
+        .map_err(at(source))
 }
 
 pub(super) fn write_inputs(

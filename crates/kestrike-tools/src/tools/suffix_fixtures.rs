@@ -5,11 +5,14 @@
 //! and the model's digest.
 
 use std::ffi::OsString;
+use std::fmt::Display;
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
 use crate::fixtures::{self, Model, Style};
-use crate::quint_check::suffix;
+use crate::quint_check::{first_module, suffix};
+use crate::temp_dir::make_temp_dir;
 
 pub const NAME: &str = "suffix_fixtures";
 
@@ -22,5 +25,29 @@ pub(crate) const MODEL: Model = Model {
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    fixtures::write(&MODEL, top, args, &suffix::writer_traces(), fixtures::keep)
+    let write =
+        |top: &Path| fixtures::write(&MODEL, top, args, &suffix::writer_traces(), fixtures::keep);
+    let Ok(module) = first_module(&top.join("quint"), "suffix.qnt") else {
+        return write(top);
+    };
+    let staged = match make_temp_dir("suffix-fixtures-", &std::env::temp_dir()) {
+        Ok(staged) => staged,
+        Err(error) => return failed(&error),
+    };
+    let models = staged.join("quint");
+    let placed =
+        fs::create_dir(&models).and_then(|()| fs::write(models.join("suffix.qnt"), module));
+    let code = match placed {
+        Ok(()) => write(&staged),
+        Err(error) => failed(&format!("{}: {error}", models.display())),
+    };
+    match fs::remove_dir_all(&staged) {
+        Err(error) if code == 0 => failed(&format!("{}: {error}", staged.display())),
+        _ => code,
+    }
+}
+
+fn failed(error: &dyn Display) -> u8 {
+    eprintln!("{NAME}: {error}");
+    1
 }

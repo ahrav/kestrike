@@ -274,15 +274,20 @@ pub fn verify_fixtures(
     let mut digests = BTreeMap::new();
     for trace in declared {
         if !digests.contains_key(trace.model.as_str()) {
-            let bytes = read(&super::forms::pure_joined(source, &trace.model))?;
-            let module = &bytes[..super::forms::opening_end(&bytes)];
-            digests.insert(trace.model.as_str(), python::hexdigest(module));
+            let module = first_module(source, &trace.model)?;
+            digests.insert(trace.model.as_str(), python::hexdigest(&module));
         }
     }
     for trace in declared {
         check(directory, key, trace, &digests[trace.model.as_str()])?;
     }
     Ok(())
+}
+
+pub(crate) fn first_module(source: &Path, model: &str) -> Result<Vec<u8>, Refusal> {
+    let mut bytes = read(&super::forms::pure_joined(source, model))?;
+    bytes.truncate(super::forms::opening_end(&bytes));
+    Ok(bytes)
 }
 
 fn unique(traces: &[Trace]) -> Result<BTreeSet<&str>, Refusal> {

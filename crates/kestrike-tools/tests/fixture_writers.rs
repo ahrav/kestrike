@@ -13,6 +13,7 @@ use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::fixtures::Style;
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::quint_check::forms::opening_end;
 
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::started;
@@ -1277,8 +1278,9 @@ exec "${0%/*}/quint" "$@"
             writer.tool
         );
         let traces = committed(writer);
-        let model = fs::read(top().join("quint").join(format!("{}.qnt", writer.model)))
+        let mut model = fs::read(top().join("quint").join(format!("{}.qnt", writer.model)))
             .expect("the model reads");
+        model.truncate(opening_end(&model));
         for trace in &traces {
             let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
                 .expect("the trace is written");

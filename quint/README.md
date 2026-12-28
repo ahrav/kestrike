@@ -4547,8 +4547,8 @@ scheduler. The bounds stand in the module's own text, so its cases bind none.
 | `closed-mutant-close-read-ahead-of-the-gate-alone` | A claim samples the close ahead of the gate and does not read it again: it takes the returned unit and writes it, which breaks `ClosedReleaseUnclaimed`. |
 | `closed-mutant-placement-writes-with-the-close-unread` | A shard hold that reads no close lets a placement write the returned unit, which breaks `ClosedReleaseUnclaimed`. |
 
-`closed-safety` took 257 and 259 seconds at eight workers in two runs on a
-32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
+`closed-safety` took 257 and 262 seconds at eight workers in two runs, the
+second beside two other runs, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
 that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 
 What the module leaves out: one claim runs at a time, ends at its write or at a
