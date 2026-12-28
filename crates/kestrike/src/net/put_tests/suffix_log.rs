@@ -1,6 +1,8 @@
-//! A PUT whose record the tenure's suffix log cannot take, as the wire and the volume show it: its PREPARE draws
-//! the PUT ERROR ahead of any READY, the uploading client ends `Failed` with that status, and the volume submits
-//! no payload write for it.
+//! A PUT that the tenure's suffix log turns back at its reservation, as the wire and the volume show it: its
+//! PREPARE draws the PUT ERROR ahead of any READY, the uploading client ends `Failed` with that status, and the
+//! volume submits no payload write for it. The reservation asks of a required log that never opened and of the
+//! plan of the widest record for the PUT's count of extents; what else the log refuses, it refuses at the
+//! publication.
 //!
 //! Each case runs one scene on one thread over the simulated link, device and clock. The scene's volume attaches
 //! under its storage's prefix layout, whose delta region holds [`REGION`] blocks, and a case opens the tenure's
@@ -37,7 +39,8 @@ use crate::storage::record::Crc32c;
 use crate::storage::volume_fixture::prefix_layout;
 use crate::storage::{CacheVersion, Readiness, WorkBudget};
 
-/// The delta blocks of the scenes' layout: the tenure's bound lies this many blocks past the log's start.
+/// The delta blocks of the scenes' layout: the tenure's bound lies this many blocks past the log's start, as no
+/// scene's log turns.
 const REGION: u64 = 9;
 
 /// Limits no case reaches by itself: the open block is sealed by the case alone, the queue and the uncertified

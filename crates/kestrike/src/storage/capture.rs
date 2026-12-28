@@ -876,15 +876,17 @@ impl<P: Platform> Storage<P> {
         tried
     }
 
-    /// Whether the tenure's suffix log can take the record of a FILL of `extents` extents as the log stands. A
-    /// PUT's reservation asks ahead of its claim, and again ahead of the shard hold of an object of several
-    /// extents, so a FILL whose record the log would refuse writes no payload. The call is the owner thread's:
+    /// Whether the tenure's suffix log can take the widest record of a FILL of `extents` extents, a REPLACE, as
+    /// the log stands. A PUT's reservation asks ahead of its claim, and again ahead of the shard hold of an object
+    /// of several extents, so a FILL that a required and unopened log or the plan of that record refuses writes
+    /// no payload. The call is the owner thread's:
     /// one counted try of the `capture` mutex reads the log's requirement, its opening, its head and open block,
     /// the payload the log counts, which the plan holds against the payload cap, its reserved and
     /// certified ends, the tenure's bound and the capacity under one hold
     /// ([`SuffixLog::admits_fill`](super::recovery::suffix::SuffixLog::admits_fill)), so the answer is of one
     /// state of one tenure's log. The answer reserves nothing: the log can move before the publication, whose
-    /// append stays the guard (REFUSE-BEFORE-ACK).
+    /// append stays the guard (REFUSE-BEFORE-ACK). The record asked about is the widest for the count of
+    /// extents, so a FILL whose narrower record would fit can be refused here.
     ///
     /// A storage that is closed, or whose readiness refuses fills, reads no log and answers `Ok`: the claim or
     /// the hold behind this call refuses the FILL, ahead of any payload write, under the volume's own cause
@@ -895,19 +897,20 @@ impl<P: Platform> Storage<P> {
     /// A try that finds the mutex held or poisoned, and a storage in finalization, read no log and answer `Ok`
     /// as well. A held mutex shows nothing of the log's ends, and a log that a poisoned capture closed refuses at
     /// the publication alone. The publication alone also refuses a record whose body the log refuses, a full
-    /// queue, a stalled block and a membership at the log's entry cap.
+    /// queue, a stalled block and a membership whose projected replay bound exceeds the log's entry cap, also
+    /// where one of them stands as the reservation asks: the question reads none of them, and such a FILL
+    /// writes its payload first.
     ///
     /// The call debits no work budget: its one try of the mutex and the plan's comparisons are a fixed allowance
     /// beside the work a caller's reservation is funded with.
     ///
     /// # Errors
     ///
-    /// - `HistoryUnready` for a required log that never opened, and for a record that would end at or past the
-    ///   reserved end, or the certified end plus the uncertified allowance, below the capacity and within the
-    ///   payload cap.
-    /// - `HistoryFull` for a record that would end at or past the tenure's bound or the capacity the log holds,
-    ///   and for a record whose body and part headers would take the payload the log counts past the payload
-    ///   cap.
+    /// - `HistoryUnready` for a required log that never opened, and where the widest record for `extents`
+    ///   extents would end at or past the reserved end, or the certified end plus the uncertified allowance,
+    ///   below the capacity and within the payload cap.
+    /// - `HistoryFull` where that record would end at or past the tenure's bound or the capacity the log holds,
+    ///   and where its body and part headers would take the payload the log counts past the payload cap.
     pub(crate) fn admits_fill_record(&self, extents: u32) -> Result<(), FillReserveError> {
         if self.is_closed() || self.readiness.fill_refusal().is_some() {
             return Ok(());
