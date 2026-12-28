@@ -117,9 +117,13 @@ fn places(scopes: &[Prepared], name: &str, gate: &mut Gate<'_>) -> Vec<(usize, R
     selected
 }
 
-/// The key of one walk: an id's module path, the package selector, where the lookup starts and
-/// the name of the build it reads for.
-type Walk = (Option<String>, OsString, Root, String);
+/// The key of one lookup's walks: an id's module path, the package selector and where the
+/// lookup starts.
+type Walk = (Option<String>, OsString, Root);
+
+/// The scopes one lookup reaches under each build it was read for, by the build's name. Two
+/// builds that reach the same texts hold the same scopes.
+type Builds = Vec<(String, Rc<[Prepared]>)>;
 
 /// A [`Start`] as a key holds it.
 #[derive(PartialEq, Eq, Hash)]
@@ -199,7 +203,7 @@ fn leaf(test: &str) -> Option<&str> {
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
-    scopes: HashMap<Walk, Rc<[Prepared]>>,
+    scopes: HashMap<Walk, Builds>,
     /// The selection kept for an id that is read from each root of its package.
     definitions: HashMap<(String, OsString), Definition>,
     /// The selection kept for an id that is read from one root, for that root and build.
@@ -225,7 +229,10 @@ impl<'a> Reader<'a> {
 
     /// The scopes of `test`'s module path in `crate_name` from where `start` names, as the
     /// build named `build` holds them, for which `gate` answers. One name stands for one
-    /// build while the reader lives: the scopes are kept under it.
+    /// build while the reader lives: the scopes are kept under it. Each build is walked with
+    /// its own gate, and a build whose walk reaches the texts that another build of the same
+    /// lookup reached takes that build's scopes: a text's masked code and its functions are
+    /// read from the text alone, so one read of them stands for every build that reaches it.
     fn rooted(
         &mut self,
         test: &str,
@@ -235,32 +242,45 @@ impl<'a> Reader<'a> {
         gate: &mut Gate<'_>,
     ) -> Result<Rc<[Prepared]>, PathError> {
         let path = test.rsplit_once("::").map(|(path, _)| path.to_owned());
-        let root = Root::of(start);
-        let key = (path, crate_name.to_owned(), root, build.to_owned());
-        if let Some(scopes) = self.scopes.get(&key) {
+        let key = (path, crate_name.to_owned(), Root::of(start));
+        let kept = self.scopes.get(&key);
+        let kept = kept.and_then(|builds| builds.iter().find(|(name, _)| name == build));
+        if let Some((_, scopes)) = kept {
             return Ok(Rc::clone(scopes));
         }
         let declared = &mut self.declared;
         let found = scopes_from(self.top, test, crate_name, start, declared, gate)?;
-        let found: Rc<[Prepared]> = found
-            .into_iter()
-            .map(|scope| {
-                let code = rust_text::code(&scope.text);
-                let modules = inline_spans(&code);
-                let groups = (start != Start::Roots).then(|| nested(&code));
-                Prepared {
-                    crate_name: scope.crate_name,
-                    text: scope.text,
-                    code,
-                    modules,
-                    groups,
-                    functions: OnceCell::new(),
-                    opens_file: scope.opens_file,
-                }
-            })
-            .collect();
-        self.scopes.insert(key, Rc::clone(&found));
-        Ok(found)
+        let builds = self.scopes.entry(key).or_default();
+        let reached = |kept: &[Prepared]| {
+            kept.len() == found.len()
+                && kept.iter().zip(&found).all(|(kept, scope)| {
+                    kept.crate_name == scope.crate_name
+                        && kept.opens_file == scope.opens_file
+                        && kept.text == scope.text
+                })
+        };
+        let scopes = match builds.iter().find(|(_, kept)| reached(kept)) {
+            Some((_, kept)) => Rc::clone(kept),
+            None => found
+                .into_iter()
+                .map(|scope| {
+                    let code = rust_text::code(&scope.text);
+                    let modules = inline_spans(&code);
+                    let groups = (start != Start::Roots).then(|| nested(&code));
+                    Prepared {
+                        crate_name: scope.crate_name,
+                        text: scope.text,
+                        code,
+                        modules,
+                        groups,
+                        functions: OnceCell::new(),
+                        opens_file: scope.opens_file,
+                    }
+                })
+                .collect(),
+        };
+        builds.push((build.to_owned(), Rc::clone(&scopes)));
+        Ok(scopes)
     }
 
     /// `definition` gives the scopes `test` reaches in `crate_name` from where `start` names,
