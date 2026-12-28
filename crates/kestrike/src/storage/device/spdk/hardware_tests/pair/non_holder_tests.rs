@@ -785,8 +785,9 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
 ///   that holds the directory to its entry alone, or the local record to the assignment alone, starts an
 ///   environment over the first, whose attach then refuses the volume. A step that holds the assignment only
 ///   beside a local record connects for the second.
-/// - Entry 1 over a local record and an assignment of another instance than the host shows. A step that holds
-///   the assignment's volume and not its instance starts.
+/// - Entry 1 over a local record and an assignment of another instance than the host shows, then that
+///   assignment with no local record. A step that holds the assignment's volume and not its instance starts
+///   over the first. A step that holds the instance only beside a local record connects for the second.
 /// - Entry 1 over a local record of another attachment beside the fixture's assignment, which names the
 ///   host's instance and the mapped volume. A step that holds the assignment to the host and the mappings,
 ///   and no local record to the assignment, starts an environment whose attach then refuses the record.
@@ -899,6 +900,7 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             over(Some(&record_elsewhere), &assigned_elsewhere),
             over(None, &assigned_elsewhere),
             over(Some(&record_there), &assigned_there),
+            over(None, &assigned_there),
             begun(1, 1, 0o700, &[("authority", Some(&record_earlier))]),
             begun(1, 1, 0o700, &alone),
         ],
@@ -914,6 +916,7 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             (None, 1, 0, true),
             other_volume.clone(),
             other_volume,
+            other_instance.clone(),
             other_instance,
             refused("the state directory's assignment does not own its local record: Binding"),
             refused("the state directory holds a local record and no assignment that owns it"),
