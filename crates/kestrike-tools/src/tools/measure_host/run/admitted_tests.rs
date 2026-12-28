@@ -152,8 +152,7 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
         let args: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
         let call = arguments(&args).expect("a call");
         let refused = Admitted::of(&call, &at("top")).err().expect(reason);
-        let pages = refused.contains("free 2 MiB pages");
-        assert!(refused.contains(reason) || pages, "{reason}: {refused}");
+        assert!(refused.contains(reason), "{reason}: {refused}");
         assert!(!at("run").exists() && !at("open/run").exists());
     }
 }

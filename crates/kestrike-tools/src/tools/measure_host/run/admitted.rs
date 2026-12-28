@@ -171,9 +171,9 @@ impl Admitted {
         let boot = hardware_host::boot_id(Path::new(BOOT_ID));
         let boot = boot.and_then(|id| id.to_str().map(str::to_owned));
         let boot = boot.ok_or(format!("{BOOT_ID} holds no boot ID"))?;
-        let admitted = Admitted {
+        let mut admitted = Admitted {
             pointed: drives > 1 || least.boot != boot,
-            pages: start::free_share(drives)?,
+            pages: 0,
             read_ops: shape.number("read_ops")?,
             environ: environment(call, top)?,
             least: at,
@@ -184,6 +184,7 @@ impl Admitted {
             swept,
         };
         Plan::of(&admitted.asked(call), &admitted.ceiling())?;
+        admitted.pages = start::free_share(drives)?;
         Ok(admitted)
     }
 
