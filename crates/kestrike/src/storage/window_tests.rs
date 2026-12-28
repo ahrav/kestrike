@@ -469,6 +469,69 @@ fn a_new_object_is_given_up_behind_a_whole_round_that_found_no_position() {
     assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
 }
 
+#[test]
+fn a_round_that_found_no_position_gives_up_the_older_of_its_new_residents() {
+    let storage = filled(&[11, 12, 13, 14, 15, 16, 21, 26]);
+    assert_eq!(runs(&storage), (9, 6, 0), "units 10 to 15, 20, 25 and 31");
+    let single = |n: u8| publish(&storage, key(n), u64::MAX, &[n; 100]);
+    let double = |n: u8| publish(&storage, key(n), u64::MAX, &resident(2));
+    let laid = [
+        single(52),
+        single(53),
+        single(54),
+        double(60),
+        single(70),
+        single(71),
+        single(50),
+    ];
+    assert_eq!(
+        laid.map(|id| held_units(&storage, id)),
+        [
+            (20, 1),
+            (25, 1),
+            (31, 1),
+            (10, 2),
+            (12, 1),
+            (13, 1),
+            (14, 1)
+        ]
+    );
+    free(&storage, &[54]);
+    assert_eq!(held_units(&storage, single(51)), (15, 1));
+    free(&storage, &[60]);
+    let newest = double(40);
+    assert_eq!(
+        held_units(&storage, newest),
+        (10, 2),
+        "the newest object lies on one side of units 12 and 13, and two residents of one unit, bound ahead of \
+         it, on the other"
+    );
+    free(&storage, &[70, 71, 52, 53]);
+    assert_eq!(runs(&storage), (5, 2, 0), "units 12 and 13, 20, 25 and 31");
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![11, 12, 13, 14, 15, 16, 21, 26].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    refuse_four(&storage);
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "every position of the round's four spans holds a lease or a new resident, so the span around the free \
+         run gives one up: the window at unit 12 holds the two residents of one unit, whose younger was bound \
+         ahead of the object of two units. The wrong form counts the new residents of a position, so it takes \
+         the window at unit 10, which holds the newest object alone"
+    );
+    drop(leases);
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the newest object is found"
+    );
+    assert_eq!(missing(&storage, 50..=51), [50, 51]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 12 to 15 are one run");
+}
+
 /// A volume of 26 members whose object of two units at unit 8 has `later` binds that left again, and two that stay,
 /// behind it.
 fn object_behind(later: u8) -> Storage<TestPlatform> {
