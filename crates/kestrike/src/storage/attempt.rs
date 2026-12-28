@@ -198,6 +198,11 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         std::mem::forget(self);
         record
     }
+
+    /// The caller must pair a still-active `record` from [`into_record`](Self::into_record) with its original `storage`.
+    pub(super) fn from_record(storage: &'s Storage<P>, record: AttemptRecord<'s>) -> Self {
+        Self { storage, record }
+    }
 }
 
 /// An attempt's record identity; whichever owner holds it last owes the
