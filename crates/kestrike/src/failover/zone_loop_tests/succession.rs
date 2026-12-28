@@ -1050,6 +1050,130 @@ fn a_pass_reads_a_listed_disk_s_record_once_while_a_shard_that_another_record_na
 }
 
 #[test]
+fn a_pass_stays_open_while_the_shard_that_its_last_answer_names_is_unread() {
+    for reach in SINGLE {
+        let (mut cell, own) = displaced(reach);
+        cell.faults.borrow_mut().unread = Some(Key::Volume(own));
+        ticks(&mut cell, 1);
+        cell.faults.borrow_mut().unread = Some(Key::Shard(id(1)));
+        ticks(&mut cell, 1);
+        assert!(!retired(&cell, own), "{reach:?}");
+        cell.faults.borrow_mut().unread = None;
+        ticks(&mut cell, 1);
+        assert!(retired(&cell, own), "{reach:?}");
+        cell.clean();
+    }
+}
+
+fn two_free_disks(reach: Reach) -> (Cell, [DiskEntry; 2]) {
+    let mut cell = cell_of(&[reach]);
+    let free = [
+        disk(4, "vol-0b1", NEEDED, reach),
+        disk(5, "vol-0c1", NEEDED, reach),
+    ];
+    offer(&mut cell, &[own_disk(1, reach), free[0], free[1]]);
+    (cell, free)
+}
+
+#[test]
+fn a_survey_at_open_reads_no_listed_disk_s_record_behind_the_first_that_fails() {
+    for reach in SINGLE {
+        let (mut cell, [lower, higher]) = two_free_disks(reach);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        cell.faults.borrow_mut().unread = Some(Key::Volume(lower.volume));
+        cell.run_until(8, |cell| receipt(cell, 1).is_some());
+        let seen = cell.fixture.world.events().len();
+        ticks(&mut cell, 1);
+        let events = &cell.fixture.world.events()[seen..];
+        let read = |event: &&Event| **event == Event::Read(Key::Volume(higher.volume));
+        assert_eq!(events.iter().filter(read).count(), 0, "{reach:?}");
+        assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Open, "{reach:?}");
+        ticks(&mut cell, 1);
+        let events = &cell.fixture.world.events()[seen..];
+        assert_eq!(events.iter().filter(read).count(), 1, "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_create_whose_answer_is_lost_keeps_its_disk_once_a_lower_free_disk_reads() {
+    for reach in SINGLE {
+        let (mut cell, [lower, higher]) = two_free_disks(reach);
+        cell.faults.borrow_mut().unread = Some(Key::Volume(lower.volume));
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        let from = cell.faults.borrow().effects();
+        let mut faults = cell.faults.borrow_mut();
+        faults.survives = true;
+        faults.at = Some((from + 2, Arm::Timeout { commit: true }));
+        drop(faults);
+        for _ in 0..20 {
+            cell.tick();
+            if record_of(&cell, higher.volume).is_some() {
+                cell.faults.borrow_mut().unread = None;
+            }
+        }
+        let made = Site::Write(Key::Volume(higher.volume));
+        assert_eq!(written_sites(&cell, from)[2], made, "{reach:?}: premise");
+        moved_to(&cell, 1, &higher, FIRST + 1);
+        assert_eq!(record_of(&cell, lower.volume), None, "{reach:?}");
+        assert_eq!(cell.restarts, 0, "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_changed_active_volume_starts_a_pass_while_one_is_open() {
+    let reach = Reach::Instance;
+    let [own, first, second] = [
+        own_disk(1, reach),
+        disk(4, "vol-0b1", NEEDED, reach),
+        disk(5, "vol-0b2", NEEDED, reach),
+    ];
+    let unread = Key::Volume(named("vol-0f1"));
+    for early in [unread, Key::Shard(id(1))] {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        offer(
+            &mut cell,
+            &[own, first, second, disk(6, "vol-0f1", NEEDED, reach)],
+        );
+        let mut other = Cell::open(
+            &cell.fixture,
+            &cell.faults,
+            &cell.hook,
+            &cell.after,
+            &cell.bounds,
+        );
+        std::mem::swap(&mut cell.zone, &mut other);
+        cell.faults.borrow_mut().unread = Some(early);
+        for _ in 0..4 {
+            cell.survey();
+        }
+        cell.faults.borrow_mut().unread = None;
+        std::mem::swap(&mut cell.zone, &mut other);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        cell.run_until(16, |cell| retired(cell, own.volume));
+        assert_eq!(cell.shard(1).active, first.volume, "premise");
+        cell.lose(4);
+        cell.run_until(24, |cell| {
+            record_of(cell, second.volume).is_some_and(|held| !held.events.is_empty())
+        });
+        let from = cell.faults.borrow().effects();
+        cell.faults.borrow_mut().at = Some((from + 2, Arm::Timeout { commit: false }));
+        ticks(&mut cell, 1);
+        assert_eq!((cell.shard(1).active, cell.restarts), (second.volume, 1));
+        assert!(!retired(&cell, first.volume), "premise: it is owed");
+        cell.zone = other;
+        cell.faults.borrow_mut().unread = Some(unread);
+        ticks(&mut cell, 2);
+        assert!(retired(&cell, first.volume), "{early:?}");
+        cell.clean();
+    }
+}
+
+#[test]
 fn the_displaced_volume_s_retirement_waits_while_the_next_receipt_reads_issued() {
     for reach in SINGLE {
         let (mut cell, own) = displaced(reach);

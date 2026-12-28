@@ -20,11 +20,12 @@ objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
 Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. Where the variable is
-unset, the tenure attaches with the shape that the product selects for the workload's kind, and the run holds
-as many requests in flight as that shape has read operations, whatever rates.concurrency reads. That shape
-passes the checks a record passes: a population whose attach passes the kind's attach budget is refused, at
-the input check or, on the plan sized from the tape, behind the bind with exit 1. Such a run takes a smaller
-population or names a record.
+unset, the tenure attaches with the shape that the product selects for the workload's kind. The run holds in
+flight what rates.concurrency says under either, and RECORD states that count under concurrency. The selected
+shape passes the checks a record passes: a workload whose rates.concurrency is above the shape's read
+operations is refused at the input check, with both counts, and so is a population whose attach passes the
+kind's attach budget, at the input check or, on the plan sized from the tape, behind the bind with exit 1.
+Such a run takes a smaller count or population, or names a record.
 A run for a row that an earlier seal holds names KESTRIKE_CELL_CLOCK=scripted and its shape record. Where such
 a row ran with no record, it ran with the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
@@ -35,7 +36,10 @@ RECORD states under io the bounds the run's last volume attach was tried with, a
 where that attach was refused, and null where the run tried no volume attach; under shape it states the record
 that was read: null where the variable is unset, else an object of the file's sha256 and its members, write_join
 among them where it is nonzero; and under shape_selected whether the product's own shape check admitted every
-volume attach of the run over the attached drive: true, false, or null where the run attached no volume. Two
+volume attach of the run over the attached drive: true, false, or null where the run attached no volume; under
+shape_run the bounds the owner ran the attached volume under, read from that volume, and under shape_product the
+same members of the host's plan for the attached device, both null where the run attached no volume: a run whose
+two objects differ in a member is no run of the product. Two
 runs compare by the members of io and shape; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
@@ -315,8 +319,10 @@ RECORD states the word under compare.
 Under whole the owner's thread draws each fill's body ahead of the fill's start and compares every byte of
 every hit with a stream it draws again. Under edges the command draws a pool of bytes from the seed once,
 behind the bind and ahead of the first zeroing, and makes no byte of a body in a phase: the pool holds 8192
-blocks of 64 bytes and a run of 67108864 bytes more than the largest record less 64. An object of a key and a
-version is one of the blocks and then a slice of the run that starts at a multiple of 8192 bytes: the pair of the
+blocks of 64 bytes and a run of 2147483648 bytes more than the largest record less 64, so that a fill reads
+its body from memory outside the host's shared cache; RECORD states the run's length under pool_bytes, and null
+under whole. An object of a key and a
+version is one of the blocks and then a slice of the run that starts at a multiple of 262144 bytes: the pair of the
 block and the slice's start is one of 67108864, by the key times 4 plus the version's remainder by 4, so two
 objects of keys below 16777216 whose keys differ, or whose versions differ by 1 to 3, hold different pairs.
 Every record of the workload holds 128 bytes or more, a block and 64 bytes of the run: a workload with a
@@ -382,15 +388,17 @@ A run of the class candidate, baseline or noise whose RECORD reads segment-untru
 with exit 1, no MEASURE line and the cause under judge, since the runs of those classes give a sealed row its
 values and a MEASURE line states no clock. Such a run takes a trusted provider or KESTRIKE_CELL_CLOCK=scripted.
 A run of the class characterization is judged under either reading.
-A run that reads segment-untrusted serves for tuning and gives no restart figure of a shipped owner. An
-untrusted reading stores a fill with no portable deadline, the warm load of restart omits each such entry, and
-the open falls back to a cold one with the code Installed, so first-recovered-hit reads the whole restart span.
+A run that reads segment-untrusted serves for tuning and gives no restart figure of a shipped owner. Where
+the fills ran under an untrusted reading, each is stored with no portable deadline, the warm load of restart
+omits each such entry, and the open falls back to a cold one with the code Installed, so first-recovered-hit
+reads the whole restart span; where the restart's reader alone is untrusted, the warm load is refused for its
+clock and the open falls back the same way.
 The provider reads trusted on a host whose bounded-clock daemon writes the segment: on AArch64 the daemon of
 crates/kestrike/clock-daemon, installed as /usr/local/bin/kestrike-clockbound under the units
 kestrike-clock.service and kestrike-clock-record.service, with /dev/vmclock0 and chrony's maxclockerror 50; on
 x86-64 the vendor's clockbound daemon. kestrike-inspect clock-probe with the reader's arguments (--scale
 utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms 30000) shows
-that it stands: it prints writer=admitted and a reading of trust=trusted, and exits 0.
+that it stands: it prints a reading of trust=trusted and exits 0, on AArch64 with writer=admitted.
 Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
 refused open states null.
@@ -400,6 +408,34 @@ this command is a shipped owner's.
 KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK are the measure command's own: the composed
 measure and the measure of io2 read none of them, compare whole, draw each body ahead of its fill, run five
 phases, attach the cases' clock and keep the harness's bounds where KESTRIKE_CELL_SHAPE is unset.
+RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
+The measure command's owner serves there under the soak's bounded tenancy: 2 registrants, 2 reservation commands,
+a deadline of 1000000 us for a Report and for a Register or an Acquire, a window of 10000000 us, a Report period
+of 100000 us, one retry and a clock error of 0. Its serving clock is CLOCK_BOOTTIME in microseconds, apart from
+the volume's clock above, and the member states it as clock boottime beside period_us and deadline_us.
+Behind its attach gate the owner sends a Report each period, counted from the last Report's submit, and each
+Report waits in the volume's queue with the run's reads and writes. reports holds the volume's own counts,
+summed over the run's opens, of the Reports sent, ended and given up; a Report ends where its answer comes
+inside its deadline, an error status included, and is given up where its deadline passes with no answer.
+answer_us holds the 99th percentile
+and the longest of the times from a certified Report's submit to the turn that first read the window it opened,
+each long by one turn at most, so a stall of the volume that a Report met shows in max; both are null where no
+Report was certified. start_gap_us_max is the longest time between two such submits of one open, in which a
+Report that waited ahead of its submit shows.
+Each turn of the rig looks once at the serving window. A window that is closed or whose end the turn's reading
+has reached cuts the run with read-step window-closed in a timed phase and refuses an open with window-closed; a
+withdrawn owner reads read-step serving-withdrawn and serving-withdrawn in the same two places. Such a run
+prints no MEASURE line, since refusals behind a closed window are no limit of the device. A Report past its
+deadline ends nothing while the window stands: the owner asks again each period and serves to the end of the
+window its last certified Report opened, counted from that Report's submit. A Report with an error status or
+with bytes that do not parse closes the window at once, a reading of the clock below an earlier one closes it,
+and a suspension the clock finds, another holder, no holder or a conflict status withdraws the owner. A fill
+of the load that the ended window refuses ahead of that turn's look cuts the run by the fill's own line.
+Two things stay unlike the shipped owner: the pair that holds the registration is the fixture's, and no Report
+is compared with the volume's record in a store. A record of the kind ebs that holds no serving is one of an
+owner whose serving clock stands at 0 under a window with no end, which sends the three commands of its attach
+gate and no Report behind them: a run of the start form, the composed measure and the measure of io2. The kinds
+nvme and hdd send no Report, renew their window by reads of their shard record, and hold no serving.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -449,7 +485,7 @@ counts above, opens the function by its config file, refuses a function that has
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's capabilities, configuration and status, and where the enable bit reads
 set waits for ready, writes the bit clear and reads the status until ready reads clear; it reads the
-configuration and the status again as a proven disable with bus mastering still clear, and closes every
+configuration and the status again as a proven disable with bus mastering still clear and no request of the function pending, and closes every
 descriptor. Each of its two
 waits is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter. That proof
 alone removes the mark, by its bytes, and the environment starts behind it: no variable, option or word
@@ -477,7 +513,7 @@ in microseconds, and rows due inside the slack before the cutoff stay unissued w
 ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
 `class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
 restart_span_s or refill_cap_s. The generator's cut, behind the last phase and ahead of the judge: generator,
-where the five phases ran with no cut and generator is null or of another form.
+where the phases ran with no cut and generator is null or of another form.
 A get whose read ends while a command of it is still on the device is reported at the poll that finds the read
 drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing

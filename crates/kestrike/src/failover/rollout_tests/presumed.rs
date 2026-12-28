@@ -849,3 +849,173 @@ fn a_resume_of_a_phase_ahead_of_an_unread_open_ends_no_presumed_halt_on_a_gate_b
         );
     }
 }
+
+fn lost_behind_an_admission(color: Color) -> (Vec<Action>, World) {
+    let (mut gate, mut world) = (gate(), World::new());
+    let mut log = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted;
+    if color == A {
+        return (log, world);
+    }
+    loop {
+        let last = *log.last().unwrap();
+        if world.records[&last.shard.0].attempts == last.shard.2 {
+            world.complete(&last);
+        }
+        world.later(20);
+        let outcome = tick(&mut gate, &mut world, Vec::new());
+        log.extend(outcome.admitted);
+        if outcome.state == State::Done {
+            world.later(20);
+            let begun = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+            log.extend(begun.admitted);
+            return (log, world);
+        }
+    }
+}
+
+fn opened_unread_over(log: &[Action], world: &mut World) -> Gate {
+    let mut gate = Gate::new(bounds());
+    gate.presume(Order::of(RUN_S, 0));
+    gate.rebuild(log.iter().copied(), [], None, world.now_us)
+        .unwrap();
+    world.later(20);
+    let halted = tick(&mut gate, world, Vec::new());
+    let presumed = (State::Halted, Some(Reason::Halted));
+    assert_eq!((halted.state, halted.reason), presumed);
+    gate
+}
+
+fn resumed_over(log: &[Action], world: &mut World) -> Gate {
+    let mut gate = opened_unread_over(log, world);
+    world.later(20);
+    let outcome = tick(&mut gate, world, vec![resumption()]);
+    assert_eq!(outcome.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (outcome.state, outcome.reason, gate.unreleased().count()),
+        (State::Verifying, None, 1),
+        "each finished restart of the log reads its evidence again, and the log's last restart stands unreleased"
+    );
+    let last = log.last().unwrap();
+    assert_eq!(
+        gate.deliverable(last.id, &world.observation()),
+        Err(Reason::Authorization),
+        "the rebuild installed no wave, and a restart's delivery asks for an installed wave of its release"
+    );
+    gate
+}
+
+#[test]
+fn a_start_of_the_finished_first_color_sends_the_later_color_s_restart() {
+    let (log, mut world) = lost_behind_an_admission(B);
+    let last = *log.last().unwrap();
+    assert_eq!(world.hosts[&last.host].placement.color, B);
+    let mut gate = resumed_over(&log, &mut world);
+    world.later(20);
+    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(
+        later.decisions,
+        [Decision::Refused(Reason::Order)],
+        "the restored restart stands unreleased, so the release's first color reads unfinished"
+    );
+    world.later(20);
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (first.decisions, first.admitted),
+        (vec![Decision::Accepted], Vec::new()),
+        "the first color of the order stands behind no earlier color, and its finished restarts stay verified"
+    );
+    assert_eq!(gate.deliverable(last.id, &world.observation()), Ok(()));
+    world.complete(&last);
+    let mut ended = None;
+    for behind in 1..=8 {
+        world.later(20);
+        let outcome = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            outcome.admitted,
+            [],
+            "tick {behind}: the log holds each finished restart of color A, so the gate restarts none of them again"
+        );
+        if outcome.state == State::Done {
+            ended = Some(behind);
+            break;
+        }
+    }
+    assert!(
+        ended.is_some(),
+        "color A reads `Done` once the restored restart has verified"
+    );
+}
+
+#[test]
+fn past_the_bound_an_abandon_alone_frees_a_gate_from_the_log_alone() {
+    let unverified = (State::Halted, Some(Reason::ProgressUnverified));
+    for color in [A, B] {
+        let (log, mut world) = lost_behind_an_admission(color);
+        let mut gate = resumed_over(&log, &mut world);
+        let last = *log.last().unwrap();
+        world.later(10_001);
+        let past = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((past.state, past.reason), unverified, "{color:?}");
+        let (accepted, refused) = (Decision::Accepted, Decision::Refused);
+        let wave = |color| start(color, release(1, NEW));
+        let back = || rollback_of(release(2, OLD));
+        let sends = [
+            (vec![resumption()], vec![accepted]),
+            (vec![wave(color)], vec![refused(Reason::Halted)]),
+            (vec![back()], vec![refused(Reason::Busy)]),
+            (vec![resumption(), wave(A)], vec![accepted, accepted]),
+        ];
+        for (commands, decisions) in sends {
+            world.later(20);
+            let outcome = tick(&mut gate, &mut world, commands);
+            assert_eq!(
+                (outcome.decisions, outcome.state, outcome.reason),
+                (decisions, unverified.0, unverified.1),
+                "{color:?}: a `Resume` renews the bound of the restarts this gate admitted, and the restored \
+                 restart keeps the bound that began at the rebuild, so the halt latches again on that tick"
+            );
+            assert_eq!(
+                gate.deliverable(last.id, &world.observation()),
+                Err(Reason::Halted),
+                "{color:?}"
+            );
+        }
+        world.later(20);
+        let commands = vec![Command::Abandon { id: last.id }, back()];
+        let outcome = tick(&mut gate, &mut world, commands);
+        assert_eq!(outcome.decisions, [accepted, accepted], "{color:?}");
+        assert_ne!(outcome.state, State::Halted, "{color:?}");
+    }
+}
+
+#[test]
+fn the_zone_hold_spends_the_bound_of_an_unsent_restart_that_a_gate_took_from_the_log() {
+    let (log, mut world) = lost_behind_an_admission(A);
+    world.inputs.operator = true;
+    let mut gate = opened_unread_over(&log, &mut world);
+    world.later(20);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+    let held = (State::Held, Some(Reason::OperatorHold));
+    assert_eq!((resumed.state, resumed.reason), held);
+    let last = log.last().unwrap();
+    assert_eq!(
+        gate.deliverable(last.id, &world.observation()),
+        Err(Reason::OperatorHold),
+        "the hold withholds the restart's first copy"
+    );
+    world.later(9_960);
+    let within = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (within.state, within.reason),
+        held,
+        "10,000 us behind the rebuild, the progress bound of the fixture"
+    );
+    world.later(1);
+    let past = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (past.state, past.reason),
+        (State::Halted, Some(Reason::ProgressUnverified)),
+        "10,001 us behind the rebuild: the restored row's bound runs from the rebuild under the hold, with the \
+         first copy withheld"
+    );
+}

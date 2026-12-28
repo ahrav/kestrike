@@ -151,6 +151,7 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entrie
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod cleared_start;
 mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
@@ -2690,9 +2691,10 @@ fn capturing_duties<'w, S: Store>(
         periods,
     );
     let budget = crate::storage::EngineBudget::unlimited();
-    let Ok(duties) = duties.capturing(policy, budget) else {
+    let Ok(mut duties) = duties.capturing(policy, budget) else {
         panic!("the duties take the capture policy");
     };
+    duties.margin_only = true;
     duties
 }
 

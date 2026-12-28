@@ -443,7 +443,7 @@ fn a_walk_turn_ends_a_pass_with_the_mark_its_visit_read_and_raises_the_flag_for_
         walked(walk_turn(
             storage,
             EngineBudget::unlimited(),
-            counter,
+            (counter, crate::failover::records::UNIT_ENTRIES as usize),
             Cut::new(),
         ))
     };
@@ -481,4 +481,43 @@ fn a_walk_turn_ends_a_pass_with_the_mark_its_visit_read_and_raises_the_flag_for_
         turn(storage, counter)
     });
     assert_eq!(ended, Some(true), "a pass the storage ended");
+}
+
+/// Each removal counts the entry it saves, so the turn that takes the side list counts none: a walk turn counts at
+/// most the members of its [`UNIT_ENTRIES`](crate::failover::records::UNIT_ENTRIES) slots.
+#[test]
+fn the_turn_that_takes_the_side_list_counts_none_of_its_entries() {
+    use super::super::capture::{Walked, walk_turn};
+    use crate::failover::records::UNIT_ENTRIES;
+    use crate::storage::{RECOVERY_COUNTED, capture_pass_removed};
+    const MEMBERS: u8 = 205;
+    const REMOVED: u8 = 164;
+    let counted = || RECOVERY_COUNTED.with(Cell::get);
+    let before = counted();
+    let (saves, turns, cut) = capture_pass_removed(MEMBERS, REMOVED, |storage, counter| {
+        let saves = counted() - before;
+        let (mut turns, mut cut) = (Vec::new(), Cut::new());
+        let done = loop {
+            let at = counted();
+            let at_most = (counter, UNIT_ENTRIES as usize);
+            let walked = walk_turn(storage, EngineBudget::unlimited(), at_most, cut);
+            turns.push(counted() - at);
+            match walked {
+                Walked::More(more) => cut = more,
+                Walked::Done(done, _) => break done,
+                Walked::Abandoned { .. } => panic!("premise: the walk ends with its side list"),
+            }
+        };
+        (saves, turns, done)
+    });
+    let most = turns.iter().copied().max();
+    assert!(
+        most <= Some(UNIT_ENTRIES),
+        "a walk turn counted {most:?} entries: {turns:?}"
+    );
+    assert_eq!(turns.len(), 6, "five turns of 41 slots, then the side list");
+    assert_eq!(turns[5], 0);
+    assert_eq!(turns.iter().sum::<u64>(), u64::from(MEMBERS - REMOVED));
+    assert_eq!(saves, u64::from(REMOVED));
+    assert_eq!((cut.len(), cut.counted().rows), (205, 205));
 }

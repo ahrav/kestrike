@@ -378,10 +378,11 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 19] = [
+const LAB_SOURCES: [&str; 22] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
+    "crates/kestrike/src/bind/boot_mark.rs",
     ASSIGNMENT,
     RECONCILE,
     RULE,
@@ -390,6 +391,8 @@ const LAB_SOURCES: [&str; 19] = [
     HOST_MOD,
     PROVISION,
     SERVING,
+    "crates/kestrike/src/native/mod.rs",
+    "crates/kestrike/src/native/pci.rs",
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
     DEVICE_MOD,
@@ -4896,8 +4899,8 @@ const HOST_LAB: &str = concat!(
     "    /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has\n",
     "    /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of\n",
     "    /// `HostGate::serving`.\n",
-    "    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::granted`] returns: the device-kind shape\n",
-    "    /// when attach facts supply the kind and `granted >= shape.buffer_bytes`, else `AttachShape::select(granted, chunk)`.\n",
+    "    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::derive`] returns for the driver's grant and\n",
+    "    /// the caller's [`HostGrant`]: for a volume of which no rate is stated, the shape of [`AttachShape::granted`].\n",
     "    #[cfg(kestrike_lab)]\n",
     "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
     "        Self(\n",

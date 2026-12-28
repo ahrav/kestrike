@@ -414,7 +414,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Replaced::Flipped)
             }
             Crossing::Abandon => (self.reconciler.retire_created(gate, receipt))
-                .and_then(|retired| (self.reconciler).abandon(gate, shard, receipt, &retired, 0))
+                .and_then(|retired| {
+                    (self.reconciler).abandon(gate, shard, receipt, &retired, 0, false)
+                })
                 .map(|_| Replaced::Abandoned),
         };
         match crossed {

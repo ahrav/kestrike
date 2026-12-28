@@ -83,12 +83,13 @@ use std::convert::Infallible;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{FreshRecords, Metadata};
+use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
@@ -107,7 +108,7 @@ use kestrike::host::incarnation::{
 use kestrike::host::lab::{LabHanded, lab_clock};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
-use kestrike::host::plan::{self, Plan};
+use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
@@ -145,7 +146,10 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
     pub(crate) config: &'p Config,
+    /// The reader rereads the configuration from `path`.
+    pub(crate) path: &'p Path,
     pub(crate) plan: &'p Plan,
+    pub(crate) mapped: NvmeBinding,
     pub(crate) owner: OwnerConfig,
     pub(crate) keys: Keys<'p>,
     pub(crate) run: Run,
@@ -375,7 +379,9 @@ where
         gate,
         standby,
         config,
+        path,
         plan,
+        mapped,
         owner,
         keys,
         run,
@@ -445,6 +451,29 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
+    let (hosted, reader) = Hosted::read_at_once(
+        lab_clock(),
+        LinuxPlatform,
+        Box::new(BootClock::default()),
+        *dataplane.budget,
+    )
+    .rereading();
+    let file = path.to_path_buf();
+    let reads = std::thread::Builder::new().spawn(move || {
+        let placed = cpus.apply_current();
+        reader.run(|| match &placed {
+            Ok(()) => plan::judged(&file, cpus, Some(&mapped)),
+            Err(error) => Err(format!(
+                "the reader of the configuration is not placed on the recovery CPUs: {error}"
+            )),
+        });
+    });
+    if let Err(error) = reads {
+        said(
+            err,
+            format_args!("the reader of the configuration did not start: {error}"),
+        );
+    }
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -474,7 +503,8 @@ where
             storage,
             clock: lab_clock(),
             depth: plan.depth(),
-            tick: plan::TICK,
+            grant: plan.grant(),
+            tick: plan.tick(),
         },
         endpoint: Endpoint {
             config: owner,
@@ -485,7 +515,11 @@ where
         budget: dataplane.budget,
         serving: Serving {
             status_us: status.map(|_| STATUS_US),
-            ..plan.serving(Plane(Box::new(config.listing(volume))), config.periods)
+            ..plan.serving(
+                Plane(Box::new(config.listing(volume))),
+                config.periods,
+                hosted,
+            )
         },
         stop,
         witness_us: &mut witness_us,
@@ -503,6 +537,7 @@ where
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
+    let mut held = None::<(&'static str, Option<String>)>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -553,6 +588,20 @@ where
                     return None;
                 }
                 checked = now;
+                if duties.start_changed(&mut held)
+                    && let Some(refusal) = duties.start_refused()
+                {
+                    let words = duties.start_words().map(|words| format!(": {words}"));
+                    said(
+                        err,
+                        format_args!(
+                            "a planned restart is held: the next start is refused at its stage \
+                             {}: {refusal:?}{}",
+                            refusal.stage(),
+                            words.as_deref().unwrap_or("")
+                        ),
+                    );
+                }
                 let end = duties.observed().store.as_ref().and_then(CycleEnd::of)?;
                 cycle.set(Some(end));
                 Some(end.exit())

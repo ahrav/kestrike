@@ -13,8 +13,8 @@ use super::evict::Commit;
 use super::geometry::EXTENT_PAYLOAD;
 use super::lookup_tests::{key, lookup};
 use super::maintain::{
-    INTERPOSE_BEFORE_HEADROOM_SELECT, INTERPOSE_BEFORE_STAGE, MaintainError, MaintainReport,
-    MaintainStage,
+    DomainReport, INTERPOSE_BEFORE_HEADROOM_SELECT, INTERPOSE_BEFORE_STAGE, MaintainError,
+    MaintainReport, MaintainStage,
 };
 use super::owner::Storage;
 use super::placement::PlacementConfig;
@@ -3914,6 +3914,110 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
     let mut reader = storage.register().unwrap();
     for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}
+
+#[test]
+fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() {
+    let base = DomainReport {
+        members: 1_000,
+        charge_units: 63,
+        used_units: 100_000,
+        low_units: 758,
+        min_free_slots: 0,
+        ..ready(6).domain_report().unwrap()
+    };
+    assert_eq!(
+        (base.kept_run, base.escrow_units, base.in_flight_units),
+        (0, 0, 0)
+    );
+    let rows = [
+        ("one free run as long as the mark", base, 758, 756, false),
+        ("one free run a unit under the mark", base, 757, 756, true),
+        ("twelve charges", base, 1_000, 756, false),
+        ("eleven charges", base, 1_000, 693, true),
+        (
+            "members under an eighth on a volume whose victims leave by place",
+            DomainReport {
+                members: 12_699,
+                ordered: true,
+                ..base
+            },
+            1_000,
+            0,
+            true,
+        ),
+        (
+            "free units past a thirty-second on a volume whose victims leave by place",
+            DomainReport {
+                members: 100,
+                used_units: 23_400,
+                ordered: true,
+                ..base
+            },
+            758,
+            0,
+            false,
+        ),
+        (
+            "members of an eighth",
+            DomainReport {
+                members: 12_698,
+                ..base
+            },
+            1_000,
+            0,
+            true,
+        ),
+        (
+            "members under an eighth",
+            DomainReport {
+                members: 12_699,
+                ..base
+            },
+            1_000,
+            0,
+            false,
+        ),
+        (
+            "a volume whose thirty-second is under the mark",
+            DomainReport {
+                members: 100,
+                used_units: 23_400,
+                ..base
+            },
+            758,
+            0,
+            false,
+        ),
+        (
+            "a thirty-second of the volume",
+            DomainReport {
+                used_units: 96_875,
+                ..base
+            },
+            3_125,
+            0,
+            true,
+        ),
+        (
+            "past a thirty-second",
+            DomainReport {
+                used_units: 96_874,
+                ..base
+            },
+            3_126,
+            0,
+            false,
+        ),
+    ];
+    for (row, base, free_units, placeable_units, short) in rows {
+        let read = DomainReport {
+            free_units,
+            placeable_units,
+            ..base
+        };
+        assert_eq!(read.short(), short, "{row}: {read:?}");
     }
 }
 

@@ -933,6 +933,10 @@ impl<'t> ExtentAllocator<'t> {
     pub fn placeable(&self) -> u64 {
         self.root.placeable
     }
+
+    pub fn charge(&self) -> u64 {
+        self.root.charge
+    }
 }
 
 impl ExtentRoot {

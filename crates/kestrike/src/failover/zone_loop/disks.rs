@@ -163,8 +163,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if pass.kept.contains_key(&disk.volume) {
                 continue;
             }
-            self.clocked(sources);
-            let read = present(self.read::<VolumeRecord>(Key::Volume(disk.volume)));
+            let read = present(self.read::<VolumeRecord>(Key::Volume(disk.volume), sources));
             match read {
                 Ok(_) | Err(Source::Store(StoreError::Codec(_))) => {
                     pass.kept.insert(disk.volume, read);
@@ -189,11 +188,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) {
         let mut pass = self.swept.take().unwrap_or_default();
         let held = |(shard, active): (&Shard, &VolumeId)| pass.actives.get(shard) == Some(active);
-        pass.whole &= actives.iter().all(held);
-        pass.actives.extend(actives);
-        if fresh {
+        let same = actives.iter().all(held);
+        pass.whole &= same;
+        if fresh || !same {
             pass.kept.clear();
         }
+        pass.actives.extend(actives);
         if fresh || !pass.whole {
             self.read_disks(view.directory.disks(), &mut pass, sources);
             view.disks.clone_from(&pass.kept);
