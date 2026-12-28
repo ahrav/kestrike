@@ -567,10 +567,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
-            if remaining.min(self.write_max as usize) <= self.write_join as usize {
+            if ordered && remaining.min(self.write_max as usize) <= self.write_join as usize {
                 return self.join_at(set, buffer, offset_units);
             }
-            if !self.open_runs.is_empty() {
+            if ordered && !self.open_runs.is_empty() {
                 self.armed.set(true);
                 let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
                 self.flush_open_runs(false);
@@ -675,6 +675,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.count_turn_write();
                 if self.opening_claim == Some(set) {
                     self.opening_claim = None;
+                }
+                if !ordered {
+                    for &index in &self.open_runs {
+                        self.runs[index as usize].state = RunState::Sealed;
+                    }
                 }
                 self.observe_recorded_loss();
                 Ok(())
