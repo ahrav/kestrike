@@ -783,7 +783,7 @@ pub(crate) fn watermarked(
     // run wait for one command and hold their units until it ends.
     let gathered = match config.volume.write_join {
         0 => 1,
-        _ => AttachShape::suffix_run(crate::storage::DeviceKind::Hdd),
+        _ => AttachShape::suffix_run(crate::bind::DeviceKind::Hdd),
     };
     let retired = charges(u64::from(puts))
         .zip(charges(removes_a_block() * gathered))
