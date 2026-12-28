@@ -2432,7 +2432,8 @@ fn on_the_higher_of_two_cpus<T: Send>(
             bind(&[low, high]);
             let ahead = current_cpu();
             let named = named(lower, higher);
-            ((ahead, current_cpu()) == (Some(higher), Some(higher))).then_some(named)
+            let rebound = CpuSet::current().unwrap() != CpuSet::from_cpus(&[low, high]).unwrap();
+            (ahead == Some(higher) && (rebound || current_cpu() == Some(higher))).then_some(named)
         });
         let named = named.unwrap_or_else(|| {
             panic!("premise: a thread bound to CPU {high} and then to CPUs {low} and {high} runs on CPU {high}")
@@ -2478,7 +2479,8 @@ fn a_run_allowed_no_cpu_below_the_environment_s_limit_is_refused_with_the_limit_
         named,
         Err(format!(
             "environment core: this thread runs on CPU {high} and may use no CPU below {high}, the native \
-             environment's limit on a core's number; allow the run a CPU below {high} and run again"
+             environment's limit on a core's number; allow the run a CPU below {high} and one CPU more, and run \
+             again"
         ))
     );
 }
