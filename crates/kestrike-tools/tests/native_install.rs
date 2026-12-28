@@ -281,7 +281,8 @@ fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
 /// ends, by the bound and that stream's name; an answer that
 /// holds a tab, by the query, the byte and its offset; a stand-in that writes its answer without
 /// end, by the bound, inside the case's limit; a query outside the reader's lists, for which the
-/// word starts no `pkg-config`; and a `PATH` that holds no `pkg-config`, by the query and the
+/// word starts no `pkg-config`, with a line feed and bytes above ASCII of such a query written
+/// escaped on the refusal's one line; and a `PATH` that holds no `pkg-config`, by the query and the
 /// error of its start.
 #[test]
 fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_every_other() {
@@ -353,6 +354,13 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
         answered(&case.0, &["--variable=prefix", "spdk_nvme"]),
         refused(&format!(
             "pkg-config --variable=prefix spdk_nvme is no query of the reader (row A1 {TABLE}"
+        ))
+    );
+    assert_eq!(
+        answered(&case.0, &["--variable=prefix", "lib\ndpdk\u{e9}"]),
+        refused(&format!(
+            "pkg-config --variable=prefix lib\\ndpdk\\xc3\\xa9 is no query of the reader (row A1 \
+             {TABLE}"
         ))
     );
     assert!(

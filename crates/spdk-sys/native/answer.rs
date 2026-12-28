@@ -28,7 +28,6 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Read as _};
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::string::{String, ToString};
 use std::thread;
@@ -112,10 +111,11 @@ pub fn listed<S: AsRef<OsStr>>(words: &[S]) -> Result<&'static Query, String> {
     found.ok_or_else(|| refusal(words, "A1", "is no query of the reader"))
 }
 
-/// The one line of a refusal: `pkg-config` with the query's arguments `words`, `what` the query or its
+/// The one line of a refusal: `pkg-config` with the query's arguments `words`, each with its bytes
+/// escaped, so that an argument that holds a line feed stays on the line, `what` the query or its
 /// answer held, and the row of the module's table that it does not meet.
 fn refusal<S: AsRef<OsStr>>(words: &[S], row: &str, what: &str) -> String {
-    let shown = |word: &S| Path::new(word).display().to_string();
+    let shown = |word: &S| word.as_ref().as_encoded_bytes().escape_ascii().to_string();
     let words: Vec<String> = words.iter().map(shown).collect();
     std::format!(
         "pkg-config {} {what} (row {row} of the table of an answer in \
