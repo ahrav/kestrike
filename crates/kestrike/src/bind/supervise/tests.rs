@@ -2877,15 +2877,16 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
 }
 
 /// The exercise's kill reaches the child that the record names and no other process, and its note names
-/// that child. While the first child serves, the script lays six records in a second state directory,
-/// each the first child's `start` line with one thing changed: a start tick one greater, another word in
-/// the command line, no start tick, an `end` line behind it, a `start` line behind it whose process
+/// that child. While the first child serves, the script lays seven records in a second state directory,
+/// each the first child's `start` line with one thing changed: a start tick one greater, one less, another
+/// word in the command line, no start tick, an `end` line behind it, a `start` line behind it whose process
 /// ID does not read, and behind it the `start` line and the `end` line of a newer child under another
 /// process ID. A kill over each is refused by its own
 /// cause, writes no kill file, and leaves the child running, which a descriptor of the child shows: a kill
 /// that signalled the recorded process ID, with no comparison of the tick and the command line, would end
-/// the child under the first two, a kill that fell back to the child ahead of a start it cannot read
-/// would end it under the fifth, where the record's newest child is another process, and a kill that
+/// the child under the first three, and one that compared the tick by its order under the first or the
+/// second; a kill that fell back to the child ahead of a start it cannot read
+/// would end it under the sixth, where the record's newest child is another process, and a kill that
 /// took the newest child with no end, in the place of the newest child, would end it under the last. The
 /// first child has started a process that sleeps, a child of its shell and no child of the case's
 /// process. A kill over a record that names that process by its ID, its start tick and its command line
@@ -2919,6 +2920,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 });
                 let tick = format!(" started={} ", field(&line, "started="));
                 let later: u64 = field(&line, "started=").parse::<u64>().unwrap() + 1;
+                let earlier = later - 2;
                 let end = format!(
                     "{line}\nend volume=vol-0a incarnation={} at_us=1 exit=0 label=stopped",
                     began.incarnation
@@ -2935,6 +2937,10 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 );
                 let changed = [
                     (line.replace(&tick, &format!(" started={later} ")), "unheld"),
+                    (
+                        line.replace(&tick, &format!(" started={earlier} ")),
+                        "unheld",
+                    ),
                     (line.replace(" stub ", " stud "), "unheld"),
                     (line.replace(&tick, " started=none "), "unnamed"),
                     (end, "no child"),
