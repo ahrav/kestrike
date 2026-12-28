@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -308,6 +309,8 @@ pub(super) struct Catalog<'a> {
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
+    /// The two sets [`Self::known_tests`] gives for a job and a module, read once.
+    known: HashMap<(Text, Option<Text>), Known>,
     /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
     library: &'a str,
     reader: Reader<'a>,
@@ -340,6 +343,7 @@ impl<'a> Catalog<'a> {
             rooted: HashMap::new(),
             cases: HashMap::new(),
             package: None,
+            known: HashMap::new(),
             library: LIBRARY_CRATE,
             reader: Reader::new(top),
         }
@@ -417,13 +421,30 @@ impl<'a> Catalog<'a> {
 
     /// `known_tests` returns two sets for `job` and `module`: the names a record may cite and the
     /// names the inventory or registry ignores. Miri lanes pair the selected tests with the `miri`
-    /// ignored set.
+    /// ignored set. The sets of one job and module are built on that pair's first record and
+    /// kept for each later one: the inventory and the declarations they are read from stand
+    /// for the catalog's whole life.
     ///
     /// # Errors
     ///
     /// `known_tests` propagates declaration read faults and returns `KeyError` when the declared
     /// inventory lacks a member it reads.
     pub(super) fn known_tests(
+        &mut self,
+        job: &Text,
+        module: Option<&Text>,
+    ) -> Result<Known, Fault> {
+        let key = (job.clone(), module.cloned());
+        if let Some(known) = self.known.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let known = Rc::new(self.listed_tests(job, module)?);
+        self.known.insert(key, Rc::clone(&known));
+        Ok(known)
+    }
+
+    /// The two sets of [`Self::known_tests`] as the inventory and the declarations give them.
+    fn listed_tests(
         &mut self,
         job: &Text,
         module: Option<&Text>,
@@ -957,6 +978,9 @@ impl Builds {
 /// the builds it is read for.
 type Item = (String, String, Origin, Builds);
 
+/// The names a record of one job and module may cite, and the names its inventory ignores.
+type Known = Rc<(HashSet<Text>, HashSet<Text>)>;
+
 /// `item_key` returns the key of `test` in `krate` from `origin` for `builds`, or `None` where
 /// the test or the crate holds a lone surrogate, which names no item.
 fn item_key(test: &Text, krate: &Text, origin: Origin, builds: Builds) -> Option<Item> {
@@ -1423,7 +1447,8 @@ impl Catalog<'_> {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
-        let (declared, ignored) = self.known_tests(job, module)?;
+        let known = self.known_tests(job, module)?;
+        let (declared, ignored) = &*known;
         let builds = self.builds_of(word, job_of(word).and_then(|job| job.arch));
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?

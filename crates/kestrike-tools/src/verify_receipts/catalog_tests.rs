@@ -3465,6 +3465,49 @@ fn a_loom_record_is_placed_by_its_own_module_in_the_library_of_the_module_s_crat
     assert_eq!(found, [binary.clone(), binary]);
 }
 
+/// Two records of one job are each read against the list of their own module, in the order
+/// the catalog holds them: the `loom` module `left` lists `m::model::own` and the module
+/// `right` does not, so the record of `left` cites its own test and the record of `right`
+/// behind it cites a name outside its inventory. A judgment that read the second record
+/// against the list of the first would pass the name as a listed one and refuse it behind
+/// that check, with another reason.
+#[test]
+fn a_record_is_read_against_its_own_module_s_list_behind_another_module_s_record() {
+    let cites = |id: &str, module: &str| {
+        record(id, "loom", r#"["m::model::own"]"#, "[]", "r").replacen(
+            '{',
+            &format!("{{\"module\": \"{module}\", "),
+            1,
+        )
+    };
+    let top = Scratch::new("catalog-modules");
+    for (name, text) in ENTRIES_SOURCES {
+        let path = top.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let inventory = json::parse(ENTRIES).unwrap();
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}, {}]}}"#,
+        cites("a", "left"),
+        cites("b", "right")
+    );
+    let quint = listing(&top, "[]");
+    let declaration = QuintDeclaration::new(&top.0);
+    let qualified = [Text::from("nightly"), Text::from("fuzzed")];
+    let mut judge =
+        Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &qualified).running("k");
+    let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &lane_jobs());
+    let cited: Vec<(String, String)> = refusals
+        .unwrap()
+        .into_iter()
+        .filter(|refusal| refusal.code == "nonexistent-test")
+        .map(|refusal| (json::line(&refusal.record), refusal.reason.to_string()))
+        .collect();
+    let outside = "m::model::own is not in the inventory for job loom";
+    assert_eq!(cited, [("\"b\"".to_owned(), outside.to_owned())]);
+}
+
 /// An inventory whose lanes' entries place their tests in the crate `k`: the `miri` entry in
 /// its library and the qualified lane `nightly` in the target `probe`.
 const KINDS: &str = r#"{"baseline": "b1", "loom": {},
