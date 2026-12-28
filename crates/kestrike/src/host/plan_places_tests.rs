@@ -361,10 +361,13 @@ fn a_full_volume_under_48_puts_of_the_four_sizes_refuses_none_for_want_of_a_run(
 /// 48 PUTs of one-unit objects on a full volume of 98,304 slots are refused no slot. The storage holds an
 /// object of 3,000 bytes for each of its 98,240 keys, so 64 slots are free, under the mark of 96. Each of two
 /// clients keeps 24 PUTs of 1,024 bytes in flight, each of a key of its own. Of the 3,000 PUTs that end behind
-/// the first eviction each is published.
+/// the first eviction each is published, and no round behind it reads fewer than 48 free slots: the 48 PUTs in
+/// flight hold a slot each of the 96 the volume keeps free, and 48 stand free for the PUTs behind them while
+/// the slots of the displaced objects wait for their return.
 ///
-/// 48 PUTs over a volume that kept 64 slots free meet no free slot: each PUT holds a slot of its own while the
-/// slot of the object it displaces waits for its return.
+/// A volume that kept 64 slots free under 48 PUTs reads 16 free at its least. The simulated device returns a
+/// displaced slot within the turn, so that volume refuses no PUT here either, and the case tells the two by
+/// the free slots alone.
 #[test]
 fn forty_eight_puts_of_one_unit_objects_on_a_full_volume_of_98_304_slots_are_refused_no_slot() {
     let config = Config {
@@ -377,6 +380,7 @@ fn forty_eight_puts_of_one_unit_objects_on_a_full_volume_of_98_304_slots_are_ref
     assert_eq!((plan.layout().entries, marks.min_free_slots), (98_304, 96));
     let seen = puts_on_a_full_volume(&config, &[1_024], Some(3_000), 3_000);
     assert_eq!((seen.published, seen.refused), (3_000, [0; 3]), "{seen:?}");
+    assert!(seen.least_free >= 48, "{seen:?}");
 }
 
 /// The layout that the plan of the commit this change stands on gives 98,240 keys of one extent, as that
