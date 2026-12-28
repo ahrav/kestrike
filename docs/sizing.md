@@ -185,7 +185,10 @@ pass writes one unit of 41 entries each 100 microseconds. Above 4,100,000
 entries its paced writes alone pass the roll cap of 10 seconds: above this
 a requested exit does not end inside its cap, so its fills stop for the cap
 and the tenure resumes. Above 24,600,000 entries the paced writes alone pass
-the capture ceiling of 60 seconds, and passes run back to back.
+the capture ceiling of 60 seconds, and passes run back to back where each
+lets in more than a quarter of the region's blocks, above 68 blocks a
+second; an owner of fewer changes starts a pass once for each quarter of
+the region ([How a tenure ends](#how-a-tenure-ends)).
 
 Every host that owns or stands by for a volume states the same
 `engine_bytes`: a standby whose file omits the key refuses a sizing past
@@ -322,19 +325,33 @@ the device posted:
 
 - **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
   tenure publishes each checkpoint into a slot it has not named before. A
-  checkpoint pass is due every 60 seconds on an owner whose objects change,
-  and a start that finds no free slot makes the roll due. The first tenure
-  on an empty volume publishes at its open, and its start at the fourth
-  ceiling finds no slot: about 4 minutes. A tenure that starts warm finds
-  none at the fifth: about 5. One that opens with its capacity more than 32
-  blocks under its last block spends a slot on the pass at its open and
-  finds none at the fourth: about 4. A pass that the suffix asks brings
-  either sooner. An owner with no change behind its last checkpoint starts no pass.
-  Runs of this journal on a simulated device, for a sizing of 5,400 keys,
-  ended the first tenure of an empty volume 240.6 s behind its open. They
-  ended a tenure that started warm 300.2 to 300.4 s behind its open, where
-  the blocks did not end it sooner. Such a tenure rolls with no publication,
-  and the next start replays up to 60 seconds of changes.
+  start that finds no free slot makes the roll due. The capture ceiling of
+  60 seconds starts a pass once a restart would replay more blocks from the
+  tenure's own checkpoint than the delta region holds for each slot, a
+  quarter of the layout's delta blocks (`serving` in
+  `crates/kestrike/src/host/plan.rs`): 4,096 at 4,096 keys or more, 256 at
+  256 keys and 64 at 64 keys. Four passes that far apart span the region, so
+  the delta blocks end a tenure and its slots outlast them. A tenure on an
+  empty volume publishes at its open, and so does one that opens with its
+  capacity more than 32 blocks under its last block. A tenure that starts
+  warm on fewer publishes at its first ceiling, over its predecessor's
+  checkpoint. A pass that the suffix asks takes a slot as well. An owner
+  with no change behind its last checkpoint starts no pass.
+  Runs of five tenures in a row on a simulated store and device, for a
+  sizing of 4,096 keys and changes of a block each, ended every tenure
+  16,353 or 16,354 blocks behind its open: 5,451.3 s at 3 blocks a second,
+  with its passes at its open and 1,380, 2,760 and 4,140 s behind it,
+  2,725.7 s at 6 blocks a second, 1,635.4 s at 10, 817.7 s at 20, 302.8 s at
+  54 and 163.5 s at 100. Under a ceiling that started a pass behind every
+  change, the same runs ended a tenure by its slots, 240.0 s behind its
+  open, at each of those paces up to 54 blocks a second. A tenure rolls with
+  no publication, and the next start replays the blocks behind its last
+  checkpoint: 3,393 to 3,933 in the runs at 3 to 10 blocks a second, where
+  a tenure that ended by its slots left 180 to 600. A power cut replays at
+  most a quarter of the region and one ceiling's blocks: 4,141 at 3 blocks a
+  second, 4,321 at 6 and 4,201 at 10. At about 100 microseconds a block,
+  which earlier runs of a start read and this page's runs did not time,
+  that is 0.4 to 0.5 s of a start.
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
@@ -570,8 +587,10 @@ A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
 for this page. The agent gives a restart 60 seconds.
 
-So an owner that rolls under a steady load restarts about every 5 minutes,
-or sooner where its changes fill the delta blocks first: about every 50
+So an owner that rolls under a steady load restarts once for each region
+of delta blocks that its changes fill
+([How a tenure ends](#how-a-tenure-ends)): each 45 minutes at 6 blocks a
+second and 4,096 keys or more, and about every 50
 seconds where no standby is named and each tenure fills its blocks.
 No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
@@ -737,41 +756,43 @@ tenure before it changed (`Fencing::fenced` in
 `crates/kestrike/src/storage/cache/coverage.rs`), so its price follows the
 pages' size and not the changes. Under the production class a page write
 costs one write unit for each started 1,024 bytes of its item, and a page
-read one read unit for each started 4,096. An owner that ends its tenures
-by its slots starts about every 5 minutes on any shard whose objects change
-([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
-a minute on. The two rules multiply: `B` page writes of
-the pages' size about every 5 minutes.
+read one read unit for each started 4,096. A tenure ends by its delta
+blocks ([How a tenure ends](#how-a-tenure-ends)), so an owner starts once
+for each region of blocks that its changes fill: 16,354 blocks at 4,096
+keys or more. The two rules multiply: `B` page writes of the pages' size
+for each region.
 
 Runs of five tenures in a row on a simulated store and device, of an owner
-with the plan's 4 slots and one change of a cached key a second, ended each
-tenure 302.99 s behind its open, and each start wrote every page. At that
-pace, 303 s, a day holds 285 starts. Those runs had no pass at a tenure's
-open. Runs with that pass ended a tenure that spent a slot on it 240.0 to
-240.1 s behind its open. At 240 s a day holds 360 starts, 1.3 times the
-figures below. By the two unit rules, on pages of
-equal counts:
+with the plan's 4 slots at 4,096 keys and 6 blocks a second, ended each
+tenure 2,725.7 s behind its open, and each start wrote every page. That
+pace is 3 changes of a cached key a second where the removal and the
+refill take a block each. At 2,725.7 s a day holds 31 starts; under a
+ceiling that started a pass behind every change the same owner ended its
+tenures by its slots each 240.0 s, 360 starts a day. The price of the
+longer tenure is a longer replay at a start, 0.4 to 0.5 s at the most
+([How a tenure ends](#how-a-tenure-ends)). By the two unit rules, on pages
+of equal counts, at 31 starts a day:
 
 - 430 pages of 233 entries, 100,190 entries: 4.8 MB and 4,730 write units
-  a start, 1.37 GB and 1.35 million write units a day.
+  a start, 0.15 GB and 0.15 million write units a day.
 - 430 pages of 2,326 entries, 1,000,180 entries: 48.0 MB and 47,300 write
-  units a start, 13.7 GB and 13.5 million write units a day.
+  units a start, 1.5 GB and 1.5 million write units a day.
 - 430 pages of 6,401 entries, 2,752,430 entries: 132.1 MB, 129,430 write
-  units and 32,680 read units a start, 37.7 GB and 36.9 million write units
+  units and 32,680 read units a start, 4.1 GB and 4.0 million write units
   a day.
 - 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
-  write units a start, 37.7 GB and 37.1 million write units a day.
+  write units a start, 4.1 GB and 4.0 million write units a day.
 
-An owner that spends its delta blocks first starts more often, above 54
-blocks a second at 4,096 keys or more: up to 1,728 times a day with no
-standby named, six times these figures.
+The starts follow the blocks: 5 a day at 1 block a second, 52 at 10, 285
+at 54 and 528 at 100, and up to 1,728 times a day with no standby named,
+56 times these figures.
 
-An entry of the third row costs 13.4 write units for each day it stands.
+An entry of the third row costs 1.5 write units for each day it stands.
 Its commit, alone in a page write, costs the 301 units of its page once, so
-the starts pass the commit's price after 22 days. The starts write more
-page bytes than the changes of their tenures wherever fewer than `B / 303`
-changes a second each take a page write: 1.4 a second on 430 pages and 3.4
-on 1,024. No store of a provider was called for these figures, and a
+the starts pass the commit's price after 206 days. The starts write more
+page bytes than the changes of their tenures wherever fewer than `B` of a
+tenure's 16,354 blocks each take a page write: 1 block in 38 on 430 pages
+and 1 in 16 on 1,024. No store of a provider was called for these figures, and a
 start's store calls took no time in the runs.
 
 A warm start charges its budget nothing for the coverage: it reads the

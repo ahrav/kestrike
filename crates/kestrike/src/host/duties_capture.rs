@@ -21,12 +21,11 @@
 //!   the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.
 //! - `CeilingNeedsChange`: a current checkpoint defers a start that the policy's triggers alone make due. The
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
-//!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
-//!   the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
+//!   at most the policy's `defer_blocks` blocks from that read's cut ([`SuffixLog::blocks_from`]). The deferred
+//!   start restarts the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
 //!   ([`Owner::checkpoint_current`]), and leaves the pass idle. So between deferrals the age a report carries counts
-//!   up to one ceiling over a tenure with nothing to publish. While the duty reaches no deferral, because it is not
-//!   ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
-//!   unchanged tenure counts on.
+//!   up to one ceiling while the checkpoint remains current. The age keeps counting while the duty awaits a view
+//!   that reads the tenure's record, as in a store outage.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
@@ -52,7 +51,7 @@
 //!   is unknown until a later own exact-version success.
 //!
 //! [`checkpoint::publish`]: crate::storage::checkpoint::publish
-//! [`SuffixLog::empty_from`]: crate::storage::recovery::suffix::SuffixLog::empty_from
+//! [`SuffixLog::blocks_from`]: crate::storage::recovery::suffix::SuffixLog::blocks_from
 
 use super::super::exit::{Exit, Rerun};
 use super::super::lane::{Job, Publish};
@@ -832,7 +831,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// `checkpoint_current` returns the checkpoint the duties' read names when it is a checkpoint of the owner's
-    /// tenure and the open suffix log satisfies [`SuffixLog::empty_from`] at the read's cut (`CeilingNeedsChange`),
+    /// tenure and [`SuffixLog::blocks_from`] counts at most the policy's `defer_blocks` from the read's cut,
     /// and `Ok(None)` otherwise.
     ///
     /// # Errors
@@ -840,7 +839,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// A busy capture mutex returns `Unavailable` and increments the owner thread's `capture_lost` count by one.
     /// The suffix read can also return `Poisoned` or `Closed`.
     ///
-    /// [`SuffixLog::empty_from`]: crate::storage::recovery::suffix::SuffixLog::empty_from
+    /// [`SuffixLog::blocks_from`]: crate::storage::recovery::suffix::SuffixLog::blocks_from
     fn checkpoint_current<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -852,8 +851,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         });
         match own {
             Some((named, cut)) => {
-                let empty = (owner.storage()).with_suffix_counted(|log| log.empty_from(cut))?;
-                Ok(empty.then_some(named))
+                let most =
+                    (self.capture.as_ref()).map_or(0, |capture| capture.policy.defer_blocks());
+                let blocks = (owner.storage()).with_suffix_counted(|log| log.blocks_from(cut))?;
+                Ok(blocks.is_some_and(|blocks| blocks <= most).then_some(named))
             }
             None => Ok(None),
         }

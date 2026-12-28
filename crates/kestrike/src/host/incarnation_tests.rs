@@ -3117,7 +3117,7 @@ fn builder(mask: [bool; 4]) -> Serving {
 
 /// The inputs of the capture builder alone.
 /// A pass of one unit a command and one unit's entries a walk turn.
-const ONE_UNIT: (u32, u32) = (1, crate::failover::records::UNIT_ENTRIES as u32);
+const ONE_UNIT: (u32, u32, u64) = (1, crate::failover::records::UNIT_ENTRIES as u32, 0);
 
 fn capturing() -> Serving {
     builder([true, false, false, false])

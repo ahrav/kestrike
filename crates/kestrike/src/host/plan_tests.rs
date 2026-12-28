@@ -386,7 +386,7 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
         let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
         let plane = Plane(Box::new(fresh_tests::plane()));
         let serving = plan.serving(plane, config.periods, hosted(&plan, &Rc::default()));
-        let (_, _, (_, walk_slots)) = serving.capture.expect("the plan gives a capture policy");
+        let (_, _, (_, walk_slots, _)) = serving.capture.expect("the plan gives a capture policy");
         walk_slots
     };
     assert_eq!(walk(Some(mapped(DeviceKind::Nvme))), 410);
@@ -1349,9 +1349,8 @@ struct Round<'r, 'm> {
     threaded: bool,
 }
 
-/// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
-/// a case's own work.
-const ROUNDS: u64 = 1_400_000;
+/// A tenure must end before `turn` reaches `live + ROUNDS`.
+const ROUNDS: u64 = 3_200_000;
 
 /// `SlotRun` holds the turn times, in microseconds, of a tenure's first pass under [`WHOLE_SLOT`]. `started_us` is
 /// the pass's start; `given` records (time, slot, units); `proved` records (time, verification result).
@@ -1935,12 +1934,13 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             if stepping.store_us > 0 && !stepping.threaded {
                 duties.inline_lane().defer();
             }
-            if let Some((config, headroom, (run_units, walk_slots))) = capture {
+            if let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = capture {
                 let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
                 let policy = policy.expect("the start's budget holds the policy's side list");
                 let run_units = stepping.pass_run.unwrap_or(run_units);
                 let policy = policy.in_runs(run_units).expect("the plan's run");
                 let policy = policy.walking(walk_slots).expect("the plan's walk");
+                let policy = policy.deferring(defer_blocks);
                 (duties.set_capturing(policy, headroom))
                     .expect("the duties take the plan's policy");
             }
@@ -2575,13 +2575,14 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         keys_max: 2_049,
         ..lab.clone()
     };
-    for config in [lab, wide.clone()] {
+    for (config, most) in [(lab, 1_024_u64), (wide.clone(), 2_049)] {
         let plan = planned(&config).expect("the configuration plans");
         let volume = Volume::fresh(&plan, config.volume_bytes);
         assert_eq!(volume.shard().checkpoint, None);
         let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
-        let (mut upload, mut outcome, mut opened) = (None, None, false);
+        let (mut upload, mut sent, mut opened) = (None, 0_u64, false);
         let (mut rounds, mut named, mut last) = (0_u64, Vec::new(), None);
+        let (mut cut, mut behind) = (0_u64, 0_u64);
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
             // The store's record is read each hundredth round: a round holds no more than a part of a pass.
@@ -2592,11 +2593,21 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
                     last = record.checkpoint;
                 }
                 opened = !record.ancestry.as_slice().is_empty();
+                cut = record.cut;
             }
-            // The one change, behind the first checkpoint and the suffix that opens behind it.
-            if named.len() == 1 && opened && outcome.is_none() {
+            // Successive versions of `key` grow the replay suffix from the first checkpoint's `cut`. Once `behind`
+            // exceeds `most`, only an in-flight upload can finish.
+            if named.len() == 1 && opened {
+                let replayed = round.storage.with_suffix(|log| log.blocks_from(cut));
+                behind = replayed.ok().flatten().unwrap_or(behind);
                 let client = &mut round.clients[0];
-                (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
+                if (upload.is_some() || behind <= most)
+                    && let Some(outcome) =
+                        put(client, &mut upload, (key, sent), &object, round.now).0
+                {
+                    assert_eq!(outcome, UploadOutcome::Published, "change {sent}");
+                    sent += 1;
+                }
             }
             let late = (named.is_empty() && rounds == 1_000) || rounds == CEILING_ROUNDS + 1_000;
             if named.len() == 2 || late {
@@ -2613,10 +2624,9 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
             first <= 1_000,
             "the first checkpoint, from the open: {named:?}"
         );
-        assert_eq!(
-            outcome,
-            Some(UploadOutcome::Published),
-            "the change behind the first checkpoint"
+        assert!(
+            behind > most,
+            "{behind} blocks of {sent} changes behind the first checkpoint"
         );
         assert!(
             (CEILING_ROUNDS..CEILING_ROUNDS + 1_000).contains(&second),
@@ -2629,7 +2639,12 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         wide.periods,
         hosted(&plan, &Rc::default()),
     );
-    let (policy, headroom, _) = serving.capture.expect("the plan gives a capture policy");
+    let (policy, headroom, (_, _, defer_blocks)) =
+        serving.capture.expect("the plan gives a capture policy");
+    assert_eq!(
+        defer_blocks, 2_049,
+        "a quarter of the 8,199 delta blocks of 2,049 keys, a share for each of the layout's four slots"
+    );
     let bounds = (
         policy.n_max,
         policy.slot_bound,

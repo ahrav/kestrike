@@ -908,7 +908,10 @@ fn tenure_or_cut(
                     let closed = !shape.closing
                         || duties.roll_due()
                         || published(&duties) > 0
-                            && (storage.with_suffix(|log| log.empty_from(record.cut))).unwrap_or(false);
+                            && matches!(
+                                storage.with_suffix(|log| log.blocks_from(record.cut)),
+                                Ok(Some(0))
+                            );
                     ended.set(!mutating && idle && closed);
                     exit
                 },

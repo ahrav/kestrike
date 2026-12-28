@@ -1049,7 +1049,8 @@ impl Plan {
     }
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
-        let pass = (self.shape.buffer_bytes / IO_UNIT as u32, self.walk_slots);
+        let run = self.shape.buffer_bytes / IO_UNIT as u32;
+        let pass = (run, self.walk_slots, delta_blocks(&self.layout) / SLOTS);
         Serving {
             plane: Some(plane),
             bounds: self.suffix,

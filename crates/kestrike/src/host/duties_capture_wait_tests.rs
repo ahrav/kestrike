@@ -324,14 +324,14 @@ enum Span {
 /// write it INVALIDATEs one of them a turn, [`STARVED_US`] apart, so the pass waits for the journal cell behind
 /// the suffix's blocks for longer than the number; the pass publishes once the records stop. The clock advances one
 /// round on every other turn. The duties step at the period alone, as in [`pass_with`].
-fn aged(starved: bool) -> Aged {
+fn aged(starved: bool, quiet: bool) -> Aged {
     use crate::failover::report::alarm_tests::{catalog, fired_on_entries, row};
     let number = row(&catalog(), "checkpoint-stale")["condition"]["value"]
         .as_u64()
         .unwrap();
     staged_over(warm_volume_certified(0), |mut stage| {
-        let policy = Some(policy_every(CEILING_US * 1_000));
-        let mut duties = step_duties_on(&stage, stage.store.clone(), policy, 2 * ROUND_US);
+        let policy = policy_every(CEILING_US * 1_000).deferring(u64::from(quiet));
+        let mut duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
         duties.period_only = true;
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;
@@ -386,6 +386,11 @@ fn aged(starved: bool) -> Aged {
                 match span {
                     Span::Opening if capture.published == 1 && resting && own => {
                         span = Span::Idle(number / CEILING_US + 2);
+                        if quiet {
+                            let mut budget = WorkBudget::new(1 << 20);
+                            let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                            invalidated.expect("the INVALIDATE removes object 4");
+                        }
                     }
                     Span::Idle(0) if starved => span = Span::Changing,
                     Span::Idle(0) => ended.set(true),
@@ -440,7 +445,20 @@ fn aged(starved: bool) -> Aged {
 #[test]
 fn an_idle_tenure_past_the_rows_number_fires_no_checkpoint_stale() {
     assert_eq!(
-        aged(false),
+        aged(false, false),
+        Aged {
+            fired: (0, 0),
+            bounded: true,
+            busy: None,
+            published: 1,
+        }
+    );
+}
+
+#[test]
+fn a_tenure_one_block_above_its_checkpoint_under_a_policy_of_one_block_fires_no_checkpoint_stale() {
+    assert_eq!(
+        aged(false, true),
         Aged {
             fired: (0, 0),
             bounded: true,
@@ -458,7 +476,7 @@ fn an_idle_tenure_past_the_rows_number_fires_no_checkpoint_stale() {
 /// does an age that every turn restarts.
 #[test]
 fn a_pass_starved_behind_idle_ceilings_fires_checkpoint_stale_once() {
-    let aged = aged(true);
+    let aged = aged(true, false);
     assert_eq!(aged.fired, (0, 1), "{aged:?}");
     assert!(aged.bounded, "{aged:?}");
     assert!(aged.busy.is_some_and(|busy| busy > 0), "{aged:?}");

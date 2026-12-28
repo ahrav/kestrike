@@ -189,7 +189,7 @@ pub(crate) fn change_behind<'w>(
 /// Returns true when every record in the open suffix log lies below the shard's published cut.
 pub(super) fn cut_covers_the_log(store: &Shared, storage: &Storage<TestPlatform>) -> bool {
     let cut = shard_record(store).cut;
-    (storage.with_suffix(|log| log.empty_from(cut))).unwrap_or(false)
+    matches!(storage.with_suffix(|log| log.blocks_from(cut)), Ok(Some(0)))
 }
 
 pub(crate) fn owe_each_slot(duties: &mut CaptureDuties<'_>) {

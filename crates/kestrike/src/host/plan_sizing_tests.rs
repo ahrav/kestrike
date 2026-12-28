@@ -776,24 +776,33 @@ fn the_sizing_page_states_the_plan_s_figures() {
         plan.capture.time_ceiling_ns / 1_000_000_000,
     );
     page.states(&format!("The layout holds {slots} checkpoint slots"));
+    assert_eq!(slots, 4, "a quarter of the region for each slot");
     page.states(&format!(
-        "A checkpoint pass is due every {ceiling} seconds on an owner whose objects change"
-    ));
-    assert_eq!(slots, 4, "the fourth ceiling and the fifth");
-    let (first, warm) = (slots * ceiling / 60, (slots + 1) * ceiling / 60);
-    page.states(&format!(
-        "its start at the fourth ceiling finds no slot: about {first} minutes. A tenure that starts warm \
-         finds none at the fifth: about {warm}."
+        "The capture ceiling of {ceiling} seconds starts a pass once a restart would replay more blocks from the \
+         tenure's own checkpoint than the delta region holds for each slot, a quarter of the layout's delta \
+         blocks"
     ));
     page.states(&format!(
-        "One that opens with its capacity more than {} blocks under its last block spends a slot on the pass at \
-         its open and finds none at the fourth: about {first}.",
+        "{} at 4,096 keys or more, {} at 256 keys and {} at 64 keys.",
+        grouped(delta / slots),
+        least / slots,
+        few / slots
+    ));
+    page.states(&format!(
+        "A tenure on an empty volume publishes at its open, and so does one that opens with its capacity more \
+         than {} blocks under its last block.",
         SUFFIX.margin
     ));
+    // The roll comes due `margin` blocks before the last delta block. The preceding checkpoint pass admits one
+    // block.
+    let tenure = delta - margin - 1;
+    let tenths_s = (tenure * 10 + 3) / 6;
+    let tenure_s = format!("{}.{}", grouped(tenths_s / 10), tenths_s % 10);
     page.states(&format!(
-        "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner where its \
-         changes fill the delta blocks first: about every {} seconds where no standby is named and each tenure \
-         fills its blocks.",
+        "So an owner that rolls under a steady load restarts once for each region of delta blocks that its \
+         changes fill ([How a tenure ends](#how-a-tenure-ends)): each {} minutes at 6 blocks a second and 4,096 \
+         keys or more, and about every {} seconds where no standby is named and each tenure fills its blocks.",
+        (tenure / 6 + 30) / 60,
         ROLL_LEAST_US / 1_000_000
     ));
     page.states(
@@ -803,11 +812,33 @@ fn the_sizing_page_states_the_plan_s_figures() {
          its first hit 11.5 ms behind its begin and acknowledged its first PUT at 11.8 ms. So no GET was \
          answered for 11.9 ms",
     );
+    page.states(&format!(
+        "for a sizing of 4,096 keys and changes of a block each, ended every tenure {} or {} blocks behind its \
+         open: 5,451.3 s at 3 blocks a second, with its passes at its open and 1,380, 2,760 and 4,140 s behind \
+         it, {tenure_s} s at 6 blocks a second, 1,635.4 s at 10, 817.7 s at 20, 302.8 s at 54 and 163.5 s at 100.",
+        grouped(tenure - 1),
+        grouped(tenure)
+    ));
+    page.states(&format!(
+        "the same runs ended a tenure by its slots, {}.0 s behind its open, at each of those paces up to 54 \
+         blocks a second.",
+        slots * ceiling
+    ));
     page.states(
-        "for a sizing of 5,400 keys, ended the first tenure of an empty volume 240.6 s behind its open. They \
-         ended a tenure that started warm 300.2 to 300.4 s behind its open, where the blocks did not end it \
-         sooner.",
+        "the next start replays the blocks behind its last checkpoint: 3,393 to 3,933 in the runs at 3 to 10 \
+         blocks a second, where a tenure that ended by its slots left 180 to 600.",
     );
+    let cut = |blocks_a_second: u64| delta / slots + ceiling * blocks_a_second;
+    assert!(4_141 <= cut(3) && 4_321 <= cut(6) && 4_201 <= cut(10));
+    page.states(
+        "A power cut replays at most a quarter of the region and one ceiling's blocks: 4,141 at 3 blocks a \
+         second, 4,321 at 6 and 4,201 at 10. At about 100 microseconds a block",
+    );
+    page.states(&format!(
+        "passes run back to back where each lets in more than a quarter of the region's blocks, above {} blocks \
+         a second",
+        delta / slots / ceiling
+    ));
     page.states(&format!(
         "The roll is due {margin} blocks ahead of the last."
     ));
@@ -947,28 +978,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(4096)
     ));
     page.states(&format!(
-        "An owner that ends its tenures by its slots starts about every {warm} minutes on any shard whose objects \
-         change"
+        "so an owner starts once for each region of blocks that its changes fill: {} blocks at 4,096 keys or more",
+        grouped(tenure)
     ));
+    page.states("`B` page writes of the pages' size for each region.");
+    let starts = 86_400 * 6 / tenure;
     page.states(&format!(
-        "`B` page writes of the pages' size about every {warm} minutes."
-    ));
-    let pace = 303_u64;
-    assert!(pace >= warm * 60 && pace < warm * 60 + plan.capture.time_ceiling_ns / 1_000_000_000);
-    let starts = 86_400 / pace;
-    page.states(&format!(
-        "with the plan's {slots} slots and one change of a cached key a second, ended each tenure 302.99 s behind \
-         its open, and each start wrote every page. At that pace, {pace} s, a day holds {starts} starts."
+        "with the plan's {slots} slots at 4,096 keys and 6 blocks a second, ended each tenure {tenure_s} s behind \
+         its open, and each start wrote every page."
     ));
     let short = slots * plan.capture.time_ceiling_ns / 1_000_000_000;
-    let tenths_more = (86_400 / short * 10 + starts / 2) / starts;
     page.states(&format!(
-        "Runs with that pass ended a tenure that spent a slot on it 240.0 to 240.1 s behind its open. At {short} s \
-         a day holds {} starts, {}.{} times the figures below.",
-        86_400 / short,
-        tenths_more / 10,
-        tenths_more % 10
+        "At {tenure_s} s a day holds {starts} starts; under a ceiling that started a pass behind every change the \
+         same owner ended its tenures by its slots each {short}.0 s, {} starts a day.",
+        86_400 / short
     ));
+    page.states(&format!("at {starts} starts a day:"));
     let units = |pages: u16, entries: usize, unit: usize| -> u64 {
         let item =
             |at| page_len(entries) + beside + text(&Key::Page(Shard::new(1).unwrap(), at)).len();
@@ -1041,22 +1066,24 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths(bytes * starts, giga),
         tenths(writes * starts, million)
     ));
-    let (rate, most) = ((delta - margin + pace / 2) / pace, 86_400 / least_s);
-    assert_eq!(
-        (most + starts / 2) / starts,
-        6,
-        "{most} starts a day beside {starts}"
-    );
+    let most = 86_400 / least_s;
+    let a_day = |blocks_a_second: u64| 86_400 * blocks_a_second / tenure;
     page.states(&format!(
-        "An owner that spends its delta blocks first starts more often, above {rate} blocks a second at 4,096 \
-         keys or more: up to {} times a day with no standby named, six times these figures.",
-        grouped(most)
+        "The starts follow the blocks: {} a day at 1 block a second, {} at 10, {} at 54 and {} at 100, and up to \
+         {} times a day with no standby named, {} times these figures.",
+        a_day(1),
+        a_day(10),
+        a_day(54),
+        a_day(100),
+        grouped(most),
+        (most + starts / 2) / starts
     ));
     page.states(&format!(
-        "wherever fewer than `B / {pace}` changes a second each take a page write: {} a second on 430 pages and \
-         {} on 1,024.",
-        tenths(430, pace),
-        tenths(1024, pace)
+        "wherever fewer than `B` of a tenure's {} blocks each take a page write: 1 block in {} on 430 pages and 1 \
+         in {} on 1,024.",
+        grouped(tenure),
+        (tenure + 215) / 430,
+        (tenure + 512) / 1024
     ));
     page.states(&format!(
         "at most 208 bytes an entry by the sizes of those types, {} bytes at the ceiling",

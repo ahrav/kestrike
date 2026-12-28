@@ -2066,7 +2066,7 @@ where
             capture: Some((
                 captured,
                 EngineBudget::unlimited(),
-                (1, crate::failover::records::UNIT_ENTRIES as u32),
+                (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
             )),
             roll: None,
             requests: None,

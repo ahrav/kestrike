@@ -464,8 +464,11 @@ impl SuffixLog {
         self.opened.is_none() && self.sealed.is_empty()
     }
 
-    pub fn empty_from(&self, cut: u64) -> bool {
-        self.open.is_some() && self.opened.is_none() && self.head == cut
+    /// A start replays `head - cut` sealed blocks plus the open block if it holds a record. `blocks_from` returns
+    /// `None` if the log is closed or `head < cut`.
+    pub fn blocks_from(&self, cut: u64) -> Option<u64> {
+        let sealed = self.head.checked_sub(cut)?;
+        (self.open.is_some()).then(|| sealed.saturating_add(u64::from(self.opened.is_some())))
     }
 
     /// Returns `true` when a sealed block awaits its write and the outstanding write count is zero.
