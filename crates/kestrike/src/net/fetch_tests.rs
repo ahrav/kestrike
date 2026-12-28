@@ -410,11 +410,13 @@ impl Oracle {
     fn owner_sent(&mut self, at: usize, header: &Header) -> Result<(), Violation> {
         let track = &mut self.tracks[at];
         match header.kind {
-            Kind::Start => {
+            Kind::Start | Kind::Data => {
                 track.count = header.count;
                 track.delivered.resize(header.count as usize, false);
+                if header.kind == Kind::Data && header.index >= track.client_grant {
+                    return Err(Violation::Overcredit);
+                }
             }
-            Kind::Data if header.index >= track.client_grant => return Err(Violation::Overcredit),
             _ => {}
         }
         Ok(())
@@ -485,12 +487,13 @@ impl Oracle {
         self.tracks[at].released += 1;
     }
 
-    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index and of the request's COMPLETE; an empty object requires the delivered COMPLETE alone.
+    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index; an empty object requires the delivered COMPLETE.
     fn outcome(&self, at: usize, outcome: Outcome) -> Result<(), Violation> {
         let track = &self.tracks[at];
         let whole =
             track.contiguous() == track.count && track.delivered.len() == track.count as usize;
-        if outcome == Outcome::Complete && !(whole && track.complete_delivered) {
+        let ended = track.count > 0 || track.complete_delivered;
+        if outcome == Outcome::Complete && !(whole && ended) {
             return Err(Violation::FalseCompletion);
         }
         Ok(())
@@ -953,11 +956,11 @@ fn seeded_faults_still_deliver_exact_bytes_of_one_version() {
     assert!(retried > 0, "lossy runs recovered through owner retries");
 }
 
-/// A lost GET, START, final ACK and COMPLETE are each recovered: the client resends its GET, the owner resends START and its unacknowledged last fragment, whose duplicate queues the final ACK again, and a resent final ACK replays the cached COMPLETE.
+/// The client retries a lost GET. A lost final ACK leaves the client's `Complete` outcome and delivered bytes unchanged.
 #[test]
 fn lost_final_controls_are_recovered() {
     let objects = [object(9, 3, 30_000)];
-    for lose in [Lose::Get, Lose::Start, Lose::FinalAck, Lose::Complete] {
+    for lose in [Lose::Get, Lose::FinalAck] {
         let run = run(Scenario {
             objects: &objects,
             stored: &[true],
@@ -967,12 +970,13 @@ fn lost_final_controls_are_recovered() {
         assert_eq!(run.lost, 1, "{lose:?}");
         assert_eq!(run.outcomes[0], Some(Outcome::Complete), "{lose:?}");
         assert_eq!(run.bytes[0], objects[0].payload, "{lose:?}");
-        match lose {
-            Lose::Get => assert!(run.get_retries > 0),
-            Lose::Start => assert!(run.owner_retries > 0 || run.get_retries > 0),
-            // The owner resends its last fragment, and the duplicate queues the final ACK again.
-            Lose::FinalAck => assert!(run.owner_retries > 0),
-            Lose::Complete => assert!(run.ack_retries > 0),
+        if lose == Lose::Get {
+            assert!(run.get_retries > 0);
+        } else {
+            assert_eq!(
+                run.ack_retries, 0,
+                "the client retries no ACK behind its outcome"
+            );
         }
     }
 }
@@ -1198,22 +1202,12 @@ fn the_oracle_rejects_every_violation_it_checks() {
     let mut oracle = started();
     oracle.client_received(0, &header(Kind::Data, 0, 0));
     oracle.client_received(0, &header(Kind::Data, 2, 0));
-    oracle.client_received(0, &header(Kind::Complete, 3, 0));
     assert_eq!(
         oracle.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
         "a missing fragment"
     );
-    let mut oracle = started();
-    for index in 0..3 {
-        oracle.client_received(0, &header(Kind::Data, index, 0));
-    }
-    assert_eq!(
-        oracle.outcome(0, Outcome::Complete),
-        Err(Violation::FalseCompletion),
-        "no COMPLETE"
-    );
-    oracle.client_received(0, &header(Kind::Complete, 3, 0));
+    oracle.client_received(0, &header(Kind::Data, 1, 0));
     oracle.outcome(0, Outcome::Complete).unwrap();
 }
 
@@ -1245,38 +1239,35 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
         }
     };
     let mut dropped = started(2);
-    delivered(&mut dropped);
-    dropped
-        .owner_sent(0, &header(Kind::Complete, 2, 2))
-        .unwrap();
+    dropped.client_received(0, &header(Kind::Data, 0, 2));
+    dropped.owner_sent(0, &header(Kind::Data, 1, 2)).unwrap();
     assert_eq!(
         dropped.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
-        "a COMPLETE sent and dropped"
+        "a last fragment sent and dropped"
     );
     for (other, what) in [
         (
             Header {
                 request: get.request + 1,
-                ..header(Kind::Complete, 2, 2)
+                ..header(Kind::Complete, 0, 0)
             },
             "another request",
         ),
         (
             Header {
                 epoch: get.epoch + 1,
-                ..header(Kind::Complete, 2, 2)
+                ..header(Kind::Complete, 0, 0)
             },
             "another session",
         ),
     ] {
-        let mut oracle = started(2);
-        delivered(&mut oracle);
+        let mut oracle = started(0);
         oracle.client_received(0, &other);
         assert_eq!(
             oracle.outcome(0, Outcome::Complete),
             Err(Violation::FalseCompletion),
-            "a COMPLETE of {what}"
+            "an empty object's COMPLETE of {what}"
         );
     }
     let mut foreign = started(2);
@@ -1288,7 +1279,6 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
             ..header(Kind::Data, 1, 2)
         },
     );
-    foreign.client_received(0, &header(Kind::Complete, 2, 2));
     assert_eq!(
         foreign.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
@@ -1296,7 +1286,6 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
     );
     let mut whole = started(2);
     delivered(&mut whole);
-    whole.client_received(0, &header(Kind::Complete, 2, 2));
     whole.outcome(0, Outcome::Complete).unwrap();
     let mut empty = started(0);
     assert_eq!(
@@ -1399,11 +1388,7 @@ fn forged_early_release_and_double_credit_create_no_capacity() {
             })
             .count()
     });
-    assert_eq!(
-        sent,
-        [0, 0, 1],
-        "START, then fragments within the grant of 2"
-    );
+    assert_eq!(sent, [0, 1], "the fragments within the grant of 2");
     let ack = |base: u32, grant: u32| Header {
         kind: Kind::Ack,
         allocation: 9,
@@ -1505,136 +1490,8 @@ fn the_first_fragment_binds_the_manifest_and_the_last_one_ends_the_request() {
         .map(|ask| (ask.kind, ask.index, ask.count, ask.allocation, ask.total))
         .collect();
     assert_eq!(acks, [(Kind::Ack, 2, 2, 9, 9000)]);
+    client.check_timers();
     assert!(client.close(id), "the slot is free behind the final ACK");
-}
-
-/// DATA that arrives before START waits unexposed and unacknowledged until a matching START exposes it; a held fragment, a later START or later DATA naming another manifest is dropped; COMPLETE before every fragment leaves the request open.
-#[test]
-fn pre_start_data_waits_for_a_matching_start() {
-    let crc = Crc32c::detect();
-    let mut budget = EngineBudget::new(1 << 24);
-    let pool = pool8();
-    let releases = Releases::new(4, &mut budget).unwrap();
-    let mut client =
-        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
-    let id = client
-        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
-        .unwrap();
-    let mut asks = Vec::new();
-    client.poll(0, 4, |ask| {
-        asks.push(ask.header);
-        true
-    });
-    assert_eq!(asks[0].kind, Kind::Get);
-    let manifest = Manifest {
-        allocation: 9,
-        metadata_len: 0,
-        body_len: 9000,
-    };
-    let base = Header {
-        kind: Kind::Start,
-        allocation: 9,
-        total: 9000,
-        metadata_len: 0,
-        body_len: 9000,
-        count: 2,
-        grant: 0,
-        remaining_ms: 0,
-        ..asks[0]
-    };
-    let data = |index: u32, allocation: u64| {
-        let start = index as usize * 8192;
-        let end = (start + 8192).min(9000);
-        let body: Vec<u8> = (start..end).map(|n| n as u8).collect();
-        let header = Header {
-            kind: Kind::Data,
-            allocation,
-            index,
-            offset: start as u64,
-            ..base
-        };
-        let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
-        let lease = lease_of(&pool, &bytes);
-        (parse(crc, &bytes, false).unwrap().header(), lease)
-    };
-    let (header, lease) = data(0, 9);
-    client.data(SESSION, &header, lease, 0);
-    let (header, lease) = data(1, 8);
-    client.data(SESSION, &header, lease, 0);
-    assert!(client.take(id).is_none(), "nothing exposed before START");
-    asks.clear();
-    client.poll(0, 4, |ask| {
-        asks.push(ask.header);
-        true
-    });
-    assert!(
-        asks.iter().all(|ask| ask.kind != Kind::Ack),
-        "no receipt ACK before START"
-    );
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 2,
-            ..base
-        },
-    );
-    assert_eq!(client.outcome(id), None, "COMPLETE needs every fragment");
-    client.start(SESSION, &base, 0);
-    let first = client
-        .take(id)
-        .expect("the held fragment 0, exposed by START");
-    assert_eq!(
-        (first.index(), first.offset(), first.manifest()),
-        (0, 0, manifest)
-    );
-    assert!(
-        client.take(id).is_none(),
-        "the held fragment 1 named another manifest and was dropped"
-    );
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 2,
-            ..base
-        },
-    );
-    assert_eq!(
-        client.outcome(id),
-        None,
-        "the second fragment is still owed"
-    );
-    let dropped = client.report().dropped;
-    client.start(
-        SESSION,
-        &Header {
-            allocation: 8,
-            ..base
-        },
-        0,
-    );
-    let (header, lease) = data(1, 8);
-    client.data(SESSION, &header, lease, 0);
-    assert_eq!(
-        client.report().dropped,
-        dropped + 1,
-        "DATA of another manifest after START"
-    );
-    assert!(client.take(id).is_none());
-    let (header, lease) = data(1, 9);
-    client.data(SESSION, &header, lease, 0);
-    let second = client.take(id).expect("fragment 1 of the bound manifest");
-    assert_eq!((second.offset(), second.manifest()), (8192, manifest));
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 2,
-            ..base
-        },
-    );
-    assert_eq!(client.outcome(id), Some(Outcome::Complete));
 }
 
 /// Only an application release grows the client's grant: received and duplicate fragments add nothing, each dropped lease adds one, and the lease stays readable after its request closed.
@@ -1785,14 +1642,7 @@ fn every_client_path_allocates_nothing() {
     feed(&mut client, &pool, &fragments[3]);
     drop(client.take(id));
     drop(client.take(id));
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 4,
-            ..start
-        },
-    );
+    client.poll(3_000, 4, |_| true);
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
     assert!(client.close(id));
     let silent = client
@@ -2012,14 +1862,7 @@ fn stale_frames_change_nothing_on<W: Wrap>() {
     assert!(client.take(id).is_none());
     client.start(SESSION, &start, 0);
     deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 1,
-            ..start
-        },
-    );
+    client.poll(0, 4, |_| true);
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
     let fragment = client.take(id).expect("fragment 0");
     assert!(client.close(id));
@@ -2286,7 +2129,7 @@ fn acks_count_only_fragments_whose_send_returned_true() {
             .map(|frame| sent.push((frame.header.kind, frame.header.index)))
             .count()
     });
-    assert_eq!(sent, [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)]);
+    assert_eq!(sent, [(Kind::Data, 0), (Kind::Data, 1)]);
     let ack = |base| Header {
         kind: Kind::Ack,
         allocation: manifest.allocation,
@@ -2512,7 +2355,12 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
     let own = start_for(&last_sent(&mut client, 0), 8192);
     client.start(SESSION, &own, 0);
     deliver(&mut client, &pool, crc, SESSION, &own, 0);
-    assert_eq!(client.outcome(id), None, "premise: the GET is undecided");
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        (client.outcome(id), admitted),
+        (Some(Outcome::Complete), Some(2)),
+        "the DATA that ends its GET"
+    );
     let complete = Header {
         kind: Kind::Complete,
         index: own.count,
@@ -2520,11 +2368,7 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
     };
     client.complete(SESSION, &complete);
     let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
-    assert_eq!(
-        (client.outcome(id), admitted),
-        (Some(Outcome::Complete), Some(2)),
-        "the COMPLETE that ends its GET"
-    );
+    assert_eq!(admitted, Some(2), "a COMPLETE behind the GET's end");
 }
 
 /// Wire statuses 1 through 24, plus 0 and `u16::MAX`, which lie outside the named range 1 through 28, end a request as the table says: `Incomplete` whenever a fragment was handed out; before that a miss for `Missing` and `Expired`, pressure for the pressure statuses, and failure for the rest. The client reads 0 and `u16::MAX` as `InvalidRequest`; the test spells that status literally, so a decoding that maps either value to a status other than `InvalidRequest` fails the comparison.
@@ -2842,12 +2686,12 @@ fn a_gap_queues_acks_with_the_receipt_mask_once_it_outlasts_the_wait() {
         "every held fragment acknowledged"
     );
     while client.take(id).is_some() {}
-    assert_eq!(client.outcome(id), None);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
 }
 
-/// When START binds held fragments above a missing base fragment, the gap opens at the START, and its gap ACK is due [`GAP_WAIT_US`] later.
+/// A fragment that arrives above a missing base fragment binds the manifest and opens the gap at its arrival. The gap ACK is due [`GAP_WAIT_US`] later.
 #[test]
-fn a_start_that_binds_held_data_above_a_missing_base_opens_the_gap() {
+fn a_fragment_above_a_missing_base_binds_and_opens_the_gap() {
     let crc = Crc32c::detect();
     let pool = pool8();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -2858,16 +2702,18 @@ fn a_start_that_binds_held_data_above_a_missing_base_opens_the_gap() {
         .unwrap();
     let get = last_sent(&mut client, 0);
     let start = start_for(&get, 4 * 8192);
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
-    deliver(&mut client, &pool, crc, SESSION, &start, 2);
     let bound_at = 100;
-    client.start(SESSION, &start, bound_at);
-    let bound = last_sent(&mut client, bound_at);
-    assert_eq!((bound.kind, bound.index, bound.offset), (Kind::Ack, 0, 0));
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 1, bound_at);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 2, bound_at);
+    assert_eq!(
+        client.poll(bound_at, 4, |_| true),
+        0,
+        "the receipt base stands at the missing fragment 0"
+    );
     assert_eq!(
         client.deadline(),
         Some(bound_at + GAP_WAIT_US),
-        "the gap opened at the START"
+        "the gap opened at the first fragment"
     );
     client.tick(bound_at + GAP_WAIT_US);
     let gap = last_sent(&mut client, bound_at + GAP_WAIT_US);
@@ -2919,9 +2765,9 @@ fn an_unsent_gap_ack_keeps_its_receipt_mask() {
     );
 }
 
-/// START drops held fragments naming another manifest; when none survive above the base, no gap opens, and the request waits on its retry alone.
+/// After binding, the client drops fragments with a different `allocation` and keeps the request's retry deadline.
 #[test]
-fn a_start_that_drops_every_held_fragment_opens_no_gap() {
+fn a_fragment_of_another_manifest_behind_the_binding_opens_no_gap() {
     let crc = Crc32c::detect();
     let pool = pool8();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -2936,16 +2782,16 @@ fn a_start_that_drops_every_held_fragment_opens_no_gap() {
         allocation: start.allocation + 1,
         ..start
     };
-    deliver(&mut client, &pool, crc, SESSION, &other, 2);
     let bound_at = 100;
-    client.start(SESSION, &start, bound_at);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 0, bound_at);
+    let first = last_sent(&mut client, bound_at);
+    assert_eq!((first.kind, first.index, first.offset), (Kind::Ack, 1, 0));
+    deliver_at(&mut client, &pool, crc, SESSION, &other, 2, bound_at);
     assert_eq!(
         client.report().dropped,
         1,
         "the other manifest's fragment dropped"
     );
-    let bound = last_sent(&mut client, bound_at);
-    assert_eq!((bound.kind, bound.index, bound.offset), (Kind::Ack, 0, 0));
     assert_eq!(
         client.deadline(),
         Some(bound_at + FETCH.retry_us),

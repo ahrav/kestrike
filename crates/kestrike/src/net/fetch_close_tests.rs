@@ -115,13 +115,12 @@ fn close_then_reuse(taken: u32) {
     let mut issued: Vec<FragmentLease<'_>> = (0..taken)
         .map(|_| client.take(old).expect("a fragment of the first request"))
         .collect();
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            ..start
-        },
-    );
+    let mut sent = Vec::new();
+    client.poll(0, 4, |ask| {
+        sent.push((ask.header.kind, ask.header.index));
+        true
+    });
+    assert_eq!(sent, [(Kind::Ack, WINDOW)]);
     assert_eq!(client.outcome(old), Some(Outcome::Complete));
     assert_eq!(
         pool.report().free,

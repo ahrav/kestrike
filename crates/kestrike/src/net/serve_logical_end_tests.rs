@@ -153,7 +153,7 @@ fn episode(end: End, device_reads: bool) -> Seen {
     let retained_before = core.retained(id);
     let shares_before = shares(&flags);
     // START and the first fragment go out; the second fragment stays granted and unsent.
-    let sent_before = poll(&mut core, START_US, 2)
+    let sent_before = poll(&mut core, START_US, 1)
         .into_iter()
         .map(|(kind, index, _)| (kind, index))
         .collect();
@@ -230,8 +230,8 @@ fn premises(seen: &Seen) {
     );
     assert_eq!(
         seen.sent_before,
-        [(Kind::Start, 0), (Kind::Data, 0)],
-        "premise: the poll before the end sends START and the first fragment, so the second fragment \
+        [(Kind::Data, 0)],
+        "premise: the poll before the end sends the first fragment alone, so the second fragment \
          is granted and unsent: {seen:?}"
     );
 }

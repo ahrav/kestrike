@@ -129,8 +129,8 @@ fn owner_run(until_us: u64, ack_at: Option<u64>) -> OwnerRun {
 fn assert_owner_sent(run: &OwnerRun) {
     assert_eq!(
         run.first,
-        [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)],
-        "premise: the owner's first poll sends START and both DATA fragments"
+        [(Kind::Data, 0), (Kind::Data, 1)],
+        "premise: the owner's first poll sends both DATA fragments"
     );
 }
 
