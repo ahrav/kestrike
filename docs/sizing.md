@@ -613,6 +613,27 @@ earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
 
+A local drive can read a place more slowly once that place has been read many
+times. A volume of 97.5 GB, filled with whole objects while it evicted, was
+read at full speed on one drive of 5.6 TB of each of two instance types, and
+the drive counted the bytes it read. On an i9g.48xlarge the volume gave
+11,409 MB/s while it had been read through 53 times or fewer. Between the
+54th and the 62nd time it gave 9,268 MB/s, and an earlier filling of the same
+volume gave 6,531 to 8,274 MB/s from about the 50th time on. Bytes of the
+same drive that had hardly been read gave 11,032 to 11,324 MB/s in the same
+minutes. On an i9ge.48xlarge the volume gave 10,011 MB/s up to the 59th time
+and 8,988 MB/s between the 60th and the 69th. Writing the volume anew brought
+the full rate back each time, and a volume that lay idle kept it. These are
+three fillings on two drives; what the drive does inside is not known.
+
+The owner leaves an object at its place however often it is read. So where a
+volume is read more than some 50 times for each time its bytes are written,
+plan its reads at 0.6 of the drive's rate on the first type and at 0.9 on the
+second. A volume of 97.5 GB comes there behind 5 TB of gets, about seven
+minutes at the full rate, and one of 5.6 TB behind about 280 TB, some seven
+hours. A load of 95 gets for each 5 puts of the same sizes writes its volume
+anew each 19 times that it reads it, and stays below the count.
+
 ## On a device of the kind hdd
 
 On a device of the kind `hdd` that sends no reservation Report the plan
