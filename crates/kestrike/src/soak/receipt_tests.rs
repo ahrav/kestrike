@@ -24,7 +24,9 @@ mod kept;
 /// the case closes its descriptor first, the child's inherited descriptor keeps the lock held, and a nonblocking
 /// acquisition returns `WouldBlock` until the child closes it.
 fn open(path: &Path, state: &Path) -> Result<File, String> {
-    let lock = Held::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
+    use crate::bind::fixture::{once_free, would_block};
+    let lock = once_free(|| Held::acquire(state), would_block)
+        .map_err(|error| format!("owner lock: {error}"))?;
     open_receipt(path, &lock)
 }
 
