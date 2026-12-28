@@ -106,6 +106,9 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     admit: Option<Admit<'a>>,
     built: Option<NvmeBinding>,
     admitted: Option<FreshAdmission>,
+    /// `unconfirmed` preserves the host-ID failure distinction so `ready()` can return `Ok(())` in
+    /// `Mode::Reserving` even in `State::Unready`.
+    unconfirmed: bool,
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
@@ -175,8 +178,8 @@ enum State<'a, D: Disk, C> {
     /// [`Driver::of_attach`] names one, and with the error itself otherwise, which the reserving [`Fencer::start`]
     /// reads as `Ok`, so `ready` refuses.
     Refused(SpdkAttachError),
-    /// The connect attached the driver and a readiness step failed; `ready` refuses and `release` returns the driver.
-    /// Where that step was an install that refused with an attach error, the fencer keeps the error for
+    /// The connect attached the driver and a readiness step failed; `release` returns the driver. Where that step
+    /// was an install that refused with an attach error, the fencer keeps the error for
     /// [`Fencer::refused_attach`].
     Unready(D, Option<SpdkAttachError>),
     Connected {
@@ -250,6 +253,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             admit: None,
             built: None,
             admitted: None,
+            unconfirmed: false,
         }
     }
 
@@ -317,6 +321,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             admit: Some(admit),
             built: Some(mapped.clone()),
             admitted: None,
+            unconfirmed: false,
         })
     }
 
@@ -339,10 +344,11 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// ([`Unready::Install`]); `None` before the connect and after a connect that gave neither.
     /// A sequence whose check names the refusal keeps that check as its cause: the restart's and the takeover's
     /// `Check::Driver` for a driver condition, and the single-reach check that wraps the error. Every other step
-    /// that refuses behind the failed connect names no cause of its own (`Check::Ready`, and the fresh path's
-    /// `Check::HostId` for any attach error), and this error is that refusal's cause: a Host Identifier command
-    /// that did not end in the driver's admin timeout reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout`
-    /// there. A connect that attached and then failed another readiness step keeps no reason: the refusal carries
+    /// that refuses behind the failed connect names no cause of its own (`Check::Ready`; `Check::HostId`, which
+    /// a reserving sequence reaches behind an install that could not confirm the host identifier; and the fresh
+    /// path's `Check::HostId` for any attach error), and this error is that refusal's cause: a Host Identifier
+    /// command that did not end in the driver's admin timeout reads
+    /// `SpdkAttachError::HostIdUnconfirmed failure=Timeout` there. A connect that attached and then failed another readiness step keeps no reason: the refusal carries
     /// its sequence's `Check::Ready`, the fresh path's `Check::HostId`, or a single-reach sequence's
     /// `SingleReachCheck::Ready`, and nothing more.
     pub(super) fn refused_attach(&self) -> Option<&SpdkAttachError> {
@@ -424,6 +430,12 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
             Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk, None),
             Err(ConnectError::Unready(disk, unready)) => {
+                self.unconfirmed = matches!(
+                    unready,
+                    Unready::Install(
+                        SpdkAttachError::HostIdUnconfirmed(_) | SpdkAttachError::HostIdMismatch
+                    )
+                );
                 let install = match unready {
                     Unready::Install(error) => Some(error),
                     Unready::Map(_) | Unready::Verify(_) | Unready::Reservations(_) => None,
@@ -442,6 +454,9 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// Builds the table over the connected driver with one slot beyond the driver's reservation share, the least
     /// depth [`CommandTable::new`] admits. A refusal keeps the driver connected, so `release` returns it.
     fn ready(&mut self) -> Result<(), Failed> {
+        if self.unconfirmed && matches!(self.mode, Mode::Reserving { .. }) {
+            return Ok(());
+        }
         let State::Connected { disk, .. } = &self.state else {
             return Err(Failed(None));
         };

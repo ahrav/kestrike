@@ -254,13 +254,15 @@ fn an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it
 }
 
 /// CAUSE-KEPT for a connect that attached its driver and whose install refused: the install's attach error is
-/// the cause of the restart whose ready step fails behind it, with its exact text, and the fencer releases the
-/// attached driver for its stop. A Host Identifier command that did not end in the driver's admin timeout reads
-/// `SpdkAttachError::HostIdUnconfirmed failure=Timeout`. A readiness sample that failed carries no value, so the
-/// restart's check stays the cause there. A fencer that dropped the install's refusal would print
-/// `restart::Check::Ready failed=Failed(None)` for both.
+/// the cause of the restart that refuses behind it, with its exact text, and the fencer releases the attached
+/// driver for its stop. A Host Identifier command that did not end in the driver's admin timeout refuses the
+/// restart at its host ID step and reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout`; an install that
+/// refused on the device's geometry refuses it at its ready step and reads `SpdkAttachError::Geometry`. A
+/// readiness sample that failed carries no value, so the restart's check stays the cause there. A fencer that
+/// dropped the install's refusal would print `restart::Check::HostId failed=Failed(None)` for the first and
+/// `restart::Check::Ready failed=Failed(None)` for the other two.
 #[test]
-fn an_install_s_attach_error_is_the_cause_of_the_restart_whose_ready_step_it_fails() {
+fn an_install_s_attach_error_is_the_cause_of_the_restart_that_refuses_behind_it() {
     // A restart over the warm volume whose connect hands back its attached driver unready: with the install's
     // attach error, or with none for a readiness sample that failed.
     let unready = |install: Option<SpdkAttachError>| {
@@ -298,6 +300,12 @@ fn an_install_s_attach_error_is_the_cause_of_the_restart_whose_ready_step_it_fai
         refused && driver,
         "the restart is refused and its driver comes back"
     );
+
+    let (exit, cause, refused, driver) = unready(Some(SpdkAttachError::Geometry));
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    let geometry = Cause::Open(OpenReason::Driver(SpdkAttachError::Geometry));
+    assert_eq!(cause, Some(geometry));
+    assert!(refused && driver);
 
     let (exit, cause, refused, driver) = unready(None);
     assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
