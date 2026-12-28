@@ -191,7 +191,7 @@ fn a_failed_query_and_an_answer_above_the_bound_are_refused_ahead_of_the_answer_
     let mut long = std::vec![b'a'; ANSWER_BYTES_MAX - 1];
     long.push(b'\n');
     let word = checked(FLAGS, Some(0), b"", &long).unwrap();
-    assert_eq!(word.concat().len(), ANSWER_BYTES_MAX - 1);
+    assert_eq!(word, ["a".repeat(ANSWER_BYTES_MAX - 1)]);
     long.insert(0, b'a');
     let above = refusal(FLAGS, "answered more than 65536 bytes", "A2");
     assert_eq!(checked(FLAGS, Some(0), b"", &long), Err(above.clone()));
