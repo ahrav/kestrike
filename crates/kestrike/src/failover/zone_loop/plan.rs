@@ -174,8 +174,8 @@
 //!   counts it among its owner's shards with a live named standby whose pair is enrolled.
 //! - TRANSFER-HOLD: a shard in [`Context::withheld`] gets no reservation, designation or release. Its start is left
 //!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
-//!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
-//!   as `Zone::assess` gives them.
+//!   the tick's other starts, and its entry counts as no place a release frees. Its state stays as `Zone::assess`
+//!   gives it.
 //! - MOVE-BOUND (`zone_loop::slot`): `Zone::assess` returns `ShardState::NoCandidate` with `Some(Blocker::MoveBound)`
 //!   when `need == Need::Standby` and `self.slots.bound(shard)` returns `true`.
 //!   For `Need::Standby`, `MoveBound` takes precedence over `OwnerNotReady` when `self.slots.bound(shard)` is true.

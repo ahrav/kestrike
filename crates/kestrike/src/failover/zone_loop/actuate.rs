@@ -327,9 +327,8 @@ pub enum Reason {
     Unreported,
     /// The volume's attachment listing failed or contains an invalid instance identifier.
     Unlisted,
-    /// A timer of the step is running: the entry's last attach request is younger than its wait, the entry of a host
-    /// the shard record does not name standby is `attach_stuck_us` past its first request and takes no further
-    /// attach request, the entry's last detach request is younger than `detach_settle_us`, the release holds fewer
+    /// A timer of the step is running: the entry's last attach request is younger than its wait,
+    /// the entry's last detach request is younger than `detach_settle_us`, the release holds fewer
     /// than two listings `detach_settle_us` apart that follow the last request's return by `detach_settle_us`, a
     /// new attach entry or its attach request waits for a detach request of its volume and instance to settle
     /// (RECORD-SETTLED), or this loop's last create of the shard's replacement is younger than its wait.

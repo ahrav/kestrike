@@ -307,8 +307,8 @@ pub enum BindError {
     /// recorded kind must hold, and an ENI's must be a supported ENA pair.
     /// Release accepts three driver states there: unbound, bound to
     /// `vfio-pci`, or bound to the recorded original driver. A mismatch
-    /// yields `NotRecorded` unless it occurs at the recorded controller's
-    /// address and [`Host::function_left`] returns `true` there.
+    /// yields `NotRecorded` unless it occurs at the recorded controller's address, `ids` contains at least one PCI
+    /// pair, and [`Host::function_left`] returns `true` for that address.
     NotRecorded(DeviceState),
     EarlierBoot(EarlierBoot),
     EarlierRecord(EarlierRecord),
@@ -2573,7 +2573,7 @@ impl<K: Kernel> Binder<K> {
     /// guards and the device locks through every unbind and restore, so no
     /// process opens one of those groups meanwhile. A device already on its
     /// recorded driver, or unbound, goes straight to restore. The restore
-    /// skips the recorded controller's address if its device check fails
+    /// skips the recorded controller's address if its device check fails, `ids` contains at least one PCI pair,
     /// and [`Host::function_left`] returns `true` for that address. Once it
     /// holds
     /// every recorded device's lock, release refuses with `OtherOwner` when
@@ -2606,7 +2606,7 @@ impl<K: Kernel> Binder<K> {
     /// driver lookup fails, or when the controller's live PCI pair differs
     /// from the recorded pair or falls outside the PCI pairs the recorded
     /// kind's identity rows list, unless the address is the recorded
-    /// controller's and [`Host::function_left`] returns `true` there;
+    /// controller's, `ids` contains at least one PCI pair, and [`Host::function_left`] returns `true` there;
     /// `VfioInUse` while the kernel refuses a recorded device's VFIO group
     /// file because a process holds that file or one of the group's devices;
     /// `VfioGroup` when a guard cannot be verified; `Changed` when a device
@@ -2700,7 +2700,7 @@ impl<K: Kernel> Binder<K> {
     /// record's unlink. Where they differ it returns `RecordChanged` with this binder's state directory and
     /// leaves each driver, the network state and the record as they were, so it restores or clears no
     /// record but the one its caller read. The owner lock's sweep of staging entries stands ahead of that
-    /// read, as for every release, so a release that refuses here has made it.
+    /// read, even when a digest mismatch causes the release to return `RecordChanged`.
     pub(crate) fn release_digested(
         &self,
         others: &[PathBuf],
@@ -2740,10 +2740,9 @@ impl<K: Kernel> Binder<K> {
         (ended.and_then(|found| found.map_err(absent)), kept)
     }
 
-    /// The one release behind every entry: it takes the owner lock and releases under it, and compares
-    /// the digest `expected` and the volume `volume`, where the caller names one, as
-    /// [`release_digested`](Self::release_digested) and [`release_expecting`](Self::release_expecting)
-    /// state.
+    /// Under the owner lock, the release compares `expected`, when supplied, with the SHA-256 digest of the record
+    /// bytes it decoded. A mismatch returns `RecordChanged` before any driver write, network restore, or record
+    /// unlink.
     fn release_read(
         &self,
         others: &[PathBuf],
