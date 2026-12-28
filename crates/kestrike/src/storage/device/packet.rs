@@ -19,11 +19,12 @@ pub const PRIVATE: usize = 16;
 /// Bytes of a receive mbuf's private area, which holds nothing. Its length
 /// sets the data room's place: with the [`OBJECT_HEADER`], the mbuf and the
 /// headroom ahead of it, the data room starts [`RECEIVE_DATA`] bytes into the
-/// buffer, which puts the body of a frame whose headers take 234 bytes one
-/// I/O unit into the buffer. The mbuf, the headroom and the object header are
-/// each a multiple of 8 bytes and the frame's headers are 2 above one, so the
-/// length is 6 above a multiple of 8.
-pub const RECEIVE_PRIVATE: usize = 3542;
+/// buffer. A PUT DATA frame starting at [`RECEIVE_DATA`] has 250 bytes of
+/// headers before its body, so its body starts one I/O unit into the buffer.
+/// The mbuf, the headroom and the object header each occupy a multiple of 8
+/// bytes. The 250 bytes of PUT DATA headers are 2 modulo 8, so
+/// [`RECEIVE_PRIVATE`] is 6 modulo 8.
+pub const RECEIVE_PRIVATE: usize = 3526;
 
 /// Bytes of the mempool object header ahead of each mbuf under
 /// [`MEMPOOL_FLAGS`]: DPDK's object header rounded up to one cache line.

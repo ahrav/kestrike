@@ -1727,7 +1727,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let sourcing: Vec<_> = (0..peers).map(|_| arena_with(8, 4)).collect();
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
         // Six source slots hold a client's two uploads of three fragments each, the cut of a 16,384-byte object.
         let sources = crate::net::sources(&sourcing[peer], 6, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {

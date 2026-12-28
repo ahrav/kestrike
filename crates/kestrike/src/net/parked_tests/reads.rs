@@ -542,7 +542,7 @@ fn started_over(
 ) -> Result<(), OwnerError> {
     let buffers = crate::storage::volume_fixture::arena_with(2 * reads, receive);
     let receive = crate::net::owner_tests::pool();
-    let net = |seed| crate::net::link::network(4, 8384, seed, Default::default()).1;
+    let net = |seed| crate::net::link::network(4, 8400, seed, Default::default()).1;
     crate::net::put_tests::start_owner(
         storage,
         &buffers,

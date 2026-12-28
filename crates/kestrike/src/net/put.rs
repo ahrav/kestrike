@@ -23,7 +23,7 @@ use crate::storage::{
 };
 
 use super::data_hash::DataHash;
-use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PeerId};
 use super::frame::{
     DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, put_placed, raw_body_crc, raw_index,
 };
@@ -37,6 +37,9 @@ use super::served::{Outcome, Request, Requests};
 use super::session::Admitted;
 
 const NANOS: u64 = 1_000_000_000;
+
+/// The PUT DATA body starts at byte `BODY_AT`.
+const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
 
 /// A fill that takes device references fits in one extent. `LENT` allows one extra fragment because the first can be short.
 const LENT: u32 = (crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32 + 1;
@@ -433,7 +436,7 @@ impl<'m> Lane<'m> {
             return false;
         };
         let index = raw_index(copied.bytes()) as usize;
-        self.digests[index] = key.digest(&copied.bytes()[HEADER_LEN..]);
+        self.digests[index] = key.digest(&copied.bytes()[BODY_AT..]);
         true
     }
 }
@@ -1840,9 +1843,9 @@ impl<'m> PutCore<'m> {
             #[cfg(test)]
             RESEND_COMPARISONS.with(|count| count.set(count.get() + 1));
             match lane.consumed(at, header.index) {
-                Some(held) => held.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..],
+                Some(held) => held.bytes()[BODY_AT..] != lease.bytes()[BODY_AT..],
                 None => {
-                    let resent = self.key.digest(&lease.bytes()[HEADER_LEN..]);
+                    let resent = self.key.digest(&lease.bytes()[BODY_AT..]);
                     !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
                 }
             }
@@ -1850,7 +1853,7 @@ impl<'m> PutCore<'m> {
             if !debit_comparison(&mut self.copy, spent, turn, header) {
                 return false;
             }
-            held.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
+            held.bytes()[BODY_AT..] != lease.bytes()[BODY_AT..]
         } else {
             lane.let_go(at, consumed, &self.key);
             if lease.retain_as_data().is_err() && !self.retained_after_release(requests, &mut lease)
@@ -2552,7 +2555,7 @@ impl<'m> PutCore<'m> {
                 }
                 break;
             };
-            let len = held.len() - HEADER_LEN;
+            let len = held.len() - BODY_AT;
             let (lends, index) = (put.lends(), put.consumed);
             // The fill copies the first lent fragment and reads subsequent lent fragments in place.
             let charged = if lends && index > 0 {
@@ -2566,12 +2569,12 @@ impl<'m> PutCore<'m> {
                 Ok((0, None))
             } else if lends {
                 let checksum = raw_body_crc(held.bytes());
-                let piece = receive.hold(&mut held, HEADER_LEN..HEADER_LEN + len);
+                let piece = receive.hold(&mut held, BODY_AT..BODY_AT + len);
                 // The lane holds the buffer exclusively, so `receive.hold` can acquire a reference.
                 let piece = piece.expect("a packet the lane alone holds takes a reference");
                 self.receive(put, volume, commands, Piece::Lent(piece, checksum))
             } else {
-                let rest = &held.bytes()[HEADER_LEN + put.offset..][..room];
+                let rest = &held.bytes()[BODY_AT + put.offset..][..room];
                 // The ring holds only frames whose body passed its crc check, and a lease holds its buffer alone from that check to this copy, so the header's field is the checksum of the payload as it stands; it covers the whole payload, so it serves only a fragment the copy budget takes whole.
                 let checksum = (room == len).then(|| raw_body_crc(held.bytes()));
                 self.receive(put, volume, commands, Piece::Copied(rest, checksum))

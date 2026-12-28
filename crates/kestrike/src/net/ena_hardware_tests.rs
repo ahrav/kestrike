@@ -2518,7 +2518,7 @@ fn the_client_rounds_complete_against_an_in_memory_owner() {
     let receive = owner_pool();
     let client_pool = owner_pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
     let objects: Vec<Vec<u8>> = (0..BODIES.len()).map(object).collect();
     let published: Vec<([u8; 32], usize, &[u8])> = objects
         .iter()
@@ -2556,8 +2556,8 @@ fn the_client_uploads_complete_against_an_in_memory_owner_that_lends() {
     let mut budget = EngineBudget::new(1 << 20);
     let releases = Releases::new(4, &mut budget).unwrap();
     let clean = [Faults::default(); 2];
-    let (_idle, idle_end, idle_net) = network(64, 8384, 1, clean);
-    let (client_end, owner_end, net) = network(64, 8384, 2, clean);
+    let (_idle, idle_end, idle_net) = network(64, 8400, 1, clean);
+    let (client_end, owner_end, net) = network(64, 8400, 2, clean);
     let ends = vec![idle_end, owner_end];
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], ends);
     assert!(owner.put_report().lends);

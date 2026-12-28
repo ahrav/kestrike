@@ -36,7 +36,7 @@ impl<'m> Scene<'m> {
         shared: &'m BufferArena<TestPlatform>,
         body_len: u32,
     ) -> Self {
-        let (client_end, mut owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+        let (client_end, mut owner_end, net) = network(64, 8400, 43, [Faults::default(); 2]);
         let (end, limits) = Throttled::new(client_end);
         let mut owner = Owner::new(vec![]);
         let memory = ClientMemory {
@@ -228,7 +228,7 @@ fn a_fragment_whose_frame_led_a_failed_transport_call_counts_as_sent() {
     );
     assert_eq!(
         scene.limits.offered.borrow().last(),
-        Some(&vec![HEADER_LEN + FRAGMENT]),
+        Some(&vec![HEADER_LEN + 16 + FRAGMENT]),
         "premise: the failed call carried the DATA frame alone"
     );
 

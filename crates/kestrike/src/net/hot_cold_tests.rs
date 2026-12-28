@@ -154,7 +154,7 @@ fn history(cold: usize, maintenance: Maintenance) -> Observed {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
     let hot = payload(HOT, 1);
     let colds: Vec<Vec<u8>> = (0..cold).map(|n| payload(COLD, 10 + n as u64)).collect();
     let cold_key = |n: usize| key(0x40 + n as u8);
