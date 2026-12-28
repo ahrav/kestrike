@@ -105,13 +105,15 @@ impl<X: Exchange> Store for Dynamo<X> {
     }
 
     fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
-        self.0.get(&text(key)).map_err(|fault| match fault {
-            Fault::Error(_) => ReadFailure::Other,
-            Fault::Transport | Fault::Unsent => ReadFailure::Lost,
-        })
+        self.0.get(&text(key)).map_err(|fault| cause(&fault))
     }
 
     fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let read = self.read_all_cause(keys).into_iter();
+        read.map(|item| item.map_err(|_| Unavailable)).collect()
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
         let named: Vec<String> = keys.iter().map(text).collect();
         let mut results = self.0.get_all(&named);
         if results.len() != keys.len() {
@@ -121,7 +123,8 @@ impl<X: Exchange> Store for Dynamo<X> {
         keys.iter()
             .map(|_| match results.next() {
                 Some(Ok(item)) => Ok(item),
-                Some(Err(_)) | None => Err(Unavailable),
+                Some(Err(fault)) => Err(cause(&fault)),
+                None => Err(ReadFailure::Other),
             })
             .collect()
     }
@@ -173,6 +176,15 @@ fn outcome(written: Result<Version, Fault>) -> Outcome {
         Err(Fault::Error(code)) => classify(&code),
         Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
         Err(Fault::Transport) => Outcome::Unknown,
+    }
+}
+
+/// A read that ended at a transport fault or before its first request byte is lost; a coded reply is the store's
+/// refusal.
+fn cause(fault: &Fault) -> ReadFailure {
+    match fault {
+        Fault::Error(_) => ReadFailure::Other,
+        Fault::Transport | Fault::Unsent => ReadFailure::Lost,
     }
 }
 
