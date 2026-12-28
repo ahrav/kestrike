@@ -143,7 +143,10 @@
 //!   read, and ahead of that mark's lay and of the arena's stage,
 //!   a start reads
 //!   two things ([`Stages::observed`]): whether the kernel's IOMMU class
-//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. It
+//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. Where
+//!   they show the no-IOMMU posture it also reads whether the kernel moves a
+//!   huge page by itself, by the registration's own rule
+//!   ([`frames_held`](super::dma::frames_held)). It
 //!   asks the registration's rule whether any decided address mode would
 //!   be admitted for them under its policy ([`DmaObserved::admitted`]).
 //!   Where none would, the start returns [`StartError::Dma`] with both
@@ -339,7 +342,9 @@ pub enum StartError<E> {
     /// read ahead of the lay of the boot's mark and of the arena: for the two
     /// observations this holds, the
     /// registration's rule refuses VA and PA alike, whichever the
-    /// environment would choose. No stage ran: nothing was mapped, a start
+    /// environment would choose; or the posture is the no-IOMMU one and the
+    /// kernel may move a huge page by itself, whose words
+    /// [`DmaObserved::movable`] holds. No stage ran: nothing was mapped, a start
     /// that keeps the boot's mark laid none, the
     /// environment was given no address, so no device was probed, and this
     /// start gave its reservation back.
@@ -782,7 +787,8 @@ pub(crate) trait Stages<P: Platform> {
     /// The host's posture as it reads ahead of the environment: whether the
     /// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs
     /// in no-IOMMU mode, each `None` where unreadable, through the readers
-    /// the registration's mode step calls. The read acquires nothing: it
+    /// the registration's mode step calls, and under the no-IOMMU posture
+    /// whether the kernel may move a huge page by itself. The read acquires nothing: it
     /// opens no VFIO container, group or device and no PCI resource,
     /// changes no driver binding and writes no entry of the host.
     fn observed(&mut self) -> DmaObserved;
