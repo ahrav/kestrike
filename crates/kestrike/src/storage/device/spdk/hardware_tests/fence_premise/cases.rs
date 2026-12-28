@@ -63,7 +63,7 @@ const DEPTH_MOST: u32 = 1024;
 ///
 /// In words that name the variable: a value that is no whole number from 1 to [`DEPTH_MOST`], text that is no
 /// UTF-8 among it.
-pub(super) fn depth_of(value: Option<std::ffi::OsString>) -> Result<u32, String> {
+pub(in super::super) fn depth_of(value: Option<std::ffi::OsString>) -> Result<u32, String> {
     let Some(value) = value else {
         return Ok(64);
     };

@@ -5841,9 +5841,10 @@ fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: 
 /// Each history runs twice: over an owner that publishes in its own turns, and over one whose duties run, where
 /// the next tenure loads warm, reads the object published ahead of the stop and misses the PUT's.
 ///
-/// An owner that kept its requests open through the wait would publish the first history's PUT behind its
-/// write and acknowledge it: the device would accept the journal's write, and the client would read
-/// `Published`.
+/// The owner ends every request ahead of the volume's close, so the PUT is no longer there when its write's
+/// terminal comes: a taken terminal can acknowledge nothing. An owner that kept serving through the wait in
+/// place of closing would end its stop 5,000 rounds behind its request in the first history, where this one
+/// ends inside 20.
 #[test]
 fn a_write_that_ends_in_a_stop_s_wait_answers_no_put_and_publishes_nothing() {
     let config = six_keys();
