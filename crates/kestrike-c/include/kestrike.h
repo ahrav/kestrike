@@ -242,8 +242,10 @@ extern "C" {
  * number and none below it. Also a host whose posture `no_iommu` does not
  * admit, as the start reads it ahead of its arena: a start admits a guest
  * IOMMU with VFIO out of no-IOMMU mode and, under
- * KESTRIKE_NO_IOMMU_ALLOWED, no guest IOMMU with VFIO in no-IOMMU mode. The
- * number does not tell that refusal from the thread's own.
+ * KESTRIKE_NO_IOMMU_ALLOWED, no guest IOMMU with VFIO in no-IOMMU mode where
+ * the kernel moves no huge page by itself: CmaTotal of /proc/meminfo and
+ * vm.enable_soft_offline read 0, or the kernel has neither. The number does
+ * not tell that refusal from the thread's own.
  */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */
