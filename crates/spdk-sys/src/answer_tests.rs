@@ -155,7 +155,10 @@ fn an_answer_gives_its_words_inside_the_table_s_form_and_is_refused_outside_it_b
 /// ended is refused as such. The lane's `--exists` query answers by its status alone: at status 0
 /// it gives no word whatever the process printed, and at another status its refusal. An answer
 /// of the bound's bytes gives its word, and one of a byte more is refused by the bound, also
-/// where the process did not exit 0, as a process ends that the closed pipe stopped.
+/// where the process did not exit 0, as a process ends that the closed pipe stopped. Standard
+/// error has the same bound: a process that wrote a byte more to it and did not exit 0 is refused
+/// by the bound and that stream's name in the place of its status, one that exits 0 gives its
+/// answer, and at the bound's bytes the refusal is the status's.
 #[test]
 fn a_failed_query_and_an_answer_above_the_bound_are_refused_ahead_of_the_answer_s_bytes() {
     let said = b"Package libdpdk was not found in the pkg-config search path.\nPerhaps you \
@@ -192,6 +195,22 @@ fn a_failed_query_and_an_answer_above_the_bound_are_refused_ahead_of_the_answer_
     let above = refusal(FLAGS, "answered more than 65536 bytes", "A2");
     assert_eq!(checked(FLAGS, Some(0), b"", &long), Err(above.clone()));
     assert_eq!(checked(FLAGS, None, b"", &long), Err(above));
+    let loud = std::vec![b'e'; ANSWER_BYTES_MAX + 1];
+    let closed = refusal(
+        PREFIX,
+        "wrote more than 65536 bytes to standard error, which the reader closes at that bound, \
+         and did not exit 0",
+        "A2",
+    );
+    assert_eq!(checked(PREFIX, None, &loud, b""), Err(closed.clone()));
+    assert_eq!(checked(PREFIX, Some(1), &loud, b"/opt/spdk\n"), Err(closed));
+    assert_eq!(
+        checked(PREFIX, Some(0), &loud, b"/opt/spdk\n"),
+        Ok(words(&["/opt/spdk"]))
+    );
+    let signal = refusal(PREFIX, "was ended by a signal", "A1") + ": eee";
+    let within = checked(PREFIX, None, &loud[1..], b"").unwrap_err();
+    assert!(within.starts_with(&signal), "{:?}", within.get(..200));
 }
 
 /// The reader starts `pkg-config` over the metadata the crate was built against: each variable

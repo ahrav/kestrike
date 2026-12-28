@@ -11,7 +11,7 @@
 //! | Row | The closed form of an answer |
 //! | --- | --- |
 //! | A1 | The query is one of [`BUILD`] and [`LANE`], and its process starts and exits 0. A query that answers by this row alone ([`Holds::Status`], the lane's `--exists`) has no row below: the reader reads nothing it prints. |
-//! | A2 | The answer holds at most [`ANSWER_BYTES_MAX`] bytes, a working value: the largest answer of a pinned install, libdpdk's static libraries, holds 1,069. The read ends one byte past the bound. |
+//! | A2 | The answer holds at most [`ANSWER_BYTES_MAX`] bytes, a working value: the largest answer of a pinned install, libdpdk's static libraries, holds 1,069. The read ends one byte past the bound. Standard error is read to the same bound and closed there: a process that wrote more to it and did not exit 0 is refused by this row, and one that exits 0 is judged by its answer. |
 //! | A3 | The answer's last byte is a line feed. |
 //! | A4 | Each byte ahead of that line feed is a space (0x20) or a word byte ([`word_byte`]): 0x21 to 0x7E without the backslash (0x5C). A second line feed is neither. |
 //! | A5 | A word is a maximal run of word bytes. Spaces part the words, and several spaces part as one does. |
@@ -153,7 +153,9 @@ fn started(path: &OsStr, query: &Query) -> io::Result<Child> {
 }
 
 /// At most [`ANSWER_BYTES_MAX`] bytes of `pipe` and one more, which tells a longer text from one of the
-/// bound's bytes. The pipe is closed behind the read, so a process that writes on ends at its next write.
+/// bound's bytes. The pipe is closed behind the read: a process that writes on meets the closed pipe at
+/// its next write, which ends it under the signal's default action, and the reader waits for the
+/// process's end whatever it does.
 fn bounded(pipe: impl io::Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut within = pipe.take(ANSWER_BYTES_MAX as u64 + 1);
@@ -182,8 +184,9 @@ fn answered(query: &Query, child: io::Result<Child>) -> Result<Vec<String>, Stri
 /// output, where the answer stands inside the table's form, and otherwise a refusal that names the query
 /// and the first row the answer does not meet. `code` is the process's exit status, `None` where a signal
 /// ended it, and `said` what it wrote to standard error, which stands behind the refusal of a status
-/// other than 0, on the refusal's one line. The bound is judged first: a process that the closed pipe
-/// ended wrote more than the bound.
+/// other than 0, on the refusal's one line. The bound is judged first, on the answer and, for a process
+/// that did not exit 0, on what it wrote to standard error: a process that a closed pipe ended wrote
+/// more than the bound to that stream, and its refusal names the stream in the place of the signal.
 pub fn checked(
     query: &Query,
     code: Option<i32>,
@@ -196,6 +199,13 @@ pub fn checked(
         return refused("A2", &what);
     }
     if code != Some(0) {
+        if said.len() > ANSWER_BYTES_MAX {
+            let what = std::format!(
+                "wrote more than {ANSWER_BYTES_MAX} bytes to standard error, which the reader closes \
+                 at that bound, and did not exit 0"
+            );
+            return refused("A2", &what);
+        }
         let ended = |code| std::format!("ended with status {code}");
         let what = code.map_or_else(|| "was ended by a signal".into(), ended);
         let said = String::from_utf8_lossy(said);
