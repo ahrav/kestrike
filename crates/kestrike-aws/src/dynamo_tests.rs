@@ -2700,26 +2700,22 @@ impl Wire for Groups {
     }
 }
 
-/// One `write_all` of twenty creates reaches the wire as a group of sixteen and a group of four, the bound on the
-/// requests the table has out together, and commits each create at the first version. A table that hands the wire
-/// the whole call at once records one group of twenty.
-/// `get_all` sends the 20 keys in batches of 16 and 4 and returns their values in input order.
 #[test]
-fn a_batch_reaches_the_wire_in_groups_of_at_most_sixteen() {
+fn a_batch_reaches_the_wire_in_groups_of_at_most_sixty_four() {
     let fake = FakeTable::new();
     let groups = Arc::new(Mutex::new(Vec::new()));
     let wire = Groups(fake.clone(), Arc::clone(&groups));
     let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
-    let creates: Vec<Write> = (0..20).map(|at| Write::Create(vec![at])).collect();
-    let keys: Vec<String> = (0..20).map(|at| format!("page#7#{at}")).collect();
+    let creates: Vec<Write> = (0..70).map(|at| Write::Create(vec![at])).collect();
+    let keys: Vec<String> = (0..70).map(|at| format!("page#7#{at}")).collect();
     let writes: Vec<(String, &Write)> = keys.iter().cloned().zip(&creates).collect();
     let written = table.write_all(&writes);
-    assert_eq!(written, vec![Ok(Version::FIRST); 20]);
-    assert_eq!(*groups.lock().unwrap(), [16, 4]);
-    assert_eq!(fake.commits().len(), 20);
+    assert_eq!(written, vec![Ok(Version::FIRST); 70]);
+    assert_eq!(*groups.lock().unwrap(), [64, 6]);
+    assert_eq!(fake.commits().len(), 70);
     let sent = fake.requests().len();
     let read = table.get_all(&keys);
-    let stored: Vec<_> = (0..20)
+    let stored: Vec<_> = (0..70)
         .map(|at| {
             Ok(Some(Item {
                 version: Version::FIRST,
@@ -2728,8 +2724,30 @@ fn a_batch_reaches_the_wire_in_groups_of_at_most_sixteen() {
         })
         .collect();
     assert_eq!(read, stored);
-    assert_eq!(*groups.lock().unwrap(), [16, 4, 16, 4]);
-    assert_eq!(fake.requests().len(), sent + 20, "one request for each key");
+    assert_eq!(*groups.lock().unwrap(), [64, 6, 64, 6]);
+    assert_eq!(fake.requests().len(), sent + 70, "one request for each key");
+}
+
+#[test]
+fn the_store_client_of_a_table_reads_seventy_records_of_no_stated_size_in_groups_of_sixteen_and_its_class_states_64_requests_and_6553600_bytes_a_call()
+ {
+    let fake = FakeTable::new();
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let wire = Groups(fake.clone(), Arc::clone(&groups));
+    let table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
+    let class = Dynamo(table);
+    assert_eq!((class.at_once(), class.call_bytes()), (64, 6_553_600));
+    let mut client = StoreClient::open(class, Log::default()).unwrap();
+    let created = client.create_shard(ShardRecord {
+        pages: NonZeroU16::new(70).unwrap(),
+        ..record()
+    });
+    assert!(created.is_ok(), "{:?}", created.err());
+    groups.lock().unwrap().clear();
+    let keys: Vec<Key> = (0..70).map(|page| Key::Page(shard(), page)).collect();
+    let read = client.read_all::<CoveragePage>(&keys);
+    assert!(read.iter().all(Result::is_ok), "{read:?}");
+    assert_eq!(*groups.lock().unwrap(), [16, 16, 16, 16, 6]);
 }
 
 struct Unsending(FakeTable);

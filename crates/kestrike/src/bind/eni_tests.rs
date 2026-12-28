@@ -4682,6 +4682,13 @@ fn a_vertical_tab_in_an_address_or_route_line_refuses_the_capture() {
             Err(EniError::Unverifiable("addresses")),
             "{space:?}"
         );
+        let named = ADDRESS.replacen("3: ens6", &format!("3: en{space}s6"), 1);
+        assert_ne!(named, ADDRESS);
+        assert_eq!(
+            captured_routes(&named, prefix),
+            Err(EniError::Unverifiable("addresses")),
+            "{space:?} in the device's name"
+        );
         let routes = format!("{prefix}10.9.0.0/16 via 10.0.1.1 proto{space}static\n");
         assert_eq!(
             captured_routes(ADDRESS, &routes),
