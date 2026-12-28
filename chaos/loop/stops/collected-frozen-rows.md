@@ -110,7 +110,25 @@ the fifteen pairs are the owner's to name for retirement, or the named delegate'
 this note retires no pair, starts no run and puts no edit of a hashed frozen path on a
 pushed tip.
 
-## Answer
+## Answer, added on 2026-12-28
 
-None yet. The answer names the pairs it lets the session retire and is written here as it
-was given.
+Entry Q622 of 2026-12-28, the answer of the sitting on the exact diff, ruled at 00:20Z and
+again at 01:08Z of that day, given in the owner's place under the authority that
+`chaos/loop/stops/closed-owner-admits-no-fill.md` states under "The authority". The
+session that wrote this section read the answer as it was given to it with its task. Its
+words:
+
+> The exact diff 12d9b825f2e476785a98ae0dd8a329197d2f3f9308f26e000eb4234110b017e6 over the
+> 64 frozen paths goes to main as it stands, and the fifteen pairs of record with their 34
+> receipts leave in the one commit that adds all fifteen replacements.
+
+That is option 1. The pairs of record are the fifteen pairs that end `-1227b`, with their
+34 receipts: ahead of the make this branch joined a change that lands before it, whose
+make replaced each `-1227` pair of the table under "What the change makes stale" with the
+pair of its own name that ends `-1227b`. The answer names no other pair. The digest is the
+SHA-256 of `git diff --full-index` over the 64 entries of `frozen_paths`, in the order of
+`chaos/project.yaml`, from the commit `75dd3bfbf8798b993767dcf1d597a77b13b1dbf6`, which
+joins `main` at `ea11eb527ff0220b216d9dd6a609bad1ac55b85e` with the two changes that land
+ahead of this one, to the commit `82ffe694b54590464b3acc7fed29b0ebee71b1dc` of this
+branch. It was read again on 2026-12-28 at that commit, on an aarch64 Linux host, and is
+the digest the answer names.
