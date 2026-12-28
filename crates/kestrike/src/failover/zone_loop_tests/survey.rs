@@ -38,7 +38,7 @@ use crate::failover::zone_loop::status::{
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog};
-use crate::storage::store::{Client, Key, StoreError};
+use crate::storage::store::{Client, Key, Refusal as StoreRefusal, StoreError};
 use crate::storage::store_tests::{OWNER, record};
 
 use super::config::config_of;
@@ -1806,6 +1806,8 @@ fn a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation() {
     let store = [
         Check::Bump(StoreError::Unavailable),
         Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+        Check::Confirm(StoreError::Refused(StoreRefusal::Condition)),
+        Check::Confirm(StoreError::Unknown),
     ];
     for check in store {
         let plan = beside(sealed(check.clone()));
@@ -1845,6 +1847,8 @@ fn an_owner_s_sealed_store_refusal_beside_a_predecessor_s_device_hold_reserves_t
     let store = [
         Check::Bump(StoreError::Unavailable),
         Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+        Check::Confirm(StoreError::Refused(StoreRefusal::Condition)),
+        Check::Confirm(StoreError::Unknown),
     ];
     for check in store {
         let plan = beside(check.clone());

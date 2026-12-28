@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 86 |
+| Revision | 87 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -86,7 +86,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   all `null`, all remaining fields as in an unobserved entry for this shard and volume), which raises no
   `DeviceFailureHold`. For every other host the planner reads any entry of the host's last accepted report for the
   shard and active volume that is a device hold, at whatever tenure, but a sealed refusal of a restart whose check is
-  `bump` or `coverage`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
+  `bump`, `coverage` or `confirm`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
   state `NoCandidate` a host with a live attach or a pinned, fence-marked ended attach in the active volume's record
   (DEVICE-HOLD-GUARD) or every candidate left to the shard (`choose`). Another host's hold
   prints ahead of the owner's side, so a row can read this blocker beside an owner's entry that raises
@@ -106,7 +106,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   | What the reads show | Where this step sends it |
   | --- | --- |
   | The shard record names another owner of the alarm's volume at the same generation, or holds a later generation | The page is stale: record the successor, confirm that its entry reads `serving`, and stop (the Deviation) |
-  | A host other than the owner holds: its entry for the shard and active volume reads `entries.phase` held and is a device hold other than a restart's sealed refusal at check `bump` or `coverage` | Record that host's entry and check and read its next reports, as the Deviation directs; the rows below are for the owner's entry |
+  | A host other than the owner holds: its entry for the shard and active volume reads `entries.phase` held and is a device hold other than a restart's sealed refusal at check `bump`, `coverage` or `confirm` | Record that host's entry and check and read its next reports, as the Deviation directs; the rows below are for the owner's entry |
   | The owner's entry reads `entries.flip` true | The Deviation of [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard), which routes the state `RetirementRequested`; step D2 does not run |
   | The owner's entry for the active volume reads `entries.metadata` `unformatted`, or `first-format-held` fired on an entry of the active volume | [A volume whose first format is held back](RB-blocker.md#a-volume-whose-first-format-is-held-back) of RB-blocker: the zone loop keeps the shard with that owner; step D2 does not run, and open no provider case for it |
   | The owner's entry reads `entries.phase` withdrawn or parked | Its own route, by [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) and [step 3](RB-blocker.md#step-3-open-the-section-of-the-check) |
@@ -136,7 +136,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   here to the end of this Action are for the entry of the owner the shard record names: step L1, RB-blocker step 3, a held owner on a live host and step
   D2 each read the record's owner. The planner raises the blocker for another host as well, on any held entry of
   that host's last accepted report for the shard and active volume that is a device hold and no sealed refusal with
-  the check `bump` or `coverage`, a check
+  the check `bump`, `coverage` or `confirm`, a check
   `recorded-holder` of kind `lineage` included (`holds_device` and `device_hold` in
   `failover/zone_loop/plan.rs`). For a holding host other than the owner, read its entry and its check and record them
   as this step's first Deviation directs, whatever the owner's entry reads and before a route below leaves this
@@ -207,9 +207,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   (DEVICE-HOLD), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`.
   Each of the three reads a hold through one predicate (`holds_at_device`, same file): a device hold as the
   Target proof states it for the owner's entry, other than a held restart's diagnostic entry whose
-  `entries.recovery.check` reads `bump` or `coverage`, a step of the store behind the restart's first Report that
-  holds no device command. The guard reads the owner's entry by the same predicate. So a refusal at one of those
-  two checks, the owner's or another host's, stops no enrollment, withholds no step and leaves its host a
+  `entries.recovery.check` reads `bump`, `coverage` or `confirm`, a step of the store behind the restart's first
+  Report that holds no device command. The guard reads the owner's entry by the same predicate. So a refusal at one of
+  those three checks, the owner's or another host's, stops no enrollment, withholds no step and leaves its host a
   candidate, while the owner's row still prints this blocker for the owner's own (`device_hold`).
   The Action's routes, the Expected invariant and step D2 describe a held owner and do not apply to that host.
   Record the holding host, its entry and its check, and read that host's next reports: the row keeps the blocker while
