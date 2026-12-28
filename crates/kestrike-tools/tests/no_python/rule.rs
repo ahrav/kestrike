@@ -4085,6 +4085,13 @@ fn a_rust_source_is_read_by_no_whole_word_scan() {
 /// each line of the line scan as a starting line gives one for the fourth, which a row of the
 /// port list would spare.
 ///
+/// The fifth file is the second in one of the rule's own two directories, where the rule reads
+/// no form of a literal's text and reads a shell text line by line as it does everywhere: a
+/// rule that asks for a source's starting lines outside those directories alone passes its
+/// line. The sixth is a shell's first line alone, with no line feed behind it, so the two
+/// readings of a Rust source are handed no byte: a rule that cuts the file one byte behind
+/// the end of that line ends the read at a cut past the file's end.
+///
 /// A file whose name ends in `.rs` with no first line of a shell stays a Rust source, an entry
 /// of `scripts/` among them: the bare name on its one line is no form, and a rule that reads
 /// each such entry line by line refuses it.
@@ -4124,6 +4131,19 @@ fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_a_line_is_
             launching(path, "    Command::new(\"python3\");"),
             Finding::Shell(path.as_bytes().to_vec())
         ]
+    );
+    let path = "crates/kestrike-tools/tests/no_python/demo.rs";
+    assert_eq!(
+        findings(path.as_bytes(), Some(b"#!/bin/sh\npython3 tools/demo\n")),
+        [
+            starting(path, "python3 tools/demo"),
+            Finding::Shell(path.as_bytes().to_vec())
+        ]
+    );
+    let path = "tools/bare.rs";
+    assert_eq!(
+        findings(path.as_bytes(), Some(b"#!/bin/sh")),
+        [Finding::Shell(path.as_bytes().to_vec())]
     );
     assert_eq!(
         findings(b"scripts/plain.rs", Some(b"python3 tools/demo\n")),
