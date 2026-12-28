@@ -98,7 +98,7 @@ impl Doc {
         }
     }
 
-    pub(super) fn count(&self, path: &str) -> Result<usize, String> {
+    pub(in super::super) fn count(&self, path: &str) -> Result<usize, String> {
         match self.at(path)? {
             Value::Array(items) => Ok(items.len()),
             _ => Err(self.other(path, "list")),

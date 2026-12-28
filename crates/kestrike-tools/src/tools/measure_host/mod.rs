@@ -6,6 +6,13 @@ mod command;
 mod figure;
 #[cfg(target_os = "linux")]
 mod record;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[expect(dead_code, reason = "the sides of a pair start from this plan")]
+mod run;
 #[cfg(target_os = "linux")]
 mod share;
 #[cfg(all(
