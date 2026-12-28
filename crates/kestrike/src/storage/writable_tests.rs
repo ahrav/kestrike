@@ -2038,6 +2038,7 @@ fn the_copying_road_and_the_lending_road_store_the_same_bytes_for_each_class_of_
     for (n, len) in [8_192, 15_743, 241_011, 8_076].into_iter().enumerate() {
         let (copied, lent) = (key(2 * n as u8 + 1), key(2 * n as u8 + 2));
         let payload = bytes(len, 93 + n as u64);
+        let before = dev.volume.report();
         let mut fill = reserve(&storage, &copied, 0, len).unwrap();
         super::volume_fixture::receive_all(
             &mut fill,
@@ -2072,6 +2073,15 @@ fn the_copying_road_and_the_lending_road_store_the_same_bytes_for_each_class_of_
             super::volume_fixture::writes(&dev.control) - commands,
             commands_of(len),
             "len {len}: the lending road sends the copying road's commands"
+        );
+        let after = dev.volume.report();
+        assert_eq!(
+            (
+                after.write_lists - before.write_lists,
+                after.write_lists_copied - before.write_lists_copied
+            ),
+            ([0, 0, 15, 0][n], 0),
+            "len {len}: the lending road's commands that carry a lent chunk, and no list copied"
         );
         let lease = fill
             .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
@@ -2217,6 +2227,12 @@ fn a_drive_that_refuses_a_list_gets_the_segment_copied_and_holds_the_same_record
     }
     super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
     settle(&mut dev.volume, &dev.control);
+    let report = dev.volume.report();
+    assert_eq!(
+        (report.write_lists, report.write_lists_copied),
+        (1, 1),
+        "the header's command went as a list, and the refused segment was copied"
+    );
     assert_eq!(
         first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
         None

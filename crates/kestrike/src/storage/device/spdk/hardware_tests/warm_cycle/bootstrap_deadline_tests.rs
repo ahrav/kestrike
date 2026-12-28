@@ -1323,6 +1323,52 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
 }
 
 #[test]
+fn the_timing_driver_times_a_write_list_as_one_write_and_counts_no_failure_for_a_driver_that_takes_none()
+ {
+    use crate::storage::device::sim::Mode;
+    use crate::storage::{Refusal, RefusalReason};
+    let arena = volume_fixture::arena();
+    let modeled = Mode::Modeled {
+        backing_len: arena.backing().extent(),
+    };
+    let listed = |mode: Mode| {
+        let (disk, control) = sim(SimConfig {
+            mode,
+            ..config_for(7)
+        });
+        let timing = Timing::over(disk, None, DRAIN);
+        let span = Rc::clone(&timing.span);
+        let mut budget = EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
+            .ok()
+            .unwrap();
+        let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let piece = packet.source(IO_UNIT..2 * IO_UNIT).unwrap();
+        let mut holds = vec![piece.hold().unwrap()];
+        let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let two = DeviceRange::new(0, 2 * IO_UNIT as u32).unwrap();
+        let sent = table
+            .submit_write_list(lead, IO_UNIT as u32, &mut holds, 0..0, two)
+            .map(|_| ())
+            .map_err(|rejected| rejected.refusal);
+        control.tick(64);
+        table.poll(&mut Vec::with_capacity(2));
+        let span = span.borrow();
+        (sent, span.commands, span.returned, span.failed)
+    };
+    assert_eq!(listed(Mode::Direct), (Ok(()), 1, 1, 0));
+    let unsupported = Refusal::Device(SubmitRefusal {
+        reason: RefusalReason::Unsupported,
+        code: None,
+    });
+    assert_eq!(
+        listed(modeled),
+        (Err(unsupported), 0, 0, 0),
+        "the caller sends the list's bytes as one write, which is the timed command"
+    );
+}
+
+#[test]
 fn the_timing_driver_defines_each_method_of_the_disk_trait() {
     let methods = |file: &str, head: &str| -> std::collections::BTreeSet<String> {
         let sources = crate::oracle::guard_tests::workspace();

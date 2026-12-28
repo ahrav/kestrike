@@ -591,6 +591,102 @@ fn a_write_reaches_the_device_and_a_completion_the_sink_only_behind_its_durable_
     assert!(!behind.is_empty(), "a sync that makes nothing durable");
 }
 
+#[test]
+fn a_write_list_takes_the_line_of_its_bytes_sent_as_one_write_and_a_list_the_hold_takes_is_refused_for_the_copy()
+ {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        ..
+    } = wrapped(config_for(13));
+    let at_entry = watched(&kept, Rc::new(RefCell::new(vec![control.clone()])));
+    let arena = arena();
+    let filled = |bytes: [u8; 2]| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        for (unit, byte) in buffer.bytes_mut().chunks_mut(IO_UNIT).zip(bytes) {
+            unit.fill(byte);
+        }
+        buffer
+    };
+    let (first, second) = (filled([0xA1, 0xA1]), filled([0xB2, 0xB2]));
+    let whole = filled([0xA1, 0xB2]);
+    let pieces = [
+        first.range(UNIT as u32).unwrap(),
+        second.range(UNIT as u32).unwrap(),
+    ];
+    let whole = whole.range(2 * UNIT as u32).unwrap();
+    // SAFETY: The simulated device accesses the three buffers only during driver and control calls on this thread. The buffers remain live and unchanged during those calls.
+    unsafe {
+        held.submit_write_list(token(1), units(9, 2), &pieces)
+            .unwrap();
+        held.submit_write(token(2), units(11, 2), whole).unwrap();
+    }
+    control.tick(64);
+    let mut out = Vec::with_capacity(8);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    let durable = kept.durable();
+    let digests: Vec<&Value> = (durable.iter())
+        .filter(|line| line.get("write").is_some())
+        .map(|line| &line["sha256"])
+        .collect();
+    let both = [sha256_of(&[0xA1; IO_UNIT]), sha256_of(&[0xB2; IO_UNIT])];
+    assert_eq!(
+        digests,
+        [&json!(both), &json!(both)],
+        "the list's line states its bytes as the line of the same bytes sent as one write does"
+    );
+    let ranges = [(9 * UNIT, 2 * UNIT), (11 * UNIT, 2 * UNIT)];
+    assert_eq!(passed(&durable), ranges);
+    assert_eq!(taken(std::slice::from_ref(&control)), ranges);
+    assert!(completed_once(&durable, true) && out.len() == 2);
+    assert_eq!(
+        at_entry.take(),
+        Vec::<String>::new(),
+        "the device took the list behind its durable line"
+    );
+    let expected = [[0xA1; IO_UNIT], [0xB2; IO_UNIT]].concat();
+    assert!(
+        control.device(9 * IO_UNIT, 2 * IO_UNIT) == expected,
+        "the device holds the first piece, then the second"
+    );
+    let mut case = holding(Instant::SegmentWrite);
+    let payload = LAYOUT.units;
+    // SAFETY: The simulated device in `case` reads `first` and `second` only during driver and control calls on this thread. Both buffers remain live and unchanged until `case` stops.
+    let listed = unsafe {
+        case.held
+            .submit_write_list(token(1), units(payload, 2), &pieces)
+    };
+    let unsupported = SubmitRefusal {
+        reason: RefusalReason::Unsupported,
+        code: None,
+    };
+    assert_eq!(listed, Err(unsupported));
+    assert_eq!(
+        (stated(&case.lines(), "write").len(), case.stands()),
+        (0, (false, false, 0)),
+        "a list the hold takes leaves no line and the hold armed"
+    );
+    // SAFETY: The simulated device in `case` accesses the buffer backing `whole` only during driver and control calls on this thread. The buffer remains live until `case` stops.
+    let copied = unsafe { case.held.submit_write(token(1), units(payload, 2), whole) };
+    assert_eq!(
+        copied,
+        Err(GONE),
+        "the hold keeps the same bytes sent as one write"
+    );
+    let lines = case.lines();
+    let last = &lines.last().expect("the hold's line")["held"];
+    assert_eq!(
+        (
+            last["start"].as_u64(),
+            last["kept"].as_bool(),
+            case.stands()
+        ),
+        (Some(payload * UNIT), Some(true), (true, true, 1))
+    );
+    case.stopped();
+}
+
 const GONE: SubmitRefusal = SubmitRefusal {
     reason: RefusalReason::DeviceGone,
     code: None,

@@ -219,6 +219,9 @@ pub struct VolumeReport {
     pub writes_kept_back: u64,
     pub writes_done: u64,
     pub writes_failed: u64,
+    /// Write commands submitted as a write list; each also counts in `writes_submitted`.
+    pub write_lists: u64,
+    pub write_lists_copied: u64,
     /// Read commands that ended short; each also counts in `reads_failed`.
     pub short: u64,
     /// Counts reads with `ReadStatus::Complete`.

@@ -637,7 +637,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let mut at = at;
-        for hold in self.lending.pairs[pair].runs[run].drain(..) {
+        let run = &mut self.lending.pairs[pair].runs[run];
+        self.report.write_lists_copied += u64::from(!run.is_empty());
+        for hold in run.drain(..) {
             let bytes = hold.bytes();
             buffer.bytes_mut()[at..at + bytes.len()].copy_from_slice(bytes);
             at += bytes.len();
@@ -815,11 +817,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.unwound_writes += 1;
         self.write_held += 1;
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let result = match listed {
-            None => self.table.submit_write(buffer, range),
+        let (result, listed) = match listed {
+            None => (self.table.submit_write(buffer, range), false),
             Some((pair, run, head, tail)) => {
                 let holds = &mut self.lending.pairs[pair].runs[run];
-                (self.table).submit_write_list(buffer, head, holds, tail, range)
+                let result = (self.table).submit_write_list(buffer, head, holds, tail, range);
+                (result, true)
             }
         };
         withdrawal.returned();
@@ -836,6 +839,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
+                self.report.write_lists += u64::from(listed);
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
