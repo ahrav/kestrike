@@ -9,7 +9,7 @@ promise that the places do not make.
 The cited places were read at commit `8277d549567995b98568400a372bc987f4bc0dd9`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text.
-Every other place resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+Every other place resolves at the commit above, but for the places that the paragraph of the section on losses on the paced seals of a journal names with no quotation: they stand in the tree that holds the paragraph, behind the commit above, and the tool `record-places` reads no word of them. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
 
