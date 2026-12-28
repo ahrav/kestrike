@@ -384,7 +384,7 @@ fn a_parked_frame_of_a_decided_get_changes_nothing() {
 }
 
 #[test]
-fn a_parked_frame_of_a_bound_get_restarts_its_count_alone() {
+fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     let started: Frames = |wire, _| vec![(1_500, SESSION, fragment(wire, KEY))];
     let answered: Frames = |wire, _| {
         vec![
@@ -433,7 +433,7 @@ fn a_parked_frame_of_a_bound_get_restarts_its_count_alone() {
 }
 
 #[test]
-fn a_fragment_behind_a_parked_frame_restarts_the_count() {
+fn a_start_behind_a_parked_frame_restarts_the_count() {
     let answered = run(
         WAIT_US,
         40_000,
