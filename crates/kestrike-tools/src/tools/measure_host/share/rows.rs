@@ -140,22 +140,55 @@ impl Judged {
         })
     }
 
-    fn reads(&self, figure: Figure) -> Result<Vec<Read>, Refusal> {
-        let whole = self.whole.iter().map(|at| self.read(figure, *at));
-        let reads = whole.collect::<Result<Vec<_>, _>>();
-        reads.map_err(|why| refusal("unread", why))
+    fn reads(&self, figure: Figure) -> Result<(Vec<Read>, Option<Interval>), Refusal> {
+        let judged = self.whole.iter().filter(|_| self.unjudged.is_none());
+        let reads = judged.map(|at| self.read(figure, *at));
+        let reads = reads.collect::<Result<Vec<_>, _>>();
+        let reads = reads.map_err(|why| refusal("unread", why))?;
+        let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
+        let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
+        Ok((reads, interval))
     }
 
-    fn owner_bound(&self) -> Result<bool, String> {
+    fn owner_bound(&self) -> Result<Option<bool>, String> {
         let (mut busy, mut span) = (0.0, 0.0);
-        for line in self.whole.iter().flat_map(|at| &self.sides(*at).1.busy) {
-            busy += match line.number("busy_ns") {
-                Ok(busy) => busy as f64,
-                Err(_) => return Ok(false),
-            };
-            span += line.number("span_us")? as f64 * NANOS;
+        for at in &self.whole {
+            let cache = self.sides(*at).1;
+            if cache.busy.len() < cache.side.record.count("owners")? {
+                return Ok(None);
+            }
+            for line in &cache.busy {
+                let Ok(own) = line.number("busy_ns") else {
+                    return Ok(None);
+                };
+                busy += own as f64;
+                span += line.figure("span_us")? * NANOS;
+            }
         }
-        Ok(self.series.metric != Metric::Mixed && span > 0.0 && busy >= BUSY_SHARE * span)
+        Ok(Some(busy >= BUSY_SHARE * span))
+    }
+
+    fn counted_s(&self) -> Result<Option<f64>, Refusal> {
+        let (saturated, phase) = (self.series.load == Load::Saturation, self.series.phase());
+        let from = if saturated {
+            "settled.begin_us"
+        } else {
+            "begin_us"
+        };
+        let counted = self.whole.iter().map(|at| {
+            let record = &self.sides(*at).1.side.record;
+            let end = record.number(&format!("{phase}.end_us"))?;
+            Ok(end.saturating_sub(record.number(&format!("{phase}.{from}"))?) as f64 / MICROS)
+        });
+        let counted = counted.collect::<Result<Vec<_>, String>>();
+        let counted = counted.map_err(|why| refusal("unread", why))?;
+        Ok(counted.into_iter().reduce(f64::min))
+    }
+
+    fn trial(&self) -> bool {
+        let stated = |name: &str| self.build.as_ref().map(|build| build.get(name).to_owned());
+        stated("clock").as_deref() == Some("scripted")
+            || stated("shape selected").is_some_and(|selected| selected.contains("false"))
     }
 
     fn limit(&self, interval: Option<Interval>) -> Result<&'static str, String> {
@@ -165,8 +198,12 @@ impl Judged {
         Ok(match () {
             () if interval.low >= DRIVE_BOUND - ROUNDING => "drive",
             () if self.series.workload.concurrency() < self.ceiling.in_flight => "in-flight",
-            () if self.owner_bound()? => "owner-thread",
-            () => "unknown",
+            () if self.series.metric == Metric::Mixed => "unknown",
+            () => match self.owner_bound()? {
+                Some(true) => "owner-thread",
+                Some(false) => "unknown",
+                None => "unstated",
+            },
         })
     }
 
@@ -200,18 +237,20 @@ fn decimal(value: Option<f64>) -> String {
 }
 
 fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> {
-    let reads = match judged.unjudged {
-        None => judged.reads(figure)?,
-        Some(_) => Vec::new(),
-    };
-    let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
-    let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
+    let (reads, interval) = judged.reads(figure)?;
     let bars: &[(&str, f64)] = match figure {
         Figure::Latency { .. } => &LATENCY_BARS,
         Figure::Rate | Figure::Delivered => &RATE_BARS,
     };
     let word = |bar: f64| interval.map_or("no verdict", |held| state(figure, held, bar));
-    let states = bars.iter().map(|(name, bar)| (*name, quoted(word(*bar))));
+    let states = bars.iter().map(|(name, bar)| {
+        let of = if word(*bar) == "met" && judged.trial() {
+            ", of a trial"
+        } else {
+            ""
+        };
+        (*name, quoted(&format!("{}{of}", word(*bar))))
+    });
     let bound = interval.map(|held| match figure {
         Figure::Latency { .. } => held.high,
         Figure::Rate | Figure::Delivered => held.low,
@@ -238,21 +277,18 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
             or_null(judged.ceiling.one_queue_per_s),
         ),
         ("queue_pairs", judged.stated("queue pairs")),
+        ("queue_pairs_requested", judged.stated("queue pairs asked")),
+        ("shape_selected", judged.stated("shape selected")),
+        ("clock", judged.stated("clock")),
+        (
+            "population",
+            series.workload.population_objects().to_string(),
+        ),
+        ("counted_s", decimal(judged.counted_s()?)),
         ("intended_ratio", decimal(intended.map(|held| mean(&held)))),
         ("journal", judged.stated("journal")),
         ("unjudged", or_null(judged.unjudged.as_deref().map(quoted))),
     ]))
-}
-
-fn saturated(judged: &Judged) -> Result<&'static str, Refusal> {
-    let reads = match judged.unjudged {
-        None => judged.reads(Figure::Rate)?,
-        Some(_) => Vec::new(),
-    };
-    let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
-    let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
-    let limit = judged.limit(interval);
-    limit.map_err(|why| refusal("unread", why))
 }
 
 pub(super) fn of(judged: &[Judged]) -> Result<Vec<String>, Refusal> {
@@ -261,7 +297,10 @@ pub(super) fn of(judged: &[Judged]) -> Result<Vec<String>, Refusal> {
         let mut own = judged.iter().filter(|other| {
             other.series.load == Load::Saturation && other.series.build() == one.series.build()
         });
-        let limit = own.next().map_or(Ok("unknown"), saturated)?;
+        let limit = own.next().map_or(Ok("unknown"), |own| {
+            let limit = own.limit(own.reads(Figure::Rate)?.1);
+            limit.map_err(|why| refusal("unread", why))
+        })?;
         for (name, figure) in figures(one.series.metric, one.series.load) {
             let (metric, load) = one.series.words();
             let name = format!("{metric}.{load}.{name}");
@@ -316,6 +355,8 @@ pub(super) fn series(judged: &Judged) -> String {
         ("compare", judged.stated("compare")),
         ("clock", judged.stated("clock")),
         ("journal", judged.stated("journal")),
+        ("shape_selected", judged.stated("shape selected")),
+        ("queue_pairs", judged.stated("queue pairs")),
         ("run_phases", judged.stated("phases")),
         ("pairs_set", series.set.to_string()),
         ("pairs", judged.whole.len().to_string()),
