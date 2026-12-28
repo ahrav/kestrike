@@ -1991,9 +1991,12 @@ pub(crate) fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped
     let own = stream.try_clone_to_owned();
     let own = own.expect("the standard stream duplicates");
     let stream = stream.as_raw_fd();
-    // SAFETY: both descriptors are open. The process is a one-case child (`one_case_child`), in which no
-    // other thread writes to `stream` while the case runs, so no thread uses the stream between this call
-    // and the guard's drop.
+    // SAFETY: `dup2` requires two open descriptors, and both are open: the caller lends `target` for the
+    // call, and `stream` is a standard stream that this function has just duplicated.
+    //
+    // The swap itself is the whole process's: until the guard's drop `stream` names `target` for every
+    // thread. That is this helper's contract and no condition of the call, and `one_case_child` holds it:
+    // in a one-case child no other thread writes to `stream` while the case runs.
     assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), stream) }, stream);
     Swapped(own, stream)
 }
