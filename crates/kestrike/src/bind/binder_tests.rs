@@ -2051,7 +2051,7 @@ const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
 
 /// The bind runbook's text with each run of whitespace as one space, so a
 /// quoted diagnostic matches across the runbook's line breaks.
-fn runbook_words() -> String {
+pub(super) fn runbook_words() -> String {
     let runbook = Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
     let text = fs::read_to_string(&runbook)
         .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
@@ -4009,12 +4009,14 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
             .map(io::Error::raw_os_error),
         Some(Some(libc::ENOTDIR))
     );
-    let mount = root.join("proc");
-    let inside = mount.join("state");
+    let inside = Path::new("/proc/self/cwd");
     let trusted = super::binder::Trusted::read(owner).unwrap();
-    let walked = trusted.canonical_outside_proc(&inside, std::slice::from_ref(&mount));
-    let refusal = walked.expect_err("the walk refuses an entry below a proc mount");
-    assert_eq!((refusal.path, refusal.fault), (inside, PathFault::Proc));
+    let walked = trusted.canonical_outside_proc(inside);
+    let refusal = walked.expect_err("the walk refuses an entry below /proc");
+    assert_eq!(
+        (refusal.path.as_path(), refusal.fault),
+        (inside, PathFault::Proc)
+    );
     let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
     assert_eq!(
         shown,
@@ -4102,7 +4104,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(&state, owner),
             super::binder::private_canonical(&state, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&state, owner, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(&state, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
         )
     };
@@ -4145,7 +4147,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(slash, rooted),
             super::binder::private_canonical(slash, rooted).map(drop),
-            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(slash, rooted).map(drop),
             prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
         ),
         (Ok(()), Ok(()), Ok(()), Ok(())),
@@ -4214,7 +4216,7 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
         let judged = (
             private_state_dir(&base, owner),
             super::binder::private_canonical(&base, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(&base, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| {
                 (
                     error.kind(),

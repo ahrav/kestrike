@@ -154,7 +154,7 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   `/proc/sys/kernel/overflowuid` on procfs. [`prepare_state_dir`] and
 //!   [`private_state_dir`] reject a state directory when the reported owner
 //!   of any checked entry matches the overflow user ID, or when reading
 //!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
@@ -224,10 +224,14 @@
 //!   `<n>` is the device directory's file descriptor in the calling thread's
 //!   own descriptor table. [`OwnerLock::acquire`] reads
 //!   `/proc/sys/kernel/overflowuid`, reads the owner of `/proc/thread-self`
-//!   where no lock entry stands and `/proc/thread-self/status` for its
-//!   staging sweep, and opens a lock file that stands, and a staged record
-//!   the sweep reads, through `/proc/thread-self/fd/<n>`, where `<n>` is
-//!   its pin of the entry.
+//!   where no lock entry stands, or where a regular lock file of the
+//!   directory's owner stands with no owner write bit, and
+//!   `/proc/thread-self/status` for its staging sweep, and opens a lock file
+//!   that stands, and a staged record the sweep reads, through
+//!   `/proc/thread-self/fd/<n>`, where `<n>` is its pin of the entry. Where
+//!   the calling thread's user owns such a lock file, of one name and on
+//!   its directory's mount, `acquire` sets its mode to `0o600` through that
+//!   path ahead of the open.
 //!   [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
