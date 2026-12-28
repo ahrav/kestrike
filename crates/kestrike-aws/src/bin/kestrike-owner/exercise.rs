@@ -129,7 +129,8 @@ usage: kestrike-owner start --config FILE -- BIND-PROGRAM [WORD...]
        kestrike-owner kill --config FILE
        kestrike-owner supervised-restart --config FILE
        kestrike-owner stop --config FILE
-start and stop take FILE as /etc/kestrike-owner/<i>.conf and act on the unit kestrike-owner@<i>.service.
+start and stop take FILE as /etc/kestrike-owner/<i>.conf and act on the unit kestrike-owner@<i>.service. \
+They are run in the host's own mount namespace, as the bind is.
 start runs BIND-PROGRAM, an absolute path, with its WORDs, once, with this command's environment, working \
 directory and standard error, as the bind runbook runs the bind from its operator's shell. It prints \
 `bind status=N line=<the program's first output line>`, with `status=signal:N` for a program a signal \
