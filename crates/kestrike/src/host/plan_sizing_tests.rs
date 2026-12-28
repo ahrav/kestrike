@@ -1261,15 +1261,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
     ));
     let margin = SUFFIX.margin;
-    // A publication of one extent takes 16 bytes of part header and 80 of body, and a replay holds 865 bytes for
-    // its record and 120 for its extent: the storage's own case works the same sums against its charge.
-    let (room, taken, held) = (delta_room() as u64, 16 + 72 + 8, 865 + 120);
-    let records = |blocks: u64| (blocks * room * held).div_ceil(taken);
+    // A publication of one extent takes 16 bytes of part header and 80 of body. A replay reserves an entry of 96
+    // bytes for each such record its blocks can hold, and holds 545 bytes more for the record and 88 for its
+    // extent: the storage's own case works the same sums against its charge.
+    let (room, taken, entry, held) = (delta_room() as u64, 16 + 72 + 8, 96, 545 + 88);
+    let records =
+        |blocks: u64| blocks * room / taken * entry + (blocks * room * held).div_ceil(taken);
     let parts = 2 * room.div_ceil(16) * 32;
     let charged = |blocks: u64| blocks * IO_UNIT as u64 + parts + records(blocks);
     page.states(&format!(
-        "{} bytes for the block and {} bytes for its records, the {held} bytes that a replay holds for a \
-         publication of one extent over the {taken} bytes that record takes of the block. A full region of \
+        "{} bytes for the block and {} bytes for its records: the {entry} bytes of an entry for each \
+         publication of one extent that the block can hold, and the {held} bytes that a replay holds beside the \
+         entry of such a publication over the {taken} bytes that record takes of the block. A full region of \
          {} blocks is charged {} bytes and one of {few} blocks {}",
         grouped(IO_UNIT as u64),
         grouped(records(1)),
@@ -1289,11 +1292,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let flat = BUDGET as u64;
     let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
     let most = most_keys(64 * GIB, 1024);
-    assert_eq!([allowed(4_096), allowed(99_000)], [flat; 2]);
+    assert_eq!([allowed(4_096), allowed(500_000)], [flat; 2]);
     let (million, full) = (allowed(1_000_000), allowed(most));
     let sentence = format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
-         99,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
+         500,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
         grouped(flat),
         grouped(million),
         grouped(full),

@@ -3541,11 +3541,25 @@ impl Context {
         Some(stated.as_ref().unwrap_or(&self.hasher))
     }
 
+    /// The chunks of `live`, a chunk for each destination. Each destination's entries and extents are counted
+    /// ahead of their copy, so a chunk takes the room of its own entries and no more.
     fn routed(&self, router: &KeyHasher, live: &[CaptureEntry]) -> Vec<Chunk> {
+        let prints: Vec<u64> = (live.iter())
+            .map(|entry| self.route(router, &entry.key).0)
+            .collect();
+        let dest = |print: &u64| reduce(*print, self.destinations);
         let mut chunks: Vec<Entries> = (0..self.destinations).map(|_| Entries::default()).collect();
-        for entry in live {
-            let (print, dest) = self.route(router, &entry.key);
-            chunks[dest].push(entry, print);
+        let mut room = vec![(0, 0); self.destinations];
+        for (entry, print) in live.iter().zip(&prints) {
+            let (entries, extents) = &mut room[dest(print)];
+            (*entries, *extents) = (*entries + 1, *extents + entry.extents.len());
+        }
+        for (chunk, (entries, extents)) in chunks.iter_mut().zip(room) {
+            chunk.entries.reserve_exact(entries);
+            chunk.extents.reserve_exact(extents);
+        }
+        for (entry, print) in live.iter().zip(&prints) {
+            chunks[dest(print)].push(entry, *print);
         }
         chunks.into_iter().map(Chunk::of).collect()
     }

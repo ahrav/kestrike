@@ -3556,26 +3556,53 @@ fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_s
     }
 }
 
-/// The charge of a block, worked by hand. A record holds 865 bytes: two entries of 96 and 104 bytes twice over, four
+/// The charge of a block, worked by hand. A record that keeps an entry has that entry's 96 bytes of room, which
+/// the replay reserves for each 96 payload bytes of its blocks: 41 entries for one block, and 679,377 for 16,387.
+/// Beside its entry a record holds 545 bytes: a routed copy of 80 with its fingerprint of 8, four
 /// identities of 56, a key of 32 and a word twice over, a slot pair twice over, four sort words, a fate, a filter
-/// word of 16, two bucket ends and 64. An extent holds 120. An INSERT of `e` extents takes `88 + 8 * e` payload
-/// bytes, so a block's 3,980 payload bytes hold `3,980 * (865 + 120 * e) / (88 + 8 * e)` bytes, rounded up. A
+/// word of 8, two bucket ends and 64. An extent holds 88. An INSERT of `e` extents takes `88 + 8 * e` payload
+/// bytes, so a block's 3,980 payload bytes hold `3,980 * (545 + 88 * e) / (88 + 8 * e)` bytes, rounded up. A
 /// block's parts are at most 249, each of 32 bytes, counted twice and once a suffix.
 #[test]
 fn a_suffix_s_charge_counts_every_block_at_the_rate_of_an_insert_of_the_reader_s_most_extents() {
     const PARTS: usize = 2 * 249 * 32;
+    const ENTRIES: usize = 41 * 96;
     assert_eq!(bytes(0, 1), Some(0));
-    assert_eq!(bytes(1, 1), Some(4_096 + PARTS + 40_837));
-    assert_eq!(bytes(1, 4), Some(4_096 + PARTS + 44_610));
-    assert_eq!(bytes(1, 2_115), Some(4_096 + PARTS + 59_594));
+    assert_eq!(bytes(1, 1), Some(4_096 + PARTS + ENTRIES + 26_244));
+    assert_eq!(bytes(1, 4), Some(4_096 + PARTS + ENTRIES + 29_751));
+    assert_eq!(bytes(1, 2_115), Some(4_096 + PARTS + ENTRIES + 43_682));
     // The region of a sizing of 64 keys, and of 4,096 keys or more: no block is charged less than another.
-    assert_eq!(bytes(259, 1), Some(259 * 4_096 + PARTS + 10_576_643));
+    assert_eq!(
+        bytes(259, 1),
+        Some(259 * 4_096 + PARTS + 10_737 * 96 + 6_796_970)
+    );
     let region = bytes(16_387, 1).unwrap();
-    assert_eq!(region, 16_387 * 4_096 + PARTS + 669_187_043);
-    assert_eq!(bytes(1_027, 1), Some(1_027 * 4_096 + PARTS + 41_939_043));
-    assert!(region - bytes(1_027, 1).unwrap() > 15_360 * 44_932);
+    assert_eq!(region, 16_387 * 4_096 + PARTS + 679_377 * 96 + 430_046_090);
+    assert_eq!(
+        bytes(1_027, 1),
+        Some(1_027 * 4_096 + PARTS + 42_577 * 96 + 26_951_690)
+    );
+    assert!(region - bytes(1_027, 1).unwrap() > 15_360 * 34_319);
     assert_eq!(bytes(u64::MAX, 1), None);
     assert_eq!(bytes(1, usize::MAX), None);
+}
+
+/// A replay takes the room of its entries ahead of its first block: an entry for each 96 bytes of the payload of
+/// the blocks it reads, 124 for three blocks and 82 for the two above a cut. The entries it keeps stand in that
+/// room, which [`bytes`] counts once. A replay that grew its entries as it kept them would hold these in a room of
+/// four.
+#[test]
+fn a_replay_keeps_its_entries_in_the_room_that_its_blocks_can_fill() {
+    let records = [wide(0, 0, 1), wide(1, 8, 1), wide(2, 16, 1)].map(Record::Insert);
+    let mut medium = Medium::default();
+    for (lsn, record) in (0..).zip(&records) {
+        medium.write(lsn, packed_at(block(lsn), [(lsn, record)]));
+    }
+    let (live, report, _) = medium.patch(0, &[suffix(0, 3, 3)]);
+    assert!(report.installable());
+    assert_eq!((live.len(), live.capacity()), (3, 3 * 3_980 / 96));
+    let (live, _, _) = medium.patch(1, &[suffix(0, 3, 3)]);
+    assert_eq!((live.len(), live.capacity()), (2, 2 * 3_980 / 96));
 }
 
 /// An INSERT of more extents than the reader's limit, in the middle of a suffix: the replay keeps no entry of it and

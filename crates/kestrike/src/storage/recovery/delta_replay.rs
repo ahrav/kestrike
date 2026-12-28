@@ -38,6 +38,7 @@ use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
+use super::checkpoint::Loaded;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
     blocks, identity_of, open, room, span, verifies,
@@ -316,6 +317,15 @@ fn block_words((start, end): (u64, u64)) -> impl Iterator<Item = u64> {
     (start >> 6..=end.saturating_sub(1).max(start) >> 6).map(|block| block ^ 0xA5A5_0000_0000_0000)
 }
 
+/// The filter word of `word` among `words` filter words, a power of two, and its three bits there, by multiplicative
+/// hashing: the product's top bits select the filter word and its low eighteen bits the three bits.
+fn probe(words: usize, word: u64) -> (usize, u64) {
+    let hashed = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let at = hashed >> 1 >> (63 - words.trailing_zeros());
+    let bits = 1 << (hashed & 63) | 1 << (hashed >> 6 & 63) | 1 << (hashed >> 12 & 63);
+    (at as usize, bits)
+}
+
 /// The slot index `identity`'s allocation names.
 fn slot_of(identity: &Identity) -> usize {
     AllocationId::of_record_tag(identity.allocation).slot_index()
@@ -344,12 +354,15 @@ impl Patch {
     ) -> Self {
         let entries = || entries.clone();
         let excluded = report.excluded.iter().copied().map(fields);
+        // Room for a span of every extent, so the spans take their count once.
+        let extents = entries().map(|entry| entry.extents.len()).sum();
+        let mut spans = Vec::with_capacity(extents);
+        spans.extend(entries().flat_map(|entry| entry.extents.iter().map(|&bits| span(bits))));
         let mut patch = Self {
             excluded: Bucketed::new(excluded, |fields| &fields.0),
             keys: Bucketed::new(entries().map(|entry| entry.key), |key| key),
             slots: entries().map(CaptureEntry::slot).collect(),
-            spans: (entries().flat_map(|entry| entry.extents.iter().map(|&bits| span(bits))))
-                .collect(),
+            spans,
             ends: Vec::new(),
             filter: Vec::new(),
         };
@@ -363,27 +376,25 @@ impl Patch {
             joins
         });
         patch.ends = (patch.spans.iter().step_by(STRIDE).map(|span| span.1)).collect();
-        // The filter over the keys of the excluded identities and of the entries, and over the spans.
-        let keys = patch.excluded.items.iter().map(|fields| &fields.0);
-        let keys = keys.chain(&patch.keys.items);
-        let words: Vec<u64> = (keys.map(key_word))
-            .chain(patch.spans.iter().flat_map(|&span| block_words(span)))
-            .collect();
-        patch.filter = vec![0; (32 * words.len()).next_power_of_two().max(64) / 64];
-        for word in words {
-            let (at, bits) = patch.probe(word);
-            patch.filter[at] |= bits;
+        // The filter over the keys of the excluded identities and of the entries, and over the spans. Its words are
+        // counted and then walked again, so the filter is the one allocation they take.
+        let words = || {
+            let keys = patch.excluded.items.iter().map(|fields| &fields.0);
+            let keys = keys.chain(&patch.keys.items);
+            (keys.map(key_word)).chain(patch.spans.iter().flat_map(|&span| block_words(span)))
+        };
+        let mut filter = vec![0; (32 * words().count()).next_power_of_two().max(64) / 64];
+        for word in words() {
+            let (at, bits) = probe(filter.len(), word);
+            filter[at] |= bits;
         }
+        patch.filter = filter;
         patch
     }
 
-    /// The filter word of `word` and its three bits there, by multiplicative hashing: the product's top bits select
-    /// the filter word and its low eighteen bits the three bits.
+    /// The filter word of `word` and its three bits there ([`probe`]).
     fn probe(&self, word: u64) -> (usize, u64) {
-        let hashed = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let at = hashed >> 1 >> (63 - self.filter.len().trailing_zeros());
-        let bits = 1 << (hashed & 63) | 1 << (hashed >> 6 & 63) | 1 << (hashed >> 12 & 63);
-        (at as usize, bits)
+        probe(self.filter.len(), word)
     }
 
     /// The first span that ends past unit `start`. The search starts at the last sampled span that ends at or before
@@ -588,7 +599,8 @@ pub fn replay_runs(
 ///
 /// # Errors
 ///
-/// `Limits` when `limits` are invalid.
+/// `Limits` when `limits` are invalid, and `Memory` when the count of the entries that the suffixes' blocks can hold
+/// overflows `usize`.
 pub fn patch(
     write: (BlockWrite, u64),
     reader: (Crc32c, Shard, u64),
@@ -616,30 +628,34 @@ pub fn patch(
     Ok((live, report, patch, checked))
 }
 
-/// The bytes a replay holds for one record that keeps an entry: its entry, its routed copy, its report identity, its
-/// key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch key and slot, its
-/// key's filter word and the two ends of its key's bucket. The bound budgets twice the entry and routed-copy storage.
-const RECORD: usize = 2 * (size_of::<CaptureEntry>() + size_of::<(CaptureEntry, u64)>())
+/// The bytes a replay holds for one record that keeps an entry, beside the entry itself, whose room [`bytes`]
+/// counts apart: its routed copy with its fingerprint, its report identity, its key run's identities and key, its
+/// key and slot sort words, its fate, its slot pair, its patch key and slot, its key's filter word and the two ends
+/// of its key's bucket. The routed copy is counted once: a route places its entries in room it reserved for their
+/// count.
+const RECORD: usize = size_of::<Loaded>()
+    + size_of::<u64>()
     + 4 * size_of::<Identity>()
     + 2 * (size_of::<Key>() + size_of::<usize>())
     + 2 * size_of::<(usize, usize)>()
     + 4 * size_of::<u64>()
     + 1
-    + (size_of::<u64>() + 8)
+    + size_of::<u64>()
     + 2 * size_of::<usize>()
     + 64;
 /// The bytes a replay holds for one extent of a kept entry: its locator, in its entry and then in its destination's
-/// run, its span sort words, its overlap claim and its patch span. The bound budgets two filter words per extent.
+/// run, its span sort words, its overlap claim, its patch span and two filter words. The patch reserves its spans
+/// for the extents of its entries and counts its filter's words ahead of the filter, so each is counted once.
 const EXTENT: usize = 2 * size_of::<u64>()
     + 3 * size_of::<u64>()
     + size_of::<(u64, usize)>()
-    + 2 * size_of::<(u64, u64)>()
-    + 2 * (size_of::<u64>() + 8);
+    + size_of::<(u64, u64)>()
+    + 2 * size_of::<u64>();
 /// The bytes of one extent's locator in an INSERT body.
 const LOCATOR: usize = size_of::<u64>();
-/// `WIDE_EXTENT` counts bytes per extent for INSERTs with more than [`LoadLimits::extents`] extents.
-const WIDE_EXTENT: usize =
-    size_of::<u64>() + 2 * size_of::<(u64, u64)>() + 2 * (size_of::<u64>() + 8);
+/// `WIDE_EXTENT` counts bytes per extent for INSERTs with more than [`LoadLimits::extents`] extents: its locator,
+/// its patch span and two filter words.
+const WIDE_EXTENT: usize = size_of::<u64>() + size_of::<(u64, u64)>() + 2 * size_of::<u64>();
 /// The bytes of one block's decoded parts: a part takes at least its header of the block's payload, and the bound
 /// budgets twice the parts' storage.
 const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
@@ -654,8 +670,16 @@ const _: () = assert!(
      `RECORD` and `WIDE_EXTENT` for each extent of an INSERT of any extent count"
 );
 
+/// The most records that keep an entry in `blocks` blocks of one suffix: an INSERT takes its part's header, its fixed
+/// body and one extent's locator at the least, and a REPLACE more. [`records`] reserves its entries for this count
+/// of each suffix it reads, and [`bytes`] counts that room. `None` when the blocks' payload overflows `usize`.
+fn inserts(blocks: usize) -> Option<usize> {
+    Some(blocks.checked_mul(room())? / (PART_HEADER + INSERT_FIXED + LOCATOR))
+}
+
 /// The replay bound of `blocks` suffix blocks for a reader that keeps an INSERT of at most `extents` extents
-/// ([`LoadLimits::extents`]). The bound counts each block's unit, [`PARTS`] once, and every payload byte of every
+/// ([`LoadLimits::extents`]). The bound counts each block's unit, [`PARTS`] once, an entry for each record that the
+/// blocks can hold with one ([`inserts`]), and every payload byte of every
 /// block at the rate of a single-part INSERT with `extents` extents. A REMOVE body packs denser, but a REMOVE holds
 /// only its excluded identity in the
 /// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
@@ -676,6 +700,7 @@ pub fn bytes(blocks: u64, extents: usize) -> Option<usize> {
     blocks
         .checked_mul(UNIT_LEN)?
         .checked_add(PARTS)?
+        .checked_add(inserts(blocks)?.checked_mul(size_of::<CaptureEntry>())?)?
         .checked_add(usize::try_from(records).ok()?)
 }
 
@@ -689,7 +714,8 @@ type Records = (
 
 /// # Errors
 ///
-/// `Limits` when `limits` are invalid.
+/// `Limits` when `limits` are invalid, and `Memory` when the count of the entries that the suffixes' blocks can hold
+/// ([`inserts`]) overflows `usize`.
 fn records(
     (write, run): (BlockWrite, u64),
     (crc, shard, reader): (Crc32c, Shard, u64),
@@ -704,6 +730,11 @@ fn records(
     let mut checked = Checked::new();
     let mut levels = vec![entries.len()];
     let mut wide_at = Vec::new();
+    // Room for every entry the suffixes' blocks can hold, so no push below moves the entries.
+    let room = replayed(ancestry, cut, layout)
+        .map(|lsns| usize::try_from(lsns.end.saturating_sub(lsns.start)).ok())
+        .try_fold(0usize, |sum, blocks| sum.checked_add(inserts(blocks?)?));
+    entries.reserve_exact(room.ok_or(LoadRefusal::Memory)?);
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for (level, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);

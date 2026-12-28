@@ -145,6 +145,9 @@ struct Replayed {
     rereads: usize,
     /// The finished load's entry count, its unread suffix blocks, and its suffix report's `installable`.
     load: (usize, u64, bool),
+    /// Each destination's last chunk, the suffix's where the suffix kept an entry for it: its entries and the
+    /// entries its storage has room for.
+    routed: Vec<(usize, usize)>,
 }
 
 /// Returns the replay measurements and the entry count [`levels`] expects when every record applies.
@@ -256,6 +259,8 @@ fn measured(
     assert_eq!((slot.verdict, slot.damage), (Ok(()), None), "{what}");
     let entries = slot.shards.iter().flatten().map(Chunk::len).sum();
     let load = (entries, slot.suffix.missed, slot.suffix.installable());
+    let last = slot.shards.iter().filter_map(|chunks| chunks.last());
+    let routed = last.map(|chunk| (chunk.len(), chunk.storage().1)).collect();
     Replayed {
         blocks,
         peak,
@@ -263,6 +268,7 @@ fn measured(
         reads,
         rereads,
         load,
+        routed,
     }
 }
 
@@ -348,7 +354,7 @@ fn a_charge_of_the_reads_alone_or_of_half_the_widest_replay_is_too_low() {
         let read = replayed(kind, 4, Shape::InOrder).0;
         assert!(!within(&read, IO_UNIT), "{kind:?}: {read:?}");
         assert!(
-            kind == Kind::Removes || !within(&read, half),
+            kind == Kind::Inserts || !within(&read, half),
             "{kind:?}: {read:?}"
         );
     }
@@ -411,6 +417,14 @@ fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_record
     assert_eq!((read.load, read.rereads), ((held, 0, true), 1), "{read:?}");
     let charged = replay_bytes(end, 1).unwrap();
     assert!(read.peak <= charged, "{read:?} within {charged}");
+    // The route counted each destination's entries ahead of their copy: a chunk's storage has room for its own
+    // entries and no more, where one grown entry by entry would have room for a power of two of them.
+    let kept: usize = read.routed.iter().map(|(entries, _)| entries).sum();
+    assert_eq!(kept, (BLOCKS - 1) * A_BLOCK, "{read:?}");
+    assert!(
+        read.routed.iter().all(|(entries, room)| entries == room),
+        "{read:?}"
+    );
     // A charge that counts the units of every block and the records of 1,027 blocks alone, each payload byte at 17
     // bytes, is too low.
     let short = BLOCKS * IO_UNIT + 1_027 * 3_980 * 17;

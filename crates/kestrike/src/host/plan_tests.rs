@@ -5624,11 +5624,11 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert_eq!(bounds, (1_835_008, 1_835_008, 1_835_008, 1_835_008));
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
     let sum = read + warm + side.used();
-    // Every block of the one suffix is charged, 736,324,131 bytes, where the records of 1,027 were: the sum with
-    // both guards at their limit stands under three halves of the least allowance, and the plan's allowance adds
+    // Every block of the one suffix is charged, 562,403,370 bytes, where the records of 1,027 were: the sum with
+    // both guards at their limit stands under four thirds of the least allowance, and the plan's allowance adds
     // the coverage's share and the arena to it.
     assert_eq!(blocks, 16_387);
-    let bound = 3 * BUDGET / 2;
+    let bound = 4 * BUDGET / 3;
     assert!(sum <= bound, "{read} + {warm} + {}", side.used());
     assert!(bound - sum < 32 << 20, "{sum}");
 }
@@ -7777,11 +7777,11 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_055_340_027);
+    assert_eq!(most.budgets(), 2_875_984_141);
     let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
     let start = plan.allowance() as u64;
-    assert!(start > 3 << 29, "{start}");
+    assert!(start > 5 << 28, "{start}");
     assert_eq!(plan.budgets(), 303_971_600 + (1 << 30) + start);
     let under = keyed(1_835_008, 303_971_599).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
@@ -7819,7 +7819,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_713_057_147, 1_713_508_304, 1_709_019_624, 1_709_019_624]
+        [1_533_701_261, 1_534_152_418, 1_529_663_738, 1_529_663_738]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());
@@ -8046,7 +8046,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
             ..configured()
         })
     };
-    let grown = 73 << 20;
+    let grown = 239 << 20;
     let rows = [
         (8_u64 << 30, 4_096, ENGINE_BYTES, false),
         (64 << 30, 8_000_000, 2 << 30, true),
