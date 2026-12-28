@@ -799,11 +799,11 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
 fn a_start_and_a_rollback_across_the_mappings_step_from_3_to_4_are_refused_in_both_directions() {
     let family = Family::Mappings;
     let current = FormatSet::current();
-    let reader = Versions {
+    let writer = Versions {
         reads: (4, 5),
-        writes: (4, 4),
+        writes: (5, 5),
     };
-    assert_eq!(current.versions(family), reader);
+    assert_eq!(current.versions(family), writer);
     let earlier = with_row(current, family, Versions::one(3));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
