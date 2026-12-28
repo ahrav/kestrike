@@ -5,6 +5,7 @@ use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{EnrollPhase, Limit, ShardState};
@@ -16,7 +17,11 @@ use super::observe::{S, ZONE};
 use super::world::AttachFault;
 
 fn protected(hosts: u64) -> (Cell, Host) {
-    let mut cell = Cell::new(hosts, 1);
+    protected_under(hosts, super::config::bounds())
+}
+
+fn protected_under(hosts: u64, bounds: ZoneBounds) -> (Cell, Host) {
+    let mut cell = Cell::with(hosts, 1, true, bounds);
     cell.fixture.waiting = true;
     cell.run_until(60, Cell::designated);
     let (survey, _) = cell.tick();
@@ -760,4 +765,44 @@ fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserv
     reserved_in_stead(None, Behind::Unknown);
     reserved_in_stead(FRESH_US, Behind::Unknown);
     reserved_in_stead(None, Behind::Shown);
+}
+
+/// LISTED-STANDBY under a nomination the standby restates fresh in each report beside a live owner, at the default
+/// settle time and at a `detach_settle_us` of 600 s. The listing omits the named standby and the provider refuses
+/// each attach request. The slot's clock fails the standby on the first survey more than `attach_stuck_us` behind
+/// the first omission, and the nomination keeps the standby's place through each survey at most the takeover's
+/// bound, `fence_us + silent_us`, behind that failure: 960 s at the default and 1,860 s at 600 s, where twice
+/// `attach_stuck_us` is 1,800 s. The first survey past the bound reserves another host. A failure that ends at
+/// twice `attach_stuck_us` ends first at 600 s, the slot's clock starts again, and no survey reserves.
+#[test]
+fn a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeover_s_bound() {
+    use super::takeover_fence::{FRESH_US, nominated_tick};
+    for (settle_s, takeover_s) in [(300, 960), (600, 1_860)] {
+        let mut config = super::config::config_of(8);
+        config.detach_settle_us = settle_s * S;
+        let (mut cell, standby) = protected_under(6, config.validate().unwrap());
+        let refusals = [AttachFault::Refuse; 2048];
+        cell.fixture.world.faults.attach.extend(refusals);
+        unlist(&mut cell, standby);
+        let owner = cell.shard(1).owner;
+        let failed = cell.bounds.config().attach_stuck_us / (10 * S) + 1;
+        let past = failed + takeover_s / 10 + 1;
+        let mut reserved = None;
+        for tick in 0..=past + 12 {
+            let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+            let verdict = super::takeover_fence::verdict_of(&survey, owner);
+            assert_eq!(verdict, HostEvidence::Live, "{settle_s} s: tick {tick}");
+            if let Some(Step::Reserve { host, .. }) =
+                (survey.plan().steps.iter()).find(|step| matches!(step, Step::Reserve { .. }))
+            {
+                reserved.get_or_insert((tick, *host));
+            }
+        }
+        let (at, host) = reserved.unwrap_or_else(|| {
+            panic!("{settle_s} s: no survey reserved another host behind the takeover's bound")
+        });
+        assert_eq!(at, past, "{settle_s} s");
+        assert!(host != standby && host != owner, "{settle_s} s: {host:?}");
+        assert_eq!(cell.shard(1).standby, Some(standby), "{settle_s} s");
+    }
 }

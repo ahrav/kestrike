@@ -102,7 +102,10 @@ pub enum EnrollPhase {
 pub enum ShardState {
     /// A `Shared` record names a standby whose host reads live and has a live attach of the active volume with its
     /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0` while its
-    /// owner's report is fresh or the loop is in warm-up.
+    /// owner's report is fresh or the loop is in warm-up. A `Shared` row in this state carries `Closed::EntryCap`
+    /// while the owner's attach is live and the active volume's record has no row for a mark the takeover fence
+    /// owes (`Zone::fence_capped`), with `Blocker::AttachClosed` unless QUORUM-PREMISE names the row beside a lost
+    /// owner.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
