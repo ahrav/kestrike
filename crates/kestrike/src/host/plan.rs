@@ -170,8 +170,6 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
 use super::config::Config;
-#[cfg(any(test, feature = "measure"))]
-pub(crate) use super::duties::{Ahead, blocks_let_in, publish_ahead_due};
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
@@ -237,15 +235,15 @@ const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
 const EXTENTS: usize = (OBJECT_LIMIT + METADATA_CAP as u64).div_ceil(EXTENT_PAYLOAD) as usize;
 const _: () = assert!(EXTENTS == 1);
 /// The minimum delta layout uses [`SUFFIX_SMALL`].
-pub(crate) const JOURNAL_MIN: u64 =
+const JOURNAL_MIN: u64 =
     2 * (SUFFIX_SMALL.step + SUFFIX_SMALL.margin) + SUFFIX_SMALL.limits.uncertified;
 /// The minimum delta region size in blocks for [`SUFFIX`].
 const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
-pub(crate) const CHANGES_A_KEY: u64 = 4;
-pub(crate) const JOURNAL_MAX: u64 = 16_384;
+const CHANGES_A_KEY: u64 = 4;
+const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
@@ -289,7 +287,7 @@ const ONE_LINK: usize = 14_336;
 /// that the view keeps from data use. [`receive`] gives the pool's count.
 const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least.
-pub(crate) const SLOTS: u64 = 4;
+const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// Each checkpoint unit in a capture pass consumes two I/O units of the recovery I/O share.
@@ -386,7 +384,7 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
     margin: 32,
 };
 
-pub(crate) fn suffix_bounds(flush_ns: u64, region: u64) -> SuffixBounds {
+fn suffix_bounds(flush_ns: u64, region: u64) -> SuffixBounds {
     let bounds = match SUFFIX_REGION <= region {
         true => SUFFIX,
         false => SUFFIX_SMALL,
@@ -487,7 +485,7 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
 /// open owes, which the duties count as the byte trigger, and where a roll asks its start. The duties feed the
 /// byte trigger no changed
 /// bytes, so it stands at its type's bound.
-pub(crate) fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
+fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
     CaptureConfig {
         n_max: slots,
         slot_bound: slots,
@@ -518,7 +516,7 @@ fn warm_windows(buffer_bytes: u32) -> usize {
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
 /// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
 /// each payload unit in words of 64.
-pub(crate) fn recovery(
+fn recovery(
     cpus: CpuSet,
     slots: usize,
     payload: usize,
@@ -749,19 +747,13 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
     Requests::of(shaped, clients).counted(config)
 }
 
-/// The work of one turn's maintenance call of an owner over `storage`: the storage's least, which is never
-/// zero, times `multiple`, the count a shape states for its kind ([`Shaped::maintain`]).
-pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) -> usize {
-    (storage.maintain_minimum()).saturating_mul(multiple as usize)
-}
-
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
 ///
-pub(crate) fn watermarked(
+fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     (requests, puts): (u32, u32),
@@ -882,7 +874,7 @@ pub struct Plan {
     hugepages: PathBuf,
     /// Whether the configuration puts its host on the no-IOMMU allowlist, for the dataplane's DMA policy.
     no_iommu: bool,
-    pub(crate) owner: OwnerConfig,
+    owner: OwnerConfig,
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
@@ -1311,7 +1303,8 @@ impl Plan {
         match storage.floor_terms().and_then(|terms| terms.marks) {
             None => Err("the storage answers no maintenance watermarks".to_owned()),
             marks if marks == planned => Ok(OwnerConfig {
-                maintain_work: maintain_work(storage, self.shaped.maintain),
+                maintain_work: (storage.maintain_minimum())
+                    .saturating_mul(self.shaped.maintain as usize),
                 ..self.owner
             }),
             marks => Err(format!(
@@ -1678,4 +1671,4 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_pace, planned_shape, planned_suffix};
+pub(crate) use tests::planned_shape;

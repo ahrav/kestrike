@@ -1540,7 +1540,7 @@ impl Ahead {
     }
 }
 
-pub(crate) fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
+fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
     let let_in = |(blocks, span_us): (u64, u64)| {
         let came = pass_us.saturating_mul(u128::from(blocks));
         u64::try_from(came.div_ceil(u128::from(span_us.max(1)))).unwrap_or(u64::MAX)
