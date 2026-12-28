@@ -295,8 +295,8 @@ Beside the section, three rules hold:
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
-- Before pushing a change to the end-to-end benchmark's program or its bin table, run
-  `bash scripts/tool.sh end-to-end-inputs check`; its `-h` lists the paths and what a pass leaves unread.
+- Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
+  `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
 - Before pushing a change to the step-record checker under
   `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
   fixtures under `crates/kestrike-tools/tests/activation_records/`, or to
