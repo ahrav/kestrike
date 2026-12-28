@@ -904,18 +904,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         let (error, attempt) = match reserved {
             Ok(fill) => {
-                self.staged += content.len();
-                if let Some(journal) = self.journal.as_deref_mut() {
-                    journal.staged(content.len() as u64);
-                }
-                self.fills.push(Filling {
-                    id,
-                    request,
-                    fill,
-                    body: content,
-                    taken: 0,
-                    arrived: None,
-                });
+                self.began(id, request, fill, content);
                 return None;
             }
             Err(refused) => refused,
@@ -940,6 +929,28 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         Some(unreserved(error))
     }
 
+    /// `began` takes a fill whose claim holds its run into flight.
+    fn began(
+        &mut self,
+        id: u64,
+        request: Request,
+        fill: WritableFill<'s, 'a, TestPlatform>,
+        body: Body,
+    ) {
+        self.staged += body.len();
+        if let Some(journal) = self.journal.as_deref_mut() {
+            journal.staged(body.len() as u64);
+        }
+        self.fills.push(Filling {
+            id,
+            request,
+            fill,
+            body,
+            taken: 0,
+            arrived: None,
+        });
+    }
+
     /// `claim` asks the storage again for the run of the kept claim `id`, and returns `None` where no claim is kept under `id`. A claim whose last refusal was `PayloadFull` asks nothing while the pool's run bound proves that no free run holds it.
     #[cfg(test)]
     pub(crate) fn claim(&mut self, id: u64) -> Option<Claimed> {
@@ -961,18 +972,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let lengths = (Some(class.metadata), Some(class.body));
         match super::binding::claim(attempt, admitted, lengths, TRIES, &mut budget()) {
             Ok(fill) => {
-                self.staged += body.len();
-                if let Some(journal) = self.journal.as_deref_mut() {
-                    journal.staged(body.len() as u64);
-                }
-                self.fills.push(Filling {
-                    id,
-                    request,
-                    fill,
-                    body,
-                    taken: 0,
-                    arrived: None,
-                });
+                self.began(id, request, fill, body);
                 Some(Claimed::Begun)
             }
             Err((error, Some(attempt))) => {
