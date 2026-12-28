@@ -1149,16 +1149,22 @@ fn leaner_rungs_run_again_the_fewest_in_flight_first_until_one_holds() {
     }
 }
 
-#[test]
-fn one_unsettled_climb_leaves_the_others_their_ceilings_and_exits_1() {
-    let cell = Cell::new("measure-raw-mixed");
+fn swept_with_one_rising_climb(label: &str, also: &str) -> (Cell, Result<(), String>) {
+    let cell = Cell::new(label);
     let rising = "[[ \"$*\" == *--rw=randread*--bs=4096\\ *numjobs=2\\ * || \"$*\" == *--rw=randread*numjobs=2\\ *--bs=4096\\ * ]] && cap=8\n";
-    cell.write("behavior", rising);
+    cell.write("behavior", &format!("{rising}{also}"));
     let line = format!(
         "{} --condition fresh --span 2097152 --cpus 0-2 --limit-s 600",
         cell.drive(0)
     );
-    let refusal = cell.run(Word::Sweep, &line).expect_err("an open climb");
+    let ended = cell.run(Word::Sweep, &line);
+    (cell, ended)
+}
+
+#[test]
+fn one_unsettled_climb_leaves_the_others_their_ceilings_and_exits_1() {
+    let (cell, ended) = swept_with_one_rising_climb("measure-raw-mixed", "");
+    let refusal = ended.expect_err("an open climb");
     assert_eq!(refusal, "1 climbs read unsettled and hold no ceiling");
     let record = cell.record();
     let climbs = items(of(&record, "climbs"));
@@ -1169,6 +1175,39 @@ fn one_unsettled_climb_leaves_the_others_their_ceilings_and_exits_1() {
         assert_eq!(*of(climb, "bound"), text("drive"));
         assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(4_000));
     }
+}
+
+#[test]
+fn a_climb_at_or_behind_a_change_of_the_queue_map_holds_no_ceiling() {
+    let mq = "$dir/sys/dev/block/259:0/mq";
+    let moved = format!(
+        "[ \"$count\" = 30 ] && mv \"{mq}/0/cpu0\" \"{mq}/1/cpu0\" && echo \"$*\" > \"$dir/moved\"\n"
+    );
+    let (cell, ended) = swept_with_one_rising_climb("measure-raw-moved", &moved);
+    let size = given(&kept(&cell, "moved"), "--bs=")[0].parse();
+    let size = Value::Integer(size.expect("the size of the rung at the change"));
+    let record = cell.record();
+    let climbs = items(of(&record, "climbs"));
+    let at = climbs
+        .iter()
+        .position(|climb| *of(climb, "load") == text("random-read") && *of(climb, "size") == size);
+    let at = at.expect("the climb at the change");
+    assert!(at > 1, "a climb ahead of the change holds a ceiling");
+    assert_eq!(*of(&climbs[0], "bound"), text("unsettled"));
+    for climb in &climbs[1..at] {
+        assert_eq!(*of(climb, "bound"), text("drive"));
+    }
+    for climb in &climbs[at..] {
+        assert_eq!(*of(climb, "bound"), text("cut"));
+        assert_eq!(*of(climb, "ceiling"), Value::Null);
+    }
+    let refusal = ended.expect_err("another map");
+    assert!(
+        refusal.contains("gave the processors other queues"),
+        "{refusal}"
+    );
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
 }
 
 #[test]
@@ -1369,6 +1408,16 @@ fn each_step_of_a_condition_fits_the_events_that_the_kernel_has_left() {
     run("preconditioned", 32).expect("a pass on one queue of depth 32");
     let refusal = run("preconditioned", 31).expect_err("a pass of depth 32");
     assert!(refusal.contains(&short(32)), "{refusal}");
+}
+
+#[test]
+fn a_point_of_more_jobs_than_fio_holds_is_refused() {
+    assert_eq!(runs(4_088), Ok(()));
+    let refusal = runs(4_089).expect_err("a job more than 511 segments of 8 hold");
+    assert_eq!(
+        refusal,
+        "the point takes 4089 jobs, and fio runs 4088 at most"
+    );
 }
 
 #[test]
