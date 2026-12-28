@@ -455,6 +455,7 @@ fn run_under(turn: Option<OwnerTurn>, population: u64) -> (Plan, Ran) {
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;

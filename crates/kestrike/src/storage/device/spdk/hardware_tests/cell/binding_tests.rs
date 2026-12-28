@@ -3232,7 +3232,7 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    keys: usize,\n",
             "    (requests, puts): (u32, u32),\n",
             ") -> Result<(crate::storage::ValidatedConfig, serde_json::Value), String> {\n",
-            "    let config = crate::host::plan::watermarked(config, keys, (requests, puts))?;\n",
+            "    let (_, config) = crate::host::plan::watermarked(config, keys, (requests, puts))?;\n",
             "    let stated = config.volume().maintenance.map(|marks| {\n",
             "        serde_json::json!({\n",
             "            \"low_units\": marks.low_units,\n",
