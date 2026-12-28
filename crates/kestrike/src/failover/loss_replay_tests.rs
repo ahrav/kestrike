@@ -920,7 +920,7 @@ impl Replay {
                         Ok(retired) => retired,
                         refused => return outcome(refused),
                     };
-                    outcome(reconciler.abandon(&gate(), shard, &observed, &retired, others))
+                    outcome(reconciler.abandon(&gate(), shard, &observed, &retired, others, false))
                 })
             }
             "flip" => {

@@ -3948,6 +3948,17 @@ fn the_low_unit_mark_counts_whole_charges_between_its_three_bounds() {
             false,
         ),
         (
+            "a table of one step whose victims leave by place",
+            DomainReport {
+                slots: 4_096,
+                ordered: true,
+                ..base
+            },
+            1_000,
+            0,
+            true,
+        ),
+        (
             "members of an eighth",
             DomainReport {
                 members: 2_158,

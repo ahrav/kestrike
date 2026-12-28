@@ -1634,14 +1634,6 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
-    fn start_settled_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_settled_listing(program, args)
-    }
-
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.kernel.solicit(netdev, hop)
     }
@@ -2211,6 +2203,32 @@ pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
     None
 }
 
+pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {
+    super::super::TICK
+}
+
+pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {
+    None
+}
+
+pub(crate) fn events<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> usize {
+    16
+}
+
+pub(crate) fn bounded<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) {
+}
+
+pub(crate) fn compared<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    None
+}
+
 pub(crate) fn shape_admitted<D: crate::storage::Disk>(
     _storage: &Storage<TestPlatform>,
     _arena: &crate::storage::BufferArena<TestPlatform>,
@@ -2305,6 +2323,24 @@ impl HeldLog {
     }
 
     pub(crate) fn aside() {}
+}
+
+/// The start form's measure command draws the fixture authority, whose clock stays at 0 inside a window of `u64::MAX` microseconds, under the fixture's limits. `window_ended` and `serving_member` return `None`.
+pub(crate) use draw as draw_bounded;
+
+pub(crate) fn bounded_limits() -> ReservationLimits {
+    ReservationLimits::new(2, 2, 10, 10)
+        .expect("two registrants, two commands and deadlines above zero")
+}
+
+pub(crate) fn window_ended<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> Option<&'static str> {
+    None
+}
+
+pub(crate) fn serving_member() -> Option<serde_json::Value> {
+    None
 }
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
