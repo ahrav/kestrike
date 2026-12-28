@@ -1207,6 +1207,7 @@ fn started<C: CallerStage<TestPlatform>>(
         config,
         inventory,
         mark,
+        None,
         Arc::new(Unexpected),
         &lines,
         TestPlatform::linux(),

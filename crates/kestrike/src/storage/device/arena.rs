@@ -36,6 +36,9 @@ use super::super::placement::{check_nodes, verify_chunk};
 use super::area::DmaArea;
 use super::config::{PoolKind, ValidatedBufferConfig};
 use super::pool::{Buffer, BufferPoolReport, PoolAnchor, PoolExhausted, Pools, RxPosted};
+use crate::bind::HeldStart;
+
+pub const ARENA: &str = "arena";
 
 /// Owner of one verified hugepage mapping and the platform that made it.
 ///
@@ -349,6 +352,40 @@ impl<P: Platform> BufferArena<P> {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<Self, ArenaFailure> {
+        Self::initialize_over(config, platform, budget, |platform| {
+            platform.map_hugepages(config.backing_len(), config.hugepage())
+        })
+    }
+
+    /// The arena uses a shared mapping of [`ARENA`] in `held`.
+    pub fn initialize_held(
+        config: &ValidatedBufferConfig,
+        held: &HeldStart,
+        platform: P,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, ArenaFailure> {
+        Self::initialize_over(config, platform, budget, |platform| {
+            let (len, unit) = (config.backing_len(), config.hugepage());
+            let page = u64::try_from(unit.bytes()).ok();
+            let held = held
+                .directory()
+                .map_err(|error| OsCode(error.raw_os_error().unwrap_or(libc::EIO)))?;
+            let (Ok(bytes), true) = (u64::try_from(len), held.page_bytes() == page) else {
+                return Err(OsCode(libc::EINVAL));
+            };
+            held.mapped(ARENA, bytes, |file| {
+                (platform.map_held_hugepages(file, len, unit)).map_err(|code| code.0)
+            })
+            .map_err(OsCode)
+        })
+    }
+
+    fn initialize_over(
+        config: &ValidatedBufferConfig,
+        platform: P,
+        budget: &mut EngineBudget,
+        map: impl FnOnce(&P) -> Result<NonNull<u8>, OsCode>,
+    ) -> Result<Self, ArenaFailure> {
         let refused = |error| ArenaFailure {
             error,
             retained: None,
@@ -356,9 +393,8 @@ impl<P: Platform> BufferArena<P> {
         let (page_size, [backing_charged, charged]) =
             admitted(config, &platform, budget).map_err(refused)?;
         let pools = Pools::with_capacity(config);
-        let base = platform
-            .map_hugepages(config.backing_len(), config.hugepage())
-            .map_err(|code| refused(os(InitPhase::Map, Region::Buffers)(code)))?;
+        let base =
+            map(&platform).map_err(|code| refused(os(InitPhase::Map, Region::Buffers)(code)))?;
         let mut arena = Self {
             platform,
             mapping: Mapping::owned(Region::Buffers, base, config.backing_len()),
