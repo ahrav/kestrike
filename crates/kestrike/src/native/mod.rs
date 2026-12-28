@@ -260,7 +260,7 @@ mod wire_tests;
 
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
-    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up,
+    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Stages, run};

@@ -664,7 +664,7 @@ pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
 }
 
 #[cfg(test)]
-pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
+pub(crate) fn on_writable_tmpfs(dir: &Path) -> bool {
     tmpfs_probe(dir, system_statfs, effective_access)
 }
 

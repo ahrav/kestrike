@@ -21601,6 +21601,7 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
     let scratch = Scratch::new();
     let taking = scratch.path().join("taking");
     let sink = std::fs::File::create(&taking).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
     let began = Instant::now();
     let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
     assert_eq!(whole, 2, "a stream with room takes both lines");
