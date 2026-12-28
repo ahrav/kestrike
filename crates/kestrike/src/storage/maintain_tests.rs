@@ -2402,11 +2402,9 @@ fn within_one_victim(
 ) -> bool {
     let domain = storage.domain_report().unwrap();
     let free = domain.free_units.saturating_sub(domain.escrow_units);
-    let owed = domain.low_units.saturating_sub(free);
-    let credit = domain.in_flight_units.saturating_sub(owed);
     report.evicted == 0
         || free + domain.in_flight_units < domain.low_units + victim
-        || domain.longest_run + credit < domain.kept_run + victim
+        || domain.longest_run < domain.kept_run + victim
 }
 
 /// A waiting builder's refused extent sets `kept_run`.

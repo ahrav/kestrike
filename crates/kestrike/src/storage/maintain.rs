@@ -78,16 +78,14 @@
 //!
 //! Headroom, in units: a step evicts at most one victim, when the domain has a
 //! member and `free_units.saturating_sub(escrow_units) + in_flight_units <
-//! low_units` (LOW-UNITS), `longest_run + run_credit < kept_run`
+//! low_units` (LOW-UNITS), `longest_run < kept_run`
 //! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
-//! (FREE-SLOTS). `run_credit` is `in_flight_units` minus the units LOW-UNITS
-//! takes to reach `low_units`, saturating at zero. The free units
+//! (FREE-SLOTS). The free units
 //! are the ledger's whole free units, whatever runs they lie in.
 //! Held capacity never counts as headroom, promised units count as held,
-//! and in-flight evictions count as headroom. While grace is blocked,
-//! eviction stops when LOW-UNITS and KEPT-RUN both meet their thresholds
-//! after crediting in-flight units and `free_slots + filling_slots +
-//! in_flight` reaches `min_free_slots`.
+//! and in-flight evictions count as headroom for LOW-UNITS and FREE-SLOTS.
+//! While grace is blocked, eviction stops when `longest_run >= kept_run` and
+//! LOW-UNITS and FREE-SLOTS both meet their thresholds with in-flight credit.
 //!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
 //! storage's tables and lives in memory alone. Three operations raise it
@@ -376,17 +374,10 @@ pub struct DomainReport {
 }
 
 impl DomainReport {
-    /// KEPT-RUN receives the in-flight units left after LOW-UNITS takes its share to reach `low_units`.
-    fn run_credit(&self) -> u64 {
-        let free = self.free_units.saturating_sub(self.escrow_units);
-        let owed = self.low_units.saturating_sub(free);
-        self.in_flight_units.saturating_sub(owed)
-    }
-
     /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.
     fn units_short(&self) -> bool {
         self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
-            || self.longest_run + self.run_credit() < self.kept_run
+            || self.longest_run < self.kept_run
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
