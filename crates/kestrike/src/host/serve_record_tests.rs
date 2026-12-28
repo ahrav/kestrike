@@ -2532,6 +2532,86 @@ fn from_live_the_view_reads_renew_the_record_window_and_a_failed_view_closes_it_
     });
 }
 
+/// When the lane holds the answer to an in-window view past the window's end, admission stops at that end and the
+/// tenure stays `Serving`. The answer renews the window to `[sent_at, sent_at + DELTA)`, where `sent_at` is the held
+/// view's send sample.
+#[test]
+fn from_live_a_view_in_flight_to_the_window_s_end_extends_nothing_and_its_answer_renews_from_its_send_sample()
+ {
+    live_with_duties(|world, owner, duties, control, _| {
+        let (opened, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let end = opened + DELTA;
+        assert_eq!(
+            owner.serving_window(),
+            (Some(opened), Some(end), None),
+            "premise: the answered view opened the window at its send sample"
+        );
+        duties.inline_lane().hold();
+        let sent = world.timed.reads.borrow().len();
+        let mut in_flight = None;
+        while world.serving() < end + 2 * STEP {
+            assert_eq!(
+                serve_turn(owner, duties, control, world),
+                None,
+                "a turn with the view in flight keeps the tenure"
+            );
+            if in_flight.is_none() && world.timed.reads.borrow().len() > sent {
+                in_flight = Some(world.serving());
+            }
+            let at = world.serving();
+            let (start, bound, _) = owner.serving_window();
+            assert_eq!(
+                (start, bound),
+                (Some(opened), Some(end)),
+                "at {at}: the view in flight moves neither bound"
+            );
+            assert_eq!(
+                owner.record_window_open(world.now()),
+                at < end,
+                "at {at}: admission stops at the window's end"
+            );
+            let refusal = if at < end { None } else { expired() };
+            assert_eq!(owner.authority_report().refusal, refusal, "at {at}");
+        }
+        let in_flight = in_flight.expect("premise: the duties sent a view");
+        assert!(
+            opened < in_flight && in_flight < end,
+            "premise: the view was sent inside the window"
+        );
+        assert_eq!(
+            (
+                world.timed.reads.borrow().len() - sent,
+                duties.inline_lane().held()
+            ),
+            (2, 1),
+            "the lane holds the one view, of two reads, the duties sent"
+        );
+        assert_eq!(owner.authority_state(), State::Serving);
+        assert!(duties.inline_lane().release(), "the view's answer lands");
+        assert_eq!(serve_turn(owner, duties, control, world), None);
+        let answered = world.serving();
+        assert!(
+            end < answered && answered < in_flight + DELTA,
+            "premise: the answer lands past the old window's end and inside the view's own window"
+        );
+        let (start, bound, _) = owner.serving_window();
+        assert_eq!(
+            (start, bound),
+            (Some(in_flight), Some(in_flight + DELTA)),
+            "the answer renews from the view's send sample"
+        );
+        assert!(owner.record_window_open(world.now()), "admission resumes");
+        assert_eq!(owner.authority_report().refusal, None);
+        advance(owner, world, in_flight + DELTA - world.serving());
+        assert_eq!(
+            owner.authority_report().refusal,
+            expired(),
+            "admission stops at the end the send sample sets"
+        );
+    });
+}
+
 /// A view read whose shard record names attempt `E + 1` of the tenure's own host withdraws the owner to
 /// `State::Withdrawn` with `Cause::Flipped` and `authority_flip() == None`. `record_window_open` returns `false`
 /// from that view on, and `ended` returns `Exit::Deposed`.
