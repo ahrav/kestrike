@@ -878,12 +878,8 @@ fn guest_campaign(binder_ip: &dyn Fn() -> io::Result<String>) {
         "the guest's ip is one the binder refuses: {admitted:?} for {version:?}"
     );
     println!("guest-binder: ip version {}", version.trim_end());
-    for (program, args) in [
-        ("unshare", &["--version"][..]),
-        ("mount", &["--version"][..]),
-        ("umount", &["--version"][..]),
-    ] {
-        run(program, args);
+    for program in ["unshare", "mount", "umount"] {
+        run(program, &["--version"]);
     }
     let on_path = run("ip", &["-V"]);
     assert_eq!(
