@@ -603,14 +603,16 @@ fn an_unknown_publication_stopped_before_its_check_has_not_acted() {
     }
 }
 
-/// The end of the run
+/// `acked` at root 54 reaches its goal with no clock move after its
+/// report, so no stopped boundary follows the report: a turn limit of the
+/// run's own turn count still ends it finished. The end of the run
 /// compares the publication with the client's result and fails it, and
 /// the plant counts as acted, so a comparison that missed it would end
 /// the run under the missed-plant rule.
 #[test]
 fn an_acknowledged_publication_in_a_finished_run_is_judged_at_its_end() {
     let text = crate::sim::manifest_tests::sample("acked", &"a".repeat(64), "x86_64-linux");
-    let whole = Manifest::parse(&text.replace("root = 3", "root = 566")).unwrap();
+    let whole = Manifest::parse(&text.replace("root = 3", "root = 54")).unwrap();
     let finished = rerun(&whole);
     assert_eq!(finished.report.end, End::Done);
     assert!(matches!(
