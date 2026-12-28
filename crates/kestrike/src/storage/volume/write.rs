@@ -509,10 +509,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Whether the volume joins payload segments into runs: `write_join` is nonzero.
-    pub(crate) fn writes_apart(&self) -> bool {
-        self.table.writes_apart()
-    }
-
     pub(crate) fn joins_writes(&self) -> bool {
         self.write_join > 0
     }
@@ -608,16 +604,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, offset_units, true, None, None)
-    }
-
-    pub(crate) fn write_page(
-        &mut self,
-        set: WriteSet,
-        buffer: Buffer<'a>,
-        units: u32,
-    ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, 0, true, None, Some(units))
+        self.write_segment(set, buffer, offset_units, true, None)
     }
 
     /// A full run returns `Err(piece)` with `piece` unchanged, even when `pad` is true. When the run has room and `pad` is true, `lend` returns `Err(piece)` if [`NicHold::pad_back`] fails.
@@ -698,7 +685,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::Unaligned));
         };
         let listed = (pair, run, head, tail);
-        self.write_segment(set, buffer, offset_units, true, Some(listed), None)
+        self.write_segment(set, buffer, offset_units, true, Some(listed))
     }
 
     pub(crate) fn write_empty_record(
@@ -706,7 +693,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         set: WriteSet,
         buffer: Buffer<'a>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, 0, false, None, None)
+        self.write_segment(set, buffer, 0, false, None)
     }
 
     fn write_segment(
@@ -716,7 +703,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         offset_units: u32,
         ordered: bool,
         listed: Option<(usize, usize, u32, std::ops::Range<u32>)>,
-        page: Option<u32>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
         let mut room = if self.write_join == 0 {
@@ -820,10 +806,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
         let max = self.write_max as usize;
         let room = max - (offset_units as usize * IO_UNIT) % max;
-        let len = match page {
-            Some(units) => remaining.min(units as usize * IO_UNIT),
-            None => remaining.min(room),
-        } as u32;
+        let len = remaining.min(room) as u32;
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
@@ -849,7 +832,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         self.table.write_lane(Some((set.slot, set.generation)));
         let (result, listed) = match listed {
-            None if page.is_some() => (self.table.submit_write_apart(buffer, range), false),
             None => (self.table.submit_write(buffer, range), false),
             Some((pair, run, head, tail)) => {
                 let holds = &mut self.lending.pairs[pair].runs[run];

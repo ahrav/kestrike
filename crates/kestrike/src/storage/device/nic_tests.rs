@@ -969,45 +969,48 @@ fn an_edged_hold_writes_its_edges_only_while_it_is_its_buffer_s_one_device_refer
     let (index, incarnation) = buffer.identity();
     buffer.bytes_mut().fill(0xEE);
     let lay = |buffer: &Buffer<'_>| buffer.bytes().iter().all(|&byte| byte == 0xEE);
-    let source = buffer.source(4196..4296).unwrap();
+    let source = buffer.source(4196..8192).unwrap();
     let refused = unsafe { source.hold_edged(4197) };
     assert_eq!(refused.err(), Some(HoldError::Front));
     assert!(!buffer.device_held(), "a refused front takes no reference");
-    let mut edged = unsafe { source.hold_edged(100) }.unwrap();
-    let plain = source.hold().unwrap();
+    let mut front = unsafe { source.hold_edged(100) }.unwrap();
+    let tail = buffer.source(8192..8392).unwrap();
+    let mut back = unsafe { tail.hold_edged(0) }.unwrap();
     assert!(
-        !edged.fronts(100) && !edged.put_front(&[7; 100]) && !edged.pad_back() && lay(&buffer),
+        !front.fronts(100) && !front.put_front(&[7; 100]) && !back.pad_back() && lay(&buffer),
         "a second hold stands"
     );
-    plain.into_raw();
+    back.into_raw();
     assert!(
-        !edged.put_front(&[7; 100]) && !edged.pad_back() && lay(&buffer),
+        !front.put_front(&[7; 100]) && !front.pad_back() && lay(&buffer),
         "a reference a command took over stands"
     );
     // SAFETY: the reference was detached with `into_raw` and returns once.
     assert!(unsafe { arena.nic_return(RECEIVE, index, incarnation) });
     assert!(
-        !edged.fronts(99) && !edged.put_front(&[7; 99]) && lay(&buffer),
-        "a header of another length than the front"
+        !front.fronts(99) && !front.put_front(&[7; 99]) && !front.backs() && lay(&buffer),
+        "a header of another length than the front, and a range that begins inside a unit"
     );
-    assert!(!edged.backs(), "the range begins inside a unit");
-    assert!(edged.put_front(&[7; 100]), "the one reference left");
-    assert_eq!(edged.span(), (4096, 200));
-    assert!(edged.pad_back(), "the range now begins at a unit");
-    assert_eq!(edged.span(), (4096, 4096));
-    let mut plain = source.hold().unwrap();
+    assert!(front.put_front(&[7; 100]), "the one reference left");
+    assert_eq!(front.span(), (4096, 4096));
+    drop(front);
+    let mut plain = tail.hold().unwrap();
     assert!(
         !plain.fronts(0) && !plain.put_front(&[]) && !plain.pad_back(),
         "a hold without the access"
     );
-    drop((edged, plain));
+    drop(plain);
+    let mut back = unsafe { tail.hold_edged(0) }.unwrap();
+    assert!(back.pad_back(), "the one reference left");
+    assert_eq!(back.span(), (8192, 4096));
+    drop(back);
     let bytes = buffer.bytes();
     assert!(
         bytes[..4096].iter().all(|&byte| byte == 0xEE)
             && bytes[4096..4196] == [7; 100]
-            && bytes[4196..4296].iter().all(|&byte| byte == 0xEE)
-            && bytes[4296..8192].iter().all(|&byte| byte == 0)
-            && bytes[8192..].iter().all(|&byte| byte == 0xEE),
-        "the front holds the header, the range's bytes stay, zeros reach the unit's end and no byte beyond changes"
+            && bytes[4196..8392].iter().all(|&byte| byte == 0xEE)
+            && bytes[8392..12288].iter().all(|&byte| byte == 0)
+            && bytes[12288..].iter().all(|&byte| byte == 0xEE),
+        "the front holds the header, each range's bytes stay, zeros reach the unit's end and no byte beyond changes"
     );
 }

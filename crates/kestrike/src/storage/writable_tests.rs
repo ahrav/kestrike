@@ -2002,14 +2002,11 @@ fn a_refuted_fill_takes_no_further_piece_sends_no_header_and_publishes_nothing()
     }
     let len = 2 * BUFFER as usize + 6000;
     let crc = Crc32c::detect();
-    let rows = [false, true]
-        .into_iter()
-        .flat_map(|page| [At::Mid, At::Out, At::Landed, At::Ready].map(|at| (page, at)));
-    for (n, (page, at)) in rows.enumerate() {
+    let rows = [At::Mid, At::Out, At::Landed, At::Ready];
+    for (n, at) in rows.into_iter().enumerate() {
         let storage = wide(2, 8);
         let buffers = arena_with(8, 4);
         let mut dev = Device::new(&storage, &buffers);
-        dev.control.set_apart(page);
         dev.volume.lend_ahead(true);
         let payload = bytes(len, 60 + n as u64);
         let k = key(1);
@@ -2046,7 +2043,7 @@ fn a_refuted_fill_takes_no_further_piece_sends_no_header_and_publishes_nothing()
             ));
         }
         let sent = write_tokens(&dev.control)[tokens..].to_vec();
-        let said = format!("page {page}, {at:?}");
+        let said = format!("{at:?}");
         match at {
             At::Mid | At::Out => {
                 sent.iter().for_each(|token| dev.control.hold(*token));
@@ -2160,7 +2157,7 @@ fn a_refuted_fill_takes_no_further_piece_sends_no_header_and_publishes_nothing()
         if at != At::Ready {
             let stored = extent(&storage, &dev.control, locator);
             assert!(
-                stored[..IO_UNIT] == fresh[..IO_UNIT] && dev.control.apart_writes() == 0,
+                stored[..IO_UNIT] == fresh[..IO_UNIT],
                 "{said}: the header's unit is unwritten"
             );
         }
@@ -2180,14 +2177,11 @@ fn a_fill_that_ends_with_a_piece_owed_sends_no_header_and_keeps_its_units_to_the
     }
     let len = 2 * BUFFER as usize + 6000;
     let crc = Crc32c::detect();
-    let rows = [End::Publish, End::Abort, End::Fail, End::Drop]
-        .into_iter()
-        .flat_map(|end| [false, true].map(|page| (end, page)));
-    for (n, (end, page)) in rows.enumerate() {
+    let rows = [End::Publish, End::Abort, End::Fail, End::Drop];
+    for (n, end) in rows.into_iter().enumerate() {
         let storage = wide(2, 8);
         let buffers = arena_with(8, 4);
         let mut dev = Device::new(&storage, &buffers);
-        dev.control.set_apart(page);
         dev.volume.lend_ahead(true);
         let payload = bytes(len, 80 + n as u64);
         let k = key(1);
@@ -2207,10 +2201,10 @@ fn a_fill_that_ends_with_a_piece_owed_sends_no_header_and_keeps_its_units_to_the
         assert!(counted(&mut fill, &payload, &fragments[..4]));
         assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
         let sent = write_tokens(&dev.control)[tokens..].to_vec();
-        let said = format!("{end:?}, page {page}");
+        let said = format!("{end:?}");
         assert_eq!(
             sent.len(),
-            2 + usize::from(page),
+            2,
             "{said}: one piece is owed, so every command but the header's is out"
         );
         dev.control.hold(sent[0]);
@@ -2257,10 +2251,9 @@ fn a_fill_that_ends_with_a_piece_owed_sends_no_header_and_keeps_its_units_to_the
         assert_eq!(
             (
                 write_tokens(&dev.control).len() - tokens,
-                dev.control.apart_writes(),
                 stored[..IO_UNIT] == fresh[..IO_UNIT]
             ),
-            (sent.len(), 0, true),
+            (sent.len(), true),
             "{said}: no end sends the header's command"
         );
         let mut reader = storage.register().unwrap();
@@ -2443,7 +2436,7 @@ fn a_fill_on_a_volume_whose_tenure_published_nothing_sends_no_command_ahead_of_i
 fn a_fill_names_its_write_set_to_the_driver_at_each_of_its_commands_and_at_no_other() {
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
-    let mut dev = apart(&storage, &buffers);
+    let mut dev = Device::new(&storage, &buffers);
     let len = 2 * BUFFER as usize + 6000;
     let payload = bytes(len, 31);
     let k = key(1);
@@ -2461,8 +2454,8 @@ fn a_fill_names_its_write_set_to_the_driver_at_each_of_its_commands_and_at_no_ot
             now - named,
             left
         ),
-        (4, 4, None),
-        "the fill's four commands, its header's unit among them, went under its write set's name, and no name stands behind them"
+        (3, 3, None),
+        "the fill's three commands, its header's segment among them, went under its write set's name, and no name stands behind them"
     );
     settle(&mut dev.volume, &dev.control);
     let lease = fill
@@ -2830,15 +2823,6 @@ fn lend_frames<'s, 'a>(
 
 #[test]
 fn a_fill_lent_as_its_frames_lie_stores_the_copying_road_s_bytes_and_reads_each_packet_in_place() {
-    frames_store_the_copying_road_s_bytes(false);
-}
-
-#[test]
-fn a_fill_lent_as_its_frames_lie_sends_no_header_s_unit_apart_where_the_driver_has_such_a_queue() {
-    frames_store_the_copying_road_s_bytes(true);
-}
-
-fn frames_store_the_copying_road_s_bytes(apart: bool) {
     let lengths = [
         8_192, 15_743, 241_011, 8_076, 16_264, 16_265, 20_355, 20_356, 32_639, 32_640, 32_641,
     ];
@@ -2872,7 +2856,6 @@ fn frames_store_the_copying_road_s_bytes(apart: bool) {
         let storage = wide_from(2, &config);
         let buffers = arena_with(32, 4);
         let mut dev = Device::new(&storage, &buffers);
-        dev.control.set_apart(apart);
         for (n, len) in lengths.into_iter().enumerate() {
             let (copied, lent) = (key(2 * n as u8 + 1), key(2 * n as u8 + 2));
             let payload = bytes(len, 140 + n as u64);
@@ -2888,7 +2871,7 @@ fn frames_store_the_copying_road_s_bytes(apart: bool) {
             assert_eq!(
                 first_difference_from_the_encoded_record(&storage, &dev, &fill, copied, &payload),
                 None,
-                "len {len}, apart {apart}: the copying road"
+                "len {len}: the copying road"
             );
             let by_copy = extent(&storage, &dev.control, locator_of(&storage, &fill));
             fill.abort();
@@ -2902,12 +2885,12 @@ fn frames_store_the_copying_road_s_bytes(apart: bool) {
             assert_eq!(
                 first_difference_from_the_encoded_record(&storage, &dev, &fill, lent, &payload),
                 None,
-                "len {len}, apart {apart}: the frames"
+                "len {len}: the frames"
             );
             let by_lend = extent(&storage, &dev.control, locator_of(&storage, &fill));
             assert!(
                 by_copy[fixed..] == by_lend[fixed..],
-                "len {len}, apart {apart}: the chunk table, the payload and the padding"
+                "len {len}: the chunk table, the payload and the padding"
             );
             let after = dev.volume.report();
             let lists = if several { commands_of(len) as u64 } else { 0 };
@@ -2918,13 +2901,13 @@ fn frames_store_the_copying_road_s_bytes(apart: bool) {
                     after.write_lists_copied - before.write_lists_copied
                 ),
                 (commands_of(len), lists, 0),
-                "len {len}, apart {apart}: one command a segment, the header's unit in the first segment's, each a list of packets and none copied"
+                "len {len}: one command a segment, the header's unit in the first segment's, each a list of packets and none copied"
             );
             if several {
                 let header = header_bytes(len as u64, CHUNK) as usize;
                 assert!(
                     packets[0].bytes()[IO_UNIT..IO_UNIT + header] == by_lend[..header],
-                    "len {len}, apart {apart}: the first packet's pad holds the record's header"
+                    "len {len}: the first packet's pad holds the record's header"
                 );
                 let body = last(len).unwrap();
                 let (end, unit) = (IO_UNIT + body, (IO_UNIT + body).next_multiple_of(IO_UNIT));
@@ -2933,17 +2916,17 @@ fn frames_store_the_copying_road_s_bytes(apart: bool) {
                     packet[IO_UNIT..end] == payload[len - body..]
                         && packet[end..unit].iter().all(|&byte| byte == 0)
                         && packet[unit..].iter().all(|&byte| byte == AROUND),
-                    "len {len}, apart {apart}: the last body as it came, zeros to its unit's end, and the packet's rest as it lay"
+                    "len {len}: the last body as it came, zeros to its unit's end, and the packet's rest as it lay"
                 );
             }
             assert!(
                 packets.iter().all(|packet| !packet.device_held()),
-                "len {len}, apart {apart}: every reference returned at its write's terminal"
+                "len {len}: every reference returned at its write's terminal"
             );
             let lease = fill
                 .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
                 .unwrap();
-            assert!(dev.read(&lease) == payload, "len {len}, apart {apart}");
+            assert!(dev.read(&lease) == payload, "len {len}");
             drop((lease, packets));
             retire_all(&storage, &[copied, lent]);
         }
@@ -3327,24 +3310,19 @@ fn apart<'s, 'a>(
     dev
 }
 
-const APART: [(usize, usize); 4] = [
-    (4_096, 12_288),
-    (16_384, 16_384),
-    (32_768, 8_192),
-    (0, 4_096),
-];
+const TILED: [(usize, usize); 3] = [(16_384, 16_384), (32_768, 8_192), (0, 16_384)];
 
 #[test]
-fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_header_s_unit_apart_last() {
+fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_first_segment_last() {
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = apart(&storage, &buffers);
     let crc = Crc32c::detect();
     let rows: [(usize, &[(usize, usize)]); 4] = [
         (16_000, &[(0, 16_384)]),
-        (16_300, &[(4_096, 12_288), (16_384, 4_096), (0, 4_096)]),
-        (32_640, &[(4_096, 12_288), (16_384, 16_384), (0, 4_096)]),
-        (38_768, &APART),
+        (16_300, &[(16_384, 4_096), (0, 16_384)]),
+        (32_640, &[(16_384, 16_384), (0, 16_384)]),
+        (38_768, &TILED),
     ];
     let headers = rows.map(|(len, _)| header_bytes(len as u64, CHUNK));
     assert_eq!(
@@ -3353,8 +3331,11 @@ fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_header_s
         "premise: the records are 16_120, 16_420, 32_768 and 38_900 bytes beside a command of 16_384"
     );
     for (row, (len, spans)) in rows.into_iter().enumerate() {
-        for lend in [false, true] {
-            let k = key(2 * row as u8 + 1 + u8::from(lend));
+        for (road, lend) in ["copied", "lent at a unit", "lent as framed"]
+            .into_iter()
+            .enumerate()
+        {
+            let k = key(3 * row as u8 + 1 + road as u8);
             let payload = bytes(len, 70 + row as u64);
             let mut fill = reserve(&storage, &k, 0, len).unwrap();
             let locator = locator_of(&storage, &fill);
@@ -3363,7 +3344,20 @@ fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_header_s
             let (tokens, sent_apart) =
                 (write_tokens(&dev.control).len(), dev.control.apart_writes());
             let mut lent = Vec::new();
-            if lend {
+            if road == 2 {
+                let fragments = cut(len, fill.lends(&dev.volume).unwrap());
+                let several = fragments.len() > 1;
+                for (n, range) in fragments.into_iter().enumerate() {
+                    let front = match n == 0 && several {
+                        true => header_bytes(len as u64, CHUNK) as usize,
+                        false => 0,
+                    };
+                    let laid = (front, AROUND, several);
+                    let fragment = &payload[range];
+                    lent.push(lend_framed(&mut dev, &buffers, &mut fill, fragment, laid));
+                }
+                assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+            } else if road == 1 {
                 let first = fill.lends(&dev.volume).unwrap();
                 for range in cut(len, first) {
                     let fragment = &payload[range.clone()];
@@ -3394,8 +3388,8 @@ fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_header_s
             );
             assert_eq!(
                 dev.control.apart_writes() - sent_apart,
-                usize::from(spans.len() > 1),
-                "len {len}, lent {lend}: the header's unit alone goes apart"
+                0,
+                "len {len}, lent {lend}: a driver's queue apart takes no command of a fill"
             );
             settle(&mut dev.volume, &dev.control);
             assert_eq!(
@@ -3410,183 +3404,6 @@ fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_header_s
             drop((lease, lent));
             retire_all(&storage, &[k]);
         }
-    }
-}
-
-#[test]
-fn a_refused_header_s_unit_is_retried_alone_with_its_bytes_unchanged() {
-    let storage = wide(2, 8);
-    let buffers = arena_with(8, 4);
-    let mut dev = apart(&storage, &buffers);
-    let len = 2 * BUFFER as usize + 6000;
-    let payload = bytes(len, 51);
-    let k = key(1);
-    let mut fill = reserve(&storage, &k, 0, len).unwrap();
-    let locator = locator_of(&storage, &fill);
-    let extent_len = locator.len_units() as usize * IO_UNIT;
-    place(&storage, &dev.control, locator, &vec![0xEE; extent_len]);
-    let tokens = write_tokens(&dev.control).len();
-    let before = super::volume_fixture::writes(&dev.control);
-    let sent = |dev: &Device<'_, '_>| {
-        (
-            super::volume_fixture::writes(&dev.control) - before,
-            dev.control.apart_writes(),
-        )
-    };
-    let ahead = &payload[..len - 1];
-    assert_eq!(
-        fill.receive(&mut dev.volume, ahead, &mut ample_io()),
-        Ok(len - 1)
-    );
-    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
-    assert_eq!(
-        fill.receive(&mut dev.volume, &payload[len - 1..], &mut one),
-        Ok(1)
-    );
-    assert_eq!(
-        sent(&dev),
-        (3, 0),
-        "premise: the three payload commands are out and the header's unit waits for a command"
-    );
-    dev.control.refuse_next(queue_full());
-    assert_eq!(
-        fill.receive(&mut dev.volume, &[], &mut ample_io()),
-        Err(ReceiveError::TableFull)
-    );
-    assert_eq!(sent(&dev), (3, 0), "the refused unit reached no device");
-    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
-    assert_eq!(sent(&dev), (4, 1), "the retry is the header's unit alone");
-    let submitted = write_tokens(&dev.control)[tokens..].to_vec();
-    assert_eq!(landed(&storage, &dev.control, locator, &submitted), APART);
-    settle(&mut dev.volume, &dev.control);
-    assert_eq!(
-        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
-        None
-    );
-    let lease = fill
-        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
-        .unwrap();
-    assert!(dev.read(&lease) == payload);
-    drop(lease);
-    retire_all(&storage, &[k]);
-}
-
-#[test]
-fn a_header_s_unit_that_landed_beside_a_payload_command_held_or_failed_publishes_nothing() {
-    let storage = wide(8, 8);
-    let buffers = arena_with(4, 9);
-    let mut dev = apart(&storage, &buffers);
-    let len = 2 * BUFFER as usize + 6000;
-    let rows = (0..3).flat_map(|command| [(command, false), (command, true)]);
-    for (n, (command, failed)) in rows.enumerate() {
-        let k = key(n as u8 + 1);
-        let payload = bytes(len, 40 + n as u64);
-        let mut fill = reserve(&storage, &k, 0, len).unwrap();
-        let locator = locator_of(&storage, &fill);
-        let tokens = write_tokens(&dev.control).len();
-        assert_eq!(
-            fill.receive(&mut dev.volume, &payload, &mut ample_io()),
-            Ok(len)
-        );
-        let sent = write_tokens(&dev.control)[tokens..].to_vec();
-        assert_eq!(
-            sent.len(),
-            4,
-            "premise: three payload commands, then the header's unit"
-        );
-        if failed {
-            let fault = Fault::Status(DeviceStatus::Kernel(-5));
-            dev.control.fault(sent[command], fault);
-        } else {
-            dev.control.hold(sent[command]);
-        }
-        let mut out = Vec::with_capacity(4);
-        for _ in 0..4 {
-            step(&mut dev.volume, &dev.control, &mut out);
-            out.clear();
-        }
-        let built = record_bytes(&storage, k, fill.id(), SESSION, &[], &payload);
-        let stored = extent(&storage, &dev.control, locator);
-        assert!(
-            stored[..IO_UNIT] == built[..IO_UNIT],
-            "premise: the header's unit landed (command {command}, failed {failed})"
-        );
-        let progress = fill.progress(&dev.volume);
-        assert_eq!(
-            (progress.failed, progress.outstanding_commands as usize),
-            (failed, usize::from(!failed)),
-            "command {command}"
-        );
-        assert!(!fill.is_ready(&dev.volume));
-        assert_eq!(
-            fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
-                .err(),
-            Some(FillPublishError::Incomplete),
-            "command {command}, failed {failed}"
-        );
-        let mut reader = storage.register().unwrap();
-        assert_eq!(
-            lookup(&mut reader, &k, RETRIES).err(),
-            Some(super::LookupError::Missing),
-            "command {command}, failed {failed}"
-        );
-        drop(reader);
-        if !failed {
-            dev.control.release(sent[command]);
-        }
-        settle(&mut dev.volume, &dev.control);
-        service(&storage);
-    }
-}
-
-#[test]
-fn an_abort_with_the_header_s_unit_or_a_payload_command_out_keeps_the_extent_s_right_to_the_last_terminal()
- {
-    for held in [0_usize, 3] {
-        let storage = wide(2, 8);
-        let buffers = arena_with(4, 5);
-        let mut dev = apart(&storage, &buffers);
-        let len = 2 * BUFFER as usize + 6000;
-        let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
-        let slot = fill.id().slot_index();
-        let tokens = write_tokens(&dev.control).len();
-        assert_eq!(
-            fill.receive(&mut dev.volume, &bytes(len, 1), &mut ample_io()),
-            Ok(len)
-        );
-        let sent = write_tokens(&dev.control)[tokens..].to_vec();
-        assert_eq!(
-            sent.len(),
-            4,
-            "premise: three payload commands, then the header's unit"
-        );
-        dev.control.hold(sent[held]);
-        let mut out = Vec::with_capacity(4);
-        for _ in 0..4 {
-            step(&mut dev.volume, &dev.control, &mut out);
-            out.clear();
-        }
-        let out_now = fill.progress(&dev.volume).outstanding_commands as usize;
-        assert_eq!(
-            (out_now, refs(&storage, slot)),
-            (1, 1),
-            "held {held}: three commands ended and the right stays counted"
-        );
-        fill.abort();
-        let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
-        assert_eq!(
-            (pass.held, refs(&storage, slot)),
-            (1, 1),
-            "held {held}: the extent is held while a command is out"
-        );
-        dev.control.release(sent[held]);
-        settle(&mut dev.volume, &dev.control);
-        assert_eq!(
-            refs(&storage, slot),
-            0,
-            "held {held}: the last terminal releases the right"
-        );
-        service(&storage);
     }
 }
 
