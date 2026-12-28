@@ -186,7 +186,7 @@ use super::config::Config;
 use super::duties::Periods;
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
     Layout, MAX_ROOT_UNIT, Reach, ShardRecord, UNIT_ENTRIES, VolumeRecord, prefix_floor, slot_units,
@@ -826,8 +826,7 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        // A plan with no mapped entry is a shared volume's, whose kind is `ebs`.
-        let kind = mapped.map_or(DeviceKind::Ebs, |entry| entry.kind);
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
         // bounds the table; a shard of single reach issues none.

@@ -400,6 +400,10 @@ impl AttachShape {
         write_join: 0,
     };
 
+    /// The kind of a shard that holds no mapped entry, whose volume is a shared one: `ebs`. A start that plans
+    /// ahead of its device derives that shard's shape under this kind's row.
+    pub const UNMAPPED: DeviceKind = DeviceKind::Ebs;
+
     /// # Errors
     ///
     /// [`ShapeRefusal::Departs`] for the first member that differs from the shape, in the order of
