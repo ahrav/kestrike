@@ -814,11 +814,13 @@ mod authority_tests {
                 host: holder.host,
                 pair: own,
                 attach: 0,
+                limits: None,
             },
             RecordedPair {
                 host: replaced,
                 pair: ended,
                 attach: 1,
+                limits: None,
             },
         ];
         let entries = [Registrant {

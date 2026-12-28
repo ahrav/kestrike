@@ -17,13 +17,14 @@ use kestrike::failover::identity::Key as ReservationKey;
 use kestrike::failover::loss::{Cause, FenceMark, JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
     AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
-    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix,
-    TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord,
+    StatedLimits, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
+use kestrike::storage::device::BlockWrite;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
 use kestrike::version::{self, Access, Format};
@@ -322,10 +323,34 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
 }
 
 fn pair_line(recorded: &RecordedPair) -> String {
-    let RecordedPair { host, pair, attach } = *recorded;
+    let RecordedPair {
+        host,
+        pair,
+        attach,
+        limits,
+    } = *recorded;
     let Pair { exhid, key } = pair;
+    let stated = limits.map_or_else(String::new, |limits| {
+        let StatedLimits {
+            slots,
+            payload_units,
+            reserve_units,
+            chunk_len,
+            encoding,
+            largest_units,
+            admitted,
+        } = limits;
+        let encoding = match encoding {
+            BlockWrite::Atomic => "atomic",
+            BlockWrite::Sealed => "sealed",
+        };
+        format!(
+            " limits slots {slots} payload_units {payload_units} reserve_units {reserve_units} chunk_len \
+             {chunk_len} encoding {encoding} largest_units {largest_units} admitted {admitted}"
+        )
+    });
     format!(
-        "host {} exhid {} key {} attach {attach}",
+        "host {} exhid {} key {} attach {attach}{stated}",
         host.get(),
         hex(&exhid.bytes()),
         reservation(key)

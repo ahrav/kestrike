@@ -280,6 +280,7 @@ fn one_field_changed() -> Vec<(&'static str, VolumeRecord)> {
             key: PairKey::new(Epoch::new(1).unwrap(), Incarnation::new(2).unwrap()),
         },
         attach: 1,
+        limits: None,
     };
     let mut events = base().events;
     events[1].era = ERA + 1;
@@ -509,6 +510,7 @@ fn drawn(draws: &mut SplitMix64) -> VolumeRecord {
                 ),
             },
             attach: event.seq,
+            limits: None,
         })
         .collect();
     VolumeRecord {

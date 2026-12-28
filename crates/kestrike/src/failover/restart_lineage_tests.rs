@@ -385,6 +385,7 @@ fn an_own_entry_that_left_after_the_register_refuses_the_arm_with_no_preempt() {
                         host: host(),
                         pair: own(),
                         attach,
+                        limits: None,
                     });
                 });
             } else {
@@ -742,6 +743,7 @@ fn only_a_recorded_holder_of_another_host_takes_the_arm() {
         host: host(),
         pair: own(),
         attach,
+        limits: None,
     });
     let rows: [(&str, VolumeRecord, Vec<Registrant>, Check, bool); 3] = [
         (

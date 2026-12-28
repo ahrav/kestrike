@@ -665,6 +665,7 @@ fn volume_record_contradictions_retire_each_role() {
                     host,
                     pair: pair(at, 1, u32::from(at)),
                     attach: u32::from(at) - 1,
+                    limits: None,
                 })
                 .collect();
         }
@@ -1327,7 +1328,12 @@ pub(crate) fn enrolled(record: &VolumeRecord, pairs: &[(Host, Pair, u32)]) -> Vo
     VolumeRecord {
         pairs: pairs
             .iter()
-            .map(|&(host, pair, attach)| RecordedPair { host, pair, attach })
+            .map(|&(host, pair, attach)| RecordedPair {
+                host,
+                pair,
+                attach,
+                limits: None,
+            })
             .collect(),
         ..record.clone()
     }
@@ -1829,6 +1835,7 @@ fn a_transient_third_attachment_keeps_the_owner_serving() {
         host: Host::new(second_standby().get() + 1).unwrap(),
         pair: pair(4, 1, 4),
         attach: 3,
+        limits: None,
     });
     assert_eq!(
         owner_verdict(Some(&four), &listing, &entries),
@@ -2496,6 +2503,7 @@ fn an_owner_whose_own_entry_ended_withdraws_with_no_request() {
         host: owner().host,
         pair: own_pair(),
         attach: 0,
+        limits: None,
     }];
     ended.events[0].kind = EventKind::Ended;
     assert_eq!(unbound_verdict(&ended, &[OWN], &alone), Verdict::Withdraw);
@@ -2526,6 +2534,7 @@ fn a_record_with_removed_entries_passes_the_owners_poll() {
         host: owner().host,
         pair: own_pair(),
         attach: 5,
+        limits: None,
     }];
     assert!(!removed.uncompacted());
     assert_eq!(unbound_verdict(&removed, &[OWN], &alone), Verdict::Continue);
@@ -2624,6 +2633,7 @@ fn the_owners_events_rule_follows_its_target_with_or_without_the_shard_read() {
         host: owner().host,
         pair: own_pair(),
         attach,
+        limits: None,
     };
     let mut ended = volume(VolumeState::Active, owner().host);
     ended.pairs = vec![own_at(0)];
@@ -2673,6 +2683,7 @@ fn an_ended_owner_still_retires_on_an_earlier_trigger() {
         host: owner().host,
         pair: own_pair(),
         attach: 0,
+        limits: None,
     }];
     ended.events[0].kind = EventKind::Ended;
     let live = enrolled(
@@ -2734,6 +2745,7 @@ fn with_ended_standby_and_second() -> VolumeRecord {
         host: second_standby(),
         pair: second_pair(),
         attach: at,
+        limits: None,
     });
     record
 }
@@ -2829,6 +2841,7 @@ fn an_own_pair_pinning_an_earlier_attach_withdraws_beside_a_later_live_one() {
             host: owner().host,
             pair: own_pair(),
             attach: at,
+            limits: None,
         }];
         assert!(!record.ended(owner().host), "{earlier:?}");
         assert_eq!(
@@ -2858,6 +2871,7 @@ fn a_detach_after_an_ended_own_entry_still_withdraws() {
             host: owner().host,
             pair: own_pair(),
             attach: 0,
+            limits: None,
         }];
         record.events[0].kind = EventKind::Ended;
         record.push(later, owner().host, ERA);
@@ -2894,6 +2908,7 @@ fn a_second_host_id_under_a_recorded_key_is_unknown() {
         host: standby_host(),
         pair: legacy,
         attach: at,
+        limits: None,
     });
     assert_eq!(
         <VolumeRecord as Record>::decode(&Record::encode(&record)),
@@ -2984,6 +2999,7 @@ fn a_dropped_own_pair_withdraws_beside_a_later_live_attach() {
             host: owner().host,
             pair: enrolled,
             attach: at,
+            limits: None,
         }];
         for shard in [Some(&shard), None] {
             assert_eq!(
@@ -2997,6 +3013,7 @@ fn a_dropped_own_pair_withdraws_beside_a_later_live_attach() {
             host: owner().host,
             pair: own_pair(),
             attach: at,
+            limits: None,
         }];
         assert_eq!(
             unbound_poll(Some(&shard), Some(&record), target, &[OWN], &alone),
@@ -3031,6 +3048,7 @@ fn an_over_bound_report_with_an_ended_key_holder_retires_on_excess() {
         host: third,
         pair: pair(4, 1, at + 1),
         attach: at,
+        limits: None,
     });
     let listing = listed(&[OWN, STANDBY, SECOND]);
     let shard = serving();
@@ -3752,6 +3770,7 @@ fn an_unrecorded_own_pair_is_judged_by_its_admission_entry() {
             ..standby_pair()
         },
         attach: at,
+        limits: None,
     }];
     let mut shed = gone.clone();
     shed.events.remove(0);
@@ -3841,6 +3860,7 @@ fn a_recorded_own_pair_is_judged_by_its_admission_entry() {
             host: owner().host,
             pair: own_pair(),
             attach,
+            limits: None,
         }];
     };
     for earlier in [EventKind::Ended, EventKind::Gone] {

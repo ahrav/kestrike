@@ -520,6 +520,7 @@ fn a_deposition_refuses_an_owner_instance_a_paired_host_holds_through_the_lookup
                 host: b_host(),
                 pair,
                 attach,
+                limits: None,
             });
             volume.push(marker, b_host(), ERA).unwrap();
             assert!(volume.live(b_host()).is_none() && volume.bound_by_lookup(b_host()));
@@ -578,6 +579,7 @@ fn a_deposition_and_a_fenced_end_refuse_a_bound_owner_instance_that_another_live
                 host: b_host(),
                 pair,
                 attach,
+                limits: None,
             });
             let entry = volume.events.iter_mut().find(|event| event.seq == attach);
             let entry = entry.unwrap();
@@ -2476,6 +2478,7 @@ fn a_mark_behind_an_ended_entry_at_a_full_record_s_start_stays_through_a_later_m
             host: b_host(),
             pair: b_pair(),
             attach: 0,
+            limits: None,
         });
     });
     let mut steps = steps(&store);
@@ -3031,6 +3034,7 @@ fn a_gone_entry_behind_an_older_entry_of_its_host_is_no_shed_candidate() {
         host: b_host(),
         pair: b_pair(),
         attach: 0,
+        limits: None,
     };
     for (row, front, pins) in fronts {
         let at = front.iter().position(|entry| entry.kind == Gone).unwrap();
@@ -3135,6 +3139,7 @@ impl Set {
                     host,
                     pair,
                     attach: seq,
+                    limits: None,
                 };
                 volume.pairs.extend(paired.then_some(pair));
             }

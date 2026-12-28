@@ -2872,6 +2872,7 @@ fn recorded(host: u64) -> crate::failover::records::RecordedPair {
             ),
         },
         attach: host as u32 - 1,
+        limits: None,
     }
 }
 
@@ -3480,11 +3481,34 @@ fn records_at_their_caps_commit_under_the_item_limit() {
         shard: Some(shard()),
         ..volume
     };
-    assert_eq!(named_volume.encode().len(), VOLUME_MAX);
+    assert_eq!(named_volume.encode().len(), 951);
     owner.replace(&unnamed, named_volume.clone()).unwrap();
     assert_eq!(
         *client(&store).read::<VolumeRecord>(key).unwrap().value(),
         named_volume
+    );
+    let limits = crate::failover::records::StatedLimits {
+        slots: core::num::NonZeroU64::new(64).unwrap(),
+        payload_units: core::num::NonZeroU64::new(4096).unwrap(),
+        reserve_units: core::num::NonZeroU64::new(1).unwrap(),
+        chunk_len: NonZeroU32::new(65536).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::new(17).unwrap(),
+        admitted: true,
+    };
+    let mut stating = VolumeRecord {
+        volume: VolumeId::new("vol-0e").unwrap(),
+        ..named_volume.clone()
+    };
+    for pair in &mut stating.pairs {
+        pair.limits = Some(limits);
+    }
+    assert_eq!(stating.encode().len(), VOLUME_MAX);
+    let key = Key::Volume(stating.volume);
+    owner.create(key, stating.clone()).unwrap();
+    assert_eq!(
+        *client(&store).read::<VolumeRecord>(key).unwrap().value(),
+        stating
     );
     let narrow = Shared::new();
     narrow.0.borrow_mut().limit = SHARD_MAX - 1;

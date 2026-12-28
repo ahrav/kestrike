@@ -902,6 +902,7 @@ fn enrolled_peer(setup: &Setup) {
         host,
         pair: peer(),
         attach: seq,
+        limits: None,
     });
     client.replace(&read, next).unwrap();
 }

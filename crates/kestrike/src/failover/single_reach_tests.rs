@@ -2491,6 +2491,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
             host,
             pair: pinned,
             attach: 0,
+            limits: None,
         }],
         ..fresh_fixture::volume_record()
     };

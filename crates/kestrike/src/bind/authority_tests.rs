@@ -2071,6 +2071,7 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
                 host: tests::holder().host,
                 pair: epoch_6.pair(),
                 attach: 0,
+                limits: None,
             }],
             ..tests::volume_record()
         },
