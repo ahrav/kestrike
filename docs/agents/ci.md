@@ -75,11 +75,12 @@ Pull requests and pushes to `main` run, in dependency order:
    and a receipt that binds no `run.txt` are each such a gap. A record
    of another run that holds the same names in the same numbers passes
    this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a
-   gap at credit. Credit reads the lane's four settings
+   gap at credit. Credit reads the lane's four settings and its two
+   lists of cases, `MOUNT_CASE` and `LAB_CASES`,
    for the workspace job alone, and a line of the script that holds a
-   second assignment of one, in the forms that `assigned` of the
+   second assignment of one of the six, in the forms that `assigned` of the
    verifier counts, is a fault of that job's credit. The script makes
-   the four settings and `MOUNT_CASE` read-only behind their
+   the four settings and the two lists read-only behind their
    declarations, so no later write changes the value of one. A refused
    write in a subshell, or through `declare` or `unset`, leaves the lane
    running where the script handles its failure.
@@ -841,10 +842,25 @@ Pull requests and pushes to `main` run, in dependency order:
    build's doctest run holds them. The lab cases are unit tests of the
    binary's own target, because a lab build of the package compiles
    the kernel crate without its test build. The workspace receipt
-   binds no file of the step, and no obligation record cites a
-   lab case. No receipt credits a case behind the lab cfg, and a
-   record that comes to cite one needs completion evidence of the lab
-   commands first. An artifact in the step's target directory is a lab
+   binds `lab-test.txt` and no other file of the step. Credit
+   refuses a completed workspace receipt that binds no digest for
+   it, as `unbound-input`, and reads the bound bytes against
+   `LAB_CASES` of the lane script: one line `test <case> ... ok` for
+   each listed case and no other line of a case, in any outcome. A
+   case's line that is absent, that stands twice or that states
+   another outcome, a line of a case the list lacks, a script that
+   declares no `LAB_CASES` and a list that names a case twice are
+   each a `missing-result`. The lane unlinks an earlier run's
+   `lab-test.txt` at its start, among the records it clears there,
+   so a lane cut ahead of the lab step leaves none to bind.
+   A credited receipt therefore binds a log that holds the one passing line
+   of each listed lab case; a log of another run that holds the same
+   lines passes this rule. The outputs of the step's other commands and
+   of the lane case behind it stay outside the receipt. No
+   obligation record cites a lab case, and the receipt credits a
+   record by the names of the suite's run alone, which hold no case
+   behind the lab cfg: a record that comes to cite one finds no
+   outcome of it there. An artifact in the step's target directory is a lab
    build: it stays on the host that built it, and no release command
    reads that directory. In a hand run from an empty target directory
    at two Cargo jobs, in a cgroup with a runner service's four-CPU
