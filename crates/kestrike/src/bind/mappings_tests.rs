@@ -752,7 +752,7 @@ fn the_owner_lock_admits_one_holder_at_a_time() {
         std::io::ErrorKind::WouldBlock
     );
     drop(held);
-    assert!(OwnerLock::acquire(&dir).is_ok());
+    assert!(super::fixture::acquired_once_free(&dir).is_ok());
     fs::remove_dir_all(dir).unwrap();
 }
 
