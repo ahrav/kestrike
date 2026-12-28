@@ -1119,6 +1119,36 @@ fn a_lost_volume_ends_the_drain_and_refuses_the_resume() {
     }
 }
 
+/// After a refused local write loses the volume, `invalidate` of a resident key returns
+/// `InvalidateError::Closed` and preserves the key's mapping.
+#[test]
+fn a_ram_invalidation_behind_a_lost_volume_is_refused_and_keeps_the_key() {
+    viewed_scene(|mut scene| {
+        assert!(scene.visible(1), "premise: object 1 is resident");
+        let body = payload(100, 6);
+        let mut fill = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        scene.control.set_gone();
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let _ = scene.owner.receive_fill(&mut fill, &body, &mut budget);
+        scene.turns(4);
+        assert!(
+            scene.owner.lost(),
+            "premise: a refused local write lost the volume"
+        );
+        drop(fill);
+        let removed = (scene.owner).invalidate(&key(1), 4, &mut WorkBudget::new(1 << 12));
+        assert_eq!(removed.err(), Some(InvalidateError::Closed));
+        assert!(scene.visible(1), "the refused removal keeps the mapping");
+    });
+}
+
 fn operation() -> ExitOperation {
     ExitOperation::new([7; 16]).unwrap()
 }

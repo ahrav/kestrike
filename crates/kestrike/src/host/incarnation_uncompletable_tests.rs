@@ -860,15 +860,8 @@ fn the_park_over_such_a_record_keeps_the_status_of_its_refusal_under_another_sha
     }
 }
 
-/// A rewrite of the name that keeps its capture ends the park through its record read, and the next incarnation
-/// runs the restart. The record names its own capture at the layout's slot count, and the first call of the park
-/// rewrites the name to the slot where the medium holds that capture. The parked process's store client holds
-/// the checkpoint it last read, so it refuses the same capture under another slot: the park's next role read
-/// fails on a client that withdrew, and the park ends `Rerun::Records` with its parked status still in the cell
-/// and none handed back. The next incarnation opens its client over the host's watermark log, which holds no
-/// last-read checkpoint: its restart reads the rewritten record, bumps, acquires its tenure and opens warm.
 #[test]
-fn a_rewrite_that_keeps_the_capture_ends_the_park_through_its_record_read_and_the_next_incarnation_restarts()
+fn a_rewrite_that_keeps_the_capture_ends_the_park_through_its_record_read_and_the_next_incarnation_refuses_it_too()
  {
     let world = World::warm(false);
     let volume = Key::Volume(inputs().holder().volume);
@@ -922,7 +915,32 @@ fn a_rewrite_that_keeps_the_capture_ends_the_park_through_its_record_read_and_th
     );
     let drive = Drive {
         run: run(3),
-        log,
+        log: log.clone(),
+        ..Drive::plain()
+    };
+    let next = incarnation(&world, &link, drive);
+    let ending = next.ending.expect("a restart role runs its sequence");
+    let recovery = next.status.recovery(0);
+    assert_eq!(
+        (
+            shard_now(&world.store).attempts,
+            recovery.kind,
+            recovery.outcome
+        ),
+        (before.attempts, None, None),
+        "the next incarnation, over the log that holds the observation: no bump and no recovery"
+    );
+    assert!(
+        matches!(ending.open, Opening::Refused(..)) && ending.exit == Exit::Rerun(Rerun::Records),
+        "the open ended {:?} and the incarnation {:?}",
+        ending.open,
+        ending.exit
+    );
+    let mut bare = log.clone();
+    crate::storage::store::WatermarkLog::record(&mut bare, &log.held().unobserved()).unwrap();
+    let drive = Drive {
+        run: run(3),
+        log: bare,
         ..Drive::plain()
     };
     let next = incarnation(&world, &link, drive);
@@ -939,7 +957,7 @@ fn a_rewrite_that_keeps_the_capture_ends_the_park_through_its_record_read_and_th
             Some(RecoveryKind::Restart),
             Some(RecoveryOutcome::Completed)
         ),
-        "the next incarnation's restart bumps and acquires its tenure"
+        "an incarnation over the same marks with no observation: its restart bumps and acquires its tenure"
     );
     assert!(
         matches!(ending.open, Opening::Warm(..)) && ending.exit == Exit::Stopped,
