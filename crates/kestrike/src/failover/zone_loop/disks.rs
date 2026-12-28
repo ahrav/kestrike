@@ -163,8 +163,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if pass.kept.contains_key(&disk.volume) {
                 continue;
             }
-            self.clocked(sources);
-            let read = present(self.read::<VolumeRecord>(Key::Volume(disk.volume)));
+            let read = present(self.read::<VolumeRecord>(Key::Volume(disk.volume), sources));
             match read {
                 Ok(_) | Err(Source::Store(StoreError::Codec(_))) => {
                     pass.kept.insert(disk.volume, read);
