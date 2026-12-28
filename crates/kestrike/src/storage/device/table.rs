@@ -1216,6 +1216,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         // `token` is unique among outstanding tokens: the slot's generation just advanced and never repeats, the driver came to the table with nothing outstanding (`new`), and by I9 no other value reports this driver's commands.
         // The table has exclusive submission access until `release_idle` returns the driver after every command it issued ended.
         let result = unsafe {
+            let _p = crate::probe::table_scope();
             match reservation_command {
                 Some(command) => self.disk.submit_reservation(token, command, memory),
                 None => match op {
@@ -1227,6 +1228,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         match result {
             Ok(()) => {
                 reservation.accept();
+                crate::probe::note_submit();
                 self.admission = custody::relayed(self.admission, self.reported_loss());
                 Ok(token)
             }
@@ -1358,6 +1360,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.loss_word()
     }
 
+    /// See [`Disk::send_held`]; a stopped table never calls its driver.
+    pub fn send_held(&mut self) {
+        if custody::reaches_driver(self.admission) {
+            self.disk.send_held();
+        }
+    }
+
     /// See [`Disk::service`]; a stopped table never calls its driver.
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
@@ -1374,6 +1383,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         self.submitted = false;
         if !custody::reaches_driver(self.admission) {
+            return;
+        }
+        if crate::probe::no_kick() {
             return;
         }
         let kicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.disk.kick()));
@@ -1410,6 +1422,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         let recorded = self.recorded_loss();
         let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _p = crate::probe::table_scope();
             self.disk
                 .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
             let drained = self.disk.drained();

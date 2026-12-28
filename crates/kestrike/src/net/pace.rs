@@ -135,8 +135,9 @@ impl Shaper {
 
     /// An unshaped shaper whose first control interval starts at `now_us`.
     pub fn new(now_us: u64) -> Self {
+        let fixed = crate::probe::shape_rate();
         Self {
-            rate: Self::UNSHAPED,
+            rate: if fixed > 0 { fixed } else { Self::UNSHAPED },
             tokens: Self::BURST,
             last_us: now_us,
             window_start_us: now_us,
@@ -199,6 +200,11 @@ impl Shaper {
 
     /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, and an unchanged count raises it. The first recorded count leaves the rate unshaped. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
     pub fn control(&mut self, now_us: u64, exceeded: Option<u64>) {
+        if crate::probe::shape_rate() > 0 {
+            self.window_start_us = now_us;
+            self.window_bytes = 0;
+            return;
+        }
         if let (Some(last), Some(count)) = (self.exceeded, exceeded) {
             if count > last {
                 let from = if self.rate == Self::UNSHAPED {

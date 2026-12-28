@@ -452,8 +452,11 @@ impl<C: Chunk> Serve<C> {
             return true;
         };
         match candidate_frame(self) {
-            Some(Next::Data { offset, len, .. }) => {
-                cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
+            Some(Next::Data {
+                index, offset, len, ..
+            }) => {
+                (crate::probe::link_five() && index + 1 == manifest.count())
+                    || cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
             }
             Some(Next::Error(_) | Next::Start | Next::Complete) => false,
             None => self.next >= manifest.count(),
@@ -874,6 +877,9 @@ impl ServeCore {
         let slot = usize::from(id.slot());
         let (word, bit) = (&mut self.ready[slot / 64], 1 << (slot % 64));
         self.ready_count += u32::from(*word & bit == 0);
+        if *word & bit == 0 {
+            crate::probe::sh_mark(slot);
+        }
         *word |= bit;
         self.egress_need = 0;
     }
@@ -881,6 +887,7 @@ impl ServeCore {
     #[inline]
     fn unmark(&mut self, slot: u32) {
         let slot = slot as usize;
+        crate::probe::sh_unmark(slot);
         let (word, bit) = (&mut self.ready[slot / 64], 1 << (slot % 64));
         self.ready_count -= u32::from(*word & bit != 0);
         *word &= !bit;
@@ -899,10 +906,12 @@ impl ServeCore {
         let width = self.config.replies;
         let Some((head, len)) = self.reply_heads.get_mut(usize::from(reply.peer.0)) else {
             self.report.dropped_replies += 1;
+            crate::probe::count(crate::probe::C_DROPPED_REPLIES, 1);
             return false;
         };
         if *len == width {
             self.report.dropped_replies += 1;
+            crate::probe::count(crate::probe::C_DROPPED_REPLIES, 1);
             return false;
         }
         let mut tail = *head + *len;
@@ -1053,11 +1062,27 @@ impl ServeCore {
             );
             return self.refuse(&ask, Status::InvalidRequest);
         }
+        let mut again = false;
         match requests.route(session.peer, id, Operation::Get) {
             Route::Outside => return self.refuse(&ask, Status::InvalidRequest),
             Route::Older | Route::WrongOperation => return GetOutcome::Dropped,
             Route::Same { active, cached } => {
-                return self.duplicate(requests, &ask, active, cached, now_us);
+                // With `one_frame()` enabled, a matching GET retry for a completed single-frame transfer is eligible for readmission so the owner can resend a missed DATA frame.
+                again = crate::probe::one_frame()
+                    && active.is_none()
+                    && matches!(
+                        cached.and_then(|row| row.current(session.epoch, now_us)),
+                        Some(Outcome::Get(GetRow {
+                            fingerprint: kept,
+                            terminal: Terminal::Complete(manifest),
+                        })) if kept == fingerprint && manifest.count() == 1
+                    );
+                if !again {
+                    return self.duplicate(requests, &ask, active, cached, now_us);
+                }
+                self.report.duplicates += 1;
+                crate::probe::count(crate::probe::C_DUPLICATES, 1);
+                crate::probe::count(crate::probe::C_READ_AGAIN, 1);
             }
             Route::Fresh => {}
         }
@@ -1096,7 +1121,11 @@ impl ServeCore {
         let peer = usize::from(session.peer.0);
         let places = (self.peer_gets.get(peer)).is_some_and(|held| *held < self.get_places);
         let admitted = if self.gets < self.read_backed && places {
-            requests.admit(session.peer, id, serve).map(Some)
+            if again {
+                requests.readmit(session.peer, id, serve).map(Some)
+            } else {
+                requests.admit(session.peer, id, serve).map(Some)
+            }
         } else {
             requests.admissible(session.peer, id).map(|()| None)
         };
@@ -1107,13 +1136,26 @@ impl ServeCore {
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
                 match refused {
-                    Ok(_) if places => self.report.refused_pressure.reads += 1,
-                    Ok(_) => self.report.refused_pressure.peer += 1,
-                    Err(Refusal::Busy) => self.report.refused_pressure.busy += 1,
+                    Ok(_) if places => {
+                        self.report.refused_pressure.reads += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_READS, 1);
+                    }
+                    Ok(_) => {
+                        self.report.refused_pressure.peer += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_PEER, 1);
+                    }
+                    Err(Refusal::Busy) => {
+                        self.report.refused_pressure.busy += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_BUSY, 1);
+                    }
                     Err(Refusal::Pressure(RequestPressure::Peer)) => {
                         self.report.refused_pressure.peer += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_PEER, 1);
                     }
-                    Err(_) => self.report.refused_pressure.table += 1,
+                    Err(_) => {
+                        self.report.refused_pressure.table += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_TABLE, 1);
+                    }
                 }
                 // The refusal settles the identity, so no retransmission starts
                 // a read the refused client never drives. On a free slot a
@@ -1133,6 +1175,7 @@ impl ServeCore {
                         }),
                     }),
                 );
+                crate::probe::count(crate::probe::C_REFUSED_PRESSURE, 1);
                 return self.refuse(&ask, Status::RequestPressure);
             }
         };
@@ -1159,6 +1202,7 @@ impl ServeCore {
         now_us: u64,
     ) -> GetOutcome {
         self.report.duplicates += 1;
+        crate::probe::count(crate::probe::C_DUPLICATES, 1);
         if let Some(table) = active
             && let Some(serve) = requests.serve_mut(table)
             && !serve.ended
@@ -1194,6 +1238,7 @@ impl ServeCore {
                     return GetOutcome::Replayed;
                 }
                 self.report.replays += 1;
+                crate::probe::count(crate::probe::C_REPLAYS, 1);
                 self.queue_reply(Reply {
                     table: active,
                     peer: ask.session.peer,
@@ -1538,13 +1583,16 @@ impl ServeCore {
                     return false;
                 }
                 serve.manifest = Some(manifest);
-                serve.start_due = true;
-                if manifest.count() > 1 {
+                let lean = crate::probe::link_five() && manifest.count() > 0;
+                serve.start_due = !lean;
+                serve.start_acked = lean;
+                crate::probe::sh_bound(usize::from(id.slot()), manifest.count());
+                if manifest.count() > crate::probe::short_max().max(1) {
                     let slot = usize::from(id.slot());
                     self.long[slot / 64] |= 1 << (slot % 64);
                 }
                 // The request now waits on the START receipt; a disarmed request arms its retry from its last progress.
-                if std::mem::take(&mut serve.disarmed) {
+                if serve.start_due && std::mem::take(&mut serve.disarmed) {
                     let retry_at = serve.retry_from_progress(self.config.retry_us);
                     self.arm(id, retry_at);
                 }
@@ -1579,9 +1627,11 @@ impl ServeCore {
             ReadEnd::Complete(_) => {
                 serve.read_complete = true;
                 self.end_read_wait(serve, now_us);
-                serve.complete_due |= serve
-                    .manifest
-                    .is_some_and(|m| serve.base == m.count() && serve.start_acked);
+                serve.complete_due |= serve.manifest.is_some_and(|m| {
+                    serve.base == m.count()
+                        && serve.start_acked
+                        && !(crate::probe::link_five() && m.count() > 0)
+                });
                 self.mark(id);
             }
             ReadEnd::Failed(status) => self.end(requests, id, Some(status), now_us),
@@ -1635,6 +1685,7 @@ impl ServeCore {
                 && header.index == manifest.count()
             {
                 self.report.replays += 1;
+                crate::probe::count(crate::probe::C_REPLAYS, 1);
                 self.queue_reply(Reply {
                     table: active,
                     peer: session.peer,
@@ -1698,15 +1749,24 @@ impl ServeCore {
             serve.hole_rounds = (serve.hole_rounds + 1).min(HOLE_GUARD_DOUBLINGS);
         }
         let holding = serve.reap();
-        if serve.base == manifest.count() {
+        let received = serve.base == manifest.count();
+        let lean = crate::probe::link_five() && manifest.count() > 0;
+        if received {
             let slot = usize::from(table.slot());
             self.long[slot / 64] &= !(1 << (slot % 64));
-            if serve.read_complete {
+            if serve.read_complete && !lean {
                 serve.complete_due = true;
             }
         }
         self.mark(table);
         self.set_holding(usize::from(table.slot()), holding);
+        if received && lean {
+            self.report.completed += 1;
+            crate::probe::count(crate::probe::C_LEAN_ENDS, 1);
+            self.end_silently(requests, table, Terminal::Complete(manifest), now_us);
+            unbind_sent(requests, table);
+            return None;
+        }
         if earlier {
             self.arm(table, now_us.saturating_add(self.config.retry_us));
         }
@@ -1985,6 +2045,7 @@ impl ServeCore {
                 serve.resend = serve.base;
                 serve.holes = 0;
                 self.report.retries += 1;
+                crate::probe::count(crate::probe::C_RETRIES, 1);
             }
             // A request waiting on nothing keeps its retry from its last progress in the due time until that passes, then disarms.
             let retry_at = serve.retry_from_progress(retry_us);
@@ -2042,6 +2103,7 @@ impl ServeCore {
                 let at = slot as usize;
                 self.ended[at / 64] &= !(1 << (at % 64));
                 self.long[at / 64] &= !(1 << (at % 64));
+                crate::probe::sh_released(at);
                 released += 1;
             }
         }
@@ -2111,6 +2173,9 @@ impl ServeCore {
             requests_wait
         };
         self.replies_first = !requests_wait;
+        if requests_wait {
+            crate::probe::sh_held_poll(self.staged.len() as u64);
+        }
         if self.staged.is_empty() {
             return 0;
         }
@@ -2276,7 +2341,12 @@ impl ServeCore {
             self.cursor = if slot + 1 == slots { 0 } else { slot + 1 };
             let long = self.long[slot as usize / 64] & (1 << (slot % 64)) != 0;
             let mut burst = resumed;
-            while usize::from(burst) < DATA_BURST && self.staged.len() < budget {
+            let data_burst = match crate::probe::held_burst() {
+                0 => DATA_BURST,
+                most if self.shaper.rate() != Shaper::UNSHAPED => most,
+                _ => DATA_BURST,
+            };
+            while usize::from(burst) < data_burst && self.staged.len() < budget {
                 let last = self.staged.len() + 1 == budget && self.staged.len() > staged_before;
                 match self.stage_one(requests, slot, burst, last, now_us) {
                     Step::Sent => {
@@ -2364,7 +2434,23 @@ impl ServeCore {
                     self.report.errors += 1;
                     self.report.errors_by_status[status as usize - 1] += 1;
                 }
-                Source::Data { hole: true, .. } => self.report.hole_resends += 1,
+                Source::Data {
+                    id, hole: false, ..
+                } if crate::probe::one_frame() => {
+                    if let Some(manifest) = requests
+                        .serve(id)
+                        .and_then(|serve| serve.manifest)
+                        .filter(|manifest| manifest.count() == 1)
+                    {
+                        self.report.completed += 1;
+                        self.end_silently(requests, id, Terminal::Complete(manifest), now_us);
+                        unbind_sent(requests, id);
+                    }
+                }
+                Source::Data { hole: true, .. } => {
+                    self.report.hole_resends += 1;
+                    crate::probe::count(crate::probe::C_HOLE_RESENDS, 1);
+                }
                 _ => {}
             }
         }
@@ -2522,7 +2608,13 @@ impl ServeCore {
         {
             return Step::Held;
         }
+        let count = serve.manifest.map_or(0, |manifest| manifest.count());
         let pieces = match next {
+            Next::Data { index, .. }
+                if crate::probe::link_five() && index + 1 == count && !serve.read_complete =>
+            {
+                return Step::Idle;
+            }
             Next::Data { offset, len, .. } => {
                 match cover(held, &(offset..offset + u64::from(len))) {
                     Some(pieces) => Some(pieces),
@@ -2611,6 +2703,7 @@ impl ServeCore {
                 }
             }
         };
+        crate::probe::sh_staged(slot as usize, bytes);
         self.stage(Staged {
             peer,
             epoch,
@@ -2924,8 +3017,10 @@ impl ServeCore {
             gets += 1;
             assert_eq!(
                 bit(&self.long, slot),
-                (serve.manifest)
-                    .is_some_and(|manifest| manifest.count() > 1 && serve.base < manifest.count()),
+                (serve.manifest).is_some_and(|manifest| {
+                    manifest.count() > crate::probe::short_max().max(1)
+                        && serve.base < manifest.count()
+                }),
                 "slot {slot}'s long bit"
             );
             peer_gets[usize::from(serve.peer.0)] += 1;
@@ -3289,7 +3384,13 @@ fn candidate_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
     }
     let manifest = serve.manifest?;
     if serve.start_due {
-        return Some(Next::Start);
+        if !crate::probe::one_frame() || manifest.count() != 1 {
+            return Some(Next::Start);
+        }
+        // When `one_frame()` is set, a one-fragment request uses DATA as its opening frame after the read completes.
+        if !serve.read_complete {
+            return None;
+        }
     }
     if serve.complete_due {
         return Some(Next::Complete);

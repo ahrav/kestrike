@@ -159,6 +159,20 @@ impl AttachShape {
         Ok(())
     }
 
+    /// The shape with the measured tree's read operations and read commands, the table deeper by
+    /// the commands added.
+    pub(crate) fn widened(mut self) -> Self {
+        let (ops, commands) = crate::probe::wide_reads();
+        if ops > 0 {
+            self.read_ops = ops;
+        }
+        if commands > self.read_commands {
+            self.table_depth += (commands - self.read_commands) as u16;
+            self.read_commands = commands;
+        }
+        self
+    }
+
     /// `granted` is the device's largest usable transfer and `chunk` the record chunk length, both in bytes.
     /// `select` returns [`AttachShape::EBS`] when `granted >= Self::EBS.buffer_bytes`, regardless of `chunk`. For a
     /// smaller grant, `select` uses a buffer of 0 bytes when `granted == 0` and otherwise rounds `granted` down to a
@@ -210,7 +224,13 @@ impl AttachShape {
         let geometry = (geometry.validate())
             .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
         let granted = geometry.max_transfer();
-        let of_kind = kind.map(|kind| Self::expected(kind, chunk));
+        let of_kind = kind.map(|kind| {
+            if crate::probe::old_shape() {
+                Self::EBS
+            } else {
+                Self::expected(kind, chunk).widened()
+            }
+        });
         match of_kind.filter(|shape| granted >= shape.buffer_bytes) {
             Some(shape) => Ok(shape),
             None => Self::select(granted, chunk),

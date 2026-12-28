@@ -368,6 +368,9 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    /// Sends the reads a driver holds for its next pick. The measuring tree calls it at the end of a storage tick that submitted.
+    fn send_held(&mut self) {}
+
     /// Sends the device each command the driver accepted and has yet to hand it.
     /// Drivers that send every accepted command to the device during submission can use the default `kick`.
     fn kick(&mut self) {}

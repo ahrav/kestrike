@@ -2328,35 +2328,50 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = true;
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
-        // The volume counts the turn's payload commands against the PUT core's command allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
-        self.volume
-            .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
-        // Device returns arrive through the transport even while the owner is closed, so draining requests release; taking them first lets this turn's ACKs and reap drop the chunks they free.
-        self.transport.reclaim();
+        {
+            let _p = crate::probe::scope(crate::probe::FLUSH);
+            self.volume
+                .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
+        }
+        {
+            let _p = crate::probe::scope(crate::probe::RECLAIM);
+            self.transport.reclaim();
+        }
         #[cfg(test)]
         {
             self.turn_stages = (0, 0);
         }
-        // A recovery inside the reclaim held this thread and restarted the device, so `now_us` lies before what the restarted device took since and before every completion that came meanwhile. The turn ends here, and the next one runs at a time read behind the hold: a request admitted now would count its wait from before the hold and end `TimedOut` with its client's wait unspent. A turn ends here only where the turn before it did not: the second recovering turn in a row goes on at its `now_us`, since an owner that ended every turn here would run none of its stages while its device recovered at each reclaim.
         self.ended_behind_recovery = self.transport.recovered() && !self.ended_behind_recovery;
         if self.ended_behind_recovery {
             self.end_turn_sources();
             self.armed = false;
             return;
         }
-        // The PUT core's turn begins behind the early end. A turn that ended there ran no PUT, so the turn that lends nothing, which a PUT below its peer's share asked for in the turn before, is this one.
-        self.put.begin_turn();
-        self.volume.poll_terminals(now_us, &self.events);
+        {
+            let _p = crate::probe::scope(crate::probe::PUT);
+            self.put.begin_turn();
+        }
+        {
+            let _p = crate::probe::scope(crate::probe::COMPLETE);
+            self.volume.poll_terminals(now_us, &self.events);
+        }
         self.observe_authority(now_us);
         if self.admission != Admission::Closed {
             #[cfg(test)]
             {
                 self.turn_stages.0 += 1;
             }
+            let _p = crate::probe::scope(crate::probe::WIRE_RX);
             self.receive_batch(now_us);
         }
-        self.serve.tick(&mut self.requests, now_us);
-        self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        {
+            let _p = crate::probe::scope(crate::probe::SERVE_TICK);
+            self.serve.tick(&mut self.requests, now_us);
+        }
+        {
+            let _p = crate::probe::scope(crate::probe::PUT);
+            self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        }
         self.cancel_ended();
         self.wake(now_us);
         // Chunks whose last device reference returned drop before drain and grants read the retained counts; a holder's chunk becomes droppable only after such a return, which the pool's count records.
@@ -2370,14 +2385,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.serve.reap(&mut self.requests);
             self.regrant = true;
         }
-        self.grant();
+        {
+            let _p = crate::probe::scope(crate::probe::SUBMIT);
+            self.grant();
+        }
         #[cfg(test)]
         {
             self.turn_stages.1 += 1;
         }
-        self.volume.poll_storage_prepared(now_us, &mut self.events);
+        {
+            let _p = crate::probe::scope(crate::probe::TICK);
+            self.volume.poll_storage_prepared(now_us, &mut self.events);
+        }
         self.observe_authority(now_us);
-        self.deliver(now_us);
+        {
+            let _p = crate::probe::scope(crate::probe::DELIVER);
+            self.deliver(now_us);
+        }
+        let put_scope = crate::probe::scope(crate::probe::PUT_PROGRESS);
         self.put.progress(
             &mut self.requests,
             &mut self.serve,
@@ -2385,8 +2410,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.coverage.as_ref(),
             now_us,
         );
-        // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
-        self.volume.flush_writes();
+        drop(put_scope);
+        {
+            let _p = crate::probe::scope(crate::probe::FLUSH);
+            self.volume.flush_writes();
+        }
+        let put_scope = crate::probe::scope(crate::probe::PUT);
         // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
         if self.volume.refusal_saved() {
             self.put
@@ -2394,11 +2423,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let _ = self.volume.take_refusal_saved();
         }
         self.put.flush_acks(&mut self.requests, &mut self.serve);
+        drop(put_scope);
         if self.admission == Admission::Closed {
             if !self.quiesced() {
                 self.quiesce = Some(self.volume.close());
             }
         } else {
+            let _p = crate::probe::scope(crate::probe::SEND);
             self.send_batch(now_us);
             self.offer_kept();
         }
@@ -2419,7 +2450,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.put.take_lost() {
             self.admission.lose();
         }
-        self.maintain(now_us);
+        {
+            let _p = crate::probe::scope(crate::probe::MAINTAIN);
+            self.maintain(now_us);
+        }
         self.end_turn_sources();
         self.armed = false;
     }
@@ -3020,9 +3054,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn receive_batch(&mut self, now_us: u64) {
-        let received = self
-            .transport
-            .receive(self.receive, &mut self.scratch, &mut self.meta);
+        let received = {
+            let _p = crate::probe::scope(crate::probe::LINK);
+            let rx = crate::probe::rx_batch_or(self.scratch.len());
+            self.transport
+                .receive(self.receive, &mut self.scratch[..rx], &mut self.meta[..rx])
+        };
         let got = match received {
             Ok(got) => got,
             // A transport that returns `Closed` from a receive carries no datagram again (`DatagramError::Closed`): the burst logic leaves a down or lost link as it is. The tenure's exit reads the flag. A reported failure took nothing on this call and says nothing of the next one, and so for `RecoveryDue`, which only a send returns.
@@ -3033,6 +3070,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Err(DatagramError::Failed { .. } | DatagramError::RecoveryDue) => 0,
         };
         self.report.received += got as u64;
+        crate::probe::count(crate::probe::C_RECV, got as u64);
         let end = got.min(self.scratch.len());
         self.drop_as(DropReason::Vacant, (got - end) as u64);
         // The ordinals of the frames of the window being handled; its keys lead `window`.
@@ -3167,6 +3205,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             "frame {ordinal} lies outside the window {run:?}"
         );
         let key = self.window[ordinal - run.start];
+        let _p = crate::probe::scope(crate::probe::RX_STAGE);
         let prepared = self.preparation.take(ordinal, &key);
         self.preparation.advance(&self.window[..run.len()], ordinal);
         (prepared, self.tags[ordinal - run.start])
@@ -3259,8 +3298,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // the tags, so the summaries arrive during the hashing and the staged
         // reads hit; the head positions, looked up right after, are hinted
         // blind.
-        self.preparation.derive_ahead(&self.window[..width], first);
-        self.preparation.hint_head();
+        {
+            let _p = crate::probe::scope(crate::probe::RX_PREP);
+            self.preparation.derive_ahead(&self.window[..width], first);
+            self.preparation.hint_head();
+        }
         let (endpoint, ring) = (self.config.endpoint, &self.ring);
         let alone =
             |tags: &mut [[u8; TAG_LEN]], position: usize, input: Option<(MacInput<'_>, PeerId)>| {
@@ -3358,7 +3400,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         } else if position < width {
             alone(&mut self.tags, position, inputs.next().flatten());
         }
-        self.preparation.stage_first();
+        {
+            let _p = crate::probe::scope(crate::probe::RX_STAGE);
+            self.preparation.stage_first();
+        }
         #[cfg(test)]
         {
             self.windows.prepared += 1;
@@ -3372,6 +3417,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
         now_us: u64,
     ) {
+        let _p = crate::probe::scope(crate::probe::PUT_RX);
         let outcomes = self.accept_data(std::mem::take(group), now_us);
         for outcome in outcomes.into_iter().flatten() {
             self.tally(outcome);
@@ -3438,9 +3484,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             [None; DATA_GROUP];
         let parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = std::array::from_fn(|at| {
             let (lease, meta) = group[at].as_ref()?;
-            parsed_put_data(self.crc, lease, *meta)
-                .inspect_err(|reason| checked[at] = Some(Err(*reason)))
-                .ok()
+            ({
+                let _p = crate::probe::scope(crate::probe::PUT_PARSE);
+                parsed_put_data(self.crc, lease, *meta)
+            })
+            .inspect_err(|reason| checked[at] = Some(Err(*reason)))
+            .ok()
         });
         let present = parsed.iter().filter(|frame| frame.is_some()).count();
         if present == DATA_GROUP {
@@ -3450,7 +3499,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .map(|(frame, peer)| (frame, *peer))
                     .expect("present")
             });
-            let verified = self.ring.authenticate_group(frames, endpoint, inbound);
+            let verified = {
+                let _p = crate::probe::scope(crate::probe::PUT_AUTH);
+                self.ring.authenticate_group(frames, endpoint, inbound)
+            };
             for (at, verified) in verified.into_iter().enumerate() {
                 checked[at] = Some(self.admit_put_data(verified));
             }
@@ -3470,7 +3522,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     let (frame, peer) = parsed[pending[at]].as_ref().expect("present");
                     (frame, *peer)
                 });
-                let verified = self.ring.authenticate_group(frames, endpoint, inbound);
+                let verified = {
+                    let _p = crate::probe::scope(crate::probe::PUT_AUTH);
+                    self.ring.authenticate_group(frames, endpoint, inbound)
+                };
                 for (at, verified) in pending.into_iter().zip(verified) {
                     checked[at] = Some(self.admit_put_data(verified));
                 }
@@ -3485,16 +3540,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     parsed[i].as_ref().expect("present"),
                     parsed[j].as_ref().expect("present"),
                 );
-                let [va, vb] =
+                let [va, vb] = {
+                    let _p = crate::probe::scope(crate::probe::PUT_AUTH);
                     self.ring
-                        .authenticate_group([(&a.0, a.1), (&b.0, b.1)], endpoint, inbound);
+                        .authenticate_group([(&a.0, a.1), (&b.0, b.1)], endpoint, inbound)
+                };
                 checked[i] = Some(self.admit_put_data(va));
                 checked[j] = Some(self.admit_put_data(vb));
             }
             if next < count {
                 let i = pending[next];
                 let a = parsed[i].as_ref().expect("present");
-                let verified = self.ring.authenticate(&a.0, a.1, endpoint, inbound);
+                let verified = {
+                    let _p = crate::probe::scope(crate::probe::PUT_AUTH);
+                    self.ring.authenticate(&a.0, a.1, endpoint, inbound)
+                };
                 checked[i] = Some(self.admit_put_data(verified));
             }
         }
@@ -3514,6 +3574,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         lease: PacketLease<'m>,
         now_us: u64,
     ) -> Result<(), DropReason> {
+        crate::probe::count(crate::probe::C_PUT_DATA, 1);
         declined(self.put.data(
             &mut self.requests,
             &mut self.serve,
@@ -3551,23 +3612,31 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && frame.header().kind == Kind::Get
             && self.config.lookup_work >= AHEAD;
         if lone {
+            let _p = crate::probe::scope(crate::probe::RX_PREP);
             self.preparation
                 .derive_ahead(std::slice::from_ref(&frame.header().key), 0);
             self.preparation.hint_head();
         }
-        let authenticated = match tag {
-            Some(tag) => self.ring.authenticate_tagged(frame, peer, tag),
-            None => {
-                self.ring
-                    .authenticate(frame, peer, self.config.endpoint, Direction::ClientToOwner)
+        let authenticated = {
+            let _p = crate::probe::scope(crate::probe::RX_AUTH);
+            match tag {
+                Some(tag) => self.ring.authenticate_tagged(frame, peer, tag),
+                None => self.ring.authenticate(
+                    frame,
+                    peer,
+                    self.config.endpoint,
+                    Direction::ClientToOwner,
+                ),
             }
         };
         // The entry leaves the lookahead on either outcome of the authentication.
         let own;
         let prepared = if lone {
             if authenticated.is_ok() {
+                let _p = crate::probe::scope(crate::probe::RX_STAGE);
                 self.preparation.stage_first();
             }
+            let _p = crate::probe::scope(crate::probe::RX_STAGE);
             own = self.preparation.take(0, &frame.header().key);
             Some(&own)
         } else {
@@ -3628,6 +3697,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 match header.kind {
                     Kind::Get => {
                         self.report.get_frames += 1;
+                        if crate::probe::release_ahead() && self.requests.census().draining > 0 {
+                            crate::probe::count(crate::probe::C_RELEASE_AHEAD, 1);
+                            self.release();
+                        }
                         let outcome = self
                             .serve
                             .get(&mut self.requests, *session, &header, now_us);
@@ -4268,6 +4341,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             Ok(Grant::Added) => requests.get_granted(read.request),
                             Ok(Grant::Exhausted) => read.exhausted = true,
                             Ok(Grant::Merged) | Err(_) => {
+                                crate::probe::count(crate::probe::C_GRANT_WAIT, 1);
                                 open = true;
                                 break;
                             }
@@ -6414,6 +6488,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 // A zero upper bound ends the batch before a round requests admission.
                 Some(0) => return consumed,
                 Some(left) if left <= SMALL_ROUND => self.round::<SMALL_ROUND>(frames),
+                Some(left) if left <= 16 && crate::probe::mid_round() => self.round::<16>(frames),
                 _ => self.round::<SEND_ROUND>(frames),
             };
             if let Some(settled) = self.denied.take() {
@@ -6463,7 +6538,10 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let (mut pulled, mut more) = (0, true);
         for (encoded, slot) in headers.iter_mut().zip(staged.iter_mut()) {
             // The frame is read where `next` returned it. Moving it out of the `Option` would copy the whole frame, its header included, to a second slot with loads wider than the stores that just wrote it.
-            let next = frames.next();
+            let next = {
+                let _p = crate::probe::scope(crate::probe::SEND_PULL);
+                frames.next()
+            };
             let Some(frame) = next.as_ref() else {
                 more = false;
                 break;
@@ -6488,7 +6566,11 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 continue;
             }
             let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
-            if encode_with_body_crc(crc, &header, payload, frame.body_crc, encoded).is_err() {
+            let encoding = {
+                let _p = crate::probe::scope(crate::probe::SEND_ENCODE);
+                encode_with_body_crc(crc, &header, payload, frame.body_crc, encoded)
+            };
+            if encoding.is_err() {
                 sessions.give_back(frame.peer, header.sequence);
                 report.failed += 1;
                 continue;
@@ -6503,6 +6585,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             return (0, true);
         }
         // Tags go two frames at a time through the group path's two chains; an odd last frame is tagged alone.
+        let tag_scope = crate::probe::scope(crate::probe::SEND_TAG);
         let mut waiting: Option<usize> = None;
         for at in 0..N.min(headers.len()) {
             if staged[at].is_none() {
@@ -6546,6 +6629,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         {
             hold_untagged(&mut marks, at, report);
         }
+        drop(tag_scope);
         let mut restaged = lost;
         let mut accepted = 0;
         loop {
@@ -6595,9 +6679,15 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                         break;
                     }
                 }
-                match transport.send(&outgoing[accepted..sendable]) {
+                let sent = {
+                    let _p = crate::probe::scope(crate::probe::LINK);
+                    transport.send(&outgoing[accepted..sendable])
+                };
+                match sent {
                     Ok(taken) => {
                         report.sent += taken as u64;
+                        crate::probe::count(crate::probe::C_SENT, taken as u64);
+                        crate::probe::count(crate::probe::C_SEND_CALLS, 1);
                         accepted += taken;
                         break;
                     }

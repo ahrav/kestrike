@@ -1950,8 +1950,11 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             registration.readiness(),
         )
     }
+}
 
-    fn scripted_with(
+#[cfg(test)]
+impl<N: Native> SpdkDisk<'_, N> {
+    pub(crate) fn scripted_with(
         address: &str,
         (limits, pairs): (Limits, u32),
         lease: Option<DeviceLease>,
@@ -3207,6 +3210,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn drained(&self) -> bool {
         self.drained
+    }
+
+    fn send_held(&mut self) {
+        self.submit_held();
     }
 
     fn service(&mut self) {
