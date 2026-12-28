@@ -130,7 +130,6 @@ pub(crate) const CLOCK: &str = "scripted";
 pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
-    #[cfg(test)]
     pub(crate) fn scripted() -> Self {
         Self {
             compare: super::ops::Compare::Whole.word(),
