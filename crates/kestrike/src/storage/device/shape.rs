@@ -300,8 +300,7 @@ pub struct Shaped {
     /// a volume to it.
     pub open_writes: u32,
     /// The work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
-    /// storage states once it is initialized. One funds the least; a kind's row sets more where its PUTs retire
-    /// more slots a turn than the least returns.
+    /// storage states once it is initialized. One funds the least.
     pub maintain: u32,
 }
 
@@ -538,7 +537,7 @@ impl AttachShape {
                 queue: 192,
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
-                maintain: 1,
+                maintain: 4,
                 reads: None,
                 write_join: 0,
                 whole_unit: false,
@@ -548,7 +547,7 @@ impl AttachShape {
                 queue: 96,
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
-                maintain: 1,
+                maintain: 4,
                 reads: None,
                 write_join: 0,
                 whole_unit: true,

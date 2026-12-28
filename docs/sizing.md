@@ -109,6 +109,23 @@ the run, it reads the slots that start in one stretch of the volume, at most
 1,835,008. A put that has no run inside its 60 ms ends `StoragePressure`. The
 writes of the evicted objects come on top.
 
+Maintenance runs once in each turn of the owner, and a turn's call takes at
+most 4 times the storage's least work on `ebs` and `nvme` and the least on
+`hdd`. A call with nothing to do spends nothing. The figure matters where
+readers come back to most of what is stored. A get marks the object it
+reads. The eviction hand clears a mark and passes on, so an object that was
+read since the hand's last round stays for one more round, and the hand
+evicts nothing while it crosses a run of marked objects. On a simulated
+device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500
+puts a second while its gets read each object soon after its put met such a
+run each time the hand came round. At the least work a turn it made no room
+for 178 ms at a turn of 20 microseconds, past the 60 ms a put waits; at 4
+times the least it made none for 9 ms and refused 508 of 2,200,000 puts in
+80 s, and at a turn of 10 microseconds it refused none. Gets that spread
+over all the objects leave unmarked ones between the marked, and at 4 times
+the least no put was refused beside them. A put of one unit that finds no
+slot in such a stop ends `StoragePressure` at its start and stores nothing.
+
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 426,459 | 170,515 | 50,071 | 13,432 |

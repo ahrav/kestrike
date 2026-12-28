@@ -836,6 +836,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(slots),
         put.run_wait_us / 1_000
     ));
+    let work = |kind| {
+        let mapped = crate::host::recover_reach_tests::mapped(kind);
+        let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));
+        plan.expect("the lab configuration plans on each kind")
+            .shaped()
+            .maintain
+    };
+    assert_eq!(
+        [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(work),
+        [4, 4, 1],
+        "a turn's maintenance work on each kind, in multiples of the storage's least"
+    );
+    page.states(&format!(
+        "Maintenance runs once in each turn of the owner, and a turn's call takes at most {} times the \
+         storage's least work on `ebs` and `nvme` and the least on `hdd`.",
+        work(DeviceKind::Ebs)
+    ));
+    page.states(&format!(
+        "On a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500 puts a \
+         second while its gets read each object soon after its put met such a run each time the hand came \
+         round. At the least work a turn it made no room for 178 ms at a turn of 20 microseconds, past the \
+         {} ms a put waits; at {} times the least it made none for 9 ms and refused 508 of 2,200,000 puts \
+         in 80 s, and at a turn of 10 microseconds it refused none.",
+        put.run_wait_us / 1_000,
+        work(DeviceKind::Nvme)
+    ));
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));
@@ -927,10 +953,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
          `ebs`.",
         caps.put.run_waiters, put.run_waiters
     ));
-    assert_eq!(
-        shaped.maintain, 1,
-        "a turn's maintenance call is funded with the storage's least work, as on the other kinds"
-    );
     page.states(&format!(
         "Its low-unit mark is {} units where the mark of an owner of {} puts is {}",
         grouped(nvme.2),

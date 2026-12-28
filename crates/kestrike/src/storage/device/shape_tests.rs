@@ -271,9 +271,9 @@ fn the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_th
     );
     assert_eq!(
         (asked.open_writes, asked.maintain),
-        (24, 1),
-        "the 23 write slots and the metadata slot, under the 46 commands of 23 PUTs; the storage's least \
-         work a turn"
+        (24, 4),
+        "the 23 write slots and the metadata slot, under the 46 commands of 23 PUTs; four times the \
+         storage's least work a turn"
     );
 }
 
@@ -391,7 +391,10 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     gets: 8,
                     puts: 4,
                     open_writes: write_commands + 1 + lent,
-                    maintain: 1,
+                    maintain: match kind {
+                        Some(DeviceKind::Ebs | DeviceKind::Nvme) => 4,
+                        Some(DeviceKind::Hdd) | None => 1,
+                    },
                 };
                 assert_eq!(derived, Ok(today), "{kind:?} at {transfer} and {queue}");
             }

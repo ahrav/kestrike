@@ -162,18 +162,23 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert!(!storage.has_sequence_arena());
     let marks = storage.floor_terms().and_then(|terms| terms.marks);
     assert_eq!(marks.map(|marks| marks.min_free_slots), Some(64));
-    // The caps' maintenance work is the storage's own minimum, which is never zero.
     let owner = plan.owner(&storage);
     let owner = owner.expect("the plan's caps over its own storage");
-    assert_eq!(owner.maintain_work, storage.maintain_minimum());
-    assert!(owner.maintain_work > 0);
-    // The work is the shape's multiple of the storage's least: one on `ebs`, and four times the least under a
-    // shape whose row states four. Caps that took the least whatever the shape states would fund one.
-    assert_eq!(plan.shaped().maintain, 1);
-    let mut fourfold = plan.clone();
-    fourfold.shaped.maintain = 4;
-    let funded = fourfold.owner(&storage).expect("the caps of a row of four");
-    assert_eq!(funded.maintain_work, 4 * storage.maintain_minimum());
+    assert!(storage.maintain_minimum() > 0);
+    assert_eq!(plan.shaped().maintain, 4, "the row of `ebs`");
+    assert_eq!(
+        owner.maintain_work,
+        4 * storage.maintain_minimum(),
+        "the caps fund a turn with the row's multiple of the storage's least"
+    );
+    let mut single = plan.clone();
+    single.shaped.maintain = 1;
+    let funded = single.owner(&storage).expect("the caps of a row of one");
+    assert_eq!(
+        funded.maintain_work,
+        storage.maintain_minimum(),
+        "caps that funded four whatever the shape states would fund four under a row of one"
+    );
     drop(storage);
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");
@@ -754,7 +759,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
         gets: 8,
         puts: 4,
         open_writes: 13,
-        maintain: 1,
+        maintain: 4,
     };
     let ebs = mapped(DeviceKind::Ebs);
     for entry in [None, Some(&ebs)] {
@@ -764,7 +769,8 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
             plan.shaped(),
             today,
             "{entry:?}: 16 - 8 reads - the metadata command - 2 reservation commands leave 5 writes, and the \
-             writes, the metadata slot and the 7 read slots ebs lends hold 13 writes open"
+             writes, the metadata slot and the 7 read slots ebs lends hold 13 writes open; a turn's \
+             maintenance takes four times the least"
         );
         let tick = plan.tick();
         assert_eq!(
@@ -6695,11 +6701,18 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
     assert_eq!(ends, [UploadOutcome::Published; 10]);
     let rests = [
         (6, 64, 0, 1, 0),
-        (5, 65, 0, 2, 0),
+        (6, 64, 0, 1, 0),
         (6, 64, 0, 2, 0),
-        (6, 64, 0, 3, 0),
+        (6, 64, 0, 2, 1),
     ];
-    assert_eq!(reads, rests);
+    assert_eq!(
+        reads, rests,
+        "six members and 64 free slots at each rest: the seventh key evicts one member; the replacement \
+         returns its old version's slot and evicts none; the eighth key evicts a second; and the ninth takes \
+         the place of the expired eighth, which the Expiry stage removes. The wrong form evicts a member \
+         for the replacement, which rests at five members and two evictions, and evicts in the expired \
+         object's place, which ends at three evictions and no expiry"
+    );
     let served = [
         (Fetched::Complete, object(2)),
         (Fetched::Missing, Vec::new()),
@@ -9507,10 +9520,7 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
         let storage = plan.storage(TestPlatform::heap(4096));
         let storage = storage.expect("the storage initializes");
         set_clock(&storage, &[Some(1)]);
-        let least = plan
-            .owner(&storage)
-            .expect("the plan's owner")
-            .maintain_work;
+        let least = storage.maintain_minimum();
         let work = || WorkBudget::new(1 << 16);
         let mut laid = 0_u64;
         let mut fill = || {
@@ -9547,10 +9557,91 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
         );
         assert!(
             short * 100 < ROUNDS,
-            "{keys} keys: {short} of {ROUNDS} calls at the plan's {least} steps stopped at the bound; a call \
+            "{keys} keys: {short} of {ROUNDS} calls at the storage's least of {least} steps stopped at the \
+             bound; a call \
              returns the slots its last eviction retired and evicts as many again inside the least \
              allowance at either table length. The wrong form charges the slot service a step for each \
              summary word of the table, 245 at 1,000,064 slots, and ends each call in front of a stage"
         );
     }
+}
+
+#[test]
+fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put_s_wait() {
+    use crate::storage::{Maintained, WorkBudget};
+    const TURN_US: u64 = 20;
+    const TURNS: u64 = 12_000;
+    let sized = |volume_bytes| Config {
+        keys_max: 1_000_000,
+        volume_bytes,
+        ..configured()
+    };
+    let prefix = planned_on(&sized(1 << 30), DeviceKind::Nvme)
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + 2_200_000) * IO_UNIT as u64);
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let caps = plan.owner(&storage).expect("the plan's owner");
+    let wait_turns = caps.put.run_wait_us / TURN_US;
+    assert_eq!(wait_turns, 3_000, "premise: a put waits 60 ms for its room");
+    let work = || WorkBudget::new(1 << 16);
+    let laid = Cell::new(0_u64);
+    let fill = || {
+        let Ok(reserved) = storage.reserve(Some(4), Some(4_096), &mut work()) else {
+            return false;
+        };
+        let Ok(completed) = reserved.complete(numbered(laid.get()), u64::MAX, &mut work()) else {
+            panic!("object {} binds", laid.get());
+        };
+        assert!(completed.publish(4, &mut work()).is_ok());
+        laid.set(laid.get() + 1);
+        true
+    };
+    while fill() {}
+    for _ in 0..4_000 {
+        let rested = storage.maintain(&mut WorkBudget::new(caps.maintain_work));
+        assert!(rested.is_ok(), "{rested:?}");
+    }
+    let mut reader = storage.register().expect("a reader registers");
+    let read = (0..laid.get())
+        .filter(|key| reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
+        .count();
+    assert!(
+        read >= 990_000,
+        "premise: {read} residents, each read once since the hand last passed it"
+    );
+    let (mut waiting, mut stop, mut longest, mut evicted) = (0_u64, 0_u64, 0_u64, 0_u64);
+    for turn in 0..TURNS {
+        waiting += (turn + 1) * 11 / 20 - turn * 11 / 20;
+        let before = waiting;
+        while waiting > 0 && fill() {
+            waiting -= 1;
+        }
+        stop = if waiting > 0 && waiting == before {
+            stop + 1
+        } else {
+            0
+        };
+        longest = longest.max(stop);
+        match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
+            Ok(Maintained::Open(report)) => evicted += report.evicted as u64,
+            other => panic!("an open report: {other:?}"),
+        }
+    }
+    assert!(
+        evicted > 0,
+        "premise: the hand comes through the run of read residents within {TURNS} turns"
+    );
+    assert!(
+        longest < wait_turns,
+        "27,500 fills a second found no room for {longest} turns of {TURN_US} microseconds in a row, at {} \
+         steps a turn, while the hand passed residents that a read had marked; a put waits {wait_turns} \
+         turns. The wrong form funds a turn's maintenance with the storage's least, at which the hand \
+         needs more turns for the run than a put waits",
+        caps.maintain_work
+    );
 }
