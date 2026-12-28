@@ -6176,18 +6176,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(Box::new((self, blockers)));
         }
         let report = self.report();
+        let idle = BodyCheckers::start(1, &[], &self.ring);
+        let idle = idle.expect("the inline checker starts no thread");
+        drop(std::mem::replace(&mut self.checks, idle).end());
         match self.volume.release_driver() {
-            Ok((proof, disk)) => {
-                drop(self.checks.end());
-                Ok(Shutdown {
-                    cache: self.cache,
-                    registration: self.registration,
-                    proof,
-                    disk,
-                    transport: self.transport,
-                    report,
-                })
-            }
+            Ok((proof, disk)) => Ok(Shutdown {
+                cache: self.cache,
+                registration: self.registration,
+                proof,
+                disk,
+                transport: self.transport,
+                report,
+            }),
             // A quiesced volume reports `Quiesced` again; the owner comes back whole if the device says otherwise.
             Err(refused) => {
                 let (volume, progress) = *refused;
