@@ -237,7 +237,8 @@ impl Command<'_> {
         let largest = self.split.as_ref().map_or(0, Split::largest);
         let size = |part: &Part| part.block.one().unwrap_or(largest);
         let each = parts.as_ref().map_or(1, Vec::len) as u64;
-        let jobs = each * queues * self.drives.len() as u64;
+        let drives = self.drives.len() as u64;
+        let jobs = each * queues * drives;
         if jobs > FIO_JOBS_MAX {
             return Err(format!(
                 "the point takes {jobs} jobs, and fio runs {FIO_JOBS_MAX} at most"
@@ -250,6 +251,12 @@ impl Command<'_> {
         };
         self.buffers(requests, queues)?;
         self.events(jobs * requests.1)?;
+        let steps = match self.asked.condition {
+            Condition::AsFound => 0,
+            Condition::Fresh | Condition::Preconditioned => PASS.1,
+            Condition::Sustained => PASS.1.max(OVERWRITE_DEPTH * over),
+        };
+        self.events(steps * drives)?;
         if self.asked.condition != Condition::AsFound {
             self.buffers(PASS, 1)?;
         }

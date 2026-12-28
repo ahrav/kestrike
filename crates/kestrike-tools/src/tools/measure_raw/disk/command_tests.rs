@@ -1346,6 +1346,32 @@ fn a_sweep_s_deepest_rung_fits_the_memory_that_is_available() {
 }
 
 #[test]
+fn each_step_of_a_condition_fits_the_events_that_the_kernel_has_left() {
+    let run = |condition: &str, left: u64| {
+        let cell = Cell::new("measure-raw-events");
+        cell.write("proc/sys/fs/aio-nr", &format!("{}\n", 65_536 - left));
+        let line = format!(
+            "{} --condition {condition} --cpus 0-3 --limit-s 600",
+            cell.drive(0)
+        );
+        let made = cell.run(Word::Condition, &line);
+        assert_eq!(made.is_err(), cell.starts() == 0, "{made:?}");
+        assert_eq!(made.is_err(), !cell.at("record").exists(), "{made:?}");
+        made
+    };
+    let short = |asked: u64| {
+        let left = asked - 1;
+        format!("takes {asked} events of the kernel's asynchronous I/O, and {left} are left")
+    };
+    run("sustained", 128).expect("overwrites on four queues of depth 32");
+    let refusal = run("sustained", 127).expect_err("overwrites of 128 events");
+    assert!(refusal.contains(&short(128)), "{refusal}");
+    run("preconditioned", 32).expect("a pass on one queue of depth 32");
+    let refusal = run("preconditioned", 31).expect_err("a pass of depth 32");
+    assert!(refusal.contains(&short(32)), "{refusal}");
+}
+
+#[test]
 fn a_climb_that_stands_on_every_device_queue_ends_behind_two_flat_doublings() {
     let cell = Cell::new("measure-raw-every-queue");
     cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
