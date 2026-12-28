@@ -163,6 +163,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     fn writes_apart(&self) -> bool {
         self.disk.writes_apart()
     }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
+    }
 }
 
 pub(crate) struct Relayed<D> {
@@ -311,5 +315,9 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
 
     fn writes_apart(&self) -> bool {
         self.disk.writes_apart()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }

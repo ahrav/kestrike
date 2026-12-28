@@ -1109,6 +1109,10 @@ unsafe impl Disk for Reserving {
     fn writes_apart(&self) -> bool {
         self.inner.writes_apart()
     }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.inner.write_lane(lane);
+    }
 }
 
 /// The Report tally by issuing pair refuses a table that logged a command with no issuer: counted over that table,

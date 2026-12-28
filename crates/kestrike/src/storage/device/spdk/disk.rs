@@ -380,6 +380,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     turn: usize,
+    lane: Option<(u32, u64)>,
     held: Vec<HeldRead>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
@@ -1602,6 +1603,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ns: configured.ns,
             pairs: configured.pairs,
             turn: 0,
+            lane: None,
             held: Vec::with_capacity(configured.limits.depth as usize),
             pci: configured.pci,
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
@@ -2005,6 +2007,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                 .map(|handle| NonNull::new(handle).unwrap())
                 .collect(),
             turn: 0,
+            lane: None,
             held: Vec::with_capacity(limits.depth as usize),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
@@ -2766,6 +2769,10 @@ impl<N: Native> SpdkDisk<'_, N> {
         let limits = self.limits;
         let write = data != Data::Read;
         let taken = match data {
+            Data::Write | Data::WriteApart if self.lane.is_some() => {
+                let lane = self.lane;
+                self.staging().accept_write(token.raw(), lane)
+            }
             Data::Write => self.staging().accept(token.raw()),
             Data::WriteApart => self.staging().accept_apart(token.raw()),
             Data::Read => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
@@ -3171,7 +3178,8 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
-        let taken = self.staging().accept(token.raw());
+        let lane = self.lane;
+        let taken = self.staging().accept_write(token.raw(), lane);
         let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
         let placed = self.staging().placed(index);
         let listed = pieces
@@ -3279,6 +3287,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         Some(&self.facts)
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.lane = lane;
     }
 
     fn writes_apart(&self) -> bool {

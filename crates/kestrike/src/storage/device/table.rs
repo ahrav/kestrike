@@ -864,6 +864,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
+    pub fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        if custody::admits_submit(self.admission) {
+            self.disk.write_lane(lane);
+        }
+    }
+
     pub fn writes_apart(&self) -> bool {
         self.disk.writes_apart()
     }

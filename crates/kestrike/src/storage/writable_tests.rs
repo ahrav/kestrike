@@ -2439,6 +2439,46 @@ fn a_fill_on_a_volume_whose_tenure_published_nothing_sends_no_command_ahead_of_i
     }
 }
 
+#[test]
+fn a_fill_names_its_write_set_to_the_driver_at_each_of_its_commands_and_at_no_other() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = apart(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 31);
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let (named, _) = dev.control.named_writes();
+    let before = super::volume_fixture::writes(&dev.control);
+    assert_eq!(
+        fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+        Ok(len)
+    );
+    let (now, left) = dev.control.named_writes();
+    assert_eq!(
+        (
+            super::volume_fixture::writes(&dev.control) - before,
+            now - named,
+            left
+        ),
+        (4, 4, None),
+        "the fill's four commands, its header's unit among them, went under its write set's name, and no name stands behind them"
+    );
+    settle(&mut dev.volume, &dev.control);
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        dev.control.named_writes(),
+        (now, None),
+        "no write behind the fill's last command carries its name"
+    );
+    assert!(dev.read(&lease) == payload);
+    drop(lease);
+    retire_all(&storage, &[k]);
+}
+
 /// The caller keeps the returned `ReadResponse` buffers alive until the lent writes complete.
 fn lend_all<'s, 'a>(
     dev: &mut Device<'s, 'a>,
