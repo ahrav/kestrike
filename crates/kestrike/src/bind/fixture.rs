@@ -1819,10 +1819,12 @@ impl FakeKernel {
                     &[fake_links::ens6_address()],
                 )),
             ),
+            // The second ENI of the cases that add one stands at the PCI slot 7, which gives it
+            // the interface index 7 in the fixture's sysfs and in its link listings.
             (
                 fake_links::address_listing("ens7"),
                 Some(fake_links::addressed(
-                    &fake_links::Link::ether(4, "ens7", ENI_MAC),
+                    &fake_links::Link::ether(7, "ens7", ENI_MAC),
                     &[fake_links::Address::inet("10.0.1.7", 24, "ens7").broadcast("10.0.1.255")],
                 )),
             ),

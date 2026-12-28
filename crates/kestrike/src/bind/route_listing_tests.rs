@@ -600,6 +600,42 @@ fn a_link_listing_with_no_link_at_the_eni_s_index_refuses_the_capture() {
     assert_eq!(listed_beside(&elsewhere, &[]).0, IP);
 }
 
+/// A capture of the fixture's second ENI judges the IPv6 routes that name
+/// it. A case that adds `ens7` puts it at the PCI slot 7, where the
+/// fixture's sysfs and its link listings give it the interface index 7,
+/// and the fixture's own address listing of `ens7` gives it the same
+/// index. Here `ens7` holds a link-local address and the kernel's
+/// entries for it: a route of `ens7` in another table refuses its capture
+/// with `routes`, and the same route on `ens6`, another device to that
+/// capture, refuses nothing. An address listing that gives the device
+/// another index than its link takes each route of `ens7` for another
+/// device's, and the capture judges none of them.
+#[test]
+fn a_capture_of_the_fixture_s_second_eni_judges_its_own_ipv6_routes() {
+    let read = |routes: &[Route]| {
+        let fixture = Fixture::new(512);
+        fixture.netdev("ens7", "0000:00:07.0", "0a:77:77:77:77:77", 0x1003);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.file(
+            "proc/thread-self/net/if_inet6",
+            "fe800000000000000000000000000007 07 40 20 80     ens7\n",
+        );
+        let own = [
+            Route::link_local("ens7"),
+            Route::local("::1", "lo"),
+            Route::local("fe80::7", "ens7"),
+            Route::multicast("ens7"),
+        ];
+        kernel.routes6.replace([&own[..], routes].concat());
+        fixture.host.net_state(&kernel, "ens7")
+    };
+    let alone = read(&[]);
+    assert!(alone.is_ok(), "premise: {alone:?}");
+    let other = Route::to("2001:db8:7::/64").table(7);
+    assert_eq!(read(&[other.clone().dev("ens7")]), ROUTES);
+    assert_eq!(read(&[other.dev("ens6")]), alone);
+}
+
 /// On a host without IPv6 the capture feeds its IPv6 program no command,
 /// and a program fed none prints nothing. The capture holds the program
 /// to that: an output it prints all the same, an empty array, a line feed
