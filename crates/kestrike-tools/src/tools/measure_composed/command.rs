@@ -1,6 +1,6 @@
 //! `run` returns 0 after writing the full output, 1 for a file read error, file rejection, or seed outside the workload's seeds, 2 for a usage error or unsupported platform, and 3 for an error duplicating or writing to standard output.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
@@ -11,7 +11,7 @@ use super::NAME;
 use super::member::{Member, Split, split};
 use super::tape::{self, Refusal, mutation};
 use super::third::{
-    ACKED, Composed, Fills, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
+    ACKED, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
 };
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
@@ -58,14 +58,19 @@ phase's refused fills and replaces or one outside steady and restart, a refill t
 refill_cap_s from its command, and other opens than 0, 0, 0, 1 and 2 for the five phases. It refuses a phase
 that the samples file ends elsewhere than at the end of the phase's last row in the two files, or for the
 saturation at the later of that end and saturation_s from its begin, and a row of either file of another size
-than that of the class the tape draws for its key. It then holds the rows of the two files to the tape of the
+than that of the class the tape draws for its key. It refuses a phase or a phase of fills that counts more
+evictions, summed from the load on, than the fills and replaces that the run started up to that phase, a
+restarted fill among them; behind the restart the sum of evictions begins again, and behind the second zeroing
+both sums do. It then holds the rows of the two files to the tape of the
 workload file and the seed, by the rules of measure-judge samples: load and refill hold one fill of each key
 of the population in the tape's order; steady holds each of its open rows once, started in the tape's order,
 as a get of the samples file or as an invalidate or a replace of the composed file by the word the tape gives
 the row, with the tape's key and intended time, and a fill for each miss; the saturation's gets follow its
 section in a cycle; and the restart holds the open rows below restart_span_s as steady holds its rows, and
 none behind them, where the last rows inside the cutoff's slack may be absent. Such a refusal names a row of
-the composed file by its line counted on from the samples file's last. It refuses a samples file
+the composed file by its line counted on from the samples file's last. It refuses a row of the saturation
+that starts at or behind saturation_s from the phase's begin, and a row of the restart that starts at or behind
+restart_span_s from its command. It refuses a samples file
 that holds a line longer than 4096 bytes ahead of its line feed, or a last line with no line feed; it reads
 that bound on the first line ahead of parsing the samples. It
 then prints the MEASURE lines of measure-judge samples for the samples file: each measure that the run's
@@ -81,9 +86,11 @@ load's phase line and fills-reads directly behind the saturation's, each once at
 members of a phase line and fill_bytes, the summed body bytes of its acknowledged fills. Its open, rows,
 history, held and absent are 0, and it counts fills alone, each ended acked or refused. Both judge and record
 refuse a phase of fills left open, one that issued another count of fills than it ended, one whose refusals
-by cause sum otherwise than its refused fills and its restarted fills, one whose fill_bytes is below its
-count of acknowledged fills times the smallest body or above that count times the largest body among the
-workload's classes of a weight above 0, and one that names another cause than reserve CleanReserve
+by cause sum otherwise than its refused fills and its restarted fills, one whose elapsed_us is below one
+second or above the span that the samples file leaves between the end of the phase ahead of it and the begin of
+the phase behind it, one whose fill_bytes lies outside the least and the most bytes that its count of
+acknowledged fills holds among the fills it issued, which take the classes of the tape's load rows in their
+order from the first, and one that names another cause than reserve CleanReserve
 (no clean reserve), reserve PayloadFull (no payload), reserve ObjectSlotsFull (no slot), reserve
 RetiredPressure (retired pressure) and unrepeated (the second ask of the fill passed).
 A run is void where load, steady and saturation together evicted nothing, where a phase of fills evicted
@@ -97,9 +104,14 @@ judge's rules. It refuses a record that states another run, seed, kind or worklo
 file's run line, another samples_sha256 than the samples file's digest, a cut, other phases than the composed
 file's sampled phases, or commands of its member full for other phases than the composed file's phase lines,
 one of another form than 1, one whose full.settings state another end, other phases of fills, a fills_s
-outside 1 to 3600 beside a phase of fills or one beside none, a min_free_slots other than spare_slots plus 1,
-or other retired_units, reserve_units, low_units or attach_budget_bytes than the composed file's run line,
-and one in which a member it reads is missing, of another form or named twice. It refuses a run in which gets
+outside 1 to 3600 or above the whole seconds of a phase of fills, or one beside none, a spare_slots other than
+rates.concurrency plus retired_units beside a phase of fills or than 0 beside none, a min_free_slots other than
+spare_slots plus 1, or other retired_units, reserve_units, low_units or attach_budget_bytes than the composed
+file's run line, one whose full.span_bytes is another count than sizes.volume_gib in bytes, one whose
+full.commands state read commands for a phase that issued no get or no write command for a phase that
+acknowledged a fill or a replace, and one in which a member it reads is missing, of another form or named
+twice. Each of these bounds refuses a count that no run writes, and a count inside them is printed as the files
+state it. It refuses a run in which gets
 ended mismatched, with their count. It then prints one line, a JSON object of the members form (1), kind, run,
 seed, workload_sha256, commit, executable_sha256, shape, shape_selected, shape_run, shape_product, compare,
 clock, clock_cause, journal, drive, boot, span_bytes, condition, marks, settings and phases. It prints shape,
@@ -432,8 +444,20 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
     }
     for fills in &third.fills {
         let word = fills.name.word();
-        if fills.elapsed_us.is_none() {
+        let Some(elapsed_us) = fills.elapsed_us else {
             return stated(&format!("holds the phase {word} left open"));
+        };
+        let behind = match fills.name {
+            FillsName::Load => PhaseName::Steady,
+            FillsName::Reads => PhaseName::Restart,
+        };
+        let ahead = sampled.phase(fills.name.behind());
+        let room = ahead.zip(sampled.phase(behind));
+        let room = room.map(|(ahead, behind)| behind.begin_us().saturating_sub(ahead.end_us()));
+        if elapsed_us < 1_000_000 || room.is_some_and(|room| elapsed_us > room) {
+            return stated(&format!(
+                "states an elapsed_us for phase {word} below one second, or above the span that the samples file leaves between the end of the phase ahead of it and the begin of the phase behind it"
+            ));
         }
         let ended = fills.acked.checked_add(fills.refused);
         let turned = fills.refused.checked_add(fills.restarted);
@@ -449,16 +473,53 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
                 PRESSURES.join(", ")
             ));
         }
-        let weighted = read.object_bytes().iter().zip(read.weights());
-        let bodies = weighted
-            .filter(|&(_, &weight)| weight > 0)
-            .map(|(&body, _)| body);
-        let least = u128::from(bodies.clone().min().unwrap_or(0)) * u128::from(fills.acked);
-        let most = u128::from(bodies.max().unwrap_or(0)) * u128::from(fills.acked);
+        let population = read.population_objects();
+        let cycles = fills.issued.checked_div(population).unwrap_or(0);
+        let rest = fills.issued.checked_rem(population).unwrap_or(0);
+        let mut issued: BTreeMap<u64, u128> = BTreeMap::new();
+        for key in 0..population.min(fills.issued) {
+            *issued.entry(bytes(key)).or_default() += u128::from(cycles) + u128::from(key < rest);
+        }
+        let summed = |bodies: &mut dyn Iterator<Item = (&u64, &u128)>| {
+            let mut left = u128::from(fills.acked);
+            bodies.fold(0u128, |sum, (&body, &times)| {
+                let taken = left.min(times);
+                left -= taken;
+                sum + u128::from(body) * taken
+            })
+        };
+        let (least, most) = (summed(&mut issued.iter()), summed(&mut issued.iter().rev()));
         if !(least..=most).contains(&u128::from(fills.fill_bytes)) {
             return stated(&format!(
-                "states a fill_bytes for phase {word} outside the {least} to {most} bytes that its acknowledged fills hold in the workload's classes"
+                "states a fill_bytes for phase {word} outside the {least} to {most} bytes that its acknowledged fills hold among the fills it issued, which take the classes of the tape's load rows in their order"
             ));
+        }
+    }
+    let (mut started, mut evicted) = (0u128, 0u128);
+    for phase in &third.phases {
+        match phase.name {
+            PhaseName::Restart => evicted = 0,
+            PhaseName::Refill => (started, evicted) = (0, 0),
+            _ => {}
+        }
+        let own = [phase.issued[1], phase.issued[3], phase.restarted];
+        let own = (phase.name.word(), own, phase.evicted);
+        let behind = third
+            .fills
+            .iter()
+            .filter(|fills| fills.name.behind() == phase.name);
+        let behind = behind.map(|fills| {
+            let writes = [fills.issued, 0, fills.restarted];
+            (fills.name.word(), writes, fills.evicted)
+        });
+        for (word, writes, gone) in std::iter::once(own).chain(behind) {
+            started += writes.iter().map(|&count| u128::from(count)).sum::<u128>();
+            evicted += u128::from(gone);
+            if evicted > started {
+                return stated(&format!(
+                    "counts more evictions through phase {word} than the fills and replaces that the run started since its volume was zeroed"
+                ));
+            }
         }
     }
     if sampled.phases().len() != sampled_phases {
@@ -468,6 +529,27 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
         );
     }
     on_tape(&read, &member, &sampled, &third)?;
+    for phase in &third.phases {
+        let held = sampled.phase(phase.name);
+        let (from, seconds) = match phase.name {
+            PhaseName::Saturation => (held.map(|held| held.begin_us()), read.saturation_s()),
+            PhaseName::Restart => (
+                held.and_then(|held| held.command_us()),
+                read.restart_span_s(),
+            ),
+            _ => continue,
+        };
+        let cutoff = from.map(|from| u128::from(from) + u128::from(seconds) * 1_000_000);
+        let starts = held.map_or(&[][..], |held| held.rows()).iter();
+        let starts = starts.map(|row| row.start_us());
+        let mut starts = starts.chain(phase.rows.iter().map(|row| row.start_us));
+        if cutoff.is_some_and(|cutoff| starts.any(|start| u128::from(start) >= cutoff)) {
+            return Err(format!(
+                "the files hold a row of phase {} that starts at or behind the phase's cutoff, saturation_s from the saturation's begin and restart_span_s from the restart's command",
+                phase.name.word()
+            ));
+        }
+    }
     drop(bytes);
     Ok(Held {
         read,
@@ -707,22 +789,30 @@ fn full(value: &Value) -> Option<Full<'_>> {
     })
 }
 
-fn settled(stated: &Stated<'_>, third: &Composed) -> Result<(), String> {
+fn settled(stated: &Stated<'_>, third: &Composed, read: &Workload) -> Result<(), String> {
     let ends = match third.phases.len() {
         3 => "saturation",
         _ => "refill",
     };
     let fills = third.fills.iter().map(|fills| match fills.name {
-        super::third::FillsName::Load => "load",
-        super::third::FillsName::Reads => "reads",
+        FillsName::Load => "load",
+        FillsName::Reads => "reads",
     });
+    let lasted = |seconds: u64| {
+        let reached = |fills: &Fills| fills.elapsed_us.is_some_and(|us| us / 1_000_000 >= seconds);
+        third.fills.iter().all(reached)
+    };
     let seconds = match (third.fills.is_empty(), stated.fills_s) {
         (true, None) => true,
-        (false, Some(seconds)) => (1..=3600).contains(&seconds),
+        (false, Some(seconds)) => (1..=3600).contains(&seconds) && lasted(seconds),
         _ => false,
     };
     let [spare, free, retired, reserve, low, budget] = stated.units;
     let run = &third.run;
+    let spared = match third.fills.is_empty() {
+        true => Some(0),
+        false => read.concurrency().checked_add(run.retired_units),
+    };
     let run_line = [
         run.retired_units,
         run.reserve_units,
@@ -732,12 +822,13 @@ fn settled(stated: &Stated<'_>, third: &Composed) -> Result<(), String> {
     let same = stated.ends == ends
         && fills.eq(stated.fills.iter().copied())
         && seconds
+        && Some(spare) == spared
         && spare.checked_add(1) == Some(free)
         && [retired, reserve, low, budget] == run_line;
     match same {
         true => Ok(()),
         false => Err(
-            "the record's full.settings state another end, other phases of fills or other units than the composed file holds"
+            "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the workload and the composed file hold"
                 .to_owned(),
         ),
     }
@@ -750,7 +841,7 @@ pub fn recorded(
     record: &[u8],
 ) -> Result<String, String> {
     let held = held(workload, samples, composed, true)?;
-    let (member, third, sampled) = (held.member, held.third, held.sampled);
+    let (read, member, third, sampled) = (held.read, held.member, held.third, held.sampled);
     let record = reader::parse(record).map_err(|fault| format!("the record: {fault}"))?;
     let Value::Object(members) = &record else {
         return Err("the record is no JSON object".to_owned());
@@ -829,14 +920,26 @@ pub fn recorded(
     let clock_cause = optional("clock_cause")?.map_or("null".to_owned(), quoted);
     let executable = optional("executable_sha256")?.map_or("null".to_owned(), quoted);
     let full = field("full").and_then(full).ok_or_else(|| other("full"))?;
+    if read.volume_gib().checked_mul(1 << 30) != Some(full.span_bytes) {
+        return Err(
+            "the record's full.span_bytes states another span than the workload's sizes.volume_gib in bytes"
+                .to_owned(),
+        );
+    }
     let lines = third.phases.len() + third.fills.len();
     let unnamed = || {
         "the record's full.commands names other phases than the composed file's phase lines"
             .to_owned()
     };
-    let commanded = |word: &str| {
+    let commanded = |word: &str, gets: u64, written: u64| {
         let found = full.commands.iter().find(|(phase, _)| *phase == word);
-        found.map(|(_, counts)| *counts).ok_or_else(unnamed)
+        let [reads, writes] = found.map(|(_, counts)| *counts).ok_or_else(unnamed)?;
+        match (gets == 0 && reads > 0) || (written > 0 && writes == 0) {
+            true => Err(format!(
+                "the record's full.commands state read commands for phase {word}, which issued no get, or no write command beside the fills and replaces that it acknowledged"
+            )),
+            false => Ok([reads, writes]),
+        }
     };
     let mut phases = Vec::with_capacity(lines);
     for phase in &third.phases {
@@ -849,11 +952,12 @@ pub fn recorded(
             let sum = bytes.try_fold(0u64, |sum, bytes| sum.checked_add(bytes));
             sum.ok_or_else(|| format!("the bytes of phase {word} sum past 2^64 - 1"))
         };
+        let written = phase.ended[1][ACKED].saturating_add(phase.ended[3][ACKED]);
         phases.push(entry(
             word,
             [phase.open, phase.evicted, phase.ended[3][ACKED], phase.held],
             &phase.causes,
-            commanded(word)?,
+            commanded(word, phase.issued[0], written)?,
             [
                 summed(Op::Get, Outcome::Hit)?,
                 summed(Op::Fill, Outcome::Acked)?,
@@ -866,7 +970,7 @@ pub fn recorded(
                 fills.name.word(),
                 [0, fills.evicted, 0, 0],
                 &fills.causes,
-                commanded(fills.name.word())?,
+                commanded(fills.name.word(), 0, fills.acked)?,
                 [0, fills.fill_bytes],
                 fills.elapsed_us,
             ));
@@ -875,7 +979,7 @@ pub fn recorded(
     if full.commands.len() != lines {
         return Err(unnamed());
     }
-    settled(&full.stated, &third)?;
+    settled(&full.stated, &third, &read)?;
     unvoid(&third, &member)?;
     let gets = sampled.phases().iter().flat_map(|phase| phase.rows());
     let mismatched = |row: &&Row| row.op() == Op::Get && row.outcome() == Outcome::Mismatched;

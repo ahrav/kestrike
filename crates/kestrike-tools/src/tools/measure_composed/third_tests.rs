@@ -197,7 +197,7 @@ fn a_phase_of_fills_reads_behind_the_load_and_behind_the_saturation_with_its_cau
     assert_eq!((load.restarted, load.caused, load.evicted), (62, 65, 880));
     assert_eq!(
         (load.fill_bytes, load.elapsed_us),
-        (61_430_400, Some(120_004_512))
+        (113_784_448, Some(120_004_512))
     );
     assert_eq!((load.writes_failed, load.maintain_us), (0, 41_000));
     let causes: Vec<(&str, u64)> = (load.causes.iter())
@@ -218,7 +218,7 @@ fn a_phase_of_fills_reads_behind_the_load_and_behind_the_saturation_with_its_cau
         (FillsName::Reads, 250, 250, 0)
     );
     assert_eq!(reads.causes, [("reserve RetiredPressure".to_owned(), 4)]);
-    assert_eq!((reads.fill_bytes, reads.evicted), (17_062_400, 245));
+    assert_eq!((reads.fill_bytes, reads.evicted), (31_585_024, 245));
 
     let sampled = changed(
         &golden,
@@ -272,11 +272,11 @@ fn a_phase_of_fills_at_another_place_a_second_time_behind_a_row_or_of_another_fo
     assert_eq!(refusal(&with_its_row), "line 4", "a row the line counts");
 
     for (from, to) in [
-        ("\"fill_bytes\":61430400,", ""),
-        ("\"fill_bytes\":61430400,", "\"fill_bytes\":\"61430400\","),
+        ("\"fill_bytes\":113784448,", ""),
+        ("\"fill_bytes\":113784448,", "\"fill_bytes\":\"113784448\","),
         (
-            "\"fill_bytes\":61430400,",
-            "\"fill_bytes\":61430400,\"filled\":1,",
+            "\"fill_bytes\":113784448,",
+            "\"fill_bytes\":113784448,\"filled\":1,",
         ),
         ("\"restarted\":62,", ""),
         ("\"open\":0,", "\"open\":1,"),

@@ -60,8 +60,61 @@ fn fixture(name: &str) -> String {
     text(&top().join(OWN).join(name))
 }
 
+const STEADY_US: u64 = 5_023_500;
+const RESTART_US: u64 = 7_871_250;
+const LOAD_ROOM_US: u64 = 120_004_512;
+const READS_ROOM_US: u64 = 120_001_250;
+
+fn later(at: u64) -> u64 {
+    match at {
+        RESTART_US.. => at + LOAD_ROOM_US + READS_ROOM_US,
+        STEADY_US.. => at + LOAD_ROOM_US,
+        _ => at,
+    }
+}
+
+fn spaced(text: &str) -> String {
+    let moved = |line: &str| -> String {
+        if let Some(row) = line.strip_prefix('[') {
+            let mut fields = row.splitn(4, ',');
+            let times: Vec<String> = (fields.by_ref().take(3))
+                .map(|time| later(time.parse().expect("a time")).to_string())
+                .collect();
+            return format!("[{},{}", times.join(","), fields.next().expect("a row"));
+        }
+        let mut line = line.to_owned();
+        if !line.starts_with("{\"phase\":") {
+            return line;
+        }
+        for key in ["\"begin_us\":", "\"command_us\":", "\"end_us\":"] {
+            if let Some(at) = line.find(key) {
+                let from = at + key.len();
+                let digits = line[from..].bytes().take_while(u8::is_ascii_digit).count();
+                let time: u64 = line[from..from + digits].parse().expect("a time");
+                line.replace_range(from..from + digits, &later(time).to_string());
+            }
+        }
+        line
+    };
+    text.split_inclusive('\n').map(moved).collect()
+}
+
+fn spaced_samples(scratch: &Path) -> PathBuf {
+    let path = scratch.join("spaced-samples.jsonl");
+    let samples = spaced(&text(&golden("samples.jsonl")));
+    fs::write(&path, samples).expect("the samples file is written");
+    path
+}
+
 fn evicting(scratch: &Path, name: &str, fills: bool) -> PathBuf {
-    let golden = text(&golden("composed.jsonl"));
+    let (golden, samples) = (
+        text(&golden("composed.jsonl")),
+        text(&golden("samples.jsonl")),
+    );
+    let (golden, samples) = match fills {
+        true => (spaced(&golden), spaced(&samples)),
+        false => (golden, samples),
+    };
     let mut body = String::new();
     for (at, line) in golden.split_inclusive('\n').enumerate() {
         match at + 1 {
@@ -80,7 +133,7 @@ fn evicting(scratch: &Path, name: &str, fills: bool) -> PathBuf {
     let sealed = format!(
         "{body}{{\"composed_sha256\":\"{}\",\"samples_sha256\":\"{}\"}}\n",
         hexdigest(body.as_bytes()),
-        hexdigest(text(&self::golden("samples.jsonl")).as_bytes())
+        hexdigest(samples.as_bytes())
     );
     let path = scratch.join(name);
     fs::write(&path, sealed).expect("the composed file is written");
@@ -184,7 +237,17 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
     assert_eq!(judge(&composed), (Some(0), lines.clone(), renamed.clone()));
     assert_eq!(lines, fixture("measures.txt"));
     let with_fills = evicting(&scratch.0, "filled.jsonl", true);
-    assert_eq!(judge(&with_fills), (Some(0), lines, renamed));
+    let roomy = spaced_samples(&scratch.0);
+    let words = [
+        "judge",
+        "--workload",
+        named(&workload),
+        "--samples",
+        named(&roomy),
+        "--composed",
+        named(&with_fills),
+    ];
+    assert_eq!(ran("measure-composed", &words), (Some(0), lines, renamed));
     let void = "measure-composed: the run is void and gives no figure: load, steady and saturation evicted nothing\n";
     assert_eq!(
         judge(&unevicting),
@@ -264,13 +327,14 @@ fn both_words_exit_3_with_one_line_where_standard_output_takes_no_byte() {
         "the judgment's notes stand ahead of the line on the write"
     );
     let filled = evicting(&scratch.0, "filled.jsonl", true);
+    let roomy = spaced_samples(&scratch.0);
     let record = top().join(OWN).join("record.json");
     let record = [
         "record",
         "--workload",
         named(&workload),
         "--samples",
-        named(&samples),
+        named(&roomy),
         "--composed",
         named(&filled),
         "--record",
@@ -285,14 +349,15 @@ fn record_prints_the_run_s_line_and_prints_nothing_for_a_void_run_or_a_record_it
     let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
     let scratch = Scratch::within(scratch_root(), "measure-composed");
     let filled = evicting(&scratch.0, "filled.jsonl", true);
+    let roomy = spaced_samples(&scratch.0);
     let held = top().join(OWN).join("record.json");
-    let record = |composed: &Path, record: &Path| {
+    let recorded = |samples: &Path, composed: &Path, record: &Path| {
         let words = [
             "record",
             "--workload",
             named(&workload),
             "--samples",
-            named(&samples),
+            named(samples),
             "--composed",
             named(composed),
             "--record",
@@ -301,9 +366,10 @@ fn record_prints_the_run_s_line_and_prints_nothing_for_a_void_run_or_a_record_it
         ran("measure-composed", &words)
     };
     assert_eq!(
-        record(&filled, &held),
+        recorded(&roomy, &filled, &held),
         (Some(0), fixture("recorded.json"), String::new())
     );
+    let record = |composed: &Path, record: &Path| recorded(&samples, composed, record);
     let void = "measure-composed: the run is void and gives no figure: load, steady and saturation evicted nothing\n";
     let unevicting = golden("composed-sealed.jsonl");
     let sampled = scratch.0.join("sampled.json");
@@ -315,9 +381,14 @@ fn record_prints_the_run_s_line_and_prints_nothing_for_a_void_run_or_a_record_it
         assert_eq!(commands.matches(fills).count(), 1, "{fills}");
         commands = commands.replace(fills, "");
     }
-    let asked = "\"fills\":[\"load\",\"reads\"],\"fills_s\":120";
+    let asked =
+        "\"fills\":[\"load\",\"reads\"],\"fills_s\":120,\"spare_slots\":152,\"min_free_slots\":153";
     assert_eq!(commands.matches(asked).count(), 1);
-    commands = commands.replace(asked, "\"fills\":[],\"fills_s\":null");
+    let none = "\"fills\":[],\"fills_s\":null,\"spare_slots\":0,\"min_free_slots\":1";
+    commands = commands.replace(asked, none);
+    let stated = hexdigest(spaced(&text(&samples)).as_bytes());
+    assert_eq!(commands.matches(&stated).count(), 1);
+    commands = commands.replace(&stated, &hexdigest(text(&samples).as_bytes()));
     fs::write(&sampled, &commands).expect("the record is written");
     assert_eq!(
         record(&unevicting, &sampled),
