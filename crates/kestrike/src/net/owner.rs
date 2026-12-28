@@ -3479,7 +3479,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if next < count {
                 let i = pending[next];
                 let a = parsed[i].as_ref().expect("present");
-                let verified = self.ring.authenticate(&a.0, a.1, endpoint, inbound);
+                let verified = self
+                    .ring
+                    .authenticate_with_crc(&a.0, a.1, endpoint, inbound);
                 checked[i] = Some(self.admit_put_data(verified));
             }
         }
@@ -3817,10 +3819,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .sessions
             .admit(&frame)
             .map_err(|_| DropReason::Session)?;
-        frame
-            .frame()
-            .check_body(self.crc)
-            .map_err(|_| DropReason::Body)?;
+        frame.check_body(self.crc).map_err(|_| DropReason::Body)?;
         Ok((session, frame.header()))
     }
 

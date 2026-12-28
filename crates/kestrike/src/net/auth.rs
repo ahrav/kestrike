@@ -59,6 +59,9 @@ const HEADER_IN_FIRST: usize = BLOCK_LEN - DOMAIN_LEN;
 const RUN: usize = 16;
 const HINTS: usize = RUN;
 
+/// `Direction::ClientToOwner` requires a body length divisible by `FOLD_STEP` for the digest pass to return a body CRC32C.
+const FOLD_STEP: usize = 1024;
+
 /// Memo slots per peer: one for each of GET, START, DATA, ACK and COMPLETE and one for each of PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT DATA, PUT ACK and PUT RESULT, a transfer's ordinary traffic, and one that every other kind shares. A frame's first block holds the endpoint, the direction, the peer session epoch and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field but the epoch lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
 const MIDSTATES: usize = 13;
 
@@ -579,7 +582,7 @@ impl KeyRing {
         )
     }
 
-    /// The first result equals [`frame_digest`](Self::frame_digest). For owner-to-client DATA, the second result is the optional body crc32c from [`PeerKey::digest_with_crc`]; otherwise it is `None`.
+    /// The first result equals [`frame_digest`](Self::frame_digest). When `digest_direction(header.kind as u8) == Some(direction)`, the second result is the optional body CRC32C from [`PeerKey::digest_with_crc`], except that `Direction::ClientToOwner` requires a body length divisible by [`FOLD_STEP`]. All other cases return `None` as the second result.
     #[inline]
     fn frame_digest_with_crc(
         &self,
@@ -589,7 +592,15 @@ impl KeyRing {
         direction: Direction,
     ) -> (BodyDigest, Option<u32>) {
         let header = frame.header();
-        if direction != Direction::OwnerToClient || header.kind != Kind::Data {
+        let folds = match digest_direction(header.kind as u8) {
+            Some(Direction::OwnerToClient) => direction == Direction::OwnerToClient,
+            Some(Direction::ClientToOwner) => {
+                direction == Direction::ClientToOwner
+                    && frame.raw_body().len().is_multiple_of(FOLD_STEP)
+            }
+            None => false,
+        };
+        if !folds {
             return (self.frame_digest(frame, peer, endpoint, direction), None);
         }
         self.keyed[usize::from(peer.0)].digest_with_crc(
@@ -821,7 +832,7 @@ impl KeyRing {
         Some(laned(self.lanes, keys, inputs.map(|(_, input)| input)))
     }
 
-    /// Authenticates frames whose tags cover their bodies, such as PUT DATA frames, as [`authenticate`](Self::authenticate) does.
+    /// Authenticates frames whose tags cover their bodies, such as PUT DATA frames, as [`authenticate_with_crc`](Self::authenticate_with_crc) does.
     pub fn authenticate_group<'f, 'b, const N: usize>(
         &self,
         frames: [(&'f Frame<'b>, PeerId); N],
@@ -832,12 +843,16 @@ impl KeyRing {
         if admitted.iter().any(Result::is_err) {
             return std::array::from_fn(|at| {
                 admitted[at].and_then(|()| {
-                    self.authenticate(frames[at].0, frames[at].1, endpoint, direction)
+                    self.authenticate_with_crc(frames[at].0, frames[at].1, endpoint, direction)
                 })
             });
         }
+        let mut crcs = [None; N];
         let mut digests: [BodyDigest; N] = std::array::from_fn(|at| {
-            self.frame_digest(frames[at].0, frames[at].1, endpoint, direction)
+            let (digest, crc) =
+                self.frame_digest_with_crc(frames[at].0, frames[at].1, endpoint, direction);
+            crcs[at] = crc;
+            digest
         });
         let inputs: [MacInput<'_>; N] = std::array::from_fn(|at| {
             input_of(frames[at].0, &digests[at].bytes, endpoint, direction)
@@ -851,7 +866,7 @@ impl KeyRing {
         std::array::from_fn(|at| {
             let (frame, peer) = frames[at];
             self.kept(
-                verified(tags[at], frame, peer, None),
+                verified(tags[at], frame, peer, crcs[at]),
                 peer,
                 &mut digests[at],
             )
