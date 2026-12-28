@@ -37,7 +37,7 @@ usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --
                           --cycle CYCLE --workload FILE --commit COMMIT --executable SHA256
                           --record FILE [--generator-ppm PPM] [--burst-s N] [--burst-bytes N]
        measure-host share --series FILE [--series FILE]... --record FILE
-share holds series of raw and cache runs to one another, and measure-host share alone prints its text.
+share judges the cache's share of the drives' ceiling, and measure-host share alone prints its text.
 On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
 docs/agents/tools.md, section The measurement road.
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of

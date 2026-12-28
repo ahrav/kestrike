@@ -663,6 +663,41 @@ fn two_drives_at_0_95_of_their_summed_sweeps_are_judged_against_the_point_over_b
 }
 
 #[test]
+fn the_slowest_drive_s_climb_gives_the_shape_and_the_rate_on_one_queue() {
+    let slower: Edit = |name, text| match name {
+        "sweep-1" => {
+            let text = text.replace("6553600000", "6553500000");
+            swapped(text, "4500000000", "4400000000")
+        }
+        _ => text,
+    };
+    let (_, record) = judged(&two("hit", "saturation", slower));
+    stated(
+        &record,
+        &[("rows.0.builds.0.one_queue_bytes_per_s", "4400000000")],
+    );
+    let shape: Edit = |name, text| match name {
+        "sweep-1" => {
+            let text = text.replace("6553600000", "6553500000");
+            text.replace("\"held_rung\": 2", "\"held_rung\": 1")
+        }
+        _ => text,
+    };
+    let reasons = ["rung: depth 32 on 1 queues", "rung: depth 32 on 2 queues"];
+    refused("unlike", &reasons, &two("hit", "saturation", shape));
+    let faster: Edit = |name, text| match name {
+        "sweep-1" => {
+            let text = text.replace("6553600000", "6553700000");
+            text.replace("\"held_rung\": 2", "\"held_rung\": 1")
+        }
+        _ => text,
+    };
+    let (_, record) = judged(&two("hit", "saturation", faster));
+    let shapes = "depth 32 on 2 queues, depth 32 on 1 queues";
+    stated(&record, &[("series.0.climbed", shapes)]);
+}
+
+#[test]
 fn nine_whole_pairs_give_no_verdict_and_name_the_void() {
     let absent = edited("hit", "saturation", |name, text| {
         let Some((ahead, _)) = text
@@ -865,7 +900,9 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
                 let (_, behind) = behind.split_once("}}").expect("the owner's end");
                 let text = format!("{ahead}{behind}");
                 let phase = ", {\"serial\": \"DRIVE1\", \"bytes_per_s\": 6553600000}";
-                swapped(text, phase, "")
+                let settled = ", {\"serial\": \"DRIVE1\", \"bytes\": 65536000000, \
+                               \"bytes_per_s\": 6553600000}";
+                swapped(swapped(text, phase, ""), settled, "")
             }
             _ => text,
         },
@@ -2651,4 +2688,25 @@ fn a_refused_side_with_no_clock_leaves_a_series_of_untrusted_clocks_whole() {
             ("series.0.voids.0.word", "apart"),
         ],
     );
+}
+
+#[test]
+fn a_settled_part_that_leaves_out_an_owner_is_unread() {
+    let short: Edit = |name, text| match name {
+        "cache-3" => {
+            let own = "\"settled\": {\"burst_s\": 20, \"burst_bytes\": null, \"owners\": [";
+            let mut kept = String::new();
+            let mut parts = text.split(own);
+            kept += parts.next().expect("the head");
+            for part in parts {
+                let (_, rest) = part.split_once("}, ").expect("the second owner");
+                kept += own;
+                kept += rest;
+            }
+            kept
+        }
+        _ => text,
+    };
+    let reasons = ["phases.2.settled is not of each owner"];
+    refused("unread", &reasons, &two("hit", "saturation", short));
 }

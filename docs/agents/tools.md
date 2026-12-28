@@ -4878,7 +4878,7 @@ bash scripts/tool.sh measure-host share --series FILE [--series FILE]... --recor
 ```
 
 `share` reads runs of the raw drives and of the cache in pairs and prints the cache's share of the drives'
-ceiling with its one-sided 95 percent bound. It refuses sides that do not compare, and it starts no run. A series
+ceiling, and its ratio to the raw side with a one-sided 95 percent bound. The bound is of the ratio. It refuses sides that do not compare, and it starts no run. A series
 file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and one build, and
 names each record by a file under its own directory with that file's SHA-256. `measure-host share`
 without words prints the rows, the states, the words of a void pair and of a refusal, and the exit codes.
@@ -4982,7 +4982,7 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
-  record of a point reads `as-found`, and no ceiling and no share is read from such a record.
+  record of a point reads `as-found`. `measure-host share` takes such a point behind a record of `condition` alone.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks.
 - The command refuses a drive that another program used while fio ran or between two of its runs.
