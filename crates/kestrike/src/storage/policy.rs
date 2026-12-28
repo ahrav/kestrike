@@ -196,6 +196,9 @@ pub(crate) struct Domain {
     /// Objects bound since the Headroom stage last read the volume as
     /// meeting its watermarks.
     pub bound_since: u32,
+    /// The pool's insertion step at the hand's last return to the tail.
+    pub sweep_step: u64,
+    pub sweep_taken: u32,
 }
 
 impl Domain {
@@ -211,6 +214,8 @@ impl Domain {
         retired_units: 0,
         apart_units: 0,
         bound_since: 0,
+        sweep_step: 0,
+        sweep_taken: 0,
     };
 }
 
@@ -545,6 +550,20 @@ impl<S: PolicySlot> Queue<'_, S> {
 
     pub(crate) fn set_hand(&mut self, hand: u32) {
         self.domain.hand = hand;
+    }
+
+    pub(crate) fn domain(&self) -> &Domain {
+        self.domain
+    }
+
+    pub(crate) fn return_to_tail(&mut self, step: u64) -> u32 {
+        self.domain.hand = self.domain.tail;
+        (self.domain.sweep_step, self.domain.sweep_taken) = (step, 0);
+        self.domain.tail
+    }
+
+    pub(crate) fn count_victim(&mut self) {
+        self.domain.sweep_taken = self.domain.sweep_taken.saturating_add(1);
     }
 
     /// The oldest member, or [`POLICY_NONE`].

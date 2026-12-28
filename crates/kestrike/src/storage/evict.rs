@@ -23,14 +23,9 @@
 //!    built from the slot and the word's incarnation, and the hand rests on
 //!    its head-side neighbour.
 //!
-//! The pass keeps the members that `newest_kept` names.
-//!
 //! Retained members keep their visited bit and their place. A word with a
-//! reserved bit set panics under the gate and poisons it. A pass is the
-//! domain's member count once the pending mark is applied, in visits. A
-//! second pass runs only if the first cleared a visited bit, since
-//! a pass that cleared nothing cannot yield a candidate from the same state;
-//! after the passes the call reports `blocked_by_readers_or_io`, as it does
+//! reserved bit set panics under the gate and poisons it.
+//! After the passes the call reports `blocked_by_readers_or_io`, as it does
 //! when the domain has no member, the volume's free units sit at or below
 //! the clean reserve `R` plus the escrow `U` of units promised to builders,
 //! and some detached extent waits for readers.
@@ -100,7 +95,7 @@ use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
-use super::policy::{MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
+use super::policy::{Domain, MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::prefetch::{hint, hint_read};
 use super::probe::{self, Event, Primitive};
 use super::recovery::{epoch_of, reusable};
@@ -220,7 +215,7 @@ pub(crate) struct EvictReport {
     pub budget_exhausted: bool,
     /// Selection chose no victim because of the retired allowance `T`.
     /// Either the round over the domain's members, which can span steps,
-    /// ended with no victim: outside the members [`newest_kept`] names, no
+    /// ended with no victim: outside the members [`Newest::keeps`] names, no
     /// candidate's charge fits the room `T` leaves. Or the first candidate's
     /// charge exceeds that room and the step visits no further member: the
     /// room is zero, units in flight will return enough, or the last round
@@ -363,7 +358,8 @@ impl<P: Platform> Storage<P> {
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
-            let newest = tables.domain.bound_since.clamp(1, limit.max(1));
+            let kept = tables.domain.bound_since.clamp(1, limit.max(1));
+            let newest = Newest::of(live, tables.domain, kept);
             let chosen = select_within_allowance(
                 tables,
                 live,
@@ -687,12 +683,14 @@ impl Victim {
 fn select(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, newest): (usize, u32),
+    (visits, newest): (usize, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
+    if tables.domain.hand == POLICY_NONE {
+        tables.queue().return_to_tail(newest.clock);
+    }
     let at = tables.queue().start();
-    let (first, inside) = newest_kept(tables, newest, at);
     let ordered = tables.places() != 0;
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();
@@ -701,8 +699,9 @@ fn select(
         let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
         let newer = record.prev();
         let others = tables.queue().members_len() >= 2;
-        if candidate(current) && !inside {
+        if candidate(current) && !newest.turns(tables.domain, at) {
             let victim = Victim::read(live, slot, word::incarnation(current));
+            newest.count(&mut tables.queue(), at);
             *ahead = newer;
             tables.queue().set_hand(newer);
             prefetch_after_selection(tables, live, slot, newer);
@@ -713,29 +712,27 @@ fn select(
             let next = match newer {
                 POLICY_NONE => tables.domain.tail,
                 newer => newer,
-            } as usize;
-            let following = &records[next];
+            };
+            let following = &records[next as usize];
             let after = following.ident.load(Ordering::Relaxed);
             let rest = following.prev();
-            let kept = newer != POLICY_NONE && (inside || next as u32 == first);
-            if candidate(after) && !kept {
+            if candidate(after) && !newest.turns(tables.domain, next) {
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
-                let victim = Victim::read(live, next, word::incarnation(after));
+                if newer == POLICY_NONE {
+                    tables.queue().return_to_tail(newest.clock);
+                }
+                let victim = Victim::read(live, next as usize, word::incarnation(after));
+                newest.count(&mut tables.queue(), next);
                 *ahead = rest;
                 tables.queue().set_hand(rest);
-                prefetch_after_selection(tables, live, next, rest);
+                prefetch_after_selection(tables, live, next as usize, rest);
                 report.visited += 2;
                 report.cleared += 1;
                 return Some(victim);
             }
         }
     }
-    let walked = walk(
-        tables.queue(),
-        live.records(),
-        (visits, ordered),
-        (first, inside),
-    );
+    let walked = walk(tables.queue(), live.records(), (visits, ordered), newest);
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
     report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
@@ -767,13 +764,13 @@ fn select(
 /// behind a round that ended under a room no smaller, it prices those that
 /// joined alone. The victim is the first candidate that fits, else the first
 /// fitting member with a set visited bit. The pass keeps the members that
-/// [`newest_kept`] names.
+/// [`Newest::keeps`] names.
 #[inline(always)]
 fn select_within_allowance(
     tables: &mut Tables<'_>,
     live: &Pool,
     (visits, spare): (usize, usize),
-    (round, newest): (&AllowanceRound, u32),
+    (round, newest): (&AllowanceRound, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
@@ -898,7 +895,7 @@ struct Pass {
 fn pass_behind(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (rest, visits, newest): (usize, usize, u32),
+    (rest, visits, newest): (usize, usize, Newest<'_>),
     (room, held): (u64, u64),
     report: &mut EvictReport,
 ) -> Pass {
@@ -916,7 +913,6 @@ fn pass_behind(
     };
     let mut marked = None;
     let seen = read_bits(tables.places() != 0);
-    let (mut first, mut inside) = newest_kept(tables, newest, pass.at);
     let mut kept_fits = false;
     let mut visited = 0;
     loop {
@@ -929,7 +925,6 @@ fn pass_behind(
                 POLICY_NONE => tables.domain.tail,
                 covered => records[covered as usize].prev(),
             };
-            (first, inside) = newest_kept(tables, newest, pass.since);
         }
         let at = if pass.new { pass.since } else { pass.at };
         if at == POLICY_NONE {
@@ -945,13 +940,7 @@ fn pass_behind(
         let current = record.ident.load(Ordering::Relaxed) & seen;
         let newer = record.prev();
         let turns = at == tables.domain.covered || newer == POLICY_NONE;
-        let here = inside || at == first;
-        inside = here
-            && !(if pass.new {
-                newer == POLICY_NONE
-            } else {
-                turns
-            });
+        let here = newest.keeps(tables.domain, at);
         let kind = visit(current);
         let detached = matches!(kind, Visit::Kept(Kept::Detach));
         if detached {
@@ -1008,8 +997,16 @@ fn pass_behind(
             pass.advanced = true;
         }
     }
-    let (first, covered) = newest_kept(tables, newest, tables.domain.covered);
-    if kept_fits && covered {
+    let covered = tables.domain.covered;
+    if kept_fits && covered != POLICY_NONE && newest.keeps(tables.domain, covered) {
+        let mut first = covered;
+        loop {
+            let older = tables.policy_next[first as usize];
+            if older == POLICY_NONE || !newest.keeps(tables.domain, older) {
+                break;
+            }
+            first = older;
+        }
         tables.domain.covered = tables.policy_next[first as usize];
     }
     report.visited += visited;
@@ -1024,22 +1021,83 @@ pub(super) fn room_beside(limit: u64, retired: u64) -> Option<u64> {
         .and_then(|room| room.checked_sub(spare))
 }
 
-/// The eviction step keeps up to `newest` members at the domain's head,
-/// and at most one fewer than the domain's members. Returns the oldest
-/// member kept, or [`POLICY_NONE`] where none is kept, and whether `member`
-/// is one of them.
-#[inline(always)]
-fn newest_kept(tables: &Tables<'_>, newest: u32, member: u32) -> (u32, bool) {
-    let domain = &*tables.domain;
-    let (mut first, mut inside) = (POLICY_NONE, false);
-    for _ in 0..newest.min(domain.members.saturating_sub(1)) {
-        first = match first {
-            POLICY_NONE => domain.head,
-            newer => tables.policy_next[newer as usize],
-        };
-        inside |= first == member;
+const NEWEST_SHARE: u32 = 10;
+
+const VICTIMS_A_MEMBER: u64 = 4;
+
+#[derive(Clone, Copy)]
+struct Newest<'a> {
+    steps: &'a [AtomicU64],
+    kept: u64,
+    spared: u64,
+    clock: u64,
+}
+
+impl<'a> Newest<'a> {
+    fn of(live: &'a Pool, domain: &Domain, kept: u32) -> Self {
+        let clock = live.insert_step.load(Ordering::Relaxed);
+        let spared = kept.max(domain.members / NEWEST_SHARE);
+        Self {
+            steps: live.steps(),
+            kept: clock.saturating_sub(u64::from(kept)),
+            spared: clock.saturating_sub(u64::from(spared)),
+            clock,
+        }
     }
-    (first, inside)
+
+    #[inline(always)]
+    fn step(self, member: u32) -> u64 {
+        self.steps[member as usize].load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    fn above(self, domain: &Domain, member: u32, floor: u64) -> bool {
+        member != domain.tail
+            && (member == domain.head || self.step(member).wrapping_sub(1) >= floor)
+    }
+
+    #[inline(always)]
+    fn keeps(self, domain: &Domain, member: u32) -> bool {
+        self.above(domain, member, self.kept)
+    }
+
+    #[inline(always)]
+    fn spares(self, domain: &Domain, member: u32) -> bool {
+        self.above(domain, member, self.spared)
+    }
+
+    #[inline(always)]
+    fn turns(self, domain: &Domain, member: u32) -> bool {
+        let spent = u64::from(domain.sweep_taken) >= VICTIMS_A_MEMBER * u64::from(domain.members);
+        self.spares(domain, member)
+            || (spent && member != domain.tail && self.step(member) > domain.sweep_step)
+    }
+
+    #[inline(always)]
+    fn count(self, queue: &mut Queue<'_>, victim: u32) {
+        if self.step(victim) > queue.domain().sweep_step {
+            queue.count_victim();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sweep {
+    pub(crate) start: u64,
+    pub(crate) victims: u32,
+}
+
+impl Sweep {
+    pub(crate) fn of(domain: &Domain) -> Self {
+        Self {
+            start: domain.sweep_step,
+            victims: domain.sweep_taken,
+        }
+    }
+
+    pub(crate) fn resume(self, domain: &mut Domain) {
+        (domain.sweep_step, domain.sweep_taken) = (self.start, self.victims);
+    }
 }
 
 fn tag(tables: &Tables<'_>, member: u32) -> u64 {
@@ -1114,19 +1172,11 @@ fn walk(
     mut queue: Queue<'_>,
     records: &[Record],
     (visits, ordered): (usize, bool),
-    (first, mut inside): (u32, bool),
+    newest: Newest<'_>,
 ) -> Walked {
-    let pass = queue.members_len();
     let mut at = queue.start();
     let mut walked = Walked::default();
-    // Each visit retains or detaches its member, a `Kept` outcome counted by
-    // `kept`, clears its visited bit, or chooses it and ends the walk. So a
-    // full pass cleared a bit exactly when fewer than `pass` of its visits
-    // were `Kept`, and the walk's clears are its visits less its `Kept`
-    // visits and its candidate.
-    let kept =
-        |walked: &Walked| walked.held + walked.unpublished + walked.detached_seen + walked.newest;
-    let (mut pass_end, mut pass_kept, mut second) = (pass, 0, false);
+    let (mut whole, mut wholes, mut moved) = (at == queue.tail(), 0, false);
     let mut visited = 0;
     while at != POLICY_NONE {
         if visited == visits {
@@ -1138,32 +1188,26 @@ fn walk(
         let record = &records[slot];
         let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
         let newer = record.prev();
-        let next = match newer {
-            POLICY_NONE => queue.tail(),
-            newer => newer,
-        };
-        let here = inside || at == first;
-        inside = here && newer != POLICY_NONE;
+        let mut turned = false;
         match visit(current) {
             Visit::Kept(Kept::Detach) => {
                 queue.detach(slot);
                 probe::event(Event::Detached { slot });
                 walked.detached_seen += 1;
-                at = if queue.members_len() == 0 {
-                    POLICY_NONE
-                } else {
-                    next
-                };
+                if queue.members_len() == 0 {
+                    at = POLICY_NONE;
+                    break;
+                }
+                at = newer;
             }
             Visit::Kept(Kept::Retain(Retained::Unpublished)) => {
                 walked.unpublished += 1;
-                at = next;
+                at = newer;
             }
             Visit::Kept(Kept::Retain(Retained::Held)) => {
-                at = next;
-                let stop = visits.min(pass_end);
-                let mut held = 1;
-                while visited < stop {
+                walked.held += 1;
+                at = newer;
+                while at != POLICY_NONE && visited < visits {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
                     if current & (ABANDONED | RESERVED | WRITE_MARKS | STATE)
@@ -1172,55 +1216,47 @@ fn walk(
                     {
                         break;
                     }
-                    let newer = record.prev();
-                    inside = (inside || at == first) && newer != POLICY_NONE;
                     visited += 1;
-                    held += 1;
-                    at = match newer {
-                        POLICY_NONE => queue.tail(),
-                        newer => newer,
-                    };
+                    walked.held += 1;
+                    at = record.prev();
                 }
-                walked.held += held;
             }
             Visit::Clear => {
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
-                at = next;
-                let stop = visits.min(pass_end);
-                while visited < stop {
+                moved = true;
+                at = newer;
+                while at != POLICY_NONE && visited < visits {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
                     if !clearable(current) {
                         break;
                     }
-                    let newer = record.prev();
-                    inside = (inside || at == first) && newer != POLICY_NONE;
                     visited += 1;
                     record.ident.fetch_and(!VISITED, Ordering::Relaxed);
-                    at = match newer {
-                        POLICY_NONE => queue.tail(),
-                        newer => newer,
-                    };
+                    at = record.prev();
                 }
             }
-            Visit::Candidate(_) if here => {
+            Visit::Candidate(_) if newest.turns(queue.domain(), at) => {
                 walked.newest += 1;
-                at = next;
+                moved |= !newest.spares(queue.domain(), at);
+                turned = true;
             }
             Visit::Candidate(incarnation) => {
+                newest.count(&mut queue, at);
                 queue.set_hand(newer);
                 walked.found = Some((slot, incarnation, newer));
                 walked.visited = visited;
                 return walked;
             }
         }
-        if visited == pass_end {
-            let kept_now = kept(&walked);
-            if second || kept_now - pass_kept == pass {
+        if turned || at == POLICY_NONE {
+            wholes += usize::from(whole);
+            at = queue.return_to_tail(newest.clock);
+            if whole && (!moved || wholes == 2) {
                 walked.passes_spent = true;
                 break;
             }
-            (pass_end, pass_kept, second) = (pass_end + pass, kept_now, true);
+            (whole, moved) = (true, false);
         }
     }
     queue.set_hand(at);

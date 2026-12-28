@@ -1767,8 +1767,8 @@ fn the_newest_member_that_alone_fits_the_room_stays_and_each_call_names_the_allo
 }
 
 #[test]
-fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_slots() {
-    let mut scene = sized_members_under(2, &[2, 2, 1, 1], &[2], 4, 2);
+fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_three_slots() {
+    let mut scene = sized_members_under(3, &[2, 2, 1, 1], &[2], 4, 2);
     let storage = scene.storage;
     let round = open(storage, &mut generous());
     assert_eq!(
@@ -1780,7 +1780,7 @@ fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_
         ),
         (0, 4, true, true),
         "one unit of room refuses the two two-unit members, and the two one-unit members fit and are \
-         the two newest of five objects bound with no met reading, so the round takes none: {round:?}"
+         among the three objects bound last with no met reading, so the round takes none: {round:?}"
     );
     for call in 0..4 {
         let report = open(storage, &mut generous());

@@ -552,3 +552,44 @@ fn a_fold_behind_a_build_of_the_lists_by_place_starts_the_build_again() {
     assert_eq!(slots, 300, "the next build lists every installed binding");
     access.release();
 }
+
+#[test]
+fn a_fold_starts_a_sweep_at_the_clock_it_stores_and_a_loaded_sweep_replaces_it() {
+    use super::super::super::evict::Sweep;
+    let mut restored = bindings(&mut SplitMix64::new(11), 300, SLOTS);
+    restored.sort_by_key(|binding| binding.id.slot_index());
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let capture = live.capture_lock().unwrap();
+    let reserve = [restored.len() as u64];
+    let mut lane = (tables.lanes(live, &capture, SLOTS, &reserve).next()).expect("one lane");
+    for binding in &restored {
+        lane.install(binding, WRITER).unwrap();
+    }
+    let fold = lane.done();
+    tables.fold_lanes(live, &capture, [fold], Some(WRITER));
+    drop(capture);
+    let clock = live.insert_step.load(Ordering::Relaxed);
+    assert_eq!(
+        clock, 300,
+        "premise: the fold stores the last installed step"
+    );
+    let started = Sweep {
+        start: clock,
+        victims: 0,
+    };
+    assert_eq!(
+        Sweep::of(tables.domain),
+        started,
+        "a load with no stored sweep starts one"
+    );
+    let loaded = Sweep {
+        start: 120,
+        victims: 40,
+    };
+    loaded.resume(tables.domain);
+    assert_eq!(Sweep::of(tables.domain), loaded);
+    access.release();
+}

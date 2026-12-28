@@ -214,6 +214,11 @@ impl<'t> Tables<'t> {
             }
         }
         live.insert_step.store(clock, Ordering::Relaxed);
+        let sweep = super::super::evict::Sweep {
+            start: clock,
+            victims: 0,
+        };
+        sweep.resume(self.domain);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
         live.telemetry().keep_run(self, u64::from(longest));

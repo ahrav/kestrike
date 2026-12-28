@@ -371,6 +371,8 @@ pub struct DomainReport {
     pub longest_run: u64,
     /// KEPT-RUN's threshold in units.
     pub kept_run: u64,
+    pub sweep_step: u64,
+    pub sweep_taken: u32,
 }
 
 impl DomainReport {
@@ -1299,6 +1301,7 @@ impl<P: Platform> Storage<P> {
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
         let escrow_units = self.pool.telemetry().escrow();
+        let sweep = super::evict::Sweep::of(tables.domain);
         DomainReport {
             free_units,
             placeable_units,
@@ -1321,6 +1324,8 @@ impl<P: Platform> Storage<P> {
             read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
             kept_run: self.pool.telemetry().kept_run(),
+            sweep_step: sweep.start,
+            sweep_taken: sweep.victims,
         }
     }
 }

@@ -8003,7 +8003,7 @@
             "storage::maintain_repeat_tests::a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_selection",
             "storage::maintain_repeat_tests::a_member_published_behind_a_round_costs_one_visit_and_the_one_that_fits_is_taken_behind_the_next_publish",
             "storage::maintain_repeat_tests::the_newest_member_that_alone_fits_the_room_stays_and_each_call_names_the_allowance_until_a_return",
-            "storage::maintain_repeat_tests::the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_slots",
+            "storage::maintain_repeat_tests::the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_three_slots",
             "storage::maintain_tests::a_bound_of_the_largest_charge_and_spare_rights_below_the_objects_rights_validate_and_the_next_refuse",
             "storage::maintain_tests::a_clean_report_leaves_only_stages_its_observations_name_as_skipped",
             "storage::maintain_tests::a_poisoned_pool_gate_does_not_hold_more_work_forever",
