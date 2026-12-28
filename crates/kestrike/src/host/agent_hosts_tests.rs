@@ -89,6 +89,11 @@ impl Process {
         }
     }
 
+    fn held(&self) -> Status {
+        let shard = Shard::new(self.shard).unwrap();
+        Status::idle(shard, self.volume, run(self.shard), Phase::Held)
+    }
+
     fn status(&self, now: u64) -> Status {
         let phase = match self.tenure {
             Some(_) => Phase::Serving,
@@ -128,6 +133,8 @@ pub(crate) struct Node {
     clock_skew: u64,
     pub(crate) reads_store: bool,
     pub(crate) stopped: bool,
+    /// From this network time on each serving process of the host publishes the phase `Held`.
+    pub(crate) held_from: Option<u64>,
     pub(crate) paused_until: u64,
     pub(crate) processes: Vec<Process>,
     inbox: Vec<Carried>,
@@ -176,12 +183,16 @@ pub(crate) struct Hosts {
 }
 
 fn agent_of(own: Host, boots: u8) -> Agent {
+    agent_under(own, boots, watch_bounds())
+}
+
+fn agent_under(own: Host, boots: u8, bounds: WatchBounds) -> Agent {
     let mut boot = [0x40 | own.get() as u8; 16];
     boot[0] = boots;
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, u64::from(boots) * 1_000),
-        watch_bounds(),
+        bounds,
         keys(own),
         reporting(own, 3 * H),
     )
@@ -190,18 +201,27 @@ fn agent_of(own: Host, boots: u8) -> Agent {
 
 impl Hosts {
     pub(crate) fn new(hosts: usize, records: Vec<ShardRecord>) -> Self {
-        let placement: Vec<(Host, Partition)> = (1..=hosts as u64)
-            .map(|n| (host(n), Partition(n as u32)))
-            .collect();
+        let apart = |n: u64| (host(n), Partition(n as u32));
+        let placement: Vec<(Host, Partition)> = (1..=hosts as u64).map(apart).collect();
+        Self::placed(&placement, records, watch_bounds())
+    }
+
+    /// One host a row of `placement`, each in the partition the row names, under `bounds`.
+    pub(crate) fn placed(
+        placement: &[(Host, Partition)],
+        records: Vec<ShardRecord>,
+        bounds: WatchBounds,
+    ) -> Self {
         let peers: Vec<Host> = placement.iter().map(|(peer, _)| *peer).collect();
         let nodes = (peers.iter().enumerate())
             .map(|(at, &own)| Node {
                 host: own,
-                agent: agent_of(own, 1),
+                agent: agent_under(own, 1, bounds),
                 boots: 1,
                 clock_skew: at as u64 * 7 * H,
                 reads_store: true,
                 stopped: false,
+                held_from: None,
                 paused_until: 0,
                 processes: (records.iter())
                     .filter(|r| r.owner == own || r.standby == Some(own))
@@ -210,14 +230,14 @@ impl Hosts {
                 inbox: Vec::new(),
                 last_read_on_network_clock: None,
                 latest_read_of_a_sender_whose_heartbeat_arrived: None,
-                newest_sent_heartbeat_taken_from: vec![None; hosts],
+                newest_sent_heartbeat_taken_from: vec![None; placement.len()],
             })
             .collect();
         Self {
             now: 0,
             nodes,
             records,
-            directory: directory(1, &placement),
+            directory: directory(1, placement),
             delivery_delays: Box::new(|_| vec![0]),
             cut_from_every_peer: Vec::new(),
             witnesses: Vec::new(),
@@ -225,6 +245,11 @@ impl Hosts {
             reads_dated_late: Vec::new(),
             view_us: Q,
         }
+    }
+
+    /// The directory every host reads from its next turn on.
+    pub(crate) fn relist(&mut self, directory: Directory<HostProjection>) {
+        self.directory = directory;
     }
 
     pub(crate) fn node(&self, own: u64) -> usize {
@@ -304,7 +329,13 @@ impl Hosts {
                 (Some(_), false) => process.withhold.failed(now),
             }
         }
-        let statuses: Vec<Status> = node.processes.iter().map(|p| p.status(now)).collect();
+        let holds = node.held_from.is_some_and(|from| network >= from);
+        let statuses: Vec<Status> = (node.processes.iter())
+            .map(|p| match holds && p.tenure.is_some() {
+                true => p.held(),
+                false => p.status(now),
+            })
+            .collect();
         let (mut due, later): (Vec<_>, Vec<_>) =
             (node.inbox.drain(..)).partition(|carried| carried.arrives <= network);
         node.inbox = later;
