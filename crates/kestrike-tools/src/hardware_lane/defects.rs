@@ -47,6 +47,15 @@ const DECLARED_INPUTS: &str = "the declared case's `inputs`";
 /// containment of an exit with survivors and its hold write the stop proof's line as `stopped`.
 const LANE_CLOSED: [&str; 3] = ["close_requested", "grace", "stopped"];
 
+/// The member by which the lane says why its read behind a case gave no digest, where a reading
+/// stands ahead of the case: `absent` where its reader found no entry at the mappings path,
+/// `refused` where the reader refused the file, and `failed` for every other read that gave no
+/// facts. `Execution::case_body` of `hardware_run/case.rs` writes it.
+const UNREAD: &str = "mappings_unread";
+
+/// The one word of [`UNREAD`] under which a null `mappings_after` can pass.
+const ABSENT: &str = "absent";
+
 /// Whether `entry` holds the evidence of a release of the record whose digest is `digest`: for each
 /// name of [`RELEASED_RECORDS`], exactly one `observed` event of that name whose `case` equals `id`,
 /// with a `detail` equal to `digest`. An `observed` that is no array holds no event.
@@ -119,9 +128,12 @@ pub(super) fn releases<'e>(
 /// `released` returns the recorded `mappings.sha256` where `entry`, the recorded case of the
 /// declared case `case` in `role`, ends as a release by its own values, and none for every other
 /// entry. An entry ends as a release where the case is a release by its declaration, by
-/// [`releases`], its `mappings_after` is null and [`released_record`] finds the two
-/// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
-/// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry.
+/// [`releases`], its `mappings_after` is null, its [`UNREAD`] is the text [`ABSENT`] and
+/// [`released_record`] finds the two events of that digest among its `observed`. It is the one
+/// rule by which a null `mappings_after` of a case that names a mappings file is no defect:
+/// [`recorded_defects`] passes such an entry. A null under another word, or under none, is the
+/// null of a read the lane's reader refused or could not make, or of a receipt that does not
+/// say which, and passes for no case.
 ///
 /// # Errors
 ///
@@ -137,7 +149,8 @@ fn released<'e>(
     };
     let id = member(case, "the declared case", "id")?;
     let null = matches!(entry.get("mappings_after"), Some(Value::Null));
-    Ok((null && released_record(entry, id, digest)).then_some(digest))
+    let absent = matches!(entry.get(UNREAD), Some(Value::String(word)) if *word == ABSENT);
+    Ok((null && absent && released_record(entry, id, digest)).then_some(digest))
 }
 
 /// The function checks `section` against `platforms`, `profile` and `role` and reports defects in this
@@ -188,7 +201,11 @@ fn released<'e>(
 ///
 /// The lane reads a case's mappings file by its path ahead of the case, for `mappings`, and again
 /// behind it, for `mappings_after`: the digest it then finds, or null where it reads no digest, be it
-/// that no file stands there or that the read fails. A role that follows another waits for that
+/// that no file stands there or that the read fails. Beside such a null, where a reading stands
+/// ahead of the case, the lane says which in `mappings_unread`: `absent` where its reader found
+/// no entry at the path, `refused` where the reader refused the file as too long or as changed
+/// under the read, and `failed` for every other read that gave no facts. A role that follows
+/// another waits for that
 /// role's readiness between the first read and the case's start, and a release and a bind inside
 /// that wait leave another file at the same path, on which the case then runs. So a
 /// `mappings_after` other than the recorded `mappings.sha256` is the defect, and so is an absent
@@ -196,14 +213,19 @@ fn released<'e>(
 ///
 /// One null is no defect. A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS`
 /// is taken as one that releases the binding of that directory, and a release that succeeds has
-/// unlinked the file. The null passes only with the case's own evidence of that release, which the
-/// lane records from the case's `observe: ` lines: among the entry's `observed`, exactly one event
+/// unlinked the file. The null passes only under the lane's word that no entry stood at the path,
+/// a `mappings_unread` that is the text `absent`, and with the case's own evidence of that
+/// release, which the lane records from the case's `observe: ` lines: among the entry's
+/// `observed`, exactly one event
 /// named `mappings-selected` and one named `mappings-released` whose `case` is the case's `id`,
 /// each with a `detail` equal to the recorded `mappings.sha256`. The case prints the first with the
 /// digest of the record it selected its device from and the second with the digest of the record
 /// its successful release consumed under the owner lock, so the two show that the case ran on, and
 /// released, the record the lane read ahead of it. A null with an event missing, repeated, of
-/// another case or of another digest is the defect.
+/// another case or of another digest is the defect. So is a null under `refused`, under `failed`,
+/// under any other value or under no `mappings_unread`: the lane's reader refused the file or
+/// could not read the path, or the receipt, as a lane that wrote no such member left it, does not
+/// say why it holds no digest. The role's `credited` and `first_failure` decide none of this.
 ///
 /// The pass reads the two events from the entry alone, by their `name`, `case` and `detail`. An
 /// entry's `observed` is the receipt's own copy of what the lane appended to the observer's log,
@@ -221,8 +243,8 @@ fn released<'e>(
 /// The rule compares two reads by path and holds no more than they show. It finds a file that
 /// differs at the lane's second read. A file replaced and put back between the two reads passes it,
 /// and neither read is the case's own, so equal digests do not show which file a case that names
-/// `KESTRIKE_MAPPINGS` read. A null does not show that the file is gone, since a read that fails
-/// leaves it too.
+/// `KESTRIKE_MAPPINGS` read. A null shows that no entry stood at the path only under the lane's
+/// word `absent`, which is the receipt's own word as the null is.
 ///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a

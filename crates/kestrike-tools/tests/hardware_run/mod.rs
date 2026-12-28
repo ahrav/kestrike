@@ -557,7 +557,7 @@ fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_
 /// case runs; the added bytes read as zeros and none of them is written. The case starts over the
 /// file as it stood, whose digest it records, and passes, and the lane's read behind it refuses
 /// the file: the role's first failure names the file and the cause, and the case records a null
-/// digest behind its run.
+/// digest behind its run, under the word `refused`.
 #[test]
 fn a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case() {
     let past = past_the_limit();
@@ -581,6 +581,7 @@ fn a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case(
     assert_eq!(member(&mappings, "sha256"), text(&hexdigest(&before)));
     assert_eq!(member(&case, "exit"), integer(0));
     assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    assert_eq!(member(&case, "mappings_unread"), text("refused"));
     let grown = fs::metadata(state.at("mappings")).expect("the mappings file stands");
     assert_eq!(grown.len(), past);
 }
@@ -589,7 +590,8 @@ fn a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case(
 /// length and within the format's byte limit. The lane's second read is a read of the file as it
 /// then stands: the case records the digest of the first bytes ahead of its run and the digest of
 /// the second bytes behind it, each computed here from the case's own copy, and the role stays
-/// credited, since the lane records the two digests and compares none.
+/// credited, since the lane records the two digests and compares none. Beside a digest the case
+/// records no `mappings_unread`.
 #[test]
 fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_digests() {
     let (mut state, reset, root) = reset_role();
@@ -616,6 +618,7 @@ fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_d
         text(&hexdigest(after.as_bytes())),
         "the digest behind the case is the second bytes'"
     );
+    assert_eq!(case.get("mappings_unread"), None);
 }
 
 /// `ends_with_no_mappings_file` runs the reset role with its observer's log at the default place
@@ -623,12 +626,13 @@ fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_d
 /// as the state's path; `then` leaves no regular file at the mappings path. The lane fails
 /// nothing for it: the role ends credited by the lane's own word, with no first failure, and the
 /// case records the digest of the file it started over, computed here from the case's own copy,
-/// its exit and a null digest behind its run. The judge credits no such receipt: its line names
+/// its exit, a null digest behind its run and `unread` as the lane's word for that read. The
+/// judge credits no such receipt: its line names
 /// the first defect of the receipt's own values, the digest at the case's end, and the judge then
 /// reads no file of the run. The observer's log stands at its default place so that a lane which
 /// records the first digest again where its second read finds no file meets no other refusal and
 /// earns the judge's credit.
-fn ends_with_no_mappings_file(then: &str) {
+fn ends_with_no_mappings_file(then: &str, unread: &str) {
     let (mut state, reset, root) = reset_role();
     let before = fs::read(state.at("mappings")).expect("the mappings file reads");
     fs::write(state.at("plan.then"), then.replace("{root}", &root))
@@ -651,6 +655,7 @@ fn ends_with_no_mappings_file(then: &str) {
     assert_eq!(member(&mappings, "sha256"), text(&hexdigest(&before)));
     assert_eq!(member(&case, "exit"), integer(0));
     assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    assert_eq!(member(&case, "mappings_unread"), text(unread));
     assert!(
         !state.at("mappings").is_file(),
         "no regular file stands at the mappings path"
@@ -665,10 +670,10 @@ fn ends_with_no_mappings_file(then: &str) {
 }
 
 /// The stand-in unlinks the mappings file while its case runs, so the lane's read behind the case
-/// finds no file at the path.
+/// finds no entry at the path.
 #[test]
 fn a_mappings_file_removed_while_its_case_runs_ends_with_a_null_digest_the_judge_does_not_credit() {
-    ends_with_no_mappings_file("/usr/bin/unlink '{root}/mappings'\n");
+    ends_with_no_mappings_file("/usr/bin/unlink '{root}/mappings'\n", "absent");
 }
 
 /// The stand-in unlinks the mappings file while its case runs and makes a directory at its path,
@@ -677,5 +682,6 @@ fn a_mappings_file_removed_while_its_case_runs_ends_with_a_null_digest_the_judge
 fn a_directory_in_the_mappings_file_s_place_ends_with_a_null_digest_the_judge_does_not_credit() {
     ends_with_no_mappings_file(
         "/usr/bin/unlink '{root}/mappings' && /usr/bin/mkdir '{root}/mappings'\n",
+        "failed",
     );
 }

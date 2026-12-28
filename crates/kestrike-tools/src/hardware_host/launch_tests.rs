@@ -16,7 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    MappingsRefusal, RevisionError, git_revision, git_revision_until, mappings_facts, mappings_read,
+    MappingsRead, MappingsRefusal, RevisionError, git_revision, git_revision_until, mappings_facts,
+    mappings_read,
 };
 use crate::environ::Environ;
 use crate::fis_controller::MAPPINGS_BYTES;
@@ -602,6 +603,51 @@ fn a_path_that_is_no_regular_file_gives_none() {
     assert_eq!(mappings_facts(scratch.0.as_os_str()), None);
 }
 
+/// The reader tells a path with no entry from each other read that gives no facts. A name the
+/// directory does not hold, a name under a directory that does not stand and the record's own
+/// path once the record is unlinked read as absent. A directory, a FIFO, a path through a regular
+/// file, a name longer than the system takes and a link whose target is gone read
+/// as failed: an entry stands at the path, or its lookup failed for another cause than a missing
+/// entry. The record and a link to it give facts. A reader that takes every failed lookup for a
+/// missing entry reads the path through a file and the long name as absent, and one that asks the
+/// lookup that follows links alone reads the link whose target is gone as absent.
+#[test]
+fn the_reader_tells_a_path_with_no_entry_from_a_read_that_fails() {
+    let scratch = Scratch::new("launch-absent");
+    let at = |name: &str| scratch.0.join(name);
+    let read = |path: &Path| mappings_read(path.as_os_str());
+    let record = at("m");
+    fs::write(&record, b"format=4\n").expect("written");
+    symlink(&record, at("link")).expect("linked");
+    symlink(at("gone"), at("dangling")).expect("linked");
+    fifo(&at("fifo"));
+    for facts in ["m", "link"] {
+        assert!(
+            matches!(read(&at(facts)), Ok(MappingsRead::Facts(_))),
+            "{facts}"
+        );
+    }
+    for absent in ["absent", "absent/m"] {
+        assert_eq!(read(&at(absent)), Ok(MappingsRead::Absent), "{absent}");
+    }
+    let long = "n".repeat(300);
+    // The empty name is the scratch directory itself.
+    for failed in ["", "fifo", "m/m", "dangling", long.as_str()] {
+        assert_eq!(read(&at(failed)), Ok(MappingsRead::Failed), "{failed:?}");
+    }
+    fs::remove_file(&record).expect("unlinked");
+    assert_eq!(
+        read(&record),
+        Ok(MappingsRead::Absent),
+        "the record unlinked"
+    );
+    assert_eq!(
+        read(&at("link")),
+        Ok(MappingsRead::Failed),
+        "a link to the unlinked record"
+    );
+}
+
 /// The test checks two independent results: `mappings_facts` returns `None` for the FIFO, and the
 /// watch of the scratch directory, which counts the opens of the test process alone, records none
 /// during the probe. The control, a nonblocking reader's open of the same FIFO by the test
@@ -928,7 +974,11 @@ fn a_read_or_a_metadata_read_that_fails_gives_no_bytes_and_no_refusal() {
         Ok(None),
         "an open that fails"
     );
-    assert_eq!(mappings_read(OsStr::new("")), Ok(None), "an empty path");
+    assert_eq!(
+        mappings_read(OsStr::new("")),
+        Ok(MappingsRead::Failed),
+        "an empty path"
+    );
 }
 
 /// [`a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits`] runs this probe in a

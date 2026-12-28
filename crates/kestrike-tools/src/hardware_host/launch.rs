@@ -75,6 +75,30 @@ impl fmt::Display for MappingsRefusal {
     }
 }
 
+/// What [`mappings_read`] gives of a path whose file it does not refuse.
+#[derive(Debug, PartialEq)]
+pub(crate) enum MappingsRead {
+    /// The facts of the file's bytes, as [`mappings_facts`] states them.
+    Facts(Object),
+    /// No entry stands at the path: the lookup that follows links found none, and neither did the
+    /// lookup of the path's own last name. An unlink of the file leaves this.
+    Absent,
+    /// Every other read that gives no facts: an empty path, a lookup that fails with another
+    /// error, a link whose target is gone, an entry that is no regular file, and an open, a
+    /// metadata read, a read or a close that fails.
+    Failed,
+}
+
+impl MappingsRead {
+    /// The facts of a read that gave them, and `None` for each other read.
+    pub(crate) fn facts(self) -> Option<Object> {
+        match self {
+            Self::Facts(facts) => Some(facts),
+            Self::Absent | Self::Failed => None,
+        }
+    }
+}
+
 type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
 /// The revision of the checkout at `top`: `git -C <top>/scripts rev-parse HEAD` started with exactly
@@ -240,22 +264,26 @@ fn stopped(child: &mut Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -
 /// refers to no regular file, where the lookup, the open, the metadata read, a read or the close
 /// fails, for a file longer than [`MAPPINGS_BYTES`] bytes, and for a read that returns another
 /// count of bytes than the opened descriptor reported. The hardware lane's reader of the file,
-/// `mappings_read`, tells the last two, its refusals, from the rest.
+/// `mappings_read`, tells the last two, its refusals, from the rest, and among the rest a path
+/// with no entry from each other read.
 pub fn mappings_facts(path: &OsStr) -> Option<Object> {
-    mappings_read(path).unwrap_or(None)
+    mappings_read(path).ok().and_then(MappingsRead::facts)
 }
 
 /// `mappings_read` is the hardware lane's one reader of the mappings file, and [`mappings_facts`]
 /// states the facts it returns.
 ///
-/// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`:
-/// `mappings_read` returns `Ok(None)` for an empty path, for a lookup that fails and for a path
-/// that names no regular file. Another process's write lease causes the open to fail, and
-/// `mappings_read` returns `Ok(None)` for an open that fails.
+/// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`.
+/// `mappings_read` returns [`MappingsRead::Absent`] where that lookup finds no entry and the
+/// lookup of the path's own last name, which follows no link there, finds none either, so a link
+/// whose target is gone is an entry at the path. It returns [`MappingsRead::Failed`] for an
+/// empty path, for a lookup that fails otherwise and for a path that names no regular file.
+/// Another process's write lease causes the open to fail, and
+/// `mappings_read` returns [`MappingsRead::Failed`] for an open that fails.
 /// If the path changes after lookup, `regular_bytes` opens the replacement with
-/// `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns `Ok(None)` if the opened descriptor refers to a
-/// non-regular file, where the metadata read or a read fails, and where the close fails behind a
-/// read the bound admits.
+/// `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns [`MappingsRead::Failed`] if the opened
+/// descriptor refers to a non-regular file, where the metadata read or a read fails, and where
+/// the close fails behind a read the bound admits.
 ///
 /// The reader opens the path once and judges the descriptor it opened: the read goes through the
 /// fault controller's [`fill`], which stops one byte past [`MAPPINGS_BYTES`], and the count of
@@ -268,16 +296,27 @@ pub fn mappings_facts(path: &OsStr) -> Option<Object> {
 /// `mappings_read` returns [`MappingsRefusal::TooLong`] where the opened regular file reports, or
 /// the read returns, more than [`MAPPINGS_BYTES`] bytes, and [`MappingsRefusal::Changed`] where
 /// the read returns, within that limit, another count of bytes than the descriptor reported.
-pub(crate) fn mappings_read(path: &OsStr) -> Result<Option<Object>, MappingsRefusal> {
+pub(crate) fn mappings_read(path: &OsStr) -> Result<MappingsRead, MappingsRefusal> {
     if path.is_empty() {
-        return Ok(None);
+        return Ok(MappingsRead::Failed);
     }
     let pure = paths::pure_bytes(path.as_bytes());
     let pure = OsStr::from_bytes(&pure);
-    if !fs::metadata(pure).is_ok_and(|named| named.is_file()) {
-        return Ok(None);
+    match fs::metadata(pure) {
+        Ok(named) if named.is_file() => {}
+        Ok(_) => return Ok(MappingsRead::Failed),
+        Err(error) => {
+            let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+            let absent = gone(&error) && fs::symlink_metadata(pure).is_err_and(|own| gone(&own));
+            return Ok(if absent {
+                MappingsRead::Absent
+            } else {
+                MappingsRead::Failed
+            });
+        }
     }
-    Ok(regular_bytes(pure)?.map(|data| facts(path, &data)))
+    let read = regular_bytes(pure)?.map(|data| MappingsRead::Facts(facts(path, &data)));
+    Ok(read.unwrap_or(MappingsRead::Failed))
 }
 
 fn regular_bytes(path: &OsStr) -> Result<Option<Vec<u8>>, MappingsRefusal> {
