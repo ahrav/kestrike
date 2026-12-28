@@ -78,22 +78,11 @@ pub(crate) fn load_figures(text: &str) -> Option<String> {
         .then(|| figures.join(" "))
 }
 
-/// `opened` returns the regular file at `path`, opened for reading, and `None` for any other entry. It pins the entry with no link followed at its last name and nothing opened for data, reads the type on the pin, and opens the pinned file through the pin's descriptor path. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. The file is returned only where its device and inode are the pin's.
+/// `opened` returns the regular file at `path`, opened for reading, and `None` for any other entry. It takes the entry through [`state::unfollowed`], by the directory ahead of the path's last name and that name: the entry is pinned with no link followed at its last name and nothing opened for data, its type is read on the pin, and a regular file is opened through the pin's descriptor path and handed on only where its device and inode are the pin's. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. For an entry of another type that helper hands on the pin, which `opened` refuses by its own read of the type. A last name that is not UTF-8 reads as no entry.
 fn opened(path: &Path) -> Option<File> {
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let pin = (OpenOptions::new().read(true).custom_flags(flags).open(path)).ok()?;
-    let pinned = pin.metadata().ok()?;
-    if !pinned.is_file() {
-        return None;
-    }
-    let through = format!("/proc/thread-self/fd/{}", pin.as_raw_fd());
-    let reading = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(through);
-    let file = reading.ok()?;
-    let read = file.metadata().ok()?;
-    ((read.dev(), read.ino()) == (pinned.dev(), pinned.ino())).then_some(file)
+    let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
+    let file = state::unfollowed(dir, name).ok()??;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 fn within(file: File, limit: usize) -> Option<Vec<u8>> {
