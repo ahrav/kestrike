@@ -4847,6 +4847,21 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         shared.record["recovery_share"],
         serde_json::json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1})
     );
+    let mut unopened = whole(&scratch);
+    for open in &mut unopened.opens {
+        open.open = super::owner::Opened::Refused;
+    }
+    for (ran, why) in [
+        (Err("no tenure".to_owned()), "no run stood"),
+        (Ok(&unopened), "each open was refused"),
+    ] {
+        let shared = Attached {
+            recovery_share: Some(share),
+            ..Attached::scripted()
+        };
+        let ended = cell_ended(run, ran, released(), judge, provenance(), shared);
+        assert_eq!(ended.record.get("recovery_share"), None, "{why}");
+    }
     let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
     assert_eq!(
         (ran.concurrency, member(&plain, "concurrency")),

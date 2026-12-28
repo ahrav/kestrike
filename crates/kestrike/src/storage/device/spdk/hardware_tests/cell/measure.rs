@@ -244,8 +244,10 @@ pub(crate) fn journal_laid(
     let record = plan.shape.record.take();
     plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency, kind));
     let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
-    let (_, config, _) = plan.shape.plan(false).map_err(|error| refused(&error))?;
-    let share = config.volume().recovery.io;
+    let share = plan
+        .shape
+        .recovery_share()
+        .map_err(|error| refused(&error))?;
     let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
     let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
     if end == End::Refill && plan.restart_span_s < floor {

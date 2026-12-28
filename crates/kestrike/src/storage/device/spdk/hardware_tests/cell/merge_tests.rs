@@ -7246,7 +7246,12 @@ fn a_closed_unit_s_record_holds_no_member_of_an_open_journal_and_an_open_one_hol
     );
 }
 
-fn planted_run(unit: &Scratch, ran: &Ran, serial: &str, owner: u32) -> Value {
+fn planted_run(
+    unit: &Scratch,
+    (ran, share): (&Ran, Option<crate::storage::HostShare>),
+    serial: &str,
+    owner: u32,
+) -> Value {
     let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
     let (header, text) = (tape.header(), ran.samples.text());
     let mut inputs = inputs(unit.path());
@@ -7270,6 +7275,7 @@ fn planted_run(unit: &Scratch, ran: &Ran, serial: &str, owner: u32) -> Value {
     let attached = super::record::Attached {
         clock: "segment",
         journal: super::journal::Word::Plan,
+        recovery_share: share,
         ..super::record::Attached::scripted()
     };
     let (sets, run) = (
@@ -7283,12 +7289,25 @@ fn planted_run(unit: &Scratch, ran: &Ran, serial: &str, owner: u32) -> Value {
     sealed(&inputs, end, true).record
 }
 
+fn opened_share(ran: &Ran) -> Option<crate::storage::HostShare> {
+    let opening = ran.journal.opening?;
+    Some(crate::storage::HostShare {
+        bytes: opening.share_bytes,
+        interval: opening.share_interval,
+        owners: 1,
+    })
+}
+
 fn open_pair(ran: &Ran) -> Pair {
+    open_pair_stating(ran, opened_share(ran))
+}
+
+fn open_pair_stating(ran: &Ran, share: Option<crate::storage::HostShare>) -> Pair {
     let quiet = super::binding::spawn_quiet();
     let units = [Scratch::new(), Scratch::new()];
     let records = [
-        planted_run(&units[0], ran, "vol0a", 0),
-        planted_run(&units[1], ran, "vol0b", 2),
+        planted_run(&units[0], (ran, share), "vol0a", 0),
+        planted_run(&units[1], (ran, share), "vol0b", 2),
     ];
     Pair {
         run: private_scratch(),
@@ -7315,6 +7334,83 @@ super::binding::head_form! {
         let (ran, _) = super::journal_tests::run_of(&plan, super::phases_tests::WARM_TAPE);
         assert_eq!(ran.cut, None);
         ran
+    }
+
+    /// For a named shape on `ebs`, the journal plan supplies 67,108,864 bytes per 1,000,000 ticks for one owner. The merge requires each unit's `recovery_share` to match the share in its journal opening.
+    #[test]
+    fn a_named_shape_under_an_open_journal_states_its_opening_s_share_and_the_merge_holds_the_two_to_one() {
+        use super::inputs_tests::{admitted, given};
+        use super::measure_tests::{cell_checked, on_low_cpus};
+        let scratch = Scratch::new();
+        let whole = admitted(&scratch);
+        let workload = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+        let mut text = WORKLOAD.to_owned();
+        for (from, to) in [
+            ("\"kind\":\"made\"", "\"kind\":\"ebs\""),
+            ("\"object_bytes\":[4096,1048576]", "\"object_bytes\":[4096,200000]"),
+            ("\"large_object_bytes\":1048576", "\"large_object_bytes\":200000"),
+        ] {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text = text.replace(from, to);
+        }
+        std::fs::write(&workload, text).unwrap();
+        let named = json!(super::shape::Values::absent(2)).to_string();
+        let file = scratch.path().join("shape.json");
+        std::fs::write(&file, named).unwrap();
+        let words = [
+            ("SHAPE", file.to_str().unwrap()),
+            ("CLOCK", "segment"),
+            ("JOURNAL", "plan"),
+            ("CLASS", "characterization"),
+        ];
+        let asked = given(&whole, &words);
+        let read = on_low_cpus(|| cell_checked(&|name| asked.get(name).cloned().map(Into::into)));
+        let checked = read.unwrap_or_else(|why| panic!("{why}")).plan.shape;
+        let record = checked.record.clone().expect("the named record");
+        assert_eq!(record.share(), None, "a named record carries no share of its own");
+        assert!(record.journal().is_some(), "the plan's journal is laid into the named record");
+        let planned = crate::storage::HostShare {
+            bytes: 64 << 20,
+            interval: 1_000_000,
+            owners: 1,
+        };
+        assert_eq!(checked.recovery_share(), Ok(planned), "the share of the checked plan");
+
+        let mut plan = super::journal_tests::journaled_plan();
+        plan.shape.record = Some(record);
+        let (ran, _) = super::journal_tests::run_of(&plan, super::phases_tests::WARM_TAPE);
+        assert_eq!(ran.cut, None);
+        let stated = plan.shape.recovery_share();
+        assert_eq!(stated, Ok(planned), "the share of the plan that the run's attaches took");
+        let pair = open_pair_stating(&ran, stated.ok());
+        let share = json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1});
+        for unit in &pair.records {
+            let opening = &unit["journal_opening"];
+            let opened = (&opening["share_bytes"], &opening["share_interval_us"]);
+            assert_eq!(opened, (&share["bytes"], &share["interval"]), "{opening}");
+            assert_eq!(unit["recovery_share"], share);
+        }
+        let (exit, merged) = pair.merged(None);
+        assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+        assert_eq!(merged["recovery_share"], share);
+        drop(pair);
+
+        type Change = fn(&mut Value);
+        let differing: [(&str, Change); 4] = [
+            ("the fixture's share", |record| {
+                record["recovery_share"] = json!({"bytes": 1_u64 << 40, "interval": 1, "owners": 1});
+            }),
+            ("other bytes", |record| record["recovery_share"]["bytes"] = json!(67_108_865)),
+            ("another interval", |record| record["recovery_share"]["interval"] = json!(999_999)),
+            ("no share", |record| {
+                drop(record.as_object_mut().unwrap().remove("recovery_share"));
+            }),
+        ];
+        for (name, change) in differing {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(OTHER), "an opening beside {name}: {refusal}");
+        }
     }
 
     #[test]

@@ -179,7 +179,8 @@ recovery_share of null, of bytes, an interval or owners of 0, or of more than 12
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
 clock, which the measure command refuses beside it; a journal_opening whose region_blocks stand outside the
-plan's 256 to 16387 or whose share reads 0; a phase whose drain reads other than whole, whose staged fill bytes
+plan's 256 to 16387 or whose share reads 0, or whose share's bytes and interval are not those of the unit's
+recovery_share; a phase whose drain reads other than whole, whose staged fill bytes
 stand below its acknowledged ones, whose records are not the acknowledged fills of its samples or whose
 acknowledged bytes stand below those fills' body bytes; and, in a class other than characterization, a restart
 that opened other than warm;
@@ -1176,6 +1177,12 @@ impl Opening {
             && self.share_bytes > 0
             && self.share_interval_us > 0
     }
+
+    /// A unit's opening must match its `recovery_share` in byte count and interval.
+    fn shares(&self, unit: Option<&Keyed<Shared>>) -> bool {
+        let opening = (self.share_bytes, self.share_interval_us);
+        unit.is_some_and(|Keyed(share)| (share.bytes, share.interval) == opening)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1899,10 +1906,13 @@ impl Record {
             ("open", (Some(store), Some(opening), Some(phases))) => {
                 let ran = phases.len();
                 let planned = |Keyed(opening): &Keyed<Opening>| opening.planned();
+                let shares =
+                    |Keyed(opening): &Keyed<Opening>| opening.shares(self.recovery_share.as_ref());
                 store == "memory"
                     && self.clock != "scripted"
                     && (opening.is_some() || ran == 0)
                     && opening.as_ref().is_none_or(planned)
+                    && opening.as_ref().is_none_or(shares)
                     && phases.values().all(|Keyed(phase)| phase.whole())
                     && (self.phases.len()..=PHASES.len()).contains(&ran)
                     && (PHASES.iter().take(ran)).all(|phase| phases.contains_key(*phase))

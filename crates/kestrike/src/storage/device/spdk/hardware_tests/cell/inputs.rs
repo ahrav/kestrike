@@ -541,10 +541,12 @@ checkpoint that the store's record names, replays the blocks above its cut and o
 restart whose warm load is refused opens cold and opens a new journal: RECORD's opens state it, and the merge
 takes such a unit under the class characterization alone.
 RECORD states under recovery_share the recovery I/O share that each tenure's storage stood under, as bytes,
-interval and owners. With no shape record and the shipped clock provider it is the share of the host's plan
+interval and owners, and a run in which no tenure opened states none. With no shape record and the shipped
+clock provider it is the share of the host's plan
 for the workload's kind, against which checkpoint writes are charged as the product's are. Under the
 scripted clock, whose polls read tick 0, and beside a shape record it is the fixture's share of 1099511627776
-bytes a tick, which never binds.
+bytes a tick, which never binds. Under an open journal it is the share of the journal's plan, beside a shape
+record too, and journal_opening states the same bytes and interval.
 RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
 slower store lowers a journal's pace; under journal_opening the region's blocks, the recovery share's bytes
 and interval, the pass's pace in nanoseconds a unit and its run in units a command, of the run's last opening;

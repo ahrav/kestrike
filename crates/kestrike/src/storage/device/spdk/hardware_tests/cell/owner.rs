@@ -411,7 +411,8 @@ impl Shape {
     }
 
     pub(crate) fn recovery_share(&self) -> Result<crate::storage::HostShare, String> {
-        Ok(self.fixture(IO_UNIT, 1, 1)?.recovery.io)
+        let (_, config, _) = self.plan(false)?;
+        Ok(config.volume().recovery.io)
     }
 
     pub(super) fn plan(

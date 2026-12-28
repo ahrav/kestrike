@@ -6,7 +6,7 @@ use super::clocked::Note;
 use super::inputs::{Base, Inputs};
 use super::journal::{Journaled, Opening, Word};
 use super::ops::{Drained, Written};
-use super::owner::{Cpus, Cut, FORM};
+use super::owner::{Cpus, Cut, FORM, Opened};
 use super::phases::{Busy, End, PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
@@ -140,6 +140,7 @@ pub(crate) struct Attached {
     pub(crate) journal: Word,
     /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
     pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
+    /// The record includes the plan's recovery I/O share when the share exists and at least one entry in `ran.opens` has `open != Opened::Refused`.
     pub(crate) recovery_share: Option<crate::storage::HostShare>,
 }
 
@@ -410,7 +411,8 @@ fn ended_with(
     record["concurrency"] = json!(slots);
     let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
     record["fills_in_flight"] = json!(fills);
-    if let Some(share) = attached.recovery_share {
+    let attach = |ran: &Ran| ran.opens.iter().any(|open| open.open != Opened::Refused);
+    if let Some(share) = attached.recovery_share.filter(|_| ran.is_some_and(attach)) {
         record["recovery_share"] = super::shape::share_json(share);
     }
     if let Some(gets) = attached.gets_in_flight {
