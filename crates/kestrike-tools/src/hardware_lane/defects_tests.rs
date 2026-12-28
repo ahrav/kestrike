@@ -605,7 +605,7 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
             r#", [["section", "cases", 0, "mappings_after"], {after}],
                 [["section", "cases", 0, "observed"], [{}]]{}"#,
             events.join(", "),
-            word.map(&unread).unwrap_or_default()
+            word.map(unread).unwrap_or_default()
         )
     };
     let released = [event("selected", &read, A), event("released", &read, A)];

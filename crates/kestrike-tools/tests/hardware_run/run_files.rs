@@ -673,6 +673,9 @@ fn reworded(recorded: &str, logged: &str) -> String {
     )
 }
 
+/// An edit of a receipt, by one of the three functions below.
+type Edit = fn(&mut Object);
+
 /// The receipt `whole` with the lane's word of its read behind the first case set to `absent`.
 fn worded_absent(whole: &mut Object) {
     first_case(whole).insert("mappings_unread", text("absent"));
@@ -709,24 +712,25 @@ fn ended_with_no_word(whole: &mut Object) {
 #[test]
 fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit() {
     let past = super::past_the_limit();
-    let directory = "/usr/bin/mkdir \"$record\"\n".to_owned();
+    let directory = "/usr/bin/mkdir \"$record\"\n";
     let grown = format!("/usr/bin/truncate -s {past} \"$record\"\n");
-    let rows: [(&str, &str, u8, &[fn(&mut Object)], &str); 3] = [
+    let absent: Edit = worded_absent;
+    let rows = [
+        (directory, "failed", 0, vec![absent], "the word 'absent'"),
         (
-            &directory,
-            "failed",
-            0,
-            &[worded_absent],
-            "the word 'absent'",
-        ),
-        (
-            &grown,
+            grown.as_str(),
             "refused",
             1,
-            &[summed_as_credited, worded_absent],
+            vec![absent, summed_as_credited],
             "the word 'absent'",
         ),
-        (&directory, "failed", 0, &[ended_with_no_word], "no word"),
+        (
+            directory,
+            "failed",
+            0,
+            vec![ended_with_no_word as Edit],
+            "no word",
+        ),
     ];
     let judged = rows.map(|(behind, word, code, edits, recorded)| {
         let mut state = release_ending(RELEASES, behind);
@@ -765,7 +769,7 @@ fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit
     let logged = judged.map(|(.., logged)| logged);
     let written = ["failed", "refused", "failed"].map(|word| (word, Some(text(word))));
     assert_eq!(logged, written, "each exit event holds the lane's word");
-    let mut state = release_ending(RELEASES, &directory);
+    let mut state = release_ending(RELEASES, directory);
     let observer = state.observer();
     let receipt = state
         .lane(RELEASE, &["--observer", &observer])
