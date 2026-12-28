@@ -209,7 +209,8 @@ enum Asked<'w> {
 }
 
 /// The run of a bind command: the program and its words in, and its exit status and the first line of its
-/// standard output back, or the error of a program that did not start.
+/// standard output back. Its error has two causes: a program that did not start, and a program that ran
+/// while the read of its output or the wait for its end failed. Behind the second the bind command ran.
 pub(crate) type Bind<'a> = &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitStatus, Vec<u8>)>;
 
 /// What a word reads and does beside its files: the unit's configuration directory, the run of
