@@ -713,6 +713,13 @@ fn outside_capped_beside_today_on_two_directory_versions() {
     }
 }
 
+/// Whether `OZS_SHAPES` names this shape, as in [`shapes`], or is not set.
+fn shapes_named(sizes: &[u64]) -> bool {
+    let short = format!("{}x{}", sizes.len(), sizes[0]);
+    let named = std::env::var("OZS_SHAPES").ok();
+    named.is_none_or(|named| named.split(',').any(|one| one == short))
+}
+
 /// The shapes that `OZS_SHAPES` names, as `4x3` for four partitions of three, or all of [`SHAPES`].
 fn shapes() -> Vec<&'static [u64]> {
     let named = std::env::var("OZS_SHAPES").ok();
@@ -785,12 +792,13 @@ fn outside_a_restarted_agent_on_the_older_directory_keeps_its_shard_where_a_reco
 }
 
 /// One observer is cut off from a whole partition, and of the other hosts outside it `hears` still hear one of its
-/// hosts, drawn, while no message is lost otherwise. 400 runs a row by lot.
+/// hosts, drawn, while no message is lost otherwise. `OZS_RUNS` runs a row by lot, or 400.
 #[test]
 fn outside_capped_beside_today_by_the_hosts_that_still_hear_the_owner() {
     if !asked() {
         return;
     }
+    let runs = std::env::var("OZS_RUNS").map_or(400, |runs| runs.parse().unwrap());
     let shapes: [&[u64]; 7] = [
         &[2, 2, 2, 2],
         &[3, 3, 3, 3],
@@ -801,11 +809,14 @@ fn outside_capped_beside_today_by_the_hosts_that_still_hear_the_owner() {
         &[6, 6, 6, 6, 6, 6, 6, 6],
     ];
     for sizes in shapes {
+        if !shapes_named(sizes) {
+            continue;
+        }
         for windows in [40, 200] {
-            for hears in [1, 2, 3, 4, 6, 8] {
+            for hears in [1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28] {
                 let mut draws = SplitMix64::new(83);
                 let version = Version::even(sizes);
-                let cases: Vec<Case> = (0..400)
+                let cases: Vec<Case> = (0..runs)
                     .filter_map(|at| {
                         let partition = draws.below(sizes.len() as u64) as u32;
                         let members = version.members(partition);
