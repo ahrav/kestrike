@@ -14211,7 +14211,9 @@ fn kill_behind_a_lifecycle_lock_that_another_command_frees_reads_its_kind_and_si
     let unit = super::super::cell::units::unit_name(base, 1);
     let (held, launched) = opened(dir);
     let run = |refused: bool| {
-        let other = RefCell::new(Some(commands::lifecycle(dir).unwrap()));
+        let other = RefCell::new(Some(
+            super::super::io2::tenure_tests::lifecycle_once_free(dir).unwrap(),
+        ));
         let (readings, steps) = (Cell::new(0_u32), RefCell::new(Vec::new()));
         let step = |name: &'static str| {
             let kept = other.borrow().is_some();
