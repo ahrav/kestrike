@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use kestrike_tools::measure::reader::{Value, parse};
 use kestrike_tools::measure::sha256;
 
+use crate::model_links::runs::{UNREAD_WITHIN, unread};
 use crate::paths::tests::Scratch;
 use crate::restart::{bounded, bounded_started};
 use crate::scratch_support::scratch_root;
@@ -1327,21 +1329,49 @@ fn an_owner_that_ends_no_byte_of_a_phase_reads_idle() {
 }
 
 #[test]
-fn an_entry_at_the_record_exits_2_unchanged_and_a_write_that_fails_exits_3() {
+fn a_failed_write_exits_3_a_closed_output_exits_0_and_an_entry_at_the_record_exits_2_unchanged() {
     let mut case = Case::new();
     case.write();
-    let record = case.scratch.0.join("host-record");
-    let mut full = started(&case.words(&record));
-    let sink = File::options().write(true).open("/dev/full");
-    full.stdout(sink.expect("/dev/full opens"))
-        .stderr(Stdio::piped());
-    let full = full.process_group(0).spawn().expect("the tool starts");
-    let output = bounded_started(full, WITHIN);
-    let err = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(3), "{err}");
-    assert!(err.contains("the lines are not written whole"), "{err}");
-    let written = fs::read(&record).expect("the record stands");
-    numbers(&parse(&written).expect("whole"), &[("exit", 0)]);
+    let at = |name: &str| case.scratch.0.join(name);
+    let unwritten = |why: &str| format!("measure-host: the lines are not written whole: {why}\n");
+    let full = File::options().write(true).open("/dev/full");
+    let full = Stdio::from(full.expect("/dev/full opens"));
+    let pipe = unread(io::pipe().expect("a pipe"), "measure-host", UNREAD_WITHIN);
+    let [written, ..] = [
+        (
+            "host-record",
+            full,
+            unwritten("No space left on device (os error 28)"),
+        ),
+        (
+            "unread",
+            Stdio::from(pipe),
+            unwritten("Broken pipe (os error 32)"),
+        ),
+        ("closed", Stdio::null(), String::new()),
+    ]
+    .map(|(name, sink, said)| {
+        let status = if said.is_empty() { 0 } else { 3 };
+        let mut tool = started(&case.words(&at(name)));
+        tool.stdout(sink).stderr(Stdio::piped());
+        if status == 0 {
+            // SAFETY: the closure calls `close` and reads `errno`, both async-signal-safe after fork.
+            unsafe {
+                tool.pre_exec(|| match libc::close(1) {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                });
+            }
+        }
+        let tool = tool.process_group(0).spawn().expect("the tool starts");
+        let output = bounded_started(tool, WITHIN);
+        let err = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!((output.status.code(), err), (Some(status), said), "{name}");
+        let written = fs::read(at(name)).expect("the record stands");
+        numbers(&parse(&written).expect("whole"), &[("exit", 0)]);
+        written
+    });
+    let record = at("host-record");
     let (code, out, _) = ended(started(&case.words(&record)));
     assert_eq!((code, out.as_str()), (Some(2), ""));
     assert_eq!(fs::read(&record).expect("the record stands"), written);

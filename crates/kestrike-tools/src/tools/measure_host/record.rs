@@ -1,3 +1,5 @@
+//! `text` sets the record's `exit` from the judgment alone, so a figure's record reads 0 even when `run` exits 3 on a failed write of the `HOST` lines.
+
 use super::command::Call;
 use super::figure::{Figures, Latency, Shared};
 use super::unit::{Refusal, Unit, listed};
