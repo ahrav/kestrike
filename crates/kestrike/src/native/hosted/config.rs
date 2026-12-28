@@ -489,9 +489,8 @@ impl Config {
     ///
     /// The first failing check, in the order of [`ConfigError`]'s variants.
     pub(crate) fn validate(self) -> Result<Valid, ConfigError> {
-        let (endpoint, parts) = self.checked(self.dataplane.engine_bytes)?;
-        // THE WHOLE IS HELD AT LOAD: a comparison and no debit, ahead of the reservation, the arena's map and the environment's start. Each stage keeps its own charge behind it.
-        held(&parts, self.dataplane.engine_bytes)?;
+        // THE WHOLE IS HELD AT LOAD: the checks' last step is a comparison and no debit, ahead of the reservation, the arena's map and the environment's start. Each stage keeps its own charge behind it.
+        let (endpoint, _) = self.checked(self.dataplane.engine_bytes)?;
         // THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE: the budget is new here, so the debit is held against the stated limit whole.
         let mut budget = EngineBudget::new(self.dataplane.engine_bytes);
         self.charge_entries(&mut budget)?;
@@ -512,15 +511,15 @@ impl Config {
     ///
     /// The first failing check of the value other than the budget's, as a start refuses it; `EntryBytes`, naming `entries`, where the entries' bytes cannot be formed; and `EngineBytes`, naming `dataplane.engine_bytes` and the overflowing part, where the running sum of the parts passes `usize`.
     pub fn engine_bytes_needed(&self) -> Result<usize, ConfigError> {
-        let (_, parts) = self.checked(usize::MAX)?;
-        held(&parts, usize::MAX)
+        let (_, sum) = self.checked(usize::MAX)?;
+        Ok(sum)
     }
 
-    /// Every check of the value but the budget's, in the order of [`ConfigError`]'s variants, with the endpoint's validated shape and the parts of what the value's start charges. `limit` is the limit a refusal of the entries' bytes carries: the stated one for a start, and `usize::MAX` for the sizing call, which reads no limit of the value.
+    /// Every check of the value, in the order of [`ConfigError`]'s variants, the budget's last: the endpoint's validated shape and the sum of what the value's start charges, which `limit` holds. `limit` is the one limit the value is held against, which a refusal of the entries' bytes and of the sum carries: the stated one for a start, and `usize::MAX` for the sizing call, which reads no limit of the value.
     fn checked(
         &self,
         limit: usize,
-    ) -> Result<(ValidEndpointConfig<ClientRequest>, Parts), ConfigError> {
+    ) -> Result<(ValidEndpointConfig<ClientRequest>, usize), ConfigError> {
         let arena = (self.dataplane.arena().validate()).map_err(ConfigError::Arena)?;
         // A WATCHED DEADLINE IS POSITIVE: the bring-up's watchdogs read a zero deadline as one already passed.
         if !watchable(self.dataplane.recovery) {
@@ -637,7 +636,7 @@ impl Config {
             return Err(ConfigError::Entries);
         }
         let parts = self.parts(&arena, &shape, &endpoint, burst, limit)?;
-        Ok((endpoint, parts))
+        Ok((endpoint, held(&parts, limit)?))
     }
 
     /// What a start from this value charges its one budget, part by part in the order the start charges them, each under the name a refusal gives it. CALLED, NOT COPIED: each part's bytes come from the size function its own constructor charges by, and no arithmetic of a charge stands here. `arena` is the validated arena's part, `shape` and `endpoint` the endpoint's shape as given and as validated, and `burst` the burst's charge, which the checks formed. A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE: where a part's own function gives no size, the part is counted at no byte, and the stage that builds it refuses the value as it does without this sum.
