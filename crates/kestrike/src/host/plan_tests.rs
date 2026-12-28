@@ -5993,3 +5993,126 @@ fn four_gets_of_one_client_wait_behind_two_fills_and_read_their_objects() {
         assert_eq!(get.as_ref(), Some(&read), "GET {at}");
     }
 }
+
+fn numbered(n: u64) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[..8].copy_from_slice(&n.to_le_bytes());
+    key[31] = 0x69;
+    key
+}
+
+const LARGEST_UNITS: u64 = 63;
+
+#[test]
+fn a_claim_passes_behind_the_removals_of_two_unwritten_journal_blocks_and_refuses_behind_one_more()
+{
+    use crate::storage::{Crc32c, ReserveError, WorkBudget};
+    let config = Config {
+        volume_bytes: 4 << 30,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let body = config.object_bytes as usize;
+    let work = || WorkBudget::new(1 << 16);
+    let removals = 2 * super::removes_a_block();
+    for n in 0..=removals {
+        let reserved = storage.reserve(Some(4), Some(body), &mut work());
+        let completed = (reserved.expect("a claim on a volume with room")).complete(
+            numbered(n),
+            u64::MAX,
+            &mut work(),
+        );
+        let Ok(completed) = completed else {
+            panic!("object {n} binds");
+        };
+        let published = completed.publish(4, &mut work());
+        assert!(published.is_ok(), "object {n} publishes");
+    }
+    let own = Suffix {
+        session: (1 << 32) | 2,
+        start: 0,
+        certified: 0,
+        end: 64,
+    };
+    let shard = crate::net::ownership::Shard::new(1).expect("a nonzero shard");
+    let layout = plan.layout();
+    let opened = storage
+        .with_suffix(|log| log.open((Crc32c::detect(), shard), (SUFFIX.limits, &layout), own, 0));
+    assert_eq!(
+        opened.ok(),
+        Some(true),
+        "premise: the tenure's suffix log opens"
+    );
+    for n in 0..removals {
+        let ended = storage.invalidate(&numbered(n), 4, &mut work());
+        assert!(
+            ended.is_ok_and(|ended| ended.removed.is_some()),
+            "object {n} is removed"
+        );
+    }
+    let domain = storage.domain_report().expect("a watermarked volume");
+    assert_eq!(
+        (domain.retired_units, domain.retired_limit),
+        (removals * LARGEST_UNITS, removals * LARGEST_UNITS + 1),
+        "premise: no block of the log is written, so each removed object's units stand retired"
+    );
+    let claimed = storage.reserve(Some(4), Some(body), &mut work());
+    assert!(
+        claimed.is_ok(),
+        "a claim passes behind the objects whose REMOVE records two journal blocks hold: {:?}",
+        claimed.err()
+    );
+    drop(claimed);
+    let ended = storage.invalidate(&numbered(removals), 4, &mut work());
+    assert!(ended.is_ok_and(|ended| ended.removed.is_some()));
+    assert_eq!(
+        storage.reserve(Some(4), Some(body), &mut work()).err(),
+        Some(ReserveError::RetiredPressure),
+        "one removed object more meets the allowance"
+    );
+}
+
+#[test]
+fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_blocks_removals_by_the_volume()
+ {
+    let allowance = |volume_bytes: u64| {
+        let config = Config {
+            volume_bytes,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the configuration plans");
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        let payload = plan.storage.geometry().payload_units();
+        (marks.retired_units, marks.low_units, payload)
+    };
+    let by_puts = 2 * u64::from(super::PUTS) * LARGEST_UNITS + 1;
+    let by_blocks = 2 * super::removes_a_block() * LARGEST_UNITS + 1;
+    assert_eq!((by_puts, by_blocks), (505, 6_931));
+    let (retired, low, payload) = allowance(1 << 25);
+    assert_eq!(
+        (retired, low, payload / 128 < by_puts),
+        (by_puts, 1 + 4 * LARGEST_UNITS + by_puts, true),
+        "32 MiB: the PUT cap's value stands"
+    );
+    let (retired, low, payload) = allowance(1 << 30);
+    assert_eq!(
+        (retired, low),
+        (payload / 128, 1 + 4 * LARGEST_UNITS + payload / 128),
+        "1 GiB: one payload unit in 128"
+    );
+    assert!(by_puts < retired && retired < by_blocks, "1 GiB: {retired}");
+    let prefix = planned(&configured()).expect("the lab plan").layout().units;
+    let least = (prefix + 128 * by_blocks) * IO_UNIT as u64;
+    let (retired, _, payload) = allowance(least - IO_UNIT as u64);
+    assert_eq!((retired, payload), (by_blocks - 1, 128 * by_blocks - 1));
+    let (retired, low, payload) = allowance(least);
+    assert_eq!(
+        (retired, low, payload),
+        (by_blocks, 1 + 4 * LARGEST_UNITS + by_blocks, 887_168),
+        "from 887,168 payload units on the removals of two blocks stand"
+    );
+    assert_eq!(allowance(1 << 40).0, by_blocks, "1 TiB");
+}

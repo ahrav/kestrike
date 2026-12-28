@@ -58,7 +58,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_bytes);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 4119);
+    assert_eq!(units_bind.rest, 4095);
 }
 
 #[test]
@@ -288,6 +288,26 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "In the column of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From 64 GiB \
          on the count is `keys_max`",
     );
+    let allowance = |volume: u64| {
+        let plan = planned(&configured(volume, 1024, EXTENT_PAYLOAD - 64).unwrap());
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        let largest = plan.storage.largest_geometry().total_units();
+        (marks.retired_units - 1, largest)
+    };
+    let ((small, charge), (full, _)) = (allowance(32 << 20), allowance(1024 * GIB));
+    assert_eq!((small % charge, full % charge), (0, 0));
+    page.states(&format!(
+        "The allowance is the units of {} objects of the largest size and one unit, or one payload unit in \
+         {} where that is more, up to the units of {} such objects and one unit: two journal blocks hold the \
+         REMOVE records of {} objects. Where the largest object is {} bytes the allowance reaches that \
+         value from {} payload units on.",
+        small / charge,
+        super::super::ALLOWANCE_SHARE,
+        full / charge,
+        2 * super::super::removes_a_block(),
+        grouped(EXTENT_PAYLOAD - 64),
+        grouped(super::super::ALLOWANCE_SHARE * (full + 1))
+    ));
 
     let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
     page.states(&format!(

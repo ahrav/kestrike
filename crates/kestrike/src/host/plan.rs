@@ -153,8 +153,6 @@
 //! - The plan rejects a sizing when the bound is zero. When the unit term is zero, one resident of `c` units
 //!   leaves fewer free units than the floor requires.
 //!   The check tests whether the free-unit floor holds with one maximum-size object resident.
-//! - The retired allowance is `2 * puts * largest + 1` units.
-//!   The allowance covers retired units until storage reclaims them.
 //! - An eviction's victim must fit the allowance
 //!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
 //!   the eviction's hand until storage reclaims the retired units.
@@ -182,7 +180,7 @@ use crate::net::{
     Caps, EndpointConfig, EndpointConfigError, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
 };
 
-use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
+use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block};
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
 
@@ -236,6 +234,9 @@ const CHANGES_A_KEY: u64 = 4;
 const JOURNAL_MAX: u64 = 1024;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
+/// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
+/// low-unit mark on small volumes.
+const ALLOWANCE_SHARE: u64 = 128;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
@@ -538,11 +539,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
-/// The deployer sizes two storage terms from the PUT cap `puts`:
 ///
-/// - The retired allowance is `2 * puts * largest + 1` units. Storage refuses every claim when retired units
-///   reach or exceed the allowance. With `2 * puts` maximum-size victims retired, a claim still meets the
-///   retired-unit limit.
 /// - The free-slot floor is the slots the keys do not take, so maintenance looks for a victim
 ///   while occupied object slots exceed `keys`, counting `Filling` slots and slots with in-flight
 ///   evictions as free.
@@ -559,9 +556,11 @@ fn watermarked(
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
-    let retired = (u64::from(puts).checked_mul(2))
-        .and_then(|victims| victims.checked_mul(largest))
-        .and_then(|units| units.checked_add(1));
+    let payload = bare.geometry().payload_units();
+    let charges = |objects: u64| objects.checked_mul(2)?.checked_mul(largest)?.checked_add(1);
+    let retired = charges(u64::from(puts))
+        .zip(charges(removes_a_block()))
+        .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
     let free = config.volume.slot_count.checked_sub(keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)

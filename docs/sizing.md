@@ -79,11 +79,11 @@ percent of the units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 434,241 | 173,689 | 51,076 | 13,773 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,896 | 236,137 | 63,710 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,634 | 297,825 | 80,356 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,390 | 263,461 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,464 |
+| 4 GiB | 1,834,944 | 434,139 | 173,587 | 50,974 | 13,674 |
+| 16 GiB | 1,831,802 | 1,831,802 | 802,794 | 236,035 | 63,608 |
+| 20 GiB | 1,830,628 | 1,830,628 | 1,012,532 | 297,723 | 80,254 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,288 | 263,359 |
+| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,362 |
 | 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
@@ -94,6 +94,16 @@ percent of the units or more at every publication behind the fill.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
+- **The plan holds units free for the objects an owner removes.** The units
+  of an evicted or invalidated object return once the journal block that
+  holds its REMOVE record is durable, and until then they count against the
+  retired allowance, at which every fill is refused. The allowance is the
+  units of 8 objects of the largest size and one unit, or one payload unit in
+  128 where that is more, up to the units of 110 such objects and one unit:
+  two journal blocks hold the REMOVE records of 110 objects. Where the
+  largest object is 253,888 bytes the allowance reaches that value from
+  887,168 payload units on. The low-unit mark holds the allowance free, so
+  the counts of the table where the units bind are lower by it.
 - **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
   holds one bit for each object slot and each unit of 4 KiB, and the plan
   holds it to 67,108,864 bytes. At 1,024 keys a volume of
