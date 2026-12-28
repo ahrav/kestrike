@@ -147,6 +147,7 @@ fn configured(attachment: &str) -> Config {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 1 << 20,
+        engine_bytes: 1 << 28,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }

@@ -239,6 +239,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::the_usage_text_and_the_statuses_are_one_table
   run::tests::the_one_command_line_reads_into_its_words_and_every_other_reads_as_none
   run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
+  run::tests::the_status_descriptor_s_words_read_behind_the_one_form_alone
+  run::tests::a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
@@ -267,6 +269,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
+  supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
   supervise_tests::a_supervision_s_end_names_the_word_s_status
   supervise_tests::a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record
   supervise_tests::status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands
@@ -690,8 +693,8 @@ lock_check() {
 
 commit_changes() {
   local status marks
-  status=$(git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(git -C "$1" ls-files -v 2> /dev/null) || return 1
+  status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
+    && marks=$(deadline 60s git -C "$1" ls-files -v 2> /dev/null) || return 1
   marks=$(grep -v '^H ' <<< "$marks" || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
@@ -704,11 +707,11 @@ commit_record() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed why=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
-  if ! found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
+  if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
     why="Git reads no repository at the lane's start"
   elif [ ! "$found" -ef "$top" ]; then
     why="the lane starts below the top of its repository"
-  elif ! found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
+  elif ! found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
     || [[ ! $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     why="HEAD names no commit"
   elif ! changed=$(commit_changes "$top"); then
@@ -728,7 +731,7 @@ commit_check() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed
   local -x GIT_NO_REPLACE_OBJECTS=1
   [ -n "$LANE_COMMIT" ] || return 0
-  found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
+  found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
   changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
   [ "$found" != "$LANE_COMMIT" ] || [ -n "$changed" ] || return 0
   rm -f -- "$EVIDENCE/commit.txt" || true
@@ -975,13 +978,14 @@ listings() {
 # a job's log keeps: the whole seconds from the suite's start to its end, or to the end of its stop at the watchdog,
 # and the watchdog it ran under, as `step` writes a step's. A watchdog holds a multiple of its suite's measured run
 # on the runner class that runs the lane, and that line is the measure for the runner of the job.
+# The lane clears `$EVIDENCE/*.outcomes` so the judge reads only records from this run.
 judge() {
   local -
   local watchdog=$1 code copier out ended waited began=$SECONDS unwritten=
   shift
   code=0 waited=0
-  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json}) \
-    || fail "the lane could not unlink run.txt, exit.txt or report.json in the evidence and starts no suite"
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json} "$EVIDENCE"/*.outcomes) \
+    || fail "the lane could not unlink run.txt, exit.txt, report.json or an outcome record in the evidence and starts no suite"
   coproc COPY { set -C; exec cat 3>&1 > "$EVIDENCE/run.txt"; }
   copier=$COPY_PID
   exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
@@ -1247,6 +1251,10 @@ workspace() {
   # one level in every selection `build` finds the three targets of the steps ahead of it built.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
+  # Incremental compilation is off, which lowers the peak memory of the compiler of the library's test target.
+  # Cargo's dev profile takes 256 codegen units under incremental compilation and 16 without it, so the lane sets
+  # the 256 it builds with. Both hold for every step, since Cargo builds a unit again where its profile differs.
+  export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
   commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1370,16 +1378,19 @@ workspace() {
   # working directory, so `$BUILT` resolves even when the checkout path contains whitespace. A case of the suite
   # that starts the launcher can build the binary again between two test binaries; Cargo runs one test binary at
   # a time, so that build ends before Cargo starts the next one.
+  # PEAK_RSS_OUTCOMES names EVIDENCE. For each test binary with libtest's harness, the runner passes a `--logfile`
+  # path and copies that log to `<binary>.<runner's process ID>.outcomes` in EVIDENCE when the binary ends. The
+  # judge reads those records under `--outcomes`.
   runner_variable
-  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
-    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
+  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
+    WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary
+  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
-  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG bash --posix -c '\unset -f cargo &&
+  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_INCREMENTAL bash --posix -c '\unset -f cargo &&
     "$@" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&
     "$@" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&
     "$@" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&
@@ -3174,7 +3185,7 @@ quint() {
 # the pinned nightly; then the frame target and the worker's campaign and parser targets, each for the seconds its
 # inventory row declares.
 fuzz() {
-  local dir=crates/kestrike/fuzz seeds runs code listing
+  local dir=crates/kestrike/fuzz seeds runs code listing lse=()
   read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
@@ -3204,7 +3215,8 @@ fuzz() {
   rm -f -- "$EVIDENCE/exit.txt"
   step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
-  deadline 20m cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
+  [ "$(uname -m)" != aarch64 ] || lse=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse")
+  deadline 20m "${lse[@]}" cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
     "$EVIDENCE/seeds" -- -max_total_time="$FRAME_SECONDS" -dict="$PWD/$dir/frame.dict" \
     -artifact_prefix="$EVIDENCE/artifacts/" > "$EVIDENCE/run.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -3234,12 +3246,13 @@ campaign_fuzz() {
   local flags="-Zsanitizer=address -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4"
   flags+=" -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table"
   flags+=" -Cllvm-args=-sanitizer-coverage-trace-compares -Cdebug-assertions"
+  [ "$(uname -m)" != aarch64 ] || flags+=" -Ctarget-feature=+lse -Clink-arg=-Wl,-z,start-stop-gc"
   rm -rf --one-file-system --preserve-root=all "$EVIDENCE/campaign-control"
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
   deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$LIBRARY_TEST_UNITS" \
     cargo "+$NIGHTLY" test --locked --release -p kestrike \
-    --test sim_worker --no-run --target x86_64-unknown-linux-gnu --message-format=json \
+    --test sim_worker --no-run --target "$(uname -m)-unknown-linux-gnu" --message-format=json \
     > "$EVIDENCE/campaign-build.json" 2> "$EVIDENCE/campaign-build.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the instrumented worker build exited $code"

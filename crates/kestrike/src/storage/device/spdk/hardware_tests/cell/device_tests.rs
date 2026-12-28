@@ -5456,11 +5456,11 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
     let rigs = [
         (
             include_str!("device.rs"),
-            "        let _ = volume.poll_storage(0, out);\n",
+            "        let _ = volume.poll_storage(now_us, out);\n",
         ),
         (
             include_str!("sim.rs"),
-            "        step(\n            volume,\n",
+            "        let control = self.control.as_ref().expect(\"an attached disk\");\n",
         ),
     ];
     for (source, poll) in rigs {
@@ -5496,7 +5496,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(start.concat(), forward, "{start:?}");
     let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
     let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
-    let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
+    let tried = body(device, "\n    fn try_attach_under<'s>(", "\n    }\n").concat();
     let under = body(device, "\n    pub(super) fn start_under(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     let gate = body(
@@ -6525,7 +6525,8 @@ fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_t
     );
 }
 
-/// Each source module of `mod.rs` is `pub(super)` and each test module private, and each item a sibling owner names
+/// Each source module of `mod.rs` is `pub(super)` and each test module private but `measure_tests`, which is open to
+/// the parent module for the two helpers the batch's cases call, and each item a sibling owner names
 /// stands `pub(crate)` once: the rig and every field of it, `Shape` and its four sizing methods, the command entry
 /// points with `Var`, `Owner` and `Kind`, and the `measure` and `ops` items a sibling's steps call.
 #[test]
@@ -6534,7 +6535,9 @@ fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
     let mut sources = 0;
     for line in modules.lines().filter(|line| line.contains("mod ")) {
         let name = line.rsplit(' ').next().unwrap().trim_end_matches(';');
-        if name.ends_with("_tests") {
+        if name == "measure_tests" {
+            assert_eq!(line, "pub(super) mod measure_tests;", "{line}");
+        } else if name.ends_with("_tests") {
             assert_eq!(line, format!("mod {name};"), "{line}");
         } else {
             assert_eq!(line, format!("pub(super) mod {name};"), "{line}");

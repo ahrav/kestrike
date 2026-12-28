@@ -1231,7 +1231,7 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.8.0.0/16 via 10.0.1.1 src ens6",
         "10.8.0.0/33 via 10.0.1.1",
         "10.8.0.0/016 via 10.0.1.1",
-        "10.8.0.0/08 via 10.0.1.1",
+        "10.0.0.0/08 via 10.0.1.1",
         "10.8.0.0/+16 via 10.0.1.1",
         "ten.eight/16 via 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 mtu lock",
@@ -1266,6 +1266,82 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
             "{route}: {batch:?}"
         );
     }
+}
+
+/// The binder rejects a destination prefix with any host bit set and a
+/// route number outside canonical decimal.
+#[test]
+fn a_route_that_a_release_would_replay_as_another_refuses_the_bind() {
+    let gateway = "10.8.0.0/16 via 10.0.1.1";
+    let mut rows: Vec<(String, String)> = [
+        ("10.8.0.1/16 scope link", "10.8.0.0/16 scope link"),
+        ("10.8.0.1/16 via 10.0.1.1", gateway),
+        ("10.0.0.0/08 via 10.0.1.1", "10.0.0.0/8 via 10.0.1.1"),
+        ("10.8.0.0/16 scope 0253", "10.8.0.0/16 scope 253"),
+        ("10.8.0.0/16 scope +253", "10.8.0.0/16 scope 253"),
+        ("10.8.0.0/16 scope 255", "10.8.0.0/16 scope 254"),
+        ("10.8.0.0/16 scope nowhere", "10.8.0.0/16 scope host"),
+    ]
+    .map(|(refused, bound)| (refused.to_owned(), bound.to_owned()))
+    .into();
+    for (refused, bound) in [
+        ("metric 08", "metric 8"),
+        ("metric 010", "metric 10"),
+        ("metric +5", "metric 5"),
+        ("metric 00", "metric 0"),
+        ("realm 010", "realm 10"),
+        ("realms 010/5", "realms 10/5"),
+        ("realms 5/010", "realms 5/10"),
+        ("realm 65536", "realm 65535"),
+    ] {
+        rows.push((format!("{gateway} {refused}"), format!("{gateway} {bound}")));
+    }
+    for metric in [
+        "mtu",
+        "advmss",
+        "window",
+        "ssthresh",
+        "cwnd",
+        "initcwnd",
+        "initrwnd",
+        "reordering",
+        "hoplimit",
+    ] {
+        for lock in ["", "lock "] {
+            rows.push((
+                format!("{gateway} {metric} {lock}010"),
+                format!("{gateway} {metric} {lock}10"),
+            ));
+        }
+    }
+    for (metric, limit) in [("hoplimit", 255), ("mtu", 65_520), ("advmss", 65_495)] {
+        for lock in ["", "lock "] {
+            rows.push((
+                format!("{gateway} {metric} {lock}{}", limit + 1),
+                format!("{gateway} {metric} {lock}{limit}"),
+            ));
+        }
+    }
+    assert_eq!(rows.len(), 39);
+    let bound_as_listed = |route: &str| {
+        let listed = format!("{PREFIX_ROUTE}{route} \n");
+        let batch = released_batch(&primary(), &listed)?;
+        Some(route_commands(&batch).iter().any(|run| run == route))
+    };
+    let admitted: Vec<&str> = (rows.iter())
+        .filter(|(refused, _)| bound_as_listed(refused).is_some())
+        .map(|(refused, _)| refused.as_str())
+        .collect();
+    assert_eq!(admitted, [] as [&str; 0], "these routes bound");
+    let lost: Vec<&str> = (rows.iter())
+        .filter(|(_, bound)| bound_as_listed(bound) != Some(true))
+        .map(|(_, bound)| bound.as_str())
+        .collect();
+    assert_eq!(
+        lost,
+        [] as [&str; 0],
+        "these routes did not bind and replay as listed"
+    );
 }
 
 /// `ip` lists `rtt` and `rttvar` rounded: in whole milliseconds below one

@@ -80,6 +80,7 @@
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
+//!   For `E = 0`, [`SuccessorRule::Checkpoint`] requires the first checkpoint's session to belong to generation `g`.
 //!   [`Record::succeeds`] refuses any other successor.
 //! - KEY-PER-ATTACH: the reservation key of the attach entry numbered `n` is epoch 1 and incarnation `n + 1`
 //!   ([`attachment_key`]). The volume assigns each event a unique sequence number, so distinct attach entries derive
@@ -189,6 +190,10 @@ pub enum CodecError {
     Coverage {
         entries: u64,
         ceiling: u64,
+    },
+    PageCap {
+        cap: u64,
+        limit: u64,
     },
 }
 
@@ -1371,12 +1376,14 @@ impl ShardRecord {
         )
     }
 
+    pub(crate) fn bounds_session(&self, session: u64) -> bool {
+        crate::storage::Session::is_activated(session)
+            && session >> 32 == self.generation.get()
+            && session <= self.current_session()
+    }
+
     pub(crate) fn names_own_session(&self) -> bool {
-        self.checkpoint.is_none_or(|named| {
-            crate::storage::Session::is_activated(named.session)
-                && named.session >> 32 == self.generation.get()
-                && named.session <= self.current_session()
-        })
+        (self.checkpoint).is_none_or(|named| self.bounds_session(named.session))
     }
 }
 
@@ -5255,6 +5262,11 @@ mod tests {
     fn fenced_beside_passes_a_gone_or_marked_latest_entry_of_every_other_host_and_names_the_first_that_fails()
      {
         use EventKind::{Attach, Detach, Ended, Force, Gone};
+        let fence = crate::failover::takeover::FENCE;
+        assert_eq!(
+            fence, 2,
+            "the table holds the answers of takeover fence 2: write the answers of the version this build keeps"
+        );
         let (own, other, third) = (host(11), host(12), host(13));
         let event = |seq: u32, kind: EventKind, host: Host, instance| AttachmentEvent {
             seq,
@@ -5277,7 +5289,7 @@ mod tests {
         };
         let paired = [recorded(12, 0xE2, 1)];
         let unmarked = Err(Unmarked::Host(other));
-        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 19] = [
+        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 20] = [
             (
                 "a gone entry",
                 vec![event(1, Gone, other, bound)],
@@ -5287,6 +5299,16 @@ mod tests {
             (
                 "an ended entry and its mark, the pair kept",
                 vec![event(1, Ended, other, bound), event(2, Detach, other, None)],
+                &paired,
+                Ok(()),
+            ),
+            (
+                "an ended entry, a third host's gone entry, then the mark",
+                vec![
+                    event(1, Ended, other, bound),
+                    event(2, Gone, third, Some(instance(23))),
+                    event(3, Detach, other, None),
+                ],
                 &paired,
                 Ok(()),
             ),
@@ -5408,7 +5430,23 @@ mod tests {
                 Ok(&held),
                 "{what}"
             );
-            assert_eq!(held.fenced_beside(own), expected, "{what}");
+            assert_eq!(
+                held.fenced_beside(own),
+                expected,
+                "{what}: the fence's rule changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
+            let pinned = [
+                "an ended entry and its mark, the pair kept",
+                "an ended entry, a third host's gone entry, then the mark",
+            ];
+            let mark = pinned.contains(&what).then_some((1, instance(22)));
+            assert_eq!(
+                held.deposed(other),
+                mark,
+                "{what}: the owner's mark changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
             assert_eq!(
                 held.fenced_beside(other),
                 Err(Unmarked::Host(own)),

@@ -1607,7 +1607,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified";
+    b"fleet-v123-a-hold-s-row-names-the-first-report-sealed-under-it-and-a-composition-s-hold-reaches-the-agent-through-its-cell";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2225,7 +2225,7 @@ impl Report {
         if self.config.scenario.repairs() {
             let volumes = &self.volumes;
             lines.push(format!(
-                "fleet: {id} volumes stalled {:?} lost {:?} retained {} latched {} released {} calls-at-release {:?} calls {} made {} created {:?} flipped {} cold {:?} fresh-refused {:?} crashed {:?} guarded {} replaced {:?} stranded {:?}",
+                "fleet: {id} volumes stalled {:?} lost {:?} retained {} latched {} released {} calls-at-release {:?} calls {} made {} created {:?} flipped {} cold {:?} fresh-refused {:?} crashed {:?} replaced {:?} stranded {:?}",
                 volumes.stalled,
                 volumes.lost,
                 volumes.retained,
@@ -2239,7 +2239,6 @@ impl Report {
                 volumes.cold,
                 volumes.fresh_refused,
                 volumes.crashed,
-                volumes.guarded,
                 self.evidence.replaced,
                 volumes.stranded,
             ));
@@ -4082,6 +4081,7 @@ struct Episode {
 
 struct Settled {
     at: usize,
+    round: u64,
     served: bool,
     inside: bool,
     beside: bool,
@@ -4109,7 +4109,10 @@ struct Fleet<'c> {
     window: bool,
     /// The cell whose restarted tenure has not yet an active client session.
     recovering: Option<usize>,
-    watched: Vec<Watched>,
+    /// Each entry pairs a watch with its first and last fleet rounds.
+    watched: Vec<(Watched, (u64, u64))>,
+    /// Each entry identifies a volume fault by shard, start round, and optional end round.
+    volume_faults: Vec<(u32, u64, Option<u64>)>,
     activations: Vec<(usize, Tenure, Host, BringUp)>,
     crashes: u32,
     reconciled: Reconciled,
@@ -4243,6 +4246,7 @@ struct Fleet<'c> {
     duty_counts: DutyCounts,
     /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
     duty_drops: DutyDrops,
+    duty_moves: DutyMoves,
     /// The stale read the serving duties' store serves next, and whether it served one.
     stale_read: StaleRead,
     /// Each serving-duty write whose reply was unknown, by key, with whether it changed the value it conditioned on.
@@ -4560,6 +4564,7 @@ impl<'c> Fleet<'c> {
             window: false,
             recovering: None,
             watched: Vec::new(),
+            volume_faults: Vec::new(),
             activations: Vec::new(),
             crashes: 0,
             reconciled: Reconciled::default(),
@@ -4622,6 +4627,7 @@ impl<'c> Fleet<'c> {
             degraded: Default::default(),
             duty_counts: DutyCounts::default(),
             duty_drops: DutyDrops::default(),
+            duty_moves: DutyMoves::default(),
             stale_read: StaleRead::default(),
             duty_unknowns: DutyUnknowns::default(),
             faulted: None,
@@ -5562,10 +5568,16 @@ impl<'c> Fleet<'c> {
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
             Purpose::Neighbour | Purpose::Beside => {
+                let rising = self.rises.iter().any(|rise| {
+                    rise.at != at
+                        && rise.active_at.is_none()
+                        && self.cells[rise.at].holder == rise.member
+                });
                 self.neighbours.push(Settled {
                     at,
+                    round: self.round,
                     served,
-                    inside: self.window || !self.rises.is_empty(),
+                    inside: self.window || rising,
                     beside: purpose == Purpose::Beside,
                     loss,
                 });
@@ -6423,6 +6435,7 @@ impl<'c> Fleet<'c> {
             inner: DutyCounted {
                 counts: counts.keys.clone(),
                 drops: DutyDrops::default(),
+                moves: DutyMoves::default(),
                 unknowns: DutyUnknowns::default(),
                 ends: waves::EndAt::default(),
                 fault: handoff_faults::FaultHook::default(),
@@ -6446,6 +6459,7 @@ impl<'c> Fleet<'c> {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
             drops: self.duty_drops.clone(),
+            moves: self.duty_moves.clone(),
             unknowns: self.duty_unknowns.clone(),
             stale: StaleRead::default(),
             ends: self.waves.ends.clone(),
@@ -6459,6 +6473,7 @@ impl<'c> Fleet<'c> {
     fn duty_views(&self, at: usize) -> oracles::Views {
         let counts = self.duty_counts.borrow();
         let drops = self.duty_drops.borrow();
+        let moves = self.duty_moves.borrow();
         let cell = &self.cells[at];
         let mut views = oracles::Views::default();
         for key in cell.keys() {
@@ -6474,6 +6489,7 @@ impl<'c> Fleet<'c> {
             };
             *read += reads;
             views.drops += dropped;
+            views.moved += moves.count(&key);
             views.writes += writes - dropped;
         }
         views
@@ -6508,7 +6524,7 @@ impl<'c> Fleet<'c> {
                 .as_ref()
                 .is_some_and(|serving| serving.owner.authority_report().state == State::Serving);
             let (now, then) = (self.duty_views(neighbor.at), neighbor.duty);
-            self.watched.push(Watched {
+            let watched = Watched {
                 shard: cell.placement.shard,
                 requested: self.hosts_requests(neighbor.at) != neighbor.requests,
                 moved: cell.seen(&self.store) != neighbor.seen || !serves,
@@ -6518,13 +6534,15 @@ impl<'c> Fleet<'c> {
                     other: now.other - then.other,
                     writes: now.writes - then.writes,
                     drops: now.drops - then.drops,
+                    moved: now.moved - then.moved,
                     rounds: self.round - neighbor.round,
                     faulted,
                     splits,
                 },
                 waits: (!self.hosts.is_empty())
                     .then(|| oracles::Waits::of(&cell.judged_waits(neighbor.waits))),
-            });
+            };
+            self.watched.push((watched, (neighbor.round, self.round)));
         }
     }
 
@@ -6586,15 +6604,17 @@ impl<'c> Fleet<'c> {
         };
         (self.neighbours.iter())
             .filter(|settled| (!settled.beside && covered(settled)) || !settled.served)
-            .filter(|settled| !self.exempt(self.cells[settled.at].placement.shard.get()))
+            .filter(|settled| {
+                let shard = self.cells[settled.at].placement.shard.get();
+                !self.exempt(shard, (settled.round, settled.round))
+            })
             .collect()
     }
 
-    fn exempt(&self, shard: u32) -> bool {
-        let volumes = &self.volumes;
-        self.log.exempt.contains(&shard)
-            || volumes.stalled.contains(&shard)
-            || volumes.lost.contains(&shard)
+    /// [`HostLog::exempt`] excuses a shard for the whole run, and a fault of its volume excuses an observation whose
+    /// fleet-round interval `rounds` overlaps the fault interval ([`Fleet::faulted_during`]).
+    fn exempt(&self, shard: u32, rounds: (u64, u64)) -> bool {
+        self.log.exempt.contains(&shard) || self.faulted_during(shard, rounds)
     }
 
     fn reconcile(&mut self) {
@@ -6755,8 +6775,8 @@ impl<'c> Fleet<'c> {
             false => Vec::new(),
         };
         let watched: Vec<Watched> = (self.watched.iter())
-            .filter(|watch| !self.exempt(watch.shard.get()))
-            .copied()
+            .filter(|(watch, rounds)| !self.exempt(watch.shard.get(), *rounds))
+            .map(|&(watch, _)| watch)
             .collect();
         let judged = self.judged_neighbours(&watched);
         let neighbour_gets: Vec<_> = (judged.iter())
@@ -7379,6 +7399,28 @@ fn duties_acknowledged_each(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
+#[derive(Debug, Default)]
+pub(crate) struct Moves {
+    held: std::collections::BTreeMap<Key, (crate::storage::store::Version, u64)>,
+    batch: bool,
+    pending: Option<Key>,
+}
+
+impl Moves {
+    pub(crate) fn count(&self, key: &Key) -> u64 {
+        self.held.get(key).map_or(0, |held| held.1)
+    }
+
+    fn raise(&mut self, key: &Key, version: crate::storage::store::Version) -> bool {
+        let above = (self.held.get(key)).is_none_or(|held| version > held.0);
+        let held = self.held.entry(*key).or_insert((version, 0));
+        held.0 = held.0.max(version);
+        above
+    }
+}
+
+pub(crate) type DutyMoves = std::rc::Rc<std::cell::RefCell<Moves>>;
+
 /// The serving duties' volume-record writes that are drops of ended pairs ([`drops_ended_pairs`]), by key: their
 /// count, and each recorded pair the committed ones removed, in commit order.
 pub(crate) type DutyDrops =
@@ -7471,6 +7513,7 @@ pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
     pub(crate) drops: DutyDrops,
+    pub(crate) moves: DutyMoves,
     pub(crate) unknowns: DutyUnknowns,
     pub(crate) stale: StaleRead,
     /// The transfer whose target's attach this store ends just before the transfer write, in the planned handoff's
@@ -7490,6 +7533,12 @@ impl Store for DutyCounted {
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
         // An unavailable reply stands, and the aim waits for a read that returns a value.
         let read = Ok(self.inner.read(key)?);
+        if let (Key::Volume(_), Ok(Some(item))) = (key, &read) {
+            let mut moves = self.moves.borrow_mut();
+            if moves.raise(key, item.version) && moves.batch {
+                moves.pending = Some(*key);
+            }
+        }
         let aimed = match (key, self.stale.aimed.get()) {
             (Key::Page(shard, _), Some((of, Stale::Page))) => (*shard == of).then_some(Stale::Page),
             (Key::Shard(shard), Some((of, Stale::Record))) => {
@@ -7517,6 +7566,7 @@ impl Store for DutyCounted {
             current.value = other.encode();
             self.stale.aimed.set(None);
             self.stale.served.set(true);
+            self.moves.borrow_mut().pending = None;
             return Ok(Some(current));
         }
         let at = match aimed {
@@ -7529,7 +7579,19 @@ impl Store for DutyCounted {
         };
         self.stale.aimed.set(None);
         self.stale.served.set(true);
+        self.moves.borrow_mut().pending = None;
         Ok(Some(earlier))
+    }
+
+    fn read_all(
+        &mut self,
+        keys: &[Key],
+    ) -> Vec<Result<Option<Item>, crate::storage::store::Unavailable>> {
+        use crate::storage::store::sim::Armed;
+        self.batch(true);
+        let reads = keys.iter().map(|key| self.read(key)).collect();
+        self.batch(false);
+        reads
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -7566,6 +7628,9 @@ impl Store for DutyCounted {
             handoff_faults::Act::Answer(outcome) => outcome,
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
+        if let (Key::Volume(_), Outcome::Committed(version)) = (key, outcome) {
+            self.moves.borrow_mut().raise(key, version);
+        }
         if let Some(read) = drop {
             // The store committed this drop inside this call when the key's versions grew and the last holds the
             // drop's bytes. The reply does not say: a commit can come with an unknown reply and a `Committed` reply
@@ -7599,6 +7664,16 @@ impl crate::storage::store::sim::Armed for DutyCounted {
     fn disarm(&mut self, before: usize) {
         self.inner.disarm(before);
     }
+
+    fn batch(&mut self, open: bool) {
+        let mut moves = self.moves.borrow_mut();
+        moves.batch = open;
+        if let Some(key) = moves.pending.take().filter(|_| !open)
+            && let Some(held) = moves.held.get_mut(&key)
+        {
+            held.1 += 1;
+        }
+    }
 }
 
 /// The store of a tenure's serving duties inside its holder host's store outages: inside an outage window of
@@ -7621,6 +7696,18 @@ impl<S: Store> Store for HostOut<S> {
         match self.out() {
             true => Err(crate::storage::store::Unavailable),
             false => self.inner.read(key),
+        }
+    }
+
+    fn read_all(
+        &mut self,
+        keys: &[Key],
+    ) -> Vec<Result<Option<Item>, crate::storage::store::Unavailable>> {
+        match self.out() {
+            true => (keys.iter())
+                .map(|_| Err(crate::storage::store::Unavailable))
+                .collect(),
+            false => self.inner.read_all(keys),
         }
     }
 

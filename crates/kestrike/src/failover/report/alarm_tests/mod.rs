@@ -51,6 +51,7 @@ mod near_cap;
 mod owner_states;
 pub(crate) mod rises;
 mod status_rows;
+mod thresholds;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
@@ -1981,7 +1982,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 93);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 95);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2008,8 +2009,9 @@ fn the_lsn_budget_row_holds_its_siblings_form() {
     }
 }
 
-/// The rows that page, a chosen subset of the protocol events whose numbers are all derived; the other such rows
-/// ship at `ticket`. A row a later change adds as a paging row joins this list.
+/// The rows that page: a chosen subset of the protocol events whose numbers are all derived, the other such rows
+/// shipping at `ticket`, and `owner-report-stale`, whose one threshold stands on the basis `owner`. A row a later
+/// change adds as a paging row joins this list.
 const PAGING: &[&str] = &[
     "store-regression",
     "store-instance-change",
@@ -2022,6 +2024,7 @@ const PAGING: &[&str] = &[
     "suffix-only",
     "enumeration-foreign",
     "registrant-foreign",
+    "owner-report-stale",
     "self-suspect-host",
     "replacement-held",
     "replacement-exhausted",
@@ -2318,6 +2321,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("hold-device", "entries.recovery.next", "stop".into()),
         ("hold-store", "entries.recovery.next", "stop".into()),
         ("handoff-due", "entries.role", "standby".into()),
+        ("owner-report-stale", "entries.serving", "withdrawn".into()),
         ("registrant-ended", "entries.serving", "withdrawn".into()),
         (
             "recovery-stuck",
@@ -3204,7 +3208,8 @@ fn the_counters_follow_each_contract_resets_table() {
     assert_eq!(refusals(named), []);
 }
 
-fn row_at(catalog: &Value, id: &str) -> usize {
+/// The index of the row `id` among `catalog`'s rows.
+pub(crate) fn row_at(catalog: &Value, id: &str) -> usize {
     let rows = catalog["rows"].as_array().unwrap();
     rows.iter().position(|row| row["id"] == id).unwrap()
 }
@@ -4571,12 +4576,19 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             2,
             "{signal}: the row's count of clean ticks that read their store ends the firing"
         );
-        let short = vec![whole; again.saturating_sub(1)].concat();
-        let steps = [control.clone(), short, gap, control.clone()].concat();
+        let short = vec![whole.clone(); again.saturating_sub(1)].concat();
+        let ahead = [control.clone(), short, gap].concat();
+        let steps = [ahead.clone(), control.clone()].concat();
         assert_eq!(
             fired(row, &steps).len(),
             1,
             "{signal}: a tick whose store flag reads false counts as no clean tick"
+        );
+        let resumed = [ahead, whole, control.clone()].concat();
+        assert_eq!(
+            fired(row, &resumed).len(),
+            2,
+            "{signal}: the clean ticks ahead of a tick whose store flag reads false stay counted"
         );
         let mut partial = control.clone();
         for step in &mut partial {
@@ -4706,11 +4718,18 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             }
             let steps = around(gap.clone());
             assert_eq!(fired(&row, &steps).len(), 1, "{id}: {field} holds its gap");
-            let counted = [control.clone(), short.clone(), vec![gap], control.clone()].concat();
+            let ahead = [control.clone(), short.clone(), vec![gap]].concat();
+            let counted = [ahead.clone(), control.clone()].concat();
             assert_eq!(
                 fired(&row, &counted).len(),
                 1,
                 "{id}: {field} holds its gap out of the row's count of clear statuses"
+            );
+            let resumed = [ahead, vec![clean()], control.clone()].concat();
+            assert_eq!(
+                fired(&row, &resumed).len(),
+                2,
+                "{id}: the clear statuses ahead of a {field} gap stay counted"
             );
             let mut at_once = row.clone();
             at_once.as_object_mut().unwrap().remove(AGAIN);
@@ -4862,12 +4881,15 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
 
 #[test]
 fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
+    use crate::failover::report::status::verdict_at;
+    use crate::failover::zone_loop::evidence::HostEvidence;
     use crate::failover::zone_loop::status::Blocker;
     type Set = fn(&mut ZonePart);
     let blocked: Set = |part| part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
     let unread: Set = |part| part.blockers[Blocker::StoreUnavailable.position()] = 1;
     let unfenced: Set = |part| {
         part.classes[controls::slot(CLASSES, Class::Fresh)] = 1;
+        part.hosts.verdicts[verdict_at(HostEvidence::Lost)] = 1;
         part.owners_lost_unfenced = 1;
     };
     let listed: Set = |part| {
@@ -4894,30 +4916,38 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
             part.flags.store = store;
             controls::Step::Status(vec![part])
         };
-        let history = |clear: u64, held: bool| -> Vec<controls::Step> {
+        let history = |clear: u64, held: bool, behind: u64| -> Vec<controls::Step> {
             let first = (1..=window).map(|tick| status(tick, true, true));
             let gap = (1..=clear).map(|at| status(window + at, false, true));
             let unread = held.then(|| status(window + clear + 1, false, false));
             let from = window + clear + 2;
+            let cleared = (from..from + behind).map(|tick| status(tick, false, true));
+            let from = from + behind;
             let second = (from..from + window).map(|tick| status(tick, true, true));
-            first.chain(gap).chain(unread).chain(second).collect()
+            let ahead = first.chain(gap).chain(unread);
+            ahead.chain(cleared).chain(second).collect()
         };
-        assert_eq!(fired(&row, &history(again - 1, false)).len(), 1, "{id}");
-        assert_eq!(fired(&row, &history(again, false)).len(), 2, "{id}");
+        assert_eq!(fired(&row, &history(again - 1, false, 0)).len(), 1, "{id}");
+        assert_eq!(fired(&row, &history(again, false, 0)).len(), 2, "{id}");
         let resumed = if filters(&row["guard"]).is_empty() {
             2
         } else {
             1
         };
         assert_eq!(
-            fired(&row, &history(again - 1, true)).len(),
+            fired(&row, &history(again - 1, true, 0)).len(),
             resumed,
             "{id}: a held record counts no clear report"
         );
+        assert_eq!(
+            fired(&row, &history(again - 1, true, 1)).len(),
+            2,
+            "{id}: the clear reports ahead of a held record stay counted"
+        );
         let mut at_once = row.clone();
         at_once.as_object_mut().unwrap().remove(AGAIN);
-        assert_eq!(fired(&at_once, &history(0, false)).len(), 1, "{id}");
-        assert_eq!(fired(&at_once, &history(1, false)).len(), 2, "{id}");
+        assert_eq!(fired(&at_once, &history(0, false, 0)).len(), 1, "{id}");
+        assert_eq!(fired(&at_once, &history(1, false, 0)).len(), 2, "{id}");
     }
 }
 

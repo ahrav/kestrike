@@ -88,6 +88,7 @@ use crate::failover::records::{
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
+use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
 use crate::storage::activation::{Action, ActivationStep, Command, Fault, RECORD_LEN};
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
@@ -453,6 +454,12 @@ impl Fresh {
         let read = Target::of(shard.value());
         let held = volume.value();
         let host = self.holder.host;
+        if other_instance(&self.holder, held) {
+            return Err(Refused {
+                check: Check::Local(Local::Binding),
+                flip: None,
+            });
+        }
         let Some(key) = held.enrollment_key(host) else {
             let refusal = if held.live(host).is_some() {
                 Enrollment::Key
@@ -743,20 +750,7 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: matches!(
-                error,
-                StoreError::Throttled
-                    | StoreError::Absent
-                    | StoreError::Codec(_)
-                    | StoreError::Successor(_)
-                    | StoreError::Flip(_)
-                    | StoreError::Stale(_)
-                    | StoreError::AttemptsExhausted
-                    | StoreError::Regression(_)
-                    | StoreError::Withdrawn
-                    | StoreError::Namespace
-            )
-            .then_some(own),
+            flip: confirm_flips(&error).then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
             match client.replace(bumped, *bumped.value()) {
@@ -802,6 +796,22 @@ fn uncommitted(error: &StoreError) -> bool {
     matches!(
         error,
         StoreError::Refused(Refusal::Condition | Refusal::Unsent)
+    )
+}
+
+fn confirm_flips(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Throttled
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Regression(_)
+            | StoreError::Withdrawn
+            | StoreError::Namespace
     )
 }
 
