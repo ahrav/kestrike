@@ -168,7 +168,8 @@ mod tail_confirm_tests;
 pub(crate) mod unwritten_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{
-    next_session, restart_sessions, session_at, session_on, session_over, upcoming_session,
+    next_session, next_session_on, restart_sessions, session_at, session_on, session_over,
+    upcoming_session,
 };
 
 pub use block::FormatId;

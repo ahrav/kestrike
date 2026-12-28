@@ -182,8 +182,10 @@ impl Drop for NarrowWriter {
     }
 }
 
+/// The fixtures' shard record at `session`'s shard and generation, so a store seeded with it holds the record of the shard that session's owner announces.
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
     ShardRecord {
+        shard: session.shard(),
         generation: session.generation(),
         ..record()
     }

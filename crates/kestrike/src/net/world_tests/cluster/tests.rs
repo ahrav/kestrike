@@ -69,16 +69,18 @@ fn world<'c>(
         topology,
         conserved: vec![0; cells.len()],
         cells,
+        clients: Box::new(()),
+        key_function: crate::net::driver::key_number,
         checker,
         phase,
         progress: 0,
-        start: 0,
         acts: Vec::new(),
         failure_emitted: false,
         boundaries: 0,
         draw_refusal: None,
         puts: 0,
         stalled: false,
+        opened: true,
         now: 0,
         window_events: Vec::new(),
         marks: super::Marks::default(),
@@ -199,14 +201,23 @@ fn objects_name_their_key_version_and_owner() {
 
 /// The broad profile on one retained world: several owners, faults
 /// delivered, a logical client reading across owners, every healthy phase's
-/// probes passing, and the bundle counting as a pass; at root 4 a passing
+/// probes passing, and the bundle counting as a pass; at root 2 a passing
 /// run collects failed upload outcomes within `upload_attempts`.
+///
+/// Both roots are witnesses drawn under `GENERATOR` 5, each the first root
+/// from 1 upward that holds its premise: root 1 passes and crosses owners,
+/// and of roots 1 and 2, root 2 is the first passing run that collects a
+/// failed upload outcome. Each premise is asserted ahead of what the case
+/// shows, so a generator that loses one fails there.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
-    let run = run_root(broad, 7);
+    let run = run_root(broad, 1);
     let (reached, failure, topology) = (run.reached, run.failure, run.topology);
-    assert_eq!(failure, None, "{reached:?}");
+    assert_eq!(
+        failure, None,
+        "the premise: root 1 of the broad profile passes: {reached:?}"
+    );
     assert_eq!(run.report.end, crate::sim::turn::End::Done, "{reached:?}");
     let topology = topology.expect("the root drew a topology");
     assert!(topology.owners >= 2);
@@ -224,15 +235,15 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     );
     assert!(run.puts <= broad.upload_attempts());
     let mut failed = FailedUploads(0);
-    let run = run_for(broad, 4, 200_000, &mut failed);
-    assert_eq!(run.failure, None, "root 4: {:?}", run.reached);
-    assert_eq!(run.report.end, crate::sim::turn::End::Done, "root 4");
+    let run = run_for(broad, 2, 200_000, &mut failed);
+    assert_eq!(run.failure, None, "root 2: {:?}", run.reached);
+    assert_eq!(run.report.end, crate::sim::turn::End::Done, "root 2");
     assert!(run.puts <= broad.upload_attempts());
     assert!(
         failed.0 > 0,
-        "the run collects failed upload outcomes, so the failed-upload checks run"
+        "the premise: root 2 collects failed upload outcomes, so the failed-upload checks run"
     );
-    let manifest = manifest("cluster-broad", 7);
+    let manifest = manifest("cluster-broad", 1);
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     let loaded = load(&closed.sink, manifest.capacity().records()).unwrap();
     assert!(loaded.terminal.counts(), "{:?}", loaded.terminal);
@@ -340,23 +351,27 @@ fn swarm_roots_run_the_members_they_select_to_a_counted_pass() {
     }
 }
 
-/// The wrong-owner and stale-read controls fail the cluster checker's
-/// named checks.
+/// The two wrong-owner controls and the stale-read control fail the
+/// cluster checker's named checks. A wrong-owner control plants through
+/// the key function the drivers are given, which sends key 0's operations
+/// to the next owner, and the first violation among its drawn roots is the
+/// routing rule's: the checker reads the serving owner from the endpoint
+/// whose reply decided the operation, against the contract's owner.
 #[test]
 fn wrong_owner_and_stale_read_controls_fail_their_checks() {
-    for (name, rule) in [
-        (
-            "cluster-wrong-owner",
-            "a key was served from an owner its routing contract does not name",
-        ),
+    const ROUTING: &str = "a key was served from an owner its routing contract does not name";
+    for (name, rule, roots) in [
+        ("cluster-wrong-owner", ROUTING, 1..=8),
+        ("cluster-swarm-wrong-owner", ROUTING, 1..=24),
         (
             "cluster-stale-read",
             "a GET returned a version older than one collected or removed before it",
+            1..=8,
         ),
     ] {
-        let shape = shape(name).unwrap();
-        assert_ne!(shape.plant, Plant::None);
-        let failed = (1..=8).find_map(|root| {
+        let failed = roots.into_iter().find_map(|root| {
+            let shape = super::shape_at(name, root).expect("a cluster control");
+            assert_ne!(shape.plant, Plant::None);
             ran(shape, root)
                 .1
                 .filter(|failure| matches!(failure, super::Failure::Violation(..)))
@@ -970,12 +985,19 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 
 /// A run that its turn limit ends after the first healthy phase has rested
 /// less than the first rest's gap: the rest is credited as the clock passes
-/// through it, so the rested time never exceeds the clock's advance.
+/// through it, so the rested time never exceeds the clock's advance. The
+/// limit of 320 turns is a witness drawn under `GENERATOR` 5: of the limits
+/// 150 to 320, the first that ends root 7 behind its first healthy phase
+/// and inside the first rest.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
-    let ran = run_for(shape, 7, 250, &mut ());
-    assert_eq!(ran.reached.healthy, 1, "{:?}", ran.report.end);
+    let ran = run_for(shape, 7, 320, &mut ());
+    assert_eq!(
+        ran.reached.healthy, 1,
+        "the premise: 320 turns end root 7 behind its first healthy phase: {:?}",
+        ran.report.end
+    );
     assert!(
         ran.rested_us < shape.gap_us,
         "rested {} of the first rest's {}",
@@ -1539,11 +1561,16 @@ fn a_control_with_no_failure_names_whether_its_plant_acted() {
 /// A control whose run issues no generated operation finishes with no
 /// failure and ends unsuccessful under [`NO_EFFECT`](super::NO_EFFECT),
 /// whether it plants a wrong owner or starts the version counter at its
-/// end: its run never counts as a pass.
+/// end: its run never counts as a pass. The wrong-owner shape draws one
+/// owner: the drivers route a probe by the planted key function as they
+/// route a generated operation, so over two owners the probe of key 0
+/// alone is caught, and over one the planted function names the
+/// contract's owner.
 #[test]
 fn a_control_whose_plant_takes_no_effect_is_unsuccessful() {
     static NO_WORK: Shape = Shape {
         phase_ops: 0,
+        owners: (1, 1),
         ..PROFILES[2]
     };
     static NO_SECOND_VERSION: Shape = Shape {
@@ -1617,7 +1644,7 @@ impl super::Cell for Audited {
     fn cancellable(&self, _: usize, _: u8) -> bool {
         false
     }
-    fn cancel(&mut self, _: usize, _: u8) -> u64 {
+    fn cancel(&mut self, _: usize, _: u8, _: u64) -> u64 {
         unimplemented!()
     }
     fn set_faults(
@@ -1664,9 +1691,6 @@ impl super::Cell for Audited {
         None
     }
     fn set_clocks(&self, _: u64) {}
-    fn start(&self) -> u64 {
-        0
-    }
     fn injected(&self) -> u64 {
         0
     }
@@ -2131,10 +2155,12 @@ fn a_four_owner_broad_run_heals_every_phase() {
 }
 
 /// The stale-read control's violation reaches the bundle as a violating
-/// terminal whose violation record names the freshness rule, and a
-/// wrong-owner run reaches it as an unsuccessful terminal; neither counts.
+/// terminal whose violation record names the freshness rule, and the
+/// wrong-owner control's as one whose record names the routing rule;
+/// neither counts. The drivers route a probe by the planted key function
+/// too, so no wrong-owner root of two owners or more ends unsuccessful.
 #[test]
-fn control_bundles_record_their_violation_or_unsuccessful_terminal() {
+fn control_bundles_record_their_violation() {
     let traced_at = |name: &str, root: u64| {
         let manifest = raised(manifest(name, root));
         let closed = traced(admit(&manifest).unwrap(), Vec::new());
@@ -2144,26 +2170,29 @@ fn control_bundles_record_their_violation_or_unsuccessful_terminal() {
         Terminal::Complete { outcome, .. } => Some(outcome),
         Terminal::Infrastructure(_) => None,
     };
-    let violated = (1..=8)
-        .map(|root| traced_at("cluster-stale-read", root))
-        .find(|loaded| outcome(loaded) == Some(Outcome::Violation))
-        .expect("a stale-read root violates");
-    assert!(!violated.terminal.counts());
-    assert_eq!(
-        violated.violation,
-        Some(super::super::bundle::failure_code(
-            &super::Failure::Violation(
-                Obligation::History,
-                rule!("a GET returned a version older than one collected or removed before it")
-            )
-        )),
-        "the bundle names the freshness rule"
-    );
-    let unsuccessful = (1..=8)
-        .map(|root| traced_at("cluster-wrong-owner", root))
-        .find(|loaded| outcome(loaded) == Some(Outcome::Unsuccessful))
-        .expect("a wrong-owner root misses its plant");
-    assert!(!unsuccessful.terminal.counts());
+    for (name, rule) in [
+        (
+            "cluster-stale-read",
+            rule!("a GET returned a version older than one collected or removed before it"),
+        ),
+        (
+            "cluster-wrong-owner",
+            rule!("a key was served from an owner its routing contract does not name"),
+        ),
+    ] {
+        let violated = (1..=8)
+            .map(|root| traced_at(name, root))
+            .find(|loaded| outcome(loaded) == Some(Outcome::Violation))
+            .unwrap_or_else(|| panic!("a {name} root violates"));
+        assert!(!violated.terminal.counts(), "{name}");
+        assert_eq!(
+            violated.violation,
+            Some(super::super::bundle::failure_code(
+                &super::Failure::Violation(Obligation::History, rule)
+            )),
+            "the {name} bundle names its rule"
+        );
+    }
 }
 
 /// Admission accepts a cluster profile only with its base scenario: an
@@ -2502,7 +2531,7 @@ impl super::Cell for Held {
     fn cancellable(&self, _: usize, _: u8) -> bool {
         false
     }
-    fn cancel(&mut self, _: usize, _: u8) -> u64 {
+    fn cancel(&mut self, _: usize, _: u8, _: u64) -> u64 {
         super::REFUSED
     }
     fn set_faults(
@@ -2549,9 +2578,6 @@ impl super::Cell for Held {
         None
     }
     fn set_clocks(&self, _: u64) {}
-    fn start(&self) -> u64 {
-        0
-    }
     fn injected(&self) -> u64 {
         0
     }
@@ -2718,38 +2744,31 @@ fn held_world(cell: Held) -> super::Cluster<'static> {
 fn a_binding_of_a_version_reported_as_not_published_fails_the_boundary_check() {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let mut bound = false;
-    super::nest(
-        0,
+    super::partitioned(
         (&setups[..1], &draws, false),
         (4096, crate::net::link::UNBOUNDED),
-        Vec::new(),
-        &mut |mut cells| {
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
             let cell = &mut cells[0];
             let mut checker = checker(1, 1);
-            let mut now = cell.start();
-            let mut put = false;
-            for step in 0..20_000 {
-                if put && !cell.uploading() {
-                    break;
-                }
-                if !put && cell.active(0) {
-                    let object = content(0, 0, 0, 2000);
-                    assert_eq!(cell.put(0, 0, object, false, now), super::APPLIED);
-                    checker.invoked(0, 0, 2000);
-                    put = true;
-                }
-                cell.set_clocks(now);
-                let mut out = Vec::new();
-                cell.runnable(now, &mut out);
-                out.sort();
-                if out.is_empty() {
-                    now = cell.next_due(now).expect("a due time");
-                    cell.advance(now, &checker);
-                } else {
-                    cell.apply(&out[step % out.len()], now, &mut checker, Plant::None);
-                    cell.absorb();
-                }
-            }
+            let subject = |now| (Plant::None, now);
+            let now = driven(
+                (&mut *cell, &mut *clients),
+                &mut checker,
+                subject(0),
+                |_| true,
+                |cell, _| cell.active(0),
+            );
+            let object = content(0, 0, 0, 2000);
+            assert_eq!(cell.put(0, 0, object, false, now), super::APPLIED);
+            checker.invoked(0, 0, 2000);
+            let now = driven(
+                (&mut *cell, &mut *clients),
+                &mut checker,
+                subject(now),
+                |_| true,
+                |cell, _| !cell.uploading(),
+            );
             assert!(
                 checker.keys[0].uploads[&0].published,
                 "the upload published"
@@ -3033,8 +3052,8 @@ fn a_routed_incomplete_read_of_another_owners_upload_fails_the_history_check() {
 #[test]
 fn every_cluster_candidate_names_its_operation() {
     use super::{
-        CANCEL, CLIENT_POLL, COVER, GET, INVALIDATE, OUTCOME, OWNER_POLL, PREPARE, PROBE, PUT,
-        READ, SERVICE, SUPPLY, candidate,
+        CANCEL, CLIENT_POLL, COVER, GET, INVALIDATE, OUTCOME, OWNER_POLL, PROBE, PUT, READ,
+        SERVICE, candidate,
     };
     use crate::net::world_tests::narrate::{World, tests::turn_line};
     for (code, name) in [
@@ -3042,8 +3061,6 @@ fn every_cluster_candidate_names_its_operation() {
         (CLIENT_POLL, "client-poll"),
         (SERVICE, "service"),
         (READ, "read"),
-        (PREPARE, "prepare"),
-        (SUPPLY, "supply"),
         (OUTCOME, "outcome"),
         (PROBE, "probe"),
         (COVER, "cover"),
@@ -3066,16 +3083,23 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. Roots 1 and 2 record GETs refused under pressure or
-/// failed and failed uploads, so those results occur in the cluster world.
+/// published uploads. Root 2 records GETs refused under pressure and
+/// failed, and failed uploads, so those results occur in the cluster
+/// world; it is the first root from 1 upward that records all of them
+/// under `GENERATOR` 5, and the case asserts that premise by name.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
     assert!(seen[1] > 0 && seen[6] > 0, "{seen:?}");
-    let refused = cluster_observations("cluster-broad", 1);
-    assert!(refused[3] > 0 && refused[4] > 0, "{refused:?}");
-    let failed = cluster_observations("cluster-broad", 2);
-    assert!(failed[7] > 0, "{failed:?}");
+    let refused = cluster_observations("cluster-broad", 2);
+    assert!(
+        refused[3] > 0 && refused[4] > 0,
+        "the premise: root 2 records a GET refused under pressure and a failed GET: {refused:?}"
+    );
+    assert!(
+        refused[7] > 0,
+        "the premise: root 2 records a failed upload: {refused:?}"
+    );
 }
 
 /// The count of each observation variant the turns of `profile`'s run at
@@ -3144,14 +3168,12 @@ fn cluster_observations(profile: &str, root: u64) -> [u64; 11] {
 #[test]
 fn every_cluster_outcome_names_its_producers_meaning() {
     use super::{
-        APPLIED, CANCEL, CLIENT_POLL, COVER, GET, INVALIDATE, OUTCOME, OWNER_POLL, PREPARE, PROBE,
-        PUT, READ, REFUSED, SERVICE, SUPPLY, candidate,
+        APPLIED, CANCEL, CLIENT_POLL, COVER, GET, INVALIDATE, OUTCOME, OWNER_POLL, PROBE, PUT,
+        READ, REFUSED, SERVICE, candidate,
     };
     use crate::net::world_tests::narrate::{World, tests::turn_line};
     let line = |code, outcome| turn_line(World::Cluster, candidate(code, 1, 0, 0, 3, 2).0, outcome);
-    for code in [
-        READ, PREPARE, SUPPLY, OUTCOME, PROBE, GET, PUT, INVALIDATE, CANCEL,
-    ] {
+    for code in [READ, OUTCOME, PROBE, GET, PUT, INVALIDATE, CANCEL] {
         assert!(
             line(code, REFUSED).ends_with(" outcome=refused"),
             "{}",
@@ -3185,14 +3207,14 @@ fn every_profiles_minima_stay_pinned_to_its_generator() {
             (shape.name, values)
         })
         .collect();
-    assert_eq!(super::GENERATOR, 4, "a new generator pins its minima here");
+    assert_eq!(super::GENERATOR, 5, "a new generator pins its minima here");
     assert_eq!(
         minima, PINNED_MINIMA,
         "a changed minimum takes a new GENERATOR"
     );
 }
 /// Each cluster profile's published, hits, cross, faults, healthy and
-/// reused minima under `GENERATOR` 4.
+/// reused minima under `GENERATOR` 5.
 const PINNED_MINIMA: [(&str, [u64; 6]); 21] = [
     ("cluster-broad", [4, 1, 0, 1, 3, 0]),
     ("cluster-pressure", [10, 4, 1, 1, 2, 1]),
@@ -3425,7 +3447,7 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
     }
 }
 
-/// Swarm roots 30 to 49 each pass every check and audit and heal every
+/// Swarm roots 30 to 113 each pass every check and audit and heal every
 /// phase of the member they select, while across them the devices admit
 /// torn writes, refuse torn hits on qualified ranges and apply partial
 /// reads. A zero rate counts zero, among them a zero rate beside an
@@ -3433,11 +3455,16 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
 /// run over a member whose device rates are all zero counts no device
 /// fault, as does the sound run of
 /// `a_torn_device_write_publishes_nothing_and_the_owners_heal`.
+///
+/// The range's end is a witness drawn under `GENERATOR` 5: root 113 is the
+/// first root from 30 upward, of roots 30 to 120, whose device refuses a
+/// torn hit on a qualified range, and the three counts that close the case
+/// assert each premise by name.
 #[test]
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();
     let mut split = [false; 4];
-    for root in 30..50 {
+    for root in 30..=113 {
         let member = super::swarm::member(root);
         let ran = healed_run(member, root);
         assert!(ran.judged().counts(), "root {root}: {:?}", ran.judged());
@@ -3467,9 +3494,18 @@ fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
         split, [true; 4],
         "each kind's zero rate beside a drawing one"
     );
-    assert!(applied.write_torn > 0, "{applied:?}");
-    assert!(applied.torn_refused > 0, "{applied:?}");
-    assert!(applied.read_partial > 0, "{applied:?}");
+    assert!(
+        applied.write_torn > 0,
+        "the premise: a device admits a torn write: {applied:?}"
+    );
+    assert!(
+        applied.torn_refused > 0,
+        "the premise: a device refuses a torn hit on a qualified range: {applied:?}"
+    );
+    assert!(
+        applied.read_partial > 0,
+        "the premise: a device applies a partial read: {applied:?}"
+    );
 }
 
 /// Every fault the world can attach is honest for every command length a
@@ -3809,58 +3845,45 @@ fn an_acknowledged_invalidation_fails_a_later_read_of_its_versions() {
     assert_eq!(checker.first.get(), Some(stale));
 }
 
-/// An INVALIDATE's acknowledgment raises its key's floor however many
-/// INVALIDATEs client 0 sent after it. Client 0 sends the INVALIDATE of
-/// key 0 and then 64 of key 1 before the owner's first coverage write,
-/// which acknowledges both entries, and the client poll that takes the
-/// first INVALIDATE's acknowledgment raises key 0's floor past the version
-/// it named.
+/// An invalidate's acknowledgment raises its key's floor however many
+/// invalidates client 0 submitted after it. Client 0 submits the
+/// invalidate of key 0 and then 64 of key 1 at one time, which its driver
+/// sends one behind the other, and the turn that takes an acknowledgment
+/// raises its key's floor past the version it named.
 #[test]
 fn an_acknowledgment_raises_its_floor_after_64_later_invalidates() {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
-    let cover = super::candidate(super::COVER, 0, 0, 0, 0, 0);
     let mut raised = false;
-    super::nest(
-        0,
+    super::partitioned(
         (&setups[..1], &draws, true),
         (4096, crate::net::link::UNBOUNDED),
-        Vec::new(),
-        &mut |mut cells| {
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
             let cell = &mut cells[0];
             let mut checker = checker(1, 2);
             checker.invoked(0, 0, 2000);
             checker.invoked(1, 0, 2000);
-            let mut now = cell.start();
-            let (mut first, mut later) = (false, 0);
-            for step in 0..20_000 {
-                if checker.floor(0) == 1 {
-                    break;
-                }
-                if !first && cell.active(0) {
-                    let sent = cell.invalidate(0, now, &mut checker, Plant::None);
-                    assert_eq!(sent, super::APPLIED);
-                    first = true;
-                } else if first && later < 64 {
-                    let sent = cell.invalidate(1, now, &mut checker, Plant::None);
-                    later += u32::from(sent == super::APPLIED);
-                }
-                cell.set_clocks(now);
-                let mut out = Vec::new();
-                cell.runnable(now, &mut out);
-                out.retain(|event| later == 64 || *event != cover);
-                out.sort();
-                if out.is_empty() {
-                    let Some(due) = cell.next_due(now) else {
-                        break;
-                    };
-                    now = due;
-                    cell.advance(now, &checker);
-                } else {
-                    cell.apply(&out[step % out.len()], now, &mut checker, Plant::None);
-                    cell.absorb();
-                }
-            }
-            assert_eq!(later, 64, "client 0 sent every later INVALIDATE");
+            let subject = |now| (Plant::None, now);
+            let now = driven(
+                (&mut *cell, &mut *clients),
+                &mut checker,
+                subject(0),
+                |_| true,
+                |cell, _| cell.active(0),
+            );
+            let sent = cell.invalidate(0, now, &mut checker, Plant::None);
+            assert_eq!(sent, super::APPLIED);
+            let later = (0..64)
+                .filter(|_| cell.invalidate(1, now, &mut checker, Plant::None) == super::APPLIED)
+                .count();
+            assert_eq!(later, 64, "client 0's driver took every later invalidate");
+            driven(
+                (&mut *cell, &mut *clients),
+                &mut checker,
+                subject(now),
+                |_| true,
+                |_, checker| (checker.floor(0), checker.floor(1)) == (1, 1),
+            );
             assert_eq!(checker.first.get(), None);
             assert_eq!(
                 (checker.floor(0), checker.floor(1)),
@@ -3926,13 +3949,18 @@ fn a_partitions_late_effect_counts_as_the_plants() {
     }
 }
 
-/// Drives one partition under `plant`: applies the runnable events
-/// `allowed` admits, in sorted order by step, and advances the clock when
-/// none is runnable. It stops when `done` holds, when no event is
-/// runnable and none is due, or when the steps run out, and returns the
-/// time reached.
+/// Drives one partition and the logical clients under `plant`: applies the
+/// runnable events `allowed` admits, the partition's and the drivers'
+/// turns, in sorted order by step, and advances the clock when none is
+/// runnable. Behind each event the partition reports the invalidates its
+/// driver ended, as the cluster does. It stops when `done` holds, when
+/// no event is runnable and none is due, or when the steps run out, and
+/// returns the time reached.
 pub(super) fn driven(
-    cell: &mut Box<dyn super::Cell + '_>,
+    (cell, clients): (
+        &mut Box<dyn super::Cell + '_>,
+        &mut (dyn super::Logical + '_),
+    ),
     checker: &mut Checker,
     (plant, mut now): (Plant, u64),
     allowed: impl Fn(&super::Candidate) -> bool,
@@ -3945,33 +3973,47 @@ pub(super) fn driven(
         cell.set_clocks(now);
         let mut out = Vec::new();
         cell.runnable(now, &mut out);
+        clients.runnable(now, &mut out);
         out.retain(|event| allowed(event));
         out.sort();
         if out.is_empty() {
-            let Some(due) = cell.next_due(now) else {
+            let due = cell.next_due(now).into_iter().chain(clients.next_due(now));
+            let Some(due) = due.min() else {
                 break;
             };
             now = due;
             cell.advance(now, checker);
         } else {
-            cell.apply(&out[step % out.len()], now, checker, plant);
+            let event = &out[step % out.len()];
+            if turns_a_driver(event) {
+                clients.turn(usize::from(event.0[3]), now);
+            } else {
+                cell.apply(event, now, checker, plant);
+            }
+            cell.acknowledged(checker, plant);
             cell.absorb();
         }
     }
     now
 }
 
-/// Whether `event` moves the partition's upload: a prepare, a supply or
-/// an outcome collection.
-fn moves_upload(event: &super::Candidate) -> bool {
-    matches!(event.0[1], super::PREPARE | super::SUPPLY | super::OUTCOME)
+/// Whether `event` is the turn of a logical client's driver.
+pub(super) fn turns_a_driver(event: &super::Candidate) -> bool {
+    event.0[0] == crate::sim::choice::Domain::Workload as u8 && event.0[1] == super::CLIENT_POLL
 }
 
-/// The client poll that takes an INVALIDATE's acknowledgment judges the
-/// owner's binding at once, with no clock move after it. Under the
+/// Whether `event` is an event of the partition's device, which an
+/// upload's write needs to publish.
+fn moves_the_device(event: &super::Candidate) -> bool {
+    event.0[0] == crate::sim::choice::Domain::Disk as u8
+}
+
+/// The turn of client 0's driver that takes an invalidate's
+/// acknowledgment judges the owner's binding at once, with no clock move
+/// after it. Under the
 /// unremoved plant the owner still binds the version the INVALIDATE
-/// named: that poll records the binding violation and the plant's
-/// effect. With no plant the owner removed the object, and the same poll
+/// named: that turn records the binding violation and the plant's
+/// effect. With no plant the owner removed the object, and the same turn
 /// records no failure and no effect.
 #[test]
 fn an_acknowledgment_judges_its_owners_binding_when_it_arrives() {
@@ -3982,19 +4024,17 @@ fn an_acknowledgment_judges_its_owners_binding_when_it_arrives() {
     for plant in [Plant::Unremoved, Plant::None] {
         let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
         let mut judged = false;
-        super::nest(
-            0,
+        super::partitioned(
             (&setups[..1], &draws, true),
             (4096, crate::net::link::UNBOUNDED),
-            Vec::new(),
-            &mut |mut cells| {
+            crate::net::driver::key_number,
+            &mut |mut cells, mut clients| {
                 let cell = &mut cells[0];
                 let mut checker = checker(1, 1);
-                let start = cell.start();
                 let now = driven(
-                    cell,
+                    (&mut *cell, &mut *clients),
                     &mut checker,
-                    (plant, start),
+                    (plant, 0),
                     |_| true,
                     |cell, _| cell.active(0),
                 );
@@ -4004,7 +4044,7 @@ fn an_acknowledgment_judges_its_owners_binding_when_it_arrives() {
                 );
                 checker.invoked(0, 0, 2000);
                 let now = driven(
-                    cell,
+                    (&mut *cell, &mut *clients),
                     &mut checker,
                     (plant, now),
                     |_| true,
@@ -4016,9 +4056,9 @@ fn an_acknowledgment_judges_its_owners_binding_when_it_arrives() {
                 );
                 assert_eq!(cell.invalidate(0, now, &mut checker, plant), super::APPLIED);
                 // A clock move before the acknowledgment judges an upload no
-                // acknowledgment covers, so the failure below is the poll's.
+                // acknowledgment covers, so the failure below is the turn's.
                 driven(
-                    cell,
+                    (&mut *cell, &mut *clients),
                     &mut checker,
                     (plant, now),
                     |_| true,
@@ -4043,35 +4083,43 @@ fn an_acknowledgment_judges_its_owners_binding_when_it_arrives() {
 }
 
 /// Runs `after` on partition `owner` of a versioned cluster under the
-/// unremoved plant, once the acknowledgment of an INVALIDATE of the key
+/// unremoved plant, once the acknowledgment of an invalidate of the key
 /// that owner serves arrived while that key's first upload was held
-/// before its first frame. The upload took version 0 before the
-/// INVALIDATE, so the acknowledgment covers it; nothing is bound when it
-/// arrives, so that poll records no failure and no effect. `after` takes
-/// the partition, the checker, the key and the time reached.
+/// short of its publication, with every event of the owner's device
+/// withheld. The upload took version 0 before the
+/// invalidate, so the acknowledgment covers it; nothing is bound when it
+/// arrives, so that turn records no failure and no effect. `after` takes
+/// the partition with the logical clients, the checker, the key and the
+/// time reached.
 fn held_past_its_acknowledgment(
     owner: u8,
-    mut after: impl FnMut(&mut Box<dyn super::Cell + '_>, &mut Checker, u8, u64),
+    mut after: impl FnMut(
+        (
+            &mut Box<dyn super::Cell + '_>,
+            &mut (dyn super::Logical + '_),
+        ),
+        &mut Checker,
+        u8,
+        u64,
+    ),
 ) {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let partitions = usize::from(owner) + 1;
     let mut ran = false;
-    super::nest(
-        0,
+    super::partitioned(
         (&setups[..partitions], &draws, true),
         (4096, crate::net::link::UNBOUNDED),
-        Vec::new(),
-        &mut |mut cells| {
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
             let cell = &mut cells[usize::from(owner)];
             let plant = Plant::Unremoved;
             let key = owner;
             let mut checker = checker(partitions as u8, partitions);
             assert_eq!(checker.route(key), owner);
-            let start = cell.start();
             let now = driven(
-                cell,
+                (&mut *cell, &mut *clients),
                 &mut checker,
-                (plant, start),
+                (plant, 0),
                 |_| true,
                 |cell, _| cell.active(0),
             );
@@ -4082,10 +4130,14 @@ fn held_past_its_acknowledgment(
                 cell.invalidate(key, now, &mut checker, plant),
                 super::APPLIED
             );
-            let held = |event: &super::Candidate| !moves_upload(event);
-            let now = driven(cell, &mut checker, (plant, now), held, |_, checker| {
-                checker.reached.invalidated == 1
-            });
+            let held = |event: &super::Candidate| !moves_the_device(event);
+            let now = driven(
+                (&mut *cell, &mut *clients),
+                &mut checker,
+                (plant, now),
+                held,
+                |_, checker| checker.reached.invalidated == 1,
+            );
             assert_eq!(checker.reached.invalidated, 1, "the acknowledgment arrived");
             assert!(
                 checker.keys[usize::from(key)].uploads[&0].covered,
@@ -4093,7 +4145,7 @@ fn held_past_its_acknowledgment(
             );
             assert_eq!((checker.first.get(), checker.acted), (None, false));
             assert!(!cell.late());
-            after(cell, &mut checker, key, now);
+            after((&mut *cell, &mut *clients), &mut checker, key, now);
             ran = true;
         },
     );
@@ -4109,10 +4161,11 @@ fn held_past_its_acknowledgment(
 #[test]
 fn an_upload_that_publishes_after_its_keys_acknowledgment_fails_its_binding() {
     for owner in [0, 1] {
-        held_past_its_acknowledgment(owner, |cell, checker, key, now| {
+        held_past_its_acknowledgment(owner, |world, checker, key, now| {
             let plant = Plant::Unremoved;
+            let (cell, clients) = world;
             driven(
-                cell,
+                (&mut *cell, clients),
                 checker,
                 (plant, now),
                 |_| true,
@@ -4144,14 +4197,15 @@ fn an_upload_that_publishes_after_its_keys_acknowledgment_fails_its_binding() {
 #[test]
 fn a_stopped_boundary_records_a_late_binding_with_its_outcome_uncollected() {
     for judged in [true, false] {
-        held_past_its_acknowledgment(0, |cell, checker, key, now| {
+        held_past_its_acknowledgment(0, |world, checker, key, now| {
+            let (cell, clients) = world;
             if !judged {
                 let upload = checker.keys[usize::from(key)].uploads.get_mut(&0);
                 upload.expect("the held upload").covered = false;
             }
             let uncollected = |event: &super::Candidate| event.0[1] != super::OUTCOME;
             driven(
-                cell,
+                (&mut *cell, clients),
                 checker,
                 (Plant::Unremoved, now),
                 uncollected,
@@ -4353,4 +4407,83 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
         shorter.failure, None,
         "the run one turn shorter has no failure"
     );
+}
+
+/// The control of the live profiles' pinned roots: the broad profile's
+/// scenario at root 1, which
+/// `a_broad_cluster_run_crosses_owners_and_heals_on_one_world` passes, run
+/// under a key function that sends key 0 to the next owner, ends in the
+/// routing rule's violation, so the assertion of a pass fails and names
+/// the rule.
+#[test]
+#[should_panic(expected = "a key was served from an owner its routing contract does not name")]
+fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_broad_run() {
+    static MISROUTED: Shape = Shape {
+        plant: Plant::WrongOwner,
+        ..PROFILES[0]
+    };
+    assert_eq!(MISROUTED.name, "cluster-broad");
+    assert_eq!(run_root(&MISROUTED, 1).failure, None);
+}
+
+/// The bytes an engine handed a GET that did not complete reach the
+/// checker through the driver's armed record alone. Swarm root 1 holds an
+/// incomplete GET that exposed bytes: with the record armed, as every
+/// cluster world arms it, the checker reads those bytes as a prefix of an
+/// upload and the run passes; the same root under clients that arm no
+/// record ends in the checker's rule on an incomplete GET that exposed
+/// none. So the rule still bites, and a record that noted nothing would
+/// fail every such history.
+#[test]
+fn an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone() {
+    let member = super::swarm::member(1);
+    let seen = cluster_observations(super::swarm::NAME, 1);
+    assert!(
+        seen[5] > 0,
+        "the premise: swarm root 1 collects an incomplete GET: {seen:?}"
+    );
+    assert_eq!(run_root(member, 1).failure, None);
+    let _unarmed = super::clients::unarmed();
+    assert_eq!(
+        run_root(member, 1).failure,
+        Some(super::Failure::Violation(
+            Obligation::Bytes,
+            cataloged("an incomplete GET exposed no bytes")
+        ))
+    );
+}
+
+/// The first fault phase issues no operation until each client has held a
+/// session with every owner, and nothing else ends that wait. With the
+/// owner of cell 1 of two never answering, both drivers hold their
+/// sessions with owner 0 and go on opening toward owner 1, the run issues
+/// no operation at either owner, and the controller's no-progress limit
+/// ends it inconclusive, which counts as no pass. A wait that gave up
+/// would issue operations at owner 0 and report progress.
+#[test]
+fn a_run_whose_owner_never_answers_issues_nothing_and_ends_at_the_no_progress_limit() {
+    use crate::sim::turn::{End, Limit, Limits};
+    static TWO: Shape = Shape {
+        owners: (2, 2),
+        ..PROFILES[0]
+    };
+    let _silenced = super::silenced(1);
+    let profile = profile_at(&TWO, 1);
+    let chooser = profile.recorder(&super::sites());
+    let limits = Limits {
+        total: 20_000,
+        same_time: 400,
+        no_progress: 5_000,
+    };
+    let link = crate::net::link::UNBOUNDED;
+    let ran = run(chooser, &profile, &TWO, (limits, 4096, link), &mut ());
+    assert_eq!(ran.report.end, End::Inconclusive(Limit::NoProgress));
+    assert_eq!((ran.report.progress, ran.puts, &ran.failure), (0, 0, &None));
+    let reached = ran.reached;
+    assert_eq!(
+        reached.published + reached.hits + reached.misses + reached.refused,
+        0,
+        "{reached:?}"
+    );
+    assert!(!ran.judged().counts(), "{:?}", ran.judged());
 }

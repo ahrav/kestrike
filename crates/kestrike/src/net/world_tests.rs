@@ -1060,12 +1060,12 @@ fn check_turn_limits(
     }
 }
 
-/// Polls `scene`'s owner at `now`. Returns the reports before and after the
+/// Polls `owner` at `now`. Returns the reports before and after the
 /// poll, the time its next maintenance poll is due and the poll's outcome
 /// code. Maintenance that ran with more work, or was refused, tries again on
 /// the next poll; one that rests waits out its rest.
 fn poll_owner(
-    scene: &mut Scene<'_, '_>,
+    owner: &mut super::owner_tests::TestOwner<'_, '_, '_>,
     now: u64,
 ) -> (
     super::owner::OwnerReport,
@@ -1073,12 +1073,12 @@ fn poll_owner(
     u64,
     u64,
 ) {
-    let before = scene.owner.report();
-    scene.owner.poll(now);
-    let report = scene.owner.report();
+    let before = owner.report();
+    owner.poll(now);
+    let report = owner.report();
     let tried = report.maintained > before.maintained
         || report.maintenance_refused > before.maintenance_refused;
-    let due = match scene.owner.maintain_rest_until_us() {
+    let due = match owner.maintain_rest_until_us() {
         Some(until) => until,
         None if tried => now,
         None => now + MAINTAIN_REST_US,
@@ -1919,7 +1919,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         if self.plan.fragmenting && due {
             ask_sweep(self.storage());
         }
-        let (before, report, due, outcome) = poll_owner(&mut self.scene, now);
+        let (before, report, due, outcome) = poll_owner(&mut self.scene.owner, now);
         self.swallowed |= uncounted && self.scene.owner.transport().swallowed();
         self.owner_polls += 1;
         self.check_turn_limits(&before, &report);
@@ -2685,7 +2685,7 @@ impl World for Mixed<'_, '_, '_> {
         if due
             && self.planted.is_none()
             && let Some(record) = self.binding(PUT_KEY)
-            && bundle::change_published(&self.scene, PUT_KEY)
+            && bundle::change_published(&self.scene.media(), &self.scene.control, PUT_KEY)
         {
             self.planted = Some(record);
         }
@@ -3471,7 +3471,7 @@ fn mixed_run(
             extents: Extents {
                 local: world.local_media.clone(),
                 pressure: world.pressure_media.clone(),
-                upload: bundle::bound_media(&world.scene, PUT_KEY),
+                upload: bundle::bound_media(&world.scene.media(), PUT_KEY),
             },
             audit,
             boundaries: world.boundaries,

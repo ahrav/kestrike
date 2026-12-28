@@ -521,7 +521,7 @@ fn c6_setup(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn c6_effect(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    if !super::super::bundle::change_published(&world.scene, 1) {
+    if !super::super::bundle::change_published(&world.scene.media(), &world.scene.control, 1) {
         return STAY;
     }
     let identity = held_old_identity(world);

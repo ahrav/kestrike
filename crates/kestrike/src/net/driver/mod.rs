@@ -100,6 +100,69 @@ pub(crate) const INVALIDATED_INBOX: u32 = 64;
 thread_local! {
     /// The entries whose operations a turn's passes read on this thread, in the order read, once a case has asked for them.
     static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
+    /// What the engines handed each get whose step took a fragment on this thread, once a case has asked for it and until the case takes the get's record.
+    static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
+}
+
+/// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct Exposed {
+    /// The place of the get's buffer, its address and its length, which names the get while its operation or its terminal holds the buffer.
+    buffer: (usize, usize),
+    /// The endpoint whose engine handed the fragments out.
+    pub(super) endpoint: u32,
+    /// The fragments' bytes, in the order the steps took them.
+    pub(super) bytes: Vec<u8>,
+}
+
+/// Notes for a case that the step of the get whose buffer is `buffer` took a fragment of `bytes` from the engine of `endpoint`, where a case on this thread asked for the record. The note calls no engine and reads no state of one: it keeps what the step's own take returned, and its growth stays out of the thread's count of allocations.
+#[cfg(test)]
+fn note_exposed(buffer: &[u8], endpoint: u32, bytes: &[u8]) {
+    EXPOSED.with_borrow_mut(|record| {
+        let Some(record) = record else {
+            return;
+        };
+        let buffer = operation::place_of(buffer);
+        crate::instrument::unmeasured(|| {
+            match record.iter_mut().find(|get| get.buffer == buffer) {
+                Some(get) => get.bytes.extend_from_slice(bytes),
+                None => record.push(Exposed {
+                    buffer,
+                    endpoint,
+                    bytes: bytes.to_vec(),
+                }),
+            }
+        });
+    });
+}
+
+/// A case's record of what the engines hand the gets on this thread, which ends, with what it holds, where this drops.
+#[cfg(test)]
+pub(super) struct Exposing;
+
+#[cfg(test)]
+impl Drop for Exposing {
+    fn drop(&mut self) {
+        EXPOSED.set(None);
+    }
+}
+
+/// Starts a case's record of the fragments the gets' steps take from their engines on this thread.
+#[cfg(test)]
+pub(super) fn expose() -> Exposing {
+    EXPOSED.set(Some(Vec::new()));
+    Exposing
+}
+
+/// Takes from this thread's record what an engine handed the get whose buffer `terminal` holds: `None` where its steps took no fragment or no case asked for the record. A case takes it while the get's terminal still holds the buffer, so a later get whose buffer stands at the same place starts a record of its own.
+#[cfg(test)]
+pub(super) fn take_exposed(terminal: &Terminal) -> Option<Exposed> {
+    EXPOSED.with_borrow_mut(|record| {
+        let record = record.as_mut()?;
+        let at = (record.iter()).position(|get| terminal.stands_at(get.buffer))?;
+        Some(record.swap_remove(at))
+    })
 }
 
 /// Notes for a case that a pass read the operation of entry `at`, where a case on this thread asked for the record; the record's own growth stays out of the thread's count of allocations.

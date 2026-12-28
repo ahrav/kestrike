@@ -1605,9 +1605,11 @@ fn edited_prefixes_diverge_before_turn_and_script_milestones() {
 /// a cluster run, which checks its cells at its end, and a recovery run,
 /// which judges through its ledger, run none. A child that ran its world's
 /// count passes every check, and one that ran the other count fails the
-/// teardown check. Before a later boundary, cluster and recovery runs
-/// record turns that share the SCRIPT code and complete, yet neither
-/// counts a scripted step, so a script milestone never holds there.
+/// teardown check. Before a later boundary, a recovery run records turns
+/// that share the SCRIPT code and complete, yet counts no scripted step,
+/// so a script milestone never holds there; a cluster run records no turn
+/// of that code, since its drivers supply an upload inside their own
+/// turns, and a script milestone never holds there either.
 #[test]
 fn each_world_judges_a_turn_milestone_child_by_its_own_audits() {
     let sampled = |profile: &str, edit: fn(Manifest) -> Manifest| {
@@ -1623,13 +1625,18 @@ fn each_world_judges_a_turn_milestone_child_by_its_own_audits() {
         manifest.with("restarts", cuts.len() as u64)
     });
     let dir = scratch("sim-world-audits").unwrap();
-    for (original, audits) in [(&bundle("c4"), 1), (&cluster, 0), (&recovery, 0)] {
+    for (original, audits, shares) in [
+        (&bundle("c4"), 1, true),
+        (&cluster, 0, false),
+        (&recovery, 0, true),
+    ] {
         let (at, _) = boundaries(original);
         assert!(at.len() >= 2 && at[1].0 > 0, "{at:?}");
-        // A turn sharing the SCRIPT code and outcome precedes a later
-        // boundary, so only the step gate refuses `script-0` there.
-        assert!(
+        // Where a turn sharing the SCRIPT code and outcome precedes a later
+        // boundary, only the step gate refuses `script-0` there.
+        assert_eq!(
             audits == 1 || at[1..].iter().any(|&(_, steps)| steps > 0),
+            shares,
             "{at:?}"
         );
         let before = super::super::super::observe::teardowns();

@@ -6318,7 +6318,9 @@ fn record_keeps_no_metadata(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 fn damaged_record_judged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let published = world.scene.owner.put_report().published > 0;
-    if published && super::super::bundle::change_published(&world.scene, 1) {
+    if published
+        && super::super::bundle::change_published(&world.scene.media(), &world.scene.control, 1)
+    {
         mark(world, RECORD_DAMAGED);
     }
     record_keeps_metadata(world, now)

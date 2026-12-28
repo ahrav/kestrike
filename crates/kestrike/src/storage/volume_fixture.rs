@@ -1444,6 +1444,16 @@ impl<'s, 'a> Device<'s, 'a> {
         arena: &'a BufferArena<TestPlatform>,
         shape: super::AttachShape,
     ) -> Self {
+        Self::shaped_under(storage, arena, shape, record_backed(storage))
+    }
+
+    /// [`shaped`](Self::shaped) under `authority`.
+    fn shaped_under(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: super::AttachShape,
+        authority: crate::storage::ServingAuthority,
+    ) -> Self {
         let config = SimConfig {
             queue_depth: u32::from(shape.table_depth),
             ..config(7, shape.buffer_bytes)
@@ -1451,9 +1461,25 @@ impl<'s, 'a> Device<'s, 'a> {
         let (disk, control) = sim_attached(config, media(MEDIA), facts(shape.buffer_bytes));
         let admitted = super::AttachShape::admit_granted(storage, arena, &disk, shape.table_depth);
         assert_eq!(admitted, Ok(shape), "the shape admits the composition");
-        let clocked = (ScriptedClock::trusted(), record_backed(storage));
+        let clocked = (ScriptedClock::trusted(), authority);
         let volume = attach_clocked(storage, arena, disk, &control, clocked, shape.table_depth);
         Self { volume, control }
+    }
+
+    /// `storage`'s volume, bootstrapped, whose tenure is the thread's next fixture session of `shard`, so an owner over it announces that shard: on `shape` as [`shaped`](Self::shaped) stands it, and under `None` as [`new`](Self::new) does.
+    pub(crate) fn announcing(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: Option<super::AttachShape>,
+        shard: crate::net::ownership::Shard,
+    ) -> Self {
+        let session = super::recovery::next_session_on(shard);
+        let authority = crate::storage::ServingAuthority::fixture_under(session)
+            .laid_out(prefix_layout(storage));
+        match shape {
+            Some(shape) => Self::shaped_under(storage, arena, shape, authority),
+            None => Self::attached(storage, arena, media(MEDIA), authority),
+        }
     }
 
     pub(crate) fn pair(&self) -> (crate::net::ownership::Shard, u64) {
