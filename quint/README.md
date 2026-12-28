@@ -12729,8 +12729,11 @@ A control changes one place of the model. Six do not:
   page in the drive's cache alone.
 
 A recipe ends at the first state that breaks the property the table names, and
-its case checks that property alone. Every control was also run against each of
-the other 13. Four break another one at an earlier step:
+its case checks that property alone. A search with no recipe on the control's
+instance also ended in the same violation for each of the 47 controls that
+change the model, so the search can break each of these rules by itself. Every
+control was also run against each of the other 13 properties. Four break another
+one at an earlier step:
 `header-s-word-uncompared` breaks `FirstPageInOrder` at the first page's submit,
 since the page then stands over a piece without its proof, and
 `eviction-queued-under-a-body-made-to-match`,
