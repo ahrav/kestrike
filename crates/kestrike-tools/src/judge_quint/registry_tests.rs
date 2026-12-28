@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 173] = [
+const CITED: [(&str, &str, &str); 175] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1103,6 +1103,11 @@ const CITED: [(&str, &str, &str); 173] = [
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
+        "payload-control-failed-upload-begins-again",
+        "violation FailedCheckEndsUpload",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
         "payload-control-header-s-tag-unread",
         "violation OneCommandAClaim",
     ),
@@ -1255,6 +1260,11 @@ const CITED: [(&str, &str, &str); 173] = [
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-start-serves-a-made-first-page-by-a-scan",
         "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-failed-upload-listed-by-a-scan",
+        "violation FailedCheckEndsUpload",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",

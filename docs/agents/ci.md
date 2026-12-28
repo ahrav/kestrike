@@ -2387,10 +2387,10 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
-  the 97 payload cases, which took 1,463 case-seconds at eight workers one case
+  the 100 payload cases, which took 1,793 case-seconds at eight workers one case
   at a time on a 32-vCPU share of a Graviton4 host under the same versions,
-  `payload-safety` 321 seconds for 6,629,078 distinct states and
-  `payload-beside-safety` 198 for 4,168,858,
+  `payload-safety` 416 seconds for 9,039,731 distinct states and
+  `payload-beside-safety` 314 for 6,917,100,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
