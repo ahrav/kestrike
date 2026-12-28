@@ -79,7 +79,7 @@ pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let record = Record::selected(&kind.to_string())?;
+    let record = Record::selected(&kind.to_string(), None)?;
     Ok(Shape { record, ..shape })
 }
 

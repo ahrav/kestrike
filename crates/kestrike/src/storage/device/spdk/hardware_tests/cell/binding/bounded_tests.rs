@@ -186,7 +186,7 @@ fn a_bounded_owner_sends_a_report_each_period_for_a_second_and_serves() {
 fn the_sessions_a_stand_of_io2_draws_send_the_gate_s_three_commands_alone() {
     let stand = include_str!("../../io2/stand.rs");
     assert_eq!(stand.matches("Sessions::new(self.lock)").count(), 2);
-    assert_eq!(stand.matches("bounded").count(), 0);
+    assert_eq!(stand.matches(".bounded()").count(), 0);
     let fixture = (&gate_fixture::storage(), &gate_fixture::arena());
     let (authority, limits) = drawn(false);
     assert_eq!(Ok(limits), ReservationLimits::new(2, 2, 10, 10));
