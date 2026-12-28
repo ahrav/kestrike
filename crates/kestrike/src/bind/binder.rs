@@ -502,7 +502,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state and the guards, and refuses a device another given owner's state directory records; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records; a controller on \
 vfio-pci reports no NVMe serial, so release identifies the volume by those facts alone";
 
 /// Binds and releases the configured controller and dataplane ENI.

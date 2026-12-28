@@ -675,8 +675,12 @@ destination, type of service and metric, and when a route's gateway is
 neither one of the ENI's addresses nor inside a prefix route the kernel
 adds with an address or a link-scope or host-scope route that release
 replays first; a route with `onlink` needs neither, and its IPv4 gateway
-must be no address of the ENI and no broadcast address of one, which the
-kernel refuses at the release; an IPv6 gateway
+must be no address of the ENI, no broadcast address of one, and no
+address that the capture's route listing shows under a `local`,
+`broadcast`, `anycast` or `multicast` entry of the local table on
+another interface, each of which the kernel refuses at the release; an
+address that another interface takes behind the capture refuses the
+release's replay all the same; an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
 a host whose `net.ipv6.conf.default.disable_ipv6` is 0. A
 route line with whitespace outside ASCII refuses. An address has no
@@ -1460,8 +1464,15 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
 - `OtherVolume { expected: .., recorded: .. }`: at a release with
   `--volume`, the record names another volume than the one the command
   named, or none, as stated below.
-- `Network(<device>)`: the ENI's device did not return under its MAC
-  behind a release, so its network state was not restored.
+- `Network(<device>)`: at a release, no single network device with the
+  recorded MAC was found on the recorded ENI. The release answers it at
+  one of two places, and the line does not say which. Ahead of every
+  VFIO group guard and driver write, for an ENI that already stands on
+  its recorded driver: the release then wrote no driver file and ran no
+  network command that writes. Or behind the release's driver restores,
+  at the restore of the ENI's network state: the restores made until
+  then stand, and the ENI's network state is not restored in full. The
+  record stays in both cases.
 - `Unrestored((<first>, <second>))`: a bind failed with the first code,
   and the restore of the devices it had moved failed with the second; the
   record stays for a release.

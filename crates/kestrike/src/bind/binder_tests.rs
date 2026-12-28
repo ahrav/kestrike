@@ -7765,6 +7765,12 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
     let locked = (kind(binder.release_found(&[]).0), entries());
+    let holder = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let beside = binder.release_found(&[]).0;
+    drop(holder);
+    let mut away = new_binder(&fixture);
+    away.state_dir = fixture.state_dir().join("away");
+    let unopened = away.release_found(&[]).0;
     let record = mappings_path(&fixture.state_dir());
     symlink(fixture.state_dir().join("absent"), &record).unwrap();
     let over_a_link = binder.release_found(&[]).0;
@@ -7790,6 +7796,14 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     assert!(
         matches!(over_a_link, Err(BindError::Mappings(_))),
         "a link at the record's name is a refusal of the read: {over_a_link:?}"
+    );
+    assert!(
+        matches!(&beside, Err(BindError::Lock(held)) if held.kind() == io::ErrorKind::WouldBlock),
+        "release_found beside a held lock in a directory with no record: {beside:?}"
+    );
+    assert!(
+        matches!(&unopened, Err(BindError::Lock(lost)) if lost.kind() == io::ErrorKind::NotFound),
+        "release_found of a state directory that does not stand: {unopened:?}"
     );
 }
 

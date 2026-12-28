@@ -2900,6 +2900,7 @@ struct Reach {
     /// Each host route of a device-less type in the local table with no type
     /// of service at scope `link` or nearer.
     local_rejects: Vec<Near>,
+    typed: Vec<(u32, u32, u32, bool)>,
     /// Each prefix length of `near`, once, longest first.
     lengths: Vec<u32>,
     /// The device's addresses that an earlier listed address derives a
@@ -2966,6 +2967,7 @@ impl Reach {
             near: Vec::new(),
             broadcasts: Vec::new(),
             local_rejects: Vec::new(),
+            typed: Vec::new(),
             lengths: Vec::new(),
             shadowed: Vec::new(),
             rules: Vec::new(),
@@ -3072,6 +3074,18 @@ impl Reach {
         // The device-less routes of each table but local and main, under the table's listed word.
         let mut tables: Vec<(&str, Near)> = Vec::new();
         for host in host_routes {
+            let typed = host.kind.is_some_and(|kind| !DEVICE_LESS.contains(&kind));
+            let local_table = matches!(host.table, Some("local" | "255"));
+            let counts = match typed {
+                true => host.encap || local_table,
+                false => local_table && !host.encap && host.tos.is_none(),
+            };
+            let metric = host.metric.map_or(Some(0), |metric| metric.parse().ok());
+            if let (true, Some((network, length))) = (counts, network(host.destination))
+                && let Some(metric) = metric.or(typed.then_some(0))
+            {
+                reach.typed.push((length, network, metric, typed));
+            }
             // A scope under a name the host gave counts as the nearest. A route with an `encap` block
             // lists the block's `tos` and counts whatever it lists.
             let scope = host
@@ -3181,8 +3195,12 @@ impl Reach {
         }
         if route.onlink {
             let held = |gateway: u32| {
+                let listed = (self.typed.iter())
+                    .filter(|(length, network, ..)| holds((*network, *length), gateway))
+                    .min_by_key(|(length, _, metric, _)| (std::cmp::Reverse(*length), *metric));
                 self.locals.binary_search(&gateway).is_ok()
                     || self.broadcasts.binary_search(&gateway).is_ok()
+                    || listed.is_some_and(|(.., typed)| *typed)
             };
             return (gateway.parse::<Ipv4Addr>()).is_ok_and(|gateway| !held(gateway.into()));
         }
