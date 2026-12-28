@@ -630,6 +630,20 @@ fn done(taken: Taken) -> Completion {
     }
 }
 
+/// Waits for the return of the stop that the thread `stopper` runs, by a call of [`Runtime::stop`] or by the drop of the runtime, and gives what the thread returned. The wait stands within [`PROMPT`] of the gate's opening, which is the caller's line above the call. A stop still out at that bound fails the case with the count of the sends the driver's transport failed, so a stop that does not return fails its case where a bare join would hang it.
+fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T {
+    let began = Instant::now();
+    while !stopper.is_finished() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the stop returns inside the prompt time: the driver's transport has failed {} sends",
+            gate.failed_sends.load(Ordering::SeqCst)
+        );
+        thread::sleep(Duration::from_micros(200));
+    }
+    stopper.join().expect("the stop returns")
+}
+
 /// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and each instant is a reading of the clock and not the deadline copied, so each stands before that deadline.
 fn in_order(completion: &Completion, attempted_us: u64, deadline_us: u64) {
     assert_eq!(completion.attempted_us(), attempted_us);
@@ -2047,7 +2061,7 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
         "the release is not through"
     );
     scene.gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&scene.gate, stopper);
     assert_eq!(report.outcome, Some(Outcome::Stopped));
     assert_eq!(
         report.release.expect("the release ran to its end").stages,
@@ -2103,7 +2117,7 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
         "the release is not through"
     );
     scene.gate.open();
-    dropper.join().expect("the drop returns behind the release");
+    stop_returned(&scene.gate, dropper);
     let completion = done(handle.take(pending));
     assert_eq!(completion.outcome(), Outcome::Stopped);
     assert_eq!(completion.decided_us(), completion.end_us());
@@ -2191,7 +2205,7 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, None, "no stop of the port was proven");
     assert_eq!(report.release, Ok(ReleaseReport::default()));
     for pending in [ticket, held] {
@@ -2249,7 +2263,7 @@ fn stopped_over(fault: bringup_tests::Plant) -> (StopReport, Outcome) {
         thread::yield_now();
     }
     scene.gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&scene.gate, stopper);
     (report, done(handle.wait(ticket)).outcome())
 }
 
@@ -3133,7 +3147,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
     let mut held = 4;
     assert_eq!(
@@ -3183,7 +3197,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
     assert_eq!(handle.counters().entries_in_use, 1);
     let completion = done(handle.take(queued));
@@ -3228,7 +3242,7 @@ fn stopped_put(plant: Option<Plant>) -> (Outcome, bool, u64) {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
     let closing = [&gate.cancels, &gate.put_cancels].map(|count| count.load(Ordering::SeqCst));
     assert_eq!(
@@ -3351,7 +3365,7 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
     let completion = done(handle.take(ticket));
     let admitted = completion.admitted_us().is_some();
@@ -3440,16 +3454,7 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
         thread::yield_now();
     }
     gate.open();
-    let began = Instant::now();
-    while !stopper.is_finished() {
-        assert!(
-            began.elapsed() < PROMPT,
-            "the stop returns inside the prompt time: the driver's transport has failed {} sends",
-            gate.failed_sends.load(Ordering::SeqCst)
-        );
-        thread::sleep(Duration::from_micros(200));
-    }
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(
         handle.leases_held(),
         history.held,
