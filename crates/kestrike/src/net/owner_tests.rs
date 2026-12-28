@@ -65,6 +65,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     peer_requests: 2,
     get_reserve: 1,
     peer_get_reserve: 1,
+    peer_put_reserve: 0,
     maintain_work: 1 << 12,
     caller_maintains: false,
     put: PutConfig {
@@ -566,6 +567,28 @@ pub(crate) fn sourced_client<'m>(
         nonce,
         super::client_tests::routes(),
     )
+}
+
+pub(crate) fn sourced_client_of<'m>(
+    peer: usize,
+    slots: u32,
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    end: LinkEnd<'m>,
+    sources: Box<[super::upload::SourceSlot<'m>]>,
+    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+) -> Client<'m, LinkEnd<'m>> {
+    let base = client_config(peer);
+    let config = ClientConfig {
+        caps: Caps { slots, ..base.caps },
+        fetch: FetchConfig {
+            boxes: slots * base.fetch.window,
+            ..base.fetch
+        },
+        ..base
+    };
+    let routes = super::client_tests::routes();
+    configured_client(peer, config, pool, releases, end, sources, nonce, routes)
 }
 
 /// [`sourced_client`] of peer `peer` under `config` and `routes`, over a request table of as many slots as its session
@@ -4591,6 +4614,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
         peer_requests: 2,
         get_reserve: 1,
         peer_get_reserve: 1,
+        peer_put_reserve: 0,
         maintain_work: 1 << 12,
         caller_maintains: false,
         put: PutConfig {

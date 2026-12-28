@@ -391,7 +391,7 @@ fn a_recovery_that_revives_unadmitted_evidence_fails_its_check() {
     );
     assert_eq!(
         ran.failed,
-        Some("a recovered candidate was found without admission")
+        Some(rule!("a recovered candidate was found without admission"))
     );
     assert!(!ran.restarted);
 }
@@ -421,7 +421,7 @@ fn applied(ran: &super::Ran, turn: super::Turn) -> u64 {
 fn a_unit_leaked_after_a_relaunch_fails_the_free_runs() {
     let (ran, _, _) = planted_run(Recovery::Kib16, super::Plant::LeakedUnit);
     assert!(ran.leaked, "premise: the relaunch leaked a unit");
-    assert_eq!(ran.failed, Some(FREE_RUNS));
+    assert_eq!(ran.failed, Some(rule!(FREE_RUNS)));
     assert_eq!((ran.broken, ran.report.end), (None, End::Done));
     let cuts = Recovery::Kib16.table().len() as u64;
     assert_eq!(
@@ -431,7 +431,7 @@ fn a_unit_leaked_after_a_relaunch_fails_the_free_runs() {
     );
     let (terminal, violated) = judge_recovery(&ran);
     assert_eq!(complete(terminal), Outcome::Violation);
-    let expected = Failure::Violation(Obligation::Restart, FREE_RUNS);
+    let expected = Failure::Violation(Obligation::Restart, rule!(FREE_RUNS));
     assert_eq!(violated, Some(Violated::Observed(expected)));
 }
 

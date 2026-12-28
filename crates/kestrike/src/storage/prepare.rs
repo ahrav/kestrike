@@ -91,7 +91,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::budget::WorkBudget;
-use super::lease::{ExtentLease, ReadRight};
+#[cfg(test)]
+use super::lease::ExtentLease;
+use super::lease::ReadRight;
 use super::lookup::{GUARD_STEPS, LookupError};
 use super::os::Platform;
 use super::owner::{IndexOwner, Pool, Storage};
@@ -194,6 +196,7 @@ impl<'s, P: Platform> Registration<'s, P> {
     /// # Errors
     ///
     /// [`LookupError`], as [`lookup`](Self::lookup) returns it.
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn lookup_prepared(
         &mut self,
@@ -299,6 +302,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
     /// Resets, then starts a window of `keys` whose first key has ordinal
     /// `base`: derives the routes of the first [`DEPTH`] keys and stages the
     /// first [`STAGE`]. Nothing is charged.
+    #[cfg(test)]
     pub(crate) fn prime(&mut self, keys: &[Key], base: usize) {
         self.derive_ahead(keys, base);
         self.stage_first();

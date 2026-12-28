@@ -6455,3 +6455,46 @@ fn an_upload_core_refuses_more_source_slots_than_a_frame_s_slot_index_names() {
         "the refusal left the requests serving an upload core, or kept the slots' buffers"
     );
 }
+
+#[test]
+fn a_put_of_an_empty_object_whose_header_write_outlasts_the_resend_budget_ends_published() {
+    scene(&PRINCIPALS, |mut scene| {
+        let now = scene.turn * 100;
+        let put = scene.clients[0].put(key(6), CacheVersion(0), now, 30_000_000);
+        let id = put.expect("the client admits the put");
+        let before = write_tokens(&scene.control).len();
+        let held = Cell::new(None);
+        let mut prepared = false;
+        for _ in 0..400 {
+            drive_then(&mut scene, 1, &mut |control, _| {
+                if held.get().is_none()
+                    && let Some(token) = write_tokens(control).get(before)
+                {
+                    control.hold(*token);
+                    held.set(Some(*token));
+                }
+            });
+            prepared = prepared || scene.clients[0].prepare(id, 0, 0, 60_000).is_ok();
+            if held.get().is_some() {
+                break;
+            }
+        }
+        let token = held.get().expect("the owner submitted the header's write");
+        let upload = super::owner_tests::client_config(0).upload;
+        let budget_us = u64::from(upload.attempts + 1) * upload.retry_us;
+        assert_eq!(budget_us, 63_000);
+        drive(&mut scene, 2 * budget_us / 100);
+        assert_eq!(
+            scene.clients[0].put_outcome(id),
+            None,
+            "the put stands undecided while the owner answers each repeated PREPARE with READY"
+        );
+        scene.control.release(token);
+        drive(&mut scene, 40);
+        assert_eq!(
+            scene.clients[0].put_outcome(id),
+            Some(UploadOutcome::Published)
+        );
+        assert!(scene.visible(6), "the empty object publishes");
+    });
+}

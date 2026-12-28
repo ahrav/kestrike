@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::oracle::Obligation;
+use crate::oracle::{Obligation, RuleText};
 use crate::sim::action::ActionKind;
 use crate::sim::manifest::Manifest;
 use crate::sim::trace::{Event, Infrastructure, Loaded, Outcome, PAYLOAD, Terminal, bit, load};
@@ -11,6 +11,7 @@ use crate::sim::turn::{End, Limit};
 
 use super::super::super::audit::{Class, Reason, Record, Source, Verdict};
 use super::super::super::observe::Failure;
+use super::super::narrate::rules::cataloged;
 use super::super::{FRAGMENT_LEN, Plan, QUIET, payload, upload_code};
 use super::{
     ACT, AUDIT, Breach, FAILURE, IDENTITY, PUT, PutRecord, RULE, Refusal, SUPPLIED, Site, UPLOAD,
@@ -241,7 +242,7 @@ fn every_corrupted_control_fails_the_record_check_in_its_profiles_scenario() {
             loaded.violation,
             Some(super::failure_code(&Failure::Violation(
                 Obligation::Bytes,
-                "a bound slot's record fails its header or chunk checks"
+                rule!("a bound slot's record fails its header or chunk checks")
             ))),
             "{control}"
         );
@@ -304,7 +305,7 @@ fn each_result_plant_fails_its_rule_and_its_scenario_ends_without_a_violation() 
             Some(super::super::catalog::Class::Control),
             "{control}"
         );
-        let expected = super::failure_code(&Failure::Violation(obligation, rule));
+        let expected = super::failure_code(&Failure::Violation(obligation, cataloged(rule)));
         let mut caught = 0;
         for root in 1..=6 {
             let (terminal, _, loaded) = ran(&rooted(control, root));
@@ -379,7 +380,7 @@ fn the_leaked_control_fails_the_free_runs_on_every_root() {
     control_fails_on_three_roots(
         "leaked",
         super::super::Plant::LeakedUnit,
-        Failure::Violation(Obligation::Resources, crate::net::observe::FREE_RUNS),
+        Failure::Violation(Obligation::Resources, rule!(crate::net::observe::FREE_RUNS)),
     );
 }
 
@@ -392,7 +393,7 @@ fn the_uncounted_control_fails_the_datagram_accounts_on_three_roots() {
     control_fails_on_three_roots(
         "uncounted",
         super::super::Plant::Uncounted,
-        Failure::Violation(Obligation::Contain, crate::net::observe::UNACCOUNTED),
+        Failure::Violation(Obligation::Contain, rule!(crate::net::observe::UNACCOUNTED)),
     );
 }
 
@@ -448,7 +449,7 @@ fn a_claim_on_the_goals_turn_is_judged_when_the_run_ends() {
         loaded.violation,
         Some(super::failure_code(&Failure::Violation(
             Obligation::History,
-            "an upload collected as published without its result"
+            rule!("an upload collected as published without its result")
         )))
     );
 }
@@ -532,7 +533,7 @@ fn a_stalled_heal_acts_once_its_episode_passes_its_bound() {
         stalled.settled.first,
         Some(Failure::Violation(
             Obligation::Progress,
-            "a healed request stalled past its bound"
+            rule!("a healed request stalled past its bound")
         ))
     );
     assert!(stalled.acted, "the episode passed its bound");
@@ -551,7 +552,7 @@ fn an_acknowledged_publication_stopped_before_its_check_has_not_acted() {
         failed.settled.first,
         Some(Failure::Violation(
             Obligation::History,
-            "an upload collected as published without its result"
+            rule!("an upload collected as published without its result")
         ))
     );
     assert!(failed.acted, "the clock moved after the plant");
@@ -587,7 +588,7 @@ fn an_unknown_publication_stopped_before_its_check_has_not_acted() {
         failed.settled.first,
         Some(Failure::Violation(
             Obligation::History,
-            "an upload collected as published without its result"
+            rule!("an upload collected as published without its result")
         ))
     );
     assert!(failed.acted, "the run finished after the plant");
@@ -627,7 +628,7 @@ fn an_acknowledged_publication_in_a_finished_run_is_judged_at_its_end() {
         finished.settled.first,
         Some(Failure::Violation(
             Obligation::History,
-            "an upload collected as published without its result"
+            rule!("an upload collected as published without its result")
         ))
     );
     assert!(finished.acted, "the run finished after the report");
@@ -652,7 +653,7 @@ fn a_changed_byte_acts_once_a_boundary_finds_its_record_bound() {
         judged.settled.first,
         Some(Failure::Violation(
             Obligation::Bytes,
-            "a bound slot's record fails its header or chunk checks"
+            rule!("a bound slot's record fails its header or chunk checks")
         ))
     );
     assert!(judged.acted, "a boundary read the changed record");
@@ -712,7 +713,7 @@ fn a_stalled_heal_acts_when_the_progress_check_judges_it_late() {
     let whole = manifest("rekey-stalled", 1);
     let stalled = Some(Failure::Violation(
         Obligation::Progress,
-        "a healed request stalled past its bound",
+        rule!("a healed request stalled past its bound"),
     ));
     let failing = (400..600)
         .find(|&turns| rerun(&whole.clone().with("turns", turns)).settled.first == stalled)
@@ -822,12 +823,14 @@ fn a_deferral_records_the_readiness_it_set() {
 /// stays out of the digest.
 #[test]
 fn the_plan_records_canonical_codes() {
+    const OBSERVED: Failure =
+        Failure::Violation(Obligation::Bytes, RuleText::unlisted("a byte changed"));
     let plan = Plan {
         declared: &[
             Reason::Oversize,
             Reason::Full(super::super::super::rules::Bound::Rules),
         ],
-        observed: Some(&Failure::Violation(Obligation::Bytes, "a byte changed")),
+        observed: Some(&OBSERVED),
         ..QUIET
     };
     let record = plan.record();
@@ -895,12 +898,15 @@ fn the_judgment_pairs_each_outcome_with_its_violation() {
         source: Source::Device(1),
     };
     let failed = Verdict::Fail(record);
-    let violated = Failure::Violation(Obligation::Bytes, "a byte changed");
+    let violated = Failure::Violation(Obligation::Bytes, RuleText::unlisted("a byte changed"));
     let unsuccessful = Failure::Unsuccessful("a witness never fired");
     let unsure = Failure::Oracle(crate::oracle::Verdict::Inconclusive(
         crate::oracle::Inconclusive::SearchBound { limit: 1 },
     ));
-    let truncated = Failure::Truncated(Box::new(Failure::Violation(Obligation::Bytes, "cut")));
+    let truncated = Failure::Truncated(Box::new(Failure::Violation(
+        Obligation::Bytes,
+        RuleText::unlisted("cut"),
+    )));
     let defect = End::Defect(crate::sim::turn::Defect::Due { now: 1, due: 1 });
     let limited = End::Inconclusive(Limit::Total);
     let bounded = Verdict::Inconclusive(super::super::super::rules::Bound::Records);
@@ -984,7 +990,10 @@ fn the_judgment_pairs_each_outcome_with_its_violation() {
 /// vector.
 #[test]
 fn the_identity_has_a_fixed_encoding() {
-    let event = identity_event(&Failure::Violation(Obligation::Bytes, "abc"), Site::Run);
+    let event = identity_event(
+        &Failure::Violation(Obligation::Bytes, RuleText::unlisted("abc")),
+        Site::Run,
+    );
     let mut expected = [0u8; PAYLOAD];
     expected[..7].copy_from_slice(&[2, 1, 1, 0, 1, 3, 0]);
     expected[7..39].copy_from_slice(&[
@@ -993,7 +1002,10 @@ fn the_identity_has_a_fixed_encoding() {
         0x15, 0xad,
     ]);
     assert_eq!((event.kind, event.payload), (IDENTITY, expected));
-    let settled = identity_event(&Failure::Violation(Obligation::Bytes, "abc"), Site::Settled);
+    let settled = identity_event(
+        &Failure::Violation(Obligation::Bytes, RuleText::unlisted("abc")),
+        Site::Settled,
+    );
     assert_eq!(settled.payload[4], 2);
     assert_ne!(
         settled.payload, event.payload,
@@ -1019,7 +1031,10 @@ fn obligation_and_audit_identities_have_fixed_bytes() {
         (Obligation::Contain, 8),
     ];
     for (obligation, byte) in obligations {
-        let event = identity_event(&Failure::Violation(obligation, "abc"), Site::Run);
+        let event = identity_event(
+            &Failure::Violation(obligation, RuleText::unlisted("abc")),
+            Site::Run,
+        );
         assert_eq!(event.payload[2], byte, "{obligation:?}");
     }
     let audit = Violated::Audit(Record {
@@ -1079,7 +1094,10 @@ fn audit_actors_the_violation_record_folds_keep_distinct_identities() {
 
 #[test]
 fn an_audit_failure_names_its_class_and_no_obligation() {
-    let violated = Failure::Violation(Obligation::History, "claimed on acknowledgment");
+    let violated = Failure::Violation(
+        Obligation::History,
+        RuleText::unlisted("claimed on acknowledgment"),
+    );
     let (_, code) = judge(End::Done, Some(&violated), Verdict::Pass, (false, 0), 4);
     assert_eq!(
         breach(&code.unwrap().code()),
@@ -1212,7 +1230,7 @@ fn a_recovery_run_is_judged_by_its_end_refusals_checks_and_skips() {
         required: restart,
     };
     let defect = End::Defect(Defect::Choice(ChoiceError::Short));
-    let rule = "a recovered candidate was found without admission";
+    let rule = rule!("a recovered candidate was found without admission");
     let unanswered = "the recovery check reached no verdict";
     let violated = Some(Violated::Observed(Failure::Violation(
         Obligation::Restart,
@@ -1292,7 +1310,7 @@ fn the_identity_site_follows_the_streamed_failure_event() {
     assert_eq!(streamed.site, Site::Settled);
     streamed.events(&[super::failure_event(&Failure::Violation(
         Obligation::Bytes,
-        "abc",
+        RuleText::unlisted("abc"),
     ))]);
     assert_eq!(streamed.site, Site::Run);
 }
@@ -1308,7 +1326,10 @@ fn a_settled_violation_records_a_settled_identity() {
         crate::sim::trace::Recorder::new(Vec::new(), manifest.capacity()),
         (),
     );
-    let violated = Violated::Observed(Failure::Violation(Obligation::Restart, "abc"));
+    let violated = Violated::Observed(Failure::Violation(
+        Obligation::Restart,
+        RuleText::unlisted("abc"),
+    ));
     super::record_violation(&mut streamed.recorder, &violated, streamed.site);
     let terminal = Terminal::Complete {
         outcome: Outcome::Violation,

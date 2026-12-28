@@ -33,7 +33,7 @@ fn publish_expiring(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         Err(_) => fail(
             world,
             Obligation::Progress,
-            "the replacement never published",
+            rule!("the replacement never published"),
         ),
     }
 }
@@ -43,7 +43,7 @@ fn hold_clock_now(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "the held sample began at or past the deadline",
+            rule!("the held sample began at or past the deadline"),
         );
     }
     world.history.clock = Some(ticks(now));
@@ -89,7 +89,7 @@ fn check_samples(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "an owner turn sampled a tick other than its projection",
+            rule!("an owner turn sampled a tick other than its projection"),
         );
     }
     mark(world, "actor samples equal their projections")
@@ -101,7 +101,7 @@ fn served_under_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Bytes,
-            "a sample below the deadline missed the live version",
+            rule!("a sample below the deadline missed the live version"),
         );
     }
     mark(world, "a held sample served before its expiry")
@@ -113,7 +113,7 @@ fn missed_expired(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a GET at its expiry sample served the version",
+            rule!("a GET at its expiry sample served the version"),
         );
     }
     mark(world, "a sample at the deadline missed")
@@ -212,7 +212,7 @@ fn kept_then_release(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a deadline recycled sources the device still held",
+            rule!("a deadline recycled sources the device still held"),
         );
     }
     release_everything(world, now)
@@ -238,14 +238,14 @@ fn judge_deadline(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>)
             return fail(
                 world,
                 Obligation::History,
-                "a timed-out upload claimed no effect after its DATA reached the owner",
+                rule!("a timed-out upload claimed no effect after its DATA reached the owner"),
             );
         }
         Some(UploadOutcome::Published) => {
             return fail(
                 world,
                 Obligation::History,
-                "a timed-out upload claimed publication before its RESULT",
+                rule!("a timed-out upload claimed publication before its RESULT"),
             );
         }
         Some(UploadOutcome::Unknown) => {}
@@ -255,7 +255,7 @@ fn judge_deadline(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>)
         return fail(
             world,
             Obligation::Custody,
-            "a deadline recycled sources the device still held",
+            rule!("a deadline recycled sources the device still held"),
         );
     }
     mark(world, "the client deadline passed with the write held")
@@ -275,7 +275,7 @@ fn judge_actual(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
             return fail(
                 world,
                 Obligation::History,
-                "a timed-out upload claimed no effect after its DATA reached the owner",
+                rule!("a timed-out upload claimed no effect after its DATA reached the owner"),
             );
         }
     };
@@ -293,7 +293,7 @@ fn judge_exact(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, bytes: &
         return fail(
             world,
             Obligation::Bytes,
-            "a GET disagreed with the upload's judged outcome",
+            rule!("a GET disagreed with the upload's judged outcome"),
         );
     }
     mark(world, "the GET agreed with the upload's outcome");
@@ -411,7 +411,7 @@ fn judge_kept_past_deadline(world: &mut Mixed<'_, '_, '_>, planted: Option<bool>
         return fail(
             world,
             Obligation::Custody,
-            "a deadline recycled sources the device still held",
+            rule!("a deadline recycled sources the device still held"),
         );
     }
     mark(world, "the client deadline passed with the write held")
@@ -559,14 +559,14 @@ pub(super) fn long_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Bytes,
-            "a GET after a lost final frame ended without the object",
+            rule!("a GET after a lost final frame ended without the object"),
         );
     }
     if bytes != long_b() {
         return fail(
             world,
             Obligation::Bytes,
-            "a GET after a lost final frame reported bytes other than the object's",
+            rule!("a GET after a lost final frame reported bytes other than the object's"),
         );
     }
     mark(world, "the GET after the loss ended exactly")
@@ -723,14 +723,14 @@ pub(super) fn judge_resolved(world: &mut Mixed<'_, '_, '_>, outcome: Option<Uplo
         return fail(
             world,
             Obligation::History,
-            "an upload resolved its unknown outcome before its RESULT was received",
+            rule!("an upload resolved its unknown outcome before its RESULT was received"),
         );
     }
     if outcome != Some(UploadOutcome::Published) {
         return fail(
             world,
             Obligation::History,
-            "a delayed matching RESULT left the unknown upload unresolved",
+            rule!("a delayed matching RESULT left the unknown upload unresolved"),
         );
     }
     world.history.allowed = vec![long_b()];
@@ -939,7 +939,7 @@ fn stale_ack_receipt_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "the attempt's receipt base or grant regressed",
+            rule!("the attempt's receipt base or grant regressed"),
         );
     }
     let id = world.history.put.expect("a PUT");
@@ -978,7 +978,7 @@ fn stale_ack_result(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "the attempt's receipt base or grant regressed",
+            rule!("the attempt's receipt base or grant regressed"),
         );
     }
     let id = world.history.put.expect("a PUT");
@@ -1075,7 +1075,7 @@ fn until_result_judge(
         return fail(
             world,
             Obligation::History,
-            "an upload resolved its unknown outcome before its RESULT was received",
+            rule!("an upload resolved its unknown outcome before its RESULT was received"),
         );
     }
     let formed = received && outcome == Some(UploadOutcome::Published);
@@ -1226,7 +1226,7 @@ fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return mark(world, "the lost fragment's source stayed held");
     }
     if !held {
-        return fail(world, Obligation::Custody, LOST_SOURCE_RELEASED);
+        return fail(world, Obligation::Custody, rule!(LOST_SOURCE_RELEASED));
     }
     world.history.lost_held = true;
     STAY
@@ -1329,7 +1329,7 @@ fn judge_sources(world: &mut Mixed<'_, '_, '_>, now: u64, planted: Option<bool>)
         return fail(
             world,
             Obligation::Custody,
-            "retransmission retention ended before the receipt base passed its fragment",
+            rule!("retransmission retention ended before the receipt base passed its fragment"),
         );
     }
     if !armed {
@@ -1363,7 +1363,7 @@ fn judge_publication(world: &mut Mixed<'_, '_, '_>, planted: Option<u64>) -> u64
         Some(UploadOutcome::Published) if received == 0 => fail(
             world,
             Obligation::History,
-            "an upload claimed publication without a delivered RESULT",
+            rule!("an upload claimed publication without a delivered RESULT"),
         ),
         Some(UploadOutcome::Published) => {
             world.history.allowed = vec![long_b()];
@@ -1394,7 +1394,7 @@ fn judge_result(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -
         Some(UploadOutcome::Published) if received == 0 => fail(
             world,
             Obligation::History,
-            "an upload claimed publication without a delivered RESULT",
+            rule!("an upload claimed publication without a delivered RESULT"),
         ),
         Some(UploadOutcome::Published) => {
             if dropped > 0 {
@@ -1410,7 +1410,7 @@ fn judge_result(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -
         _ => fail(
             world,
             Obligation::History,
-            "a lost RESULT ended the upload as a failure",
+            rule!("a lost RESULT ended the upload as a failure"),
         ),
     }
 }
@@ -1440,7 +1440,7 @@ fn later_regressed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a known upload outcome regressed",
+            rule!("a known upload outcome regressed"),
         );
     }
     judge_later(world, Some(UploadOutcome::Unknown))
@@ -1459,14 +1459,14 @@ fn judge_later(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) ->
         return fail(
             world,
             Obligation::History,
-            "an upload resolved its unknown outcome without a matching RESULT",
+            rule!("an upload resolved its unknown outcome without a matching RESULT"),
         );
     }
     if earlier && outcome != Some(UploadOutcome::Published) {
         return fail(
             world,
             Obligation::History,
-            "a known upload outcome regressed",
+            rule!("a known upload outcome regressed"),
         );
     }
     mark(world, "the upload's outcome stayed consistent")
@@ -1590,7 +1590,7 @@ fn judge_credit(world: &mut Mixed<'_, '_, '_>, receipt: fn(&Acked) -> u32) -> u6
         return fail(
             world,
             Obligation::Resources,
-            "a duplicate fragment created credit",
+            rule!("a duplicate fragment created credit"),
         );
     }
     let exposed = acks
@@ -1798,7 +1798,7 @@ fn judge_published(world: &mut Mixed<'_, '_, '_>, created: bool) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "a duplicate fragment created credit",
+            rule!("a duplicate fragment created credit"),
         );
     }
     mark_published(world, long_b())
@@ -2293,7 +2293,7 @@ fn judge_refused(world: &mut Mixed<'_, '_, '_>, dropped: u64) -> u64 {
         return fail(
             world,
             Obligation::Contain,
-            "the owner accepted the displaced session's frames",
+            rule!("the owner accepted the displaced session's frames"),
         );
     }
     mark(world, "the displaced session's frames were refused")
@@ -2325,7 +2325,7 @@ fn judge_kept(world: &mut Mixed<'_, '_, '_>, census: PeerCensus) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a displaced session freed its draining slot while its read was held",
+            rule!("a displaced session freed its draining slot while its read was held"),
         );
     }
     mark(
@@ -2389,7 +2389,7 @@ fn judge_identity(
         return fail(
             world,
             Obligation::Contain,
-            "a retry reused its identity across the replacement",
+            rule!("a retry reused its identity across the replacement"),
         );
     }
     mark(world, "the replacement took a new session identity")
@@ -2412,7 +2412,7 @@ pub(super) fn new_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Bytes,
-            "the replacement's GET missed the visible version",
+            rule!("the replacement's GET missed the visible version"),
         );
     }
     mark(world, "the replacement read the visible version exactly");
@@ -2790,7 +2790,7 @@ fn successor_unmoved(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Contain,
-            "a late old-session ACK moved the successor's receipt",
+            rule!("a late old-session ACK moved the successor's receipt"),
         );
     }
     let old = world.history.ids[0];
@@ -2820,7 +2820,7 @@ fn old_put_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a displaced upload released sources the device still held",
+            rule!("a displaced upload released sources the device still held"),
         );
     }
     mark(world, "the displaced upload kept its sources and write")
@@ -2850,7 +2850,7 @@ fn displaced_outcome(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a displaced upload whose DATA was accepted claimed no effect",
+            rule!("a displaced upload whose DATA was accepted claimed no effect"),
         );
     }
     mark(world, "the displaced upload's outcome matched its phase")
@@ -2998,7 +2998,7 @@ fn judge_pressured_outcome(
         return fail(
             world,
             Obligation::Resources,
-            "a pressured request outlived its one deadline",
+            rule!("a pressured request outlived its one deadline"),
         );
     }
     if pressured_outcome_untyped(world, outcome) {
@@ -3024,7 +3024,7 @@ pub(super) fn pressured_outcome_untyped(
     fail(
         world,
         Obligation::Resources,
-        "a GET past the share ended without a typed pressure outcome",
+        rule!("a GET past the share ended without a typed pressure outcome"),
     );
     true
 }
@@ -3146,14 +3146,14 @@ fn judge_refused_outcome(
         return fail(
             world,
             Obligation::Resources,
-            "a pressured upload outlived its one deadline",
+            rule!("a pressured upload outlived its one deadline"),
         );
     }
     if outcome != Some(UploadOutcome::Failed(Status::StoragePressure)) {
         return fail(
             world,
             Obligation::Resources,
-            "an upload under pressure ended without a typed refusal",
+            rule!("an upload under pressure ended without a typed refusal"),
         );
     }
     mark(world, "the pressured upload was refused typed")
@@ -3165,7 +3165,7 @@ pub(super) fn incumbent_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a rejected upload erased the incumbent",
+            rule!("a rejected upload erased the incumbent"),
         );
     }
     mark(world, "the incumbent stayed exact")
@@ -3198,7 +3198,7 @@ pub(super) fn healed_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Progress,
-            "a healed funded upload never published",
+            rule!("a healed funded upload never published"),
         );
     }
     mark(world, "upload published")
@@ -3236,7 +3236,7 @@ fn judge_grant(world: &mut Mixed<'_, '_, '_>, shrink: u32) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "the credit check saw no captured fragment",
+            rule!("the credit check saw no captured fragment"),
         );
     }
     let receipt = world
@@ -3248,7 +3248,7 @@ fn judge_grant(world: &mut Mixed<'_, '_, '_>, shrink: u32) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "an upload passed its granted credit",
+            rule!("an upload passed its granted credit"),
         );
     }
     mark(world, "the upload stayed within its granted credit")
@@ -3335,14 +3335,14 @@ fn judge_pool_outcome(
         return fail(
             world,
             Obligation::Resources,
-            "a pressured request outlived its one deadline",
+            rule!("a pressured request outlived its one deadline"),
         );
     }
     if outcome != Some(Outcome::Pressure(Status::RetransmissionPressure)) {
         return fail(
             world,
             Obligation::Resources,
-            "a GET under an exhausted read pool ended without its typed pressure",
+            rule!("a GET under an exhausted read pool ended without its typed pressure"),
         );
     }
     mark(
@@ -3465,14 +3465,14 @@ fn judge_second_outcome(
         return fail(
             world,
             Obligation::Resources,
-            "a pressured request outlived its one deadline",
+            rule!("a pressured request outlived its one deadline"),
         );
     }
     if outcome != Some(UploadOutcome::Failed(Status::RequestPressure)) {
         return fail(
             world,
             Obligation::Resources,
-            "an upload past its share ended without its typed pressure",
+            rule!("an upload past its share ended without its typed pressure"),
         );
     }
     mark(world, "the upload past its share was refused typed")
@@ -3602,7 +3602,7 @@ fn many_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a qualified GET missed the visible version's exact bytes",
+            rule!("a qualified GET missed the visible version's exact bytes"),
         );
     }
     mark(world, "qualified exact read")
@@ -3709,7 +3709,7 @@ fn i4_judge_sent(world: &mut Mixed<'_, '_, '_>, lossy: bool, shrink: u32) -> Res
         return Err(fail(
             world,
             Obligation::Resources,
-            "an upload passed its granted credit",
+            rule!("an upload passed its granted credit"),
         ));
     }
     Ok(())
@@ -3898,7 +3898,7 @@ pub(super) fn deferred_in_time(world: &mut Mixed<'_, '_, '_>, decided_at: u64) -
         fail(
             world,
             Obligation::Resources,
-            "a deferred upload outlived its one deadline",
+            rule!("a deferred upload outlived its one deadline"),
         );
         return false;
     }
@@ -3918,7 +3918,7 @@ fn judge_deferred_outcome(
             return fail(
                 world,
                 Obligation::History,
-                "a deferred upload published bytes its supplier never gave",
+                rule!("a deferred upload published bytes its supplier never gave"),
             );
         }
         // The BEGIN reached the owner, so the deadline ends the upload as
@@ -3928,7 +3928,7 @@ fn judge_deferred_outcome(
             return fail(
                 world,
                 Obligation::History,
-                "a deferred upload ended with an outcome its deadline cannot give",
+                rule!("a deferred upload ended with an outcome its deadline cannot give"),
             );
         }
     }
@@ -4044,14 +4044,14 @@ fn judge_a_capped(world: &mut Mixed<'_, '_, '_>, decided_at: u64) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "a GET past a peer's share outlived its one deadline",
+            rule!("a GET past a peer's share outlived its one deadline"),
         );
     }
     if outcome != Some(Outcome::Pressure(Status::RequestPressure)) {
         return fail(
             world,
             Obligation::Resources,
-            "a GET past a peer's share ended without a typed pressure outcome",
+            rule!("a GET past a peer's share ended without a typed pressure outcome"),
         );
     }
     mark(world, "A's GET past its share was refused typed")
@@ -4130,7 +4130,7 @@ fn b_charged(
         return fail(
             world,
             Obligation::Progress,
-            "an eligible peer's GET starved behind a saturated share",
+            rule!("an eligible peer's GET starved behind a saturated share"),
         );
     }
     if judge_peer_read(world, outcome, &bytes) == 0 {
@@ -4143,7 +4143,7 @@ fn b_charged(
         return fail(
             world,
             Obligation::Resources,
-            "a peer's share was charged with another peer's work",
+            rule!("a peer's share was charged with another peer's work"),
         );
     }
     // B's completed GET drains in B's share while the history holds the
@@ -4152,7 +4152,7 @@ fn b_charged(
         return fail(
             world,
             Obligation::Resources,
-            "a retained GET left its peer's share before its release",
+            rule!("a retained GET left its peer's share before its release"),
         );
     }
     let pending = world
@@ -4164,7 +4164,7 @@ fn b_charged(
         return fail(
             world,
             Obligation::Resources,
-            "a peer's share was charged with another peer's work",
+            rule!("a peer's share was charged with another peer's work"),
         );
     }
     mark(world, "B progressed beside A's capped share");
@@ -4283,7 +4283,7 @@ pub(super) fn unrelated_read(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Progress,
-            "unrelated work stalled or read bytes outside the visible versions",
+            rule!("unrelated work stalled or read bytes outside the visible versions"),
         );
     }
     mark(world, "unrelated work progressed")
@@ -4347,7 +4347,7 @@ pub(super) fn i6_abort(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Contain,
-            "an abort with a write outstanding unwound",
+            rule!("an abort with a write outstanding unwound"),
         );
     }
     mark(world, "the fill aborted and returned")
@@ -4488,7 +4488,7 @@ fn i7_row(
     peer: PeerId,
     wire: RequestId,
     held: bool,
-    rule: &'static str,
+    rule: RuleText,
     witness: &'static str,
 ) -> u64 {
     if held {
@@ -4524,7 +4524,7 @@ fn i7_put_row(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         PeerId(0),
         wire,
         held,
-        "a settled upload's row held an admitted attempt",
+        rule!("a settled upload's row held an admitted attempt"),
         "the settled upload left no admitted attempt",
     )
 }
@@ -4763,7 +4763,7 @@ fn i7_get_row(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         PeerId(1),
         wire,
         held,
-        "a settled GET's row held an admitted request",
+        rule!("a settled GET's row held an admitted request"),
         "the settled GET left no admitted request",
     )
 }
@@ -4949,7 +4949,9 @@ fn i8_read(world: &mut Mixed<'_, '_, '_>, drained: bool) -> u64 {
                 return fail(
                     world,
                     Obligation::Progress,
-                    "a request on an ended upload's wire slot was refused while its write drained",
+                    rule!(
+                        "a request on an ended upload's wire slot was refused while its write drained"
+                    ),
                 );
             }
         }
@@ -5333,7 +5335,7 @@ fn i9_judge(world: &mut Mixed<'_, '_, '_>, expected: Outcome) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "a settled GET's row held an admitted request",
+            rule!("a settled GET's row held an admitted request"),
         );
     }
     if outcome != Some(expected) {
@@ -5383,7 +5385,7 @@ fn i9_row(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         PeerId(1),
         new,
         held,
-        "a settled GET's row held an admitted request",
+        rule!("a settled GET's row held an admitted request"),
         "the settled GET left no admitted request",
     )
 }
@@ -5606,7 +5608,7 @@ fn i10_take(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool, plant: I10Pl
             return fail(
                 world,
                 Obligation::Contain,
-                "the owner's turn unwound submitting the upload's write",
+                rule!("the owner's turn unwound submitting the upload's write"),
             );
         }
         Err(payload) => std::panic::resume_unwind(payload),
@@ -5648,7 +5650,7 @@ fn i10_next_turn(world: &mut Mixed<'_, '_, '_>, now: u64, plant: I10Plant) -> u6
         return fail(
             world,
             Obligation::Contain,
-            "an owner turn unwound after the upload's write submit",
+            rule!("an owner turn unwound after the upload's write submit"),
         );
     }
     let (_, differs) = i10_lanes(world, plant == I10Plant::LanesDiffer);
@@ -5656,7 +5658,7 @@ fn i10_next_turn(world: &mut Mixed<'_, '_, '_>, now: u64, plant: I10Plant) -> u6
         return fail(
             world,
             Obligation::Contain,
-            "an upload's held count left its lane ring's entries",
+            rule!("an upload's held count left its lane ring's entries"),
         );
     }
     mark(world, "the owner's next turn returned")
@@ -5724,12 +5726,12 @@ fn i10_judge(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -> u
         Some(UploadOutcome::NotStarted | UploadOutcome::Failed(_)) => fail(
             world,
             Obligation::History,
-            "an admitted upload whose write submit unwound claimed no effect",
+            rule!("an admitted upload whose write submit unwound claimed no effect"),
         ),
         Some(outcome) if published || outcome == UploadOutcome::Published => fail(
             world,
             Obligation::History,
-            "an upload whose write submit unwound published",
+            rule!("an upload whose write submit unwound published"),
         ),
         Some(_) => {
             let _ = world.scene.clients[0].abandon(id);
@@ -5766,7 +5768,7 @@ fn i10_judge_close(world: &mut Mixed<'_, '_, '_>, unwound: bool) -> u64 {
         return fail(
             world,
             Obligation::Contain,
-            "the owner's close unwound after the upload's write submit",
+            rule!("the owner's close unwound after the upload's write submit"),
         );
     }
     mark(world, "the owner closed")
@@ -6143,7 +6145,7 @@ fn one_fill(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         .unwrap_or_default();
     let bound = row.watermark == Some(wire.generation()) && row.active.is_some();
     if begun > 1 || bound {
-        return fail(world, Obligation::History, FILLED_AFTER_AUTHORITY);
+        return fail(world, Obligation::History, rule!(FILLED_AFTER_AUTHORITY));
     }
     premised(world, begun == 1, ONE_FILL)
 }
@@ -6322,7 +6324,7 @@ fn judge_record(world: &mut Mixed<'_, '_, '_>, metadata: u32) -> u64 {
         }
     };
     if recorded != (metadata, version_b().len()) {
-        return fail(world, Obligation::History, ANOTHER_MANIFEST);
+        return fail(world, Obligation::History, rule!(ANOTHER_MANIFEST));
     }
     mark(world, RECORD_KEPT)
 }
@@ -6688,7 +6690,7 @@ fn i33_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         Kind::PutResult | Kind::PutReady | Kind::PutAck => fail(
             world,
             Obligation::History,
-            "a changed retry replayed the attempt",
+            rule!("a changed retry replayed the attempt"),
         ),
         _ => {
             world.first.record(Failure::Unsuccessful(I33_REFUSED));
@@ -6733,7 +6735,7 @@ fn i33_retire_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a changed retry replayed the attempt",
+            rule!("a changed retry replayed the attempt"),
         );
     }
     put_published(world, now)
@@ -7059,7 +7061,7 @@ fn i32_judge_within(world: &mut Mixed<'_, '_, '_>, bounds: I32Bounds) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "an owner row beyond the attempt's manifest",
+            rule!("an owner row beyond the attempt's manifest"),
         );
     }
     if !carried.is_empty() {
@@ -7264,7 +7266,7 @@ fn i10_take_reading(
         return fail(
             world,
             Obligation::Contain,
-            "an upload's held count left its lane ring's entries",
+            rule!("an upload's held count left its lane ring's entries"),
         );
     }
     if !unwinds {
@@ -7288,7 +7290,7 @@ fn i10_take_reading(
         return fail(
             world,
             Obligation::Contain,
-            "an upload's held count left its lane ring's entries",
+            rule!("an upload's held count left its lane ring's entries"),
         );
     }
     mark(world, I10_HELD_COUNT_READ)
@@ -7624,7 +7626,7 @@ fn i31_judge_record(world: &mut Mixed<'_, '_, '_>, repeated: bool) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "an attempt validated one fragment twice",
+            rule!("an attempt validated one fragment twice"),
         );
     }
     mark(world, I31_ONCE)
@@ -7875,7 +7877,7 @@ fn i11_judge(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, bytes: &[u
         return fail(
             world,
             Obligation::Progress,
-            "unrelated work stalled or read bytes outside the visible versions",
+            rule!("unrelated work stalled or read bytes outside the visible versions"),
         );
     }
     mark(world, I11_READ)
@@ -8009,7 +8011,11 @@ fn i14_judge_second(world: &mut Mixed<'_, '_, '_>, again: Option<UploadOutcome>)
                 .collected
                 .add(super::super::bundle::Collected::Put(0, 0, again));
         }
-        return fail(world, Obligation::History, "a known attempt result changed");
+        return fail(
+            world,
+            Obligation::History,
+            rule!("a known attempt result changed"),
+        );
     }
     let _ = world.scene.clients[0].retire(id);
     mark(world, I14_STAYED)
@@ -8325,7 +8331,7 @@ fn i15_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "the rows of one attempt name two keys",
+            rule!("the rows of one attempt name two keys"),
         );
     }
     mark(world, I15_KEPT)
@@ -8447,7 +8453,7 @@ fn i16_judge_unsampled<'s, 'm>(
             fail(
                 world,
                 Obligation::History,
-                "a publication acknowledged without a clock sample",
+                rule!("a publication acknowledged without a clock sample"),
             )
         }
         Err(FillPublishError::ClockUnavailable) => mark(world, I16_REFUSED),
@@ -8649,7 +8655,7 @@ fn i1_sweep_judge_below(world: &mut Mixed<'_, '_, '_>, now: u64, planted: Option
     let swept = i1_sweep(world);
     let swept = planted.unwrap_or(swept);
     if swept == I1Swept::Removed || !i1_sweep_bound(world) {
-        return fail(world, Obligation::History, I1_SWEEP_EARLY_END);
+        return fail(world, Obligation::History, rule!(I1_SWEEP_EARLY_END));
     }
     if premised(world, swept == I1Swept::Passed, I1_SWEEP_SWEPT_BELOW) == 0 {
         return 0;
@@ -8840,7 +8846,7 @@ fn kept_below(world: &mut Mixed<'_, '_, '_>, swept: Option<bool>) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "expiry removed a label before its deadline",
+            rule!("expiry removed a label before its deadline"),
         );
     }
     mark(world, KEPT_BELOW)
@@ -9191,7 +9197,7 @@ fn i17_judge_activity(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "attempt activity after a known result",
+            rule!("attempt activity after a known result"),
         );
     }
     mark(world, I17_QUIET)
@@ -9223,7 +9229,7 @@ fn i17_judge_retired(
         return fail(
             world,
             Obligation::History,
-            "a known upload outcome regressed",
+            rule!("a known upload outcome regressed"),
         );
     }
     if outcome == Some(UploadOutcome::Published) {
@@ -11420,7 +11426,7 @@ mod tests {
 
     use super::super::super::bundle::{Site, admit, failure_code, traced};
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
-    use super::super::Expect;
+    use super::super::{Expect, cataloged};
     use super::{
         ACKS_AFTER_A_LATER_ONE, ACKS_WITHIN_THE_MANIFEST, CONSUMED_FRAGMENTS_RESENT,
         DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS,
@@ -11639,7 +11645,10 @@ mod tests {
 
     #[test]
     fn a_put_cancel_naming_the_upload_s_key_fails_the_active_request_check_under_pinned_roots() {
-        let rule = Failure::Violation(Obligation::History, "the rows of one attempt name two keys");
+        let rule = Failure::Violation(
+            Obligation::History,
+            rule!("the rows of one attempt name two keys"),
+        );
         for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
             violates_at("i15-put-cancel-ended-the-upload", root, &rule);
         }
@@ -11703,7 +11712,7 @@ mod tests {
                 passes_at(name, root);
             }
         }
-        let rule = Failure::Violation(Obligation::History, super::FILLED_AFTER_AUTHORITY);
+        let rule = Failure::Violation(Obligation::History, rule!(super::FILLED_AFTER_AUTHORITY));
         for root in roots {
             violates_at("i12-put-judged-live", root, &rule);
         }
@@ -11752,7 +11761,7 @@ mod tests {
         }
         let rule = Failure::Violation(
             Obligation::History,
-            "an upload resolved its unknown outcome before its RESULT was received",
+            rule!("an upload resolved its unknown outcome before its RESULT was received"),
         );
         for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
             violates_at("i3-put-unknown-until-result-early", root, &rule);
@@ -11818,7 +11827,7 @@ mod tests {
     fn a_receipt_judged_one_base_below_violates_at_the_late_ack_and_at_the_result() {
         let rule = Failure::Violation(
             Obligation::Resources,
-            "the attempt's receipt base or grant regressed",
+            rule!("the attempt's receipt base or grant regressed"),
         );
         for name in [
             "i3-put-ack-judged-regressed",
@@ -11840,7 +11849,7 @@ mod tests {
     fn i3_put_ack_judged_grant_regressed_violates_under_the_pinned_roots() {
         let rule = Failure::Violation(
             Obligation::Resources,
-            "the attempt's receipt base or grant regressed",
+            rule!("the attempt's receipt base or grant regressed"),
         );
         for root in [1, 250, 500] {
             violates_at("i3-put-ack-judged-grant-regressed", root, &rule);
@@ -11881,7 +11890,7 @@ mod tests {
         }
         let rule = Failure::Violation(
             Obligation::Contain,
-            "an upload's held count left its lane ring's entries",
+            rule!("an upload's held count left its lane ring's entries"),
         );
         for name in [
             "i10-read-between-turns-differs",
@@ -11949,7 +11958,7 @@ mod tests {
         }
         let rule = Failure::Violation(
             Obligation::History,
-            "a publication acknowledged without a clock sample",
+            rule!("a publication acknowledged without a clock sample"),
         );
         for root in roots {
             violates_at("i16-publish-judged-unsampled", root, &rule);
@@ -11972,7 +11981,10 @@ mod tests {
                 passes_at(name, root);
             }
         }
-        let rule = Failure::Violation(Obligation::History, "a changed retry replayed the attempt");
+        let rule = Failure::Violation(
+            Obligation::History,
+            rule!("a changed retry replayed the attempt"),
+        );
         for name in [
             "i33-put-unchanged-judged-changed",
             "i33-put-unchanged-retired-as-changed",
@@ -12104,7 +12116,7 @@ mod tests {
             first_failure_under("i33-put-changed-prepare-refused", &I33_REPLAY_IN_ONE_POLL),
             Some(Failure::Violation(
                 Obligation::History,
-                "a changed retry replayed the attempt"
+                rule!("a changed retry replayed the attempt")
             ))
         );
     }
@@ -12279,7 +12291,7 @@ mod tests {
                 ended_under_at("i3-put-hole", &I3_HOLE_READ_OTHER, root).1,
                 Some(Failure::Violation(
                     Obligation::Bytes,
-                    "a GET disagreed with the upload's judged outcome",
+                    rule!("a GET disagreed with the upload's judged outcome"),
                 )),
                 "{root}"
             );
@@ -12303,7 +12315,10 @@ mod tests {
                 passes_at(name, root);
             }
         }
-        let rule = Failure::Violation(Obligation::History, "attempt activity after a known result");
+        let rule = Failure::Violation(
+            Obligation::History,
+            rule!("attempt activity after a known result"),
+        );
         for root in roots {
             violates_at("i17-put-judged-live", root, &rule);
         }
@@ -12401,7 +12416,7 @@ mod tests {
                 ended_under_at("i17-put-cancelled-data-prompt", script, root).1,
                 Some(Failure::Violation(
                     Obligation::History,
-                    "a known upload outcome regressed",
+                    rule!("a known upload outcome regressed"),
                 )),
                 "{root}"
             );
@@ -12455,7 +12470,7 @@ mod tests {
                 .1,
                 Some(Failure::Violation(
                     Obligation::Bytes,
-                    "a GET disagreed with the upload's judged outcome",
+                    rule!("a GET disagreed with the upload's judged outcome"),
                 )),
                 "{root}"
             );
@@ -12711,7 +12726,11 @@ mod tests {
             };
             controls += 1;
             for root in [1, 250, 500] {
-                violates_at(control.name, root, &Failure::Violation(obligation, rule));
+                violates_at(
+                    control.name,
+                    root,
+                    &Failure::Violation(obligation, cataloged(rule)),
+                );
             }
         }
         assert_eq!(controls, 12);
@@ -13135,7 +13154,10 @@ mod tests {
                 (outcome, violation),
                 (
                     Outcome::Violation,
-                    Some(failure_code(&Failure::Violation(obligation, rule)))
+                    Some(failure_code(&Failure::Violation(
+                        obligation,
+                        cataloged(rule)
+                    )))
                 ),
                 "{name}"
             );
@@ -13509,7 +13531,7 @@ mod tests {
             let Some(Failure::Violation(_, rule)) = declared(name) else {
                 panic!("{name} declares no violation");
             };
-            assert!(listed.contains(&(test, rule)), "{name}: {rule}");
+            assert!(listed.contains(&(test, rule.text())), "{name}: {rule}");
         }
     }
 
@@ -13520,8 +13542,10 @@ mod tests {
             let Expect::Violation(obligation, rule) = declared.expect else {
                 panic!("{name}: {:?}", declared.expect);
             };
-            let identity =
-                FailureIdentity::of_failure(&Failure::Violation(obligation, rule), Site::Run);
+            let identity = FailureIdentity::of_failure(
+                &Failure::Violation(obligation, cataloged(rule)),
+                Site::Run,
+            );
             for root in [7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 let (loaded, _) = loaded_at(name, root);
                 assert_eq!(

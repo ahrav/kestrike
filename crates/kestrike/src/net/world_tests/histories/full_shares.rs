@@ -188,7 +188,7 @@ fn a_over_outcome(world: &mut Mixed<'_, '_, '_>) -> Option<Option<Outcome>> {
 
 fn judge_capped(world: &mut Mixed<'_, '_, '_>, now: u64, outcome: Option<Outcome>) -> u64 {
     if now > world.history.issued + WAIT_US {
-        return fail(world, Obligation::Resources, OUTLIVED);
+        return fail(world, Obligation::Resources, rule!(OUTLIVED));
     }
     let first_live = world
         .history
@@ -200,7 +200,7 @@ fn judge_capped(world: &mut Mixed<'_, '_, '_>, now: u64, outcome: Option<Outcome
         return 0;
     }
     if outcome != Some(Outcome::Pressure(Status::RequestPressure)) {
-        return fail(world, Obligation::Resources, UNTYPED);
+        return fail(world, Obligation::Resources, rule!(UNTYPED));
     }
     mark(world, REFUSED_TYPED)
 }
@@ -244,7 +244,7 @@ fn judge_b(
         return premised(world, false, B_EXACT);
     };
     if now > world.history.b_issued + WAIT_US {
-        return fail(world, Obligation::Progress, STARVED);
+        return fail(world, Obligation::Progress, rule!(STARVED));
     }
     if judge_peer_read(world, outcome, &bytes) == 0 {
         return 0;
@@ -267,10 +267,10 @@ fn judge_b(
         (1..=A_ISSUED).contains(&a)
     };
     if !a_within || b > 1 || attempts != 1 {
-        return fail(world, Obligation::Resources, MISCHARGED);
+        return fail(world, Obligation::Resources, rule!(MISCHARGED));
     }
     if world.history.hold_nic && b != 1 {
-        return fail(world, Obligation::Resources, RETAINED);
+        return fail(world, Obligation::Resources, rule!(RETAINED));
     }
     mark(world, B_EXACT);
     mark(world, RECONCILED)

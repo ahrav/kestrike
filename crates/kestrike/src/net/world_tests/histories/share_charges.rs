@@ -144,7 +144,7 @@ fn judge_share(world: &mut Mixed<'_, '_, '_>, charged: u64, live: u64) -> u64 {
         return 0;
     }
     if charged > share(world) || charged < live {
-        return fail(world, Obligation::Resources, LEFT_SHARE);
+        return fail(world, Obligation::Resources, rule!(LEFT_SHARE));
     }
     mark(world, WITHIN)
 }

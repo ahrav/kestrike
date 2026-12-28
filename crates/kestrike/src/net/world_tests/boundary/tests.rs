@@ -875,7 +875,7 @@ fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
 fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
         Obligation::History,
-        "a hit of a version no linearized fill published",
+        rule!("a hit of a version no linearized fill published"),
     );
     let planted = super::super::Plan {
         plant: Plant::UnpublishedHit,
@@ -908,7 +908,7 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
 fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
         Obligation::History,
-        "a hit of a version no linearized fill published",
+        rule!("a hit of a version no linearized fill published"),
     );
     let (ran, first, [relaunched, served, judged]) = restart_ran(ROOT, true, Plant::UnpublishedHit);
     assert!(ran.acted, "the plant acted on the stranger's read");
@@ -1589,7 +1589,7 @@ fn reproduced(bytes: &[u8], _: &super::super::replay::Identity) -> Result<bool, 
 fn changed_record() -> [u8; PAYLOAD] {
     failure_code(&Failure::Violation(
         Obligation::Bytes,
-        "a bound slot's record fails its header or chunk checks",
+        rule!("a bound slot's record fails its header or chunk checks"),
     ))
 }
 

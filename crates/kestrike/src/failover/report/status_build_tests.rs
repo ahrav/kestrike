@@ -85,6 +85,7 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         entry: entry(number, 0),
         verdict,
         answered: true,
+        read: true,
         report: report.map(std::sync::Arc::new),
         advanced_us: None,
         preceded_us: None,

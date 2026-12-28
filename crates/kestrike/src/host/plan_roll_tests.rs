@@ -14,7 +14,7 @@ use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
 
 const KEYS: u64 = 1_000;
-const SLOW_DEVICE_ROUNDS: u64 = 2_500;
+const SLOW_DEVICE_ROUNDS: u64 = 72_000;
 
 fn key(n: u64) -> [u8; 32] {
     let mut key = [0x4B_u8; 32];

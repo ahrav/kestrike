@@ -333,9 +333,7 @@ use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::loss::{
-    self, Cause, Decision, Evidence, Health, Phase, Receipt, Request, Rows,
-};
+use crate::failover::loss::{self, Decision, Evidence, Health, Phase, Receipt, Request, Rows};
 use crate::failover::reconcile::{
     self, Binding, PageZero, ReconcileError, bind_listed, bind_misstated, bind_stated,
     bindings_hold, bound, detach_ready, end_binds, end_misstated, end_ready, end_refused,
@@ -366,8 +364,8 @@ use crate::failover::zone_loop::evidence::{
     HostEvidence, VolumeJudgement, blind_on, loss_run, waits_on,
 };
 use crate::failover::zone_loop::observe::{
-    Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
-    debtor,
+    Completeness, Exit, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
+    active_in, debtor,
 };
 use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
@@ -846,7 +844,7 @@ pub(crate) use unverified_plant::AS_DEVICE as UNVERIFIED_AS_DEVICE;
 
 #[cfg(test)]
 thread_local! {
-    /// When true, QUORUM-PREMISE counts hosts that read `Lost` among the possible probers.
+    /// When true, `probes` counts every host, whatever its verdict and its report show.
     pub(crate) static LOST_PROBERS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE reads a retired host read `Lost` as silent while [`HostView::down`] is false.
     pub(crate) static RUNNING_RETIRED_SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1215,14 +1213,20 @@ impl Tally {
     }
 }
 
-fn probes(view: &HostView) -> bool {
+fn fresh(view: &HostView, fresh_us: u64) -> bool {
+    view.advanced_us.is_some() && view.held_us <= fresh_us
+}
+
+fn probes(view: &HostView, fresh_us: u64) -> bool {
     #[cfg(test)]
     let (counted, retired_silent) = (LOST_PROBERS_COUNTED.get(), RUNNING_RETIRED_SILENT.get());
     #[cfg(not(test))]
     let (counted, retired_silent) = (false, false);
     let retired_prober = view.entry.state == DirectoryState::Retired && !view.down;
     let silent = view.verdict == HostEvidence::Lost && !(retired_prober && !retired_silent);
-    !silent || counted
+    let unreporting = view.verdict == HostEvidence::Unknown && gone(view, fresh_us);
+    let suspecting = fresh(view, fresh_us) && suspects_itself(view);
+    counted || !(silent || unreporting || suspecting)
 }
 
 pub(super) struct Zone<'a> {
@@ -1322,7 +1326,7 @@ impl<'a> Zone<'a> {
             .map(|host| (host.entry.host, host))
             .collect();
         let mut probers: BTreeMap<u32, u32> = BTreeMap::new();
-        for host in view.hosts.iter().filter(|host| probes(host)) {
+        for host in (view.hosts.iter()).filter(|host| probes(host, bounds.fresh_us())) {
             *probers.entry(host.entry.placement.partition.0).or_default() += 1;
         }
         Self {
@@ -1905,26 +1909,14 @@ impl<'a> Zone<'a> {
     /// QUORUM-PREMISE: true when the possible probers of `standby` span fewer than [`QUORUM_MIN`] partitions, where
     /// `standby` is the named standby of a shard that `owner` owns or a candidate for that role.
     /// `Zone::choose_under` and `Zone::quorum_unreachable` share this partition-threshold test.
-    /// A possible prober is a host of this zone's directory view outside the
-    /// owner's partition, other than the owner and the standby, that is no silent host: a host read `Lost` is silent
-    /// unless it is retired and [`HostView::down`] is false: its instance is listed short of ended or stopped for
-    /// its dwell, or absent from fewer than `absent_ticks` listings, and its checks and report fall short of the
-    /// impairment and silence that read an active host `Lost`. A retirement is a directory state, and a retired
-    /// host's agent can still answer probes while its instance runs. The possible probers include every host
-    /// the standby's agent can draw probers from (`host::agent`) when the agent's
-    /// synced placement is the zone's directory and a silent host answers no new probe; the loop reads neither the
-    /// configured quorum `k`, the agent's probe keys, its accepted placement nor the votes it already holds. Every
-    /// valid quorum counts at least [`QUORUM_MIN`] partitions, so a true result shows that the standby can gather
-    /// fresh replies from fewer partitions than any quorum counts, and a nomination can form only from votes it
-    /// already holds within their lifetime; a false result shows no quorum. An owner the view does not list gives
-    /// false.
     fn probers_short(&self, owner: Host, standby: Host) -> bool {
         let Some(owner) = self.hosts.get(&owner) else {
             return false;
         };
         let partition = |view: &&HostView| view.entry.placement.partition.0;
         let apart = partition(owner);
-        let standby = self.hosts.get(&standby).filter(|view| probes(view));
+        let fresh_us = self.bounds.fresh_us();
+        let standby = (self.hosts.get(&standby)).filter(|view| probes(view, fresh_us));
         let own = standby.map(partition);
         let spans = |(&at, &hosts): (&u32, &u32)| at != apart && hosts > u32::from(own == Some(at));
         let spanned = self.probers.iter().filter(|&entry| spans(entry));
@@ -2166,8 +2158,7 @@ impl<'a> Zone<'a> {
             return done(state, blocker);
         }
         let fresh_us = self.bounds.fresh_us();
-        let fresh = |view: &&HostView| view.advanced_us.is_some() && view.held_us <= fresh_us;
-        let answers = self.hosts.get(&record.owner).is_some_and(fresh);
+        let answers = (self.hosts.get(&record.owner)).is_some_and(|view| fresh(view, fresh_us));
         if record.reach != Reach::Shared && !answers && !self.warming {
             return done(ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
         }
@@ -2610,6 +2601,7 @@ impl<'a> Zone<'a> {
             };
             // A detector quorum requires possible probers from at least `QUORUM_MIN` distinct partitions.
             (
+                suspects_itself(view),
                 self.probers_short(record.owner, host),
                 owned,
                 failed,
@@ -3278,7 +3270,6 @@ impl<'a> Zone<'a> {
     ) -> Vec<Step> {
         let config = self.bounds.config();
         let max = config.replacements_inflight_max as usize;
-        let needed = loss_run(config.loss_ticks);
         let read = || {
             ordered
                 .iter()
@@ -3288,17 +3279,21 @@ impl<'a> Zone<'a> {
         let stopped = |receipt: &Receipt| matches!(listed_layout(receipt, view), Some(Err(_)));
         let unit =
             |receipt: &Receipt| !receipt.held && receipt.phase != Phase::Open && !stopped(receipt);
-        let mut inflight = read()
-            .filter(|records| flips(records).is_some_and(unit))
-            .count();
-        let parked = |records: &&ShardRecords| {
-            let judged = &records.judgement;
-            pending(records).is_some_and(|receipt| {
-                let exit = receipt.cause != Cause::Loss && !complete_loss(judged, needed);
-                unit(receipt) && exit && !exit_admits(bounds, view, records)
-            })
+        let exits = |records: &ShardRecords| {
+            let counted = matches!(records.exit(), Exit::Outside | Exit::Sealed | Exit::Unread);
+            flips(records).is_some_and(unit) && !counted
         };
-        inflight -= read().filter(parked).count();
+        let goes = |records: &ShardRecords| evidenced(bounds, view, records) && !retired(records);
+        let mut inflight = read()
+            .filter(|records| flips(records).is_some_and(unit) && !exits(records))
+            .count();
+        let mut units = BTreeSet::new();
+        for records in read().filter(|records| exits(records) && goes(records)) {
+            if inflight < max {
+                inflight += 1;
+                units.insert(records.record.shard);
+            }
+        }
         self.grant_replacements(ordered, max.saturating_sub(inflight));
         inflight += self.granted.len();
         let held = holds.operator || holds.zone_host;
@@ -3323,8 +3318,8 @@ impl<'a> Zone<'a> {
                 replaces.extend(self.succession(records, held, (&mut inflight, max), tallies));
                 continue;
             }
-            let judged = &records.judgement;
             let receipt = pending(records);
+            let parked = exits(records) && !units.contains(&shard.shard);
             let state = match receipt.filter(|_| resumes(records)) {
                 Some(receipt) if plan.state != ShardState::RetirementRequested => {
                     ShardState::Replacing {
@@ -3337,14 +3332,21 @@ impl<'a> Zone<'a> {
                 (_, Some(receipt)) if receipt.held => false,
                 (ShardState::ReplacementHeld, None) => true,
                 (ShardState::Replacing { .. }, Some(_))
-                    if hold_due(records, self.kept.contains(&shard.shard)) =>
+                    if hold_due(records, self.kept.contains(&shard.shard))
+                        || exit_hold_due(self.bounds, self.view, records) =>
                 {
                     true
                 }
                 _ if held => false,
-                (ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => true,
+                (ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => {
+                    !(parked && goes(records))
+                }
                 (ShardState::Replacing { .. }, Some(receipt)) if stopped(receipt) => true,
-                (ShardState::Replacing { .. }, Some(_)) if !complete_loss(judged, needed) => true,
+                (ShardState::Replacing { .. }, Some(_))
+                    if !evidenced(self.bounds, self.view, records) =>
+                {
+                    true
+                }
                 (ShardState::Replacing { .. }, Some(receipt))
                     if receipt.attempt > config.create_attempts_max =>
                 {
@@ -3364,24 +3366,9 @@ impl<'a> Zone<'a> {
             if !advances {
                 continue;
             }
-            let exit = receipt.filter(|receipt| {
-                receipt.phase == Phase::Open
-                    && receipt.cause != Cause::Loss
-                    && !complete_loss(judged, needed)
-                    && !hold_due(records, self.kept.contains(&shard.shard))
-                    && receipt.attempt <= config.create_attempts_max
-                    && unissuable(receipt, self.unissued.get(&shard.shard)).is_none()
-                    && exit_admits(self.bounds, self.view, records)
-            });
-            if exit.is_some() {
-                if inflight >= max {
-                    continue;
-                }
-                inflight += 1;
-            }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
             let host = match receipt.is_some_and(stopped) {
-                false if created => self.replacement_host(records, &mut picked, &owners),
+                false if created && !parked => self.replacement_host(records, &mut picked, &owners),
                 _ => None,
             };
             replaces.push(Step::Replace {
@@ -4049,12 +4036,15 @@ pub(crate) fn unfenced_exit(
         return Decision::Retain;
     }
     let owner = |held: &ShardView| Some(held.records.as_ref().ok()?.as_ref()?.record.owner);
-    let mut owners = view.shards.iter().filter_map(owner);
-    let beside =
-        owners.any(|host| host != record.owner && verdict(view, host) == HostEvidence::Lost);
+    let owners = view.shards.iter().filter_map(owner);
+    let peers: Vec<HostEvidence> = (owners.filter(|host| *host != record.owner))
+        .map(|host| verdict(view, host))
+        .collect();
+    let beside = peers.contains(&HostEvidence::Lost);
+    let undecided = |read: &HostEvidence| !matches!(read, HostEvidence::Live | HostEvidence::Lost);
     let repeat = (records.receipt.as_ref()).is_some_and(|made| made.cause.run() > 0);
     let hold = judged.others > 0 || beside || repeat;
-    if !hold && !judged.complete {
+    if !hold && (!judged.complete || peers.iter().any(undecided)) {
         return Decision::Retain;
     }
     loss::unfenced(record, verdict(view, record.owner), hold)
@@ -4074,15 +4064,31 @@ fn exit_state(decision: Decision) -> Option<(ShardState, Option<Blocker>)> {
     }
 }
 
-pub(crate) fn exit_admits(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRecords) -> bool {
-    match records.page() {
-        Some(PageZero::Sealed) => true,
-        Some(PageZero::Unfenced) => {
-            let lost = verdict(view, records.record.owner) == HostEvidence::Lost;
-            bounds.unfenced_exit().is_some() && lost
+pub(crate) fn evidenced(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRecords) -> bool {
+    let judged = &records.judgement;
+    let lost = complete_loss(judged, loss_run(bounds.config().loss_ticks));
+    match records.exit() {
+        Exit::Outside => lost,
+        Exit::Sealed => true,
+        Exit::Unfenced => {
+            let owner = verdict(view, records.record.owner) == HostEvidence::Lost;
+            bounds.unfenced_exit().is_some() && ((owner && judged.complete) || lost)
         }
-        Some(PageZero::Fenced | PageZero::Unjudged) | None => false,
+        Exit::Ended | Exit::Unread => false,
     }
+}
+
+pub(crate) fn lost_alone(bounds: &ZoneBounds, records: &ShardRecords) -> bool {
+    let lost = complete_loss(&records.judgement, loss_run(bounds.config().loss_ticks));
+    lost && bounds.unfenced_exit().is_none() && records.exit() == Exit::Unfenced
+}
+
+pub(crate) fn exit_hold_due(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRecords) -> bool {
+    let unsent = pending(records).is_some_and(|receipt| {
+        receipt.phase.volume().is_none() && !receipt.held && !receipt.released
+    });
+    let beside = records.judgement.others > 0;
+    unsent && beside && records.exit() == Exit::Unfenced && evidenced(bounds, view, records)
 }
 
 fn verdict(view: &ZoneView, host: Host) -> HostEvidence {
@@ -4444,7 +4450,7 @@ pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
     }
     let judged = &records.judgement;
     let lost = kept || (judged.health == Some(Health::Lost) && judged.confirmed);
-    let lost = lost && records.page() != Some(PageZero::Sealed);
+    let lost = lost && matches!(records.exit(), Exit::Outside | Exit::Unfenced);
     let unheld = pending(records).is_none_or(|receipt| !receipt.held && !receipt.released);
     lost && judged.others > 0 && unheld
 }

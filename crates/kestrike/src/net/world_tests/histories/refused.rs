@@ -284,13 +284,13 @@ pub(super) fn judge_row(
     resent: bool,
 ) -> u64 {
     if slot.watermark == Some(wire.generation()) && slot.active.is_some() {
-        return fail(world, Obligation::Resources, ADMITTED);
+        return fail(world, Obligation::Resources, rule!(ADMITTED));
     }
     if slot
         .watermark
         .is_none_or(|settled| settled < wire.generation())
     {
-        return fail(world, Obligation::Resources, UNSETTLED);
+        return fail(world, Obligation::Resources, rule!(UNSETTLED));
     }
     let replayed = refusals_sent(world) > world.history.carried;
     if resent && premised(world, replayed, REPLAYED) == 0 {

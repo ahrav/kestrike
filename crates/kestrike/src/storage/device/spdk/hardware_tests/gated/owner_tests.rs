@@ -6747,8 +6747,15 @@ fn a_stored_page_past_its_cap_or_a_record_of_other_pages_is_refused_sizing_pages
 
     let setup = owner_setup();
     let past = u32::try_from(crate::storage::store::ITEM_LIMIT + 1).unwrap();
-    let wide = |record: &mut ShardRecord| record.page_cap = past.try_into().unwrap();
-    seeded_for(&setup, wide, true);
+    seeded_for(&setup, |_| {}, true);
+    let read = shard_read(&setup);
+    let wide = ShardRecord {
+        page_cap: past.try_into().unwrap(),
+        ..*read.value()
+    };
+    let key = Key::Shard(wide.shard);
+    let bytes = crate::failover::records::Record::encode(&wide);
+    crate::soak::planted(&setup.lock, key, read.version(), bytes);
     let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
     assert!(
         (tenured.reason.as_deref())

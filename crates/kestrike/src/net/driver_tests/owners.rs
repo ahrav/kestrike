@@ -2503,7 +2503,7 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
     });
 }
 
-/// The invalidate behind a takeover. Slot 0 lists two endpoints. The owner at `former` serves, stops taking turns, and is sent an invalidate it never answers, which stays pending toward a deadline 400 ms ahead. The slot's other endpoint then starts under a higher tenure of the slot's shard and its READY raises the shared route, so the route has moved from the former owner to it. A second invalidate of the first one's key and interval is submitted there with a deadline 20 ms ahead: it ends `Acknowledged` by the endpoint that holds the route, while the first is still pending, and each invalidate left under one request field toward its own endpoint alone. The first ends `Expired` at its own deadline, by no endpoint. With the former owner listed first the walk passes it on the refusal of its client, which sends nothing; listed second it is not reached. A turn that held the second behind the first whatever endpoint the route stands at would offer it to no one until the first's deadline, and it would end `Expired` unsent.
+/// The silent former owner receives the first invalidate. The standby's higher-tenure READY admits the queued invalidate for the same key and interval in that turn. The standby acknowledges the second; the first ends `Failed` within one turn of READY and before its deadline. Each endpoint receives one invalidate.
 fn the_invalidate_behind_a_takeover(former: usize) {
     let standby = 1 - former;
     owners(0x1A7F, &a_pair_and_one()[..1], 2, 2, |mut scene| {
@@ -2519,43 +2519,45 @@ fn the_invalidate_behind_a_takeover(former: usize) {
             1,
             "the first invalidate was not sent to the owner"
         );
+        let second = scene.submit(key(100), asked, &[], 400_000);
         scene.launch(standby, (SHARDS[0], 2, 0));
         scene.until(2_000, "the standby's READY", |scene| scene.serves(standby));
-        assert!(
-            matches!(scene.driver.take(first), Taken::Pending),
-            "the first invalidate ended ahead of the second's submit"
+        let ready_us = scene.now() - ROUND_US;
+        assert_eq!(
+            scene.driver.admitted_us(second),
+            Some(ready_us),
+            "the second leaves in the turn of the standby's READY, with the former owner at endpoint {former}"
         );
-        let second = scene.submit(key(100), asked, &[], 20_000);
+        let failed = scene.end(first, 2);
+        assert!(
+            failed.decided_us <= ready_us + ROUND_US && failed.decided_us < deadline_us,
+            "the first ended at {} behind the READY at {ready_us}",
+            failed.decided_us
+        );
+        assert_eq!(
+            (failed.outcome, failed.status, failed.endpoint),
+            (Outcome::Failed, None, None),
+            "the invalidate sent to the former owner"
+        );
         let ended = scene.end(second, 210);
         assert_eq!(
             (ended.outcome, ended.endpoint),
             (Outcome::Acknowledged, Some(standby as u32)),
             "the invalidate behind the takeover, with the former owner at endpoint {former}"
         );
-        // The walk reaches the former owner where it is listed first, and its client's refusal takes its record down. That leaving begins no standby recovery, since the endpoint that holds the route reads up, so that endpoint's record stands.
         assert_eq!(
             (
-                down(&scene, former).is_some(),
+                scene.driver.record_of(former).up(),
                 scene.driver.record_of(standby).up()
             ),
-            (former == 0, true),
+            (false, true),
             "the records of the former owner and of the endpoint that holds the route"
-        );
-        assert!(
-            matches!(scene.driver.take(first), Taken::Pending),
-            "the first invalidate ended with the second"
         );
         let sent = |endpoint: usize| scene.cells[endpoint].invalidates.len();
         assert_eq!(
             (sent(former), sent(standby)),
             (1, 1),
             "an invalidate left toward another endpoint than its own, or twice"
-        );
-        let ended = scene.end(first, 4_000);
-        assert_eq!(
-            (ended.outcome, ended.endpoint, ended.decided_us),
-            (Outcome::Expired, None, deadline_us),
-            "the invalidate pending at the former owner"
         );
     });
 }
@@ -2568,24 +2570,33 @@ fn an_invalidate_behind_one_pending_at_the_former_owner_goes_to_the_endpoint_tha
     }
 }
 
-/// One request field at two endpoints. Two clients count their request fields apart, so the first invalidate each sends bears one field. Slot 0's owner at endpoint 0 is sent an invalidate it never answers. The standby at endpoint 1 then takes the route at a higher tenure and is sent a second invalidate of that key and interval, which its client gives the first one's request field. The link holds the standby's INVALIDATED back 30 turns, and the caller cancels the second invalidate meanwhile. When that INVALIDATED reaches endpoint 1's client it names the key, the interval and the request field of the invalidate still pending at endpoint 0, and of no invalidate of its own endpoint: it acknowledges nothing and is counted once, and the first invalidate stays pending to its deadline. An acknowledgment that compared no endpoint would end the first `Acknowledged` on another owner's word.
+/// Each endpoint's client matches INVALIDATED replies independently, even under the same tenure. The driver counts endpoint 1's reply to the cancelled invalidate once in `late_results`; endpoint 0's invalidate with the same key, interval, and request field expires at its deadline.
 #[test]
 fn an_invalidated_acknowledges_no_invalidate_of_its_key_interval_and_request_field_at_another_endpoint()
  {
     use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
-    owners(0x1A81, &a_pair_and_one()[..1], 2, 2, |mut scene| {
-        scene.launch(0, (SHARDS[0], 1, 0));
-        scene.until(400, "the owner serves", |scene| scene.serves(0));
-        scene.cells[0].silent = true;
-        let asked = Request::Invalidate { low: 1, high: 1 };
-        let deadline_us = scene.now() + 400_000;
-        let first = scene.submit(key(100), asked, &[], 400_000);
-        scene.round();
-        scene.launch(1, (SHARDS[0], 2, 0));
-        scene.until(2_000, "the standby's READY", |scene| scene.serves(1));
+    owners(0x1A81, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        let tenured = (SHARDS[0], 1, 0);
+        scene.launch(0, tenured);
+        scene.launch_as(1, tenured, attachment(0, tenured));
+        scene.until(400, "both endpoints serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
         let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(30));
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.cells[1].net.borrow_mut().set_rules(chain);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let first = scene.submit(key(100), asked, &[], 400_000);
+        scene.round();
+        assert!(
+            scene.driver.cancel(first),
+            "a sent invalidate takes a cancel"
+        );
+        assert_eq!(scene.end(first, 1).outcome, Outcome::Cancelled);
+        scene.driver.client_mut().seed_invalidate_request(0);
+        scene.cells[0].silent = true;
+        let deadline_us = scene.now() + 400_000;
         let second = scene.submit(key(100), asked, &[], 400_000);
         scene.round();
         assert_eq!(
@@ -2596,36 +2607,31 @@ fn an_invalidated_acknowledges_no_invalidate_of_its_key_interval_and_request_fie
             (1, &scene.cells[1].invalidates),
             "the premise: each endpoint was sent one invalidate of the key, both under one request field"
         );
-        assert!(
-            scene.driver.cancel(second),
-            "a sent invalidate takes a cancel"
-        );
-        assert_eq!(scene.end(second, 1).outcome, Outcome::Cancelled);
         for _ in 0..60 {
             scene.round();
         }
         assert!(
-            matches!(scene.driver.take(first), Taken::Pending),
+            matches!(scene.driver.take(second), Taken::Pending),
             "an INVALIDATED that another endpoint's client received acknowledged the invalidate"
         );
         let late = scene.driver.counters().late_results;
         assert_eq!(
             late, 1,
-            "the standby's INVALIDATED, dropped and counted once"
+            "endpoint 1's INVALIDATED, dropped and counted once"
         );
-        let ended = scene.end(first, 4_000);
+        let ended = scene.end(second, 4_000);
         assert_eq!(
             (ended.outcome, ended.endpoint, ended.decided_us),
             (Outcome::Expired, None, deadline_us),
-            "the invalidate pending at the former owner"
+            "the invalidate pending at endpoint 0"
         );
     });
 }
 
-/// One key and interval sent and pending at two endpoints, and a third invalidate of it behind them. Slot 0's owner at endpoint 0 is sent an invalidate it never answers. The standby at endpoint 1 then takes the route at a higher tenure and is sent a second one, whose INVALIDATED the link holds back 30 turns, so the first stands at the endpoint the route moved from and the second at the endpoint that holds it. A third is then submitted. By the module's rule an invalidate is not offered while a sent one of its key and interval is pending, until the route has moved from that one's endpoint, and each leaves in the turn that ends the one before it: the third waits while the second stands, with no INVALIDATE of it toward either endpoint, and leaves toward endpoint 1 in the turn that ends the second, while the first is still pending at endpoint 0 and holds nothing back. A deferral test that read the first sent of the two alone, or that let the one moved route lift the wait behind both, would send the third beside the second.
+/// The standby's higher-tenure READY fails the invalidate pending at the former owner. For the same key and interval, the driver admits the third invalidate on the turn it accepts the standby's INVALIDATED for the second.
 #[test]
-fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_the_route_stands_at()
-{
+fn behind_a_takeover_a_third_invalidate_waits_for_the_one_at_the_standby_and_the_former_owner_s_ends_failed()
+ {
     use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
     owners(0x1A82, &a_pair_and_one()[..1], 2, 2, |mut scene| {
         scene.launch(0, (SHARDS[0], 1, 0));
@@ -2636,6 +2642,12 @@ fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_t
         scene.round();
         scene.launch(1, (SHARDS[0], 2, 0));
         scene.until(2_000, "the standby's READY", |scene| scene.serves(1));
+        let failed = scene.end(first, 2);
+        assert_eq!(
+            (failed.outcome, failed.endpoint),
+            (Outcome::Failed, None),
+            "the invalidate at the endpoint the route moved from"
+        );
         let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(30));
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.cells[1].net.borrow_mut().set_rules(chain);
@@ -2651,9 +2663,8 @@ fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_t
                 "the third left while the second stood at the endpoint that holds the route"
             );
             assert!(
-                matches!(scene.driver.take(first), Taken::Pending)
-                    && matches!(scene.driver.take(second), Taken::Pending),
-                "the premise: one invalidate of the key stands at each endpoint"
+                matches!(scene.driver.take(second), Taken::Pending),
+                "the premise: the second stands at the standby"
             );
         }
         let ended = scene.end(second, 40);
@@ -2669,20 +2680,17 @@ fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_t
         );
         let last = scene.end(third, 40);
         assert_eq!(
-            (last.outcome, last.endpoint),
-            (Outcome::Acknowledged, Some(1)),
+            (last.outcome, last.endpoint, sent(&scene)),
+            (Outcome::Acknowledged, Some(1), [1, 2]),
             "the third, behind the second"
-        );
-        assert!(
-            matches!(scene.driver.take(first), Taken::Pending) && sent(&scene) == [1, 2],
-            "the first stays pending at the endpoint the route moved from, and nothing more left toward it"
         );
     });
 }
 
-/// An invalidate waits behind a sent one of its key and interval until an endpoint of its slot holds the slot's route, and no sooner. Slot 0 lists its owner at endpoint 0 and, at endpoint 1, an owner that announces shard 11 and so holds a route of that shard and its slot's fault. The owner is sent an invalidate it never answers, and the route of the slot's shard is then raised above the owner's tenure, as the READY of a successor the slot does not list would raise it: endpoint 0 no longer holds the slot's route and no endpoint of the slot does. A second invalidate of that key and interval is offered to no one while the first is pending, so the owner's policy record reads up through that wait; the turn of the first one's deadline offers it, and it ends `OwnerUnavailable` there. A deferral that ended where the first one's endpoint lost the route, or at a route of another shard held in the slot, would refuse the second in the turn behind its submit.
+/// When the route's tenure rises above every endpoint tenure in the slot, the driver marks the in-flight invalidate `Failed` on the next turn. In that turn, the driver starts `Standing::Opening` and refuses a second invalidate for the same key and interval with `OwnerUnavailable`.
 #[test]
-fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the_route() {
+fn a_sent_invalidate_ends_failed_where_no_endpoint_of_its_slot_holds_the_route_and_the_next_ends_unsent()
+ {
     use crate::failover::route::HighWater;
     use crate::net::ownership::{ActivatedEpoch, Tenure};
     owners(0x1A80, &a_pair_and_one()[..1], 2, 2, |mut scene| {
@@ -2693,8 +2701,7 @@ fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the
         });
         scene.cells[0].silent = true;
         let asked = Request::Invalidate { low: 1, high: 1 };
-        let deadline_us = scene.now() + 3_000;
-        let first = scene.submit(key(100), asked, &[], 3_000);
+        let first = scene.submit(key(100), asked, &[], 400_000);
         scene.round();
         assert_eq!(
             scene.cells[0].invalidates.len(),
@@ -2710,22 +2717,30 @@ fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the
         };
         let raised = scene.routes.admit(shard(SHARDS[0]), above, || None);
         assert!(raised, "a response at a higher tenure raises the route");
+        let raised_us = scene.now();
         let second = scene.submit(key(100), asked, &[], 40_000);
-        while scene.now() < deadline_us {
-            scene.round();
-            assert!(
-                matches!(scene.driver.take(second), Taken::Pending)
-                    && scene.driver.record_of(0).up(),
-                "the second invalidate was offered while the first was pending and no endpoint of the slot held the route"
-            );
-        }
-        let refused = scene.end(second, 1);
+        let failed = scene.end(first, 1);
+        assert_eq!(
+            (failed.outcome, failed.endpoint, failed.decided_us),
+            (Outcome::Failed, None, raised_us),
+            "the turn behind the route's rise ends the sent invalidate"
+        );
+        let opening = Standing::Opening {
+            began_us: raised_us,
+        };
+        assert_eq!(
+            scene.driver.record_of(0).standing,
+            opening,
+            "the ending opens in its turn"
+        );
+        let Taken::Done(refused) = scene.driver.take(second) else {
+            panic!("the turn that ends the first offers the second");
+        };
         assert_eq!(
             (refused.outcome, refused.endpoint, refused.decided_us),
-            (Outcome::OwnerUnavailable, None, deadline_us),
-            "the turn of the first one's deadline offers the second"
+            (Outcome::OwnerUnavailable, None, raised_us),
+            "no endpoint of the slot holds the route"
         );
-        assert_eq!(scene.end(first, 1).outcome, Outcome::Expired);
         assert_eq!(
             scene.cells[0].invalidates.len() + scene.cells[1].invalidates.len(),
             1,
