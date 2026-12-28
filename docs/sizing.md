@@ -71,7 +71,9 @@ admits and, at that count, the most objects that rest for four values of
 are those of an owner on the device kinds `ebs` and `nvme`, which holds 4
 puts in all. An owner on `hdd` holds 32 puts in all and evicts while fewer
 than 6,050 units are free, where an owner of 4 puts evicts under 758, so up
-to 84 fewer objects of 253,888 bytes rest on its volume.
+to 84 fewer objects of 253,888 bytes rest on its volume. The smallest volume
+that plans on `hdd` at 1,024 keys and an `object_bytes` of 253,888 is 41 MiB,
+where a volume of 20 MiB plans on `ebs`.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -195,7 +197,10 @@ beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
 An owner on `hdd` asks an arena of 117,440,512 bytes, 56 pages of 2 MiB: 256
 read buffers and 96 write buffers of 262,144 bytes, 16 maintenance buffers
-and 1,112 receive buffers.
+and 1,112 receive buffers. Inside its start's allowance that owner charges
+132,808,804 bytes for the arena, a cold attach, the endpoint, the native
+stages and the capture's side list, where an owner on `ebs` charges
+58,749,764.
 
 No program runs a standby's wait today. A lab build of `kestrike-owner`
 whose records name its host standby, or name it in no role, ends with exit

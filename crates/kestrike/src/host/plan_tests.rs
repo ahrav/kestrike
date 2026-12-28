@@ -59,7 +59,7 @@ use crate::net::{
 use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
 use crate::storage::device::identify_fixture::{HDD_8061, NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
-    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media,
+    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media,
     sim_attached,
 };
 use crate::storage::device::{
@@ -6535,6 +6535,69 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
     }
 }
 
+fn beside_the_attach(
+    plan: &Plan,
+    storage: &Storage<TestPlatform>,
+    arena: &BufferArena<TestPlatform>,
+    device: SimDisk,
+) -> usize {
+    let mut side = EngineBudget::new(usize::MAX);
+    CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+    let attached = Attached::attach(
+        storage,
+        arena,
+        device,
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        plan.depth(),
+        TICK,
+        &mut EngineBudget::new(plan.allowance()),
+    );
+    let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
+    let dataplane = plan.dataplane();
+    let peers = dataplane.peers.len();
+    let caps = plan.owner(storage).expect("the plan's caps");
+    let clients = u16::try_from(peers).unwrap();
+    let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &attached, clients);
+    let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
+    let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
+    let native = 2 * PacketMempool::ARENA_CHARGE
+        + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
+        + Addressing::charge(peers).unwrap()
+        + peers * size_of::<Station>()
+        + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
+    arena.config().charge() + native + endpoint + side.used()
+}
+
+pub(super) fn cold_start_charge(config: &Config, kind: Option<DeviceKind>) -> usize {
+    let entry = kind.map(mapped);
+    let plan = Plan::of(config, cpus(), entry.as_ref()).expect("the configuration plans");
+    let (plan, bytes) = (&plan, config.volume_bytes);
+    let arena = arena_of(plan);
+    let device = || {
+        let facts = match kind {
+            Some(DeviceKind::Hdd) => hdd_facts(bytes),
+            _ => facts_for(bytes, 262_144),
+        };
+        let sim = SimConfig {
+            seed: 7,
+            capacity: bytes,
+            queue_depth: plan.spdk().queue_depth,
+            max_transfer: 262_144,
+            form: StatusForm::Kernel,
+            mode: Mode::Direct,
+            script: SCRIPT,
+        };
+        sim_attached(sim, media(bytes), facts).0
+    };
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    let (disk, clock, depth) = (device(), ScriptedClock::trusted(), plan.depth());
+    let authority = ServingAuthority::fixture();
+    let cold = Attached::attach_charge(&storage, &arena, &disk, &*clock, &authority, depth, TICK);
+    cold.unwrap() + beside_the_attach(plan, &storage, &arena, device())
+}
+
 #[test]
 fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
  {
@@ -6600,32 +6663,7 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
                     .unwrap()
             };
             let (full, cold) = (charge(&warm()), charge(&ServingAuthority::fixture()));
-            let mut side = EngineBudget::new(usize::MAX);
-            CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
-            let attached = Attached::attach(
-                &storage,
-                &arena,
-                device(),
-                ScriptedClock::trusted(),
-                ServingAuthority::fixture(),
-                plan.depth(),
-                TICK,
-                &mut EngineBudget::new(plan.allowance()),
-            );
-            let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
-            let dataplane = plan.dataplane();
-            let peers = dataplane.peers.len();
-            let caps = plan.owner(&storage).expect("the plan's caps");
-            let clients = u16::try_from(peers).unwrap();
-            let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &attached, clients);
-            let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
-            let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
-            let native = 2 * PacketMempool::ARENA_CHARGE
-                + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
-                + Addressing::charge(peers).unwrap()
-                + peers * size_of::<Station>()
-                + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
-            let beside = arena.config().charge() + native + endpoint + side.used();
+            let beside = beside_the_attach(&plan, &storage, &arena, device());
             (full, cold, beside)
         };
         let allowance = plan.allowance();

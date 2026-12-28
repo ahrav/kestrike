@@ -685,6 +685,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         count(crate::storage::PoolKind::Maintenance),
         grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
     ));
+    let charged = |kind| super::super::tests::cold_start_charge(&alone, kind);
+    page.states(&format!(
+        "Inside its start's allowance that owner charges {} bytes for the arena, a cold attach, the \
+         endpoint, the native stages and the capture's side list, where an owner on `ebs` charges {}.",
+        grouped(charged(Some(DeviceKind::Hdd)) as u64),
+        grouped(charged(None) as u64)
+    ));
+    let plans = |mib: u64, kind| {
+        let entry = crate::host::recover_reach_tests::mapped(kind);
+        (configured(mib << 20, 1024, 253_888, ENGINE_BYTES).ok())
+            .is_some_and(|config| Plan::of(&config, CpuSet::empty(), Some(&entry)).is_ok())
+    };
+    let least = |kind| {
+        let least = (1..=4096).find(|mib| plans(*mib, kind));
+        least.expect("a volume of 4 GiB plans")
+    };
+    let (smallest, earlier) = (least(DeviceKind::Hdd), least(DeviceKind::Ebs));
+    assert!((smallest..smallest + 64).all(|mib| plans(mib, DeviceKind::Hdd)));
+    page.states(&format!(
+        "The smallest volume that plans on `hdd` at 1,024 keys and an `object_bytes` of 253,888 is \
+         {smallest} MiB, where a volume of {earlier} MiB plans on `ebs`."
+    ));
     let rotating = rotating.owner;
     page.states(&format!(
         "The caps are those of an owner on `ebs` and on `nvme`. An owner on `hdd` holds {} puts in all and \
