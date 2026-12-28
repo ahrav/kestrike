@@ -39,6 +39,7 @@ pub(crate) struct Staging {
     free: Vec<u32>,
     placed: Box<[u32]>,
     out: Box<[u32]>,
+    last: Box<[(u64, u64)]>,
     commands: u32,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -85,6 +86,7 @@ impl Slots {
             free: (0..depth).rev().collect(),
             placed: vec![0; depth as usize].into_boxed_slice(),
             out: vec![0; pairs as usize].into_boxed_slice(),
+            last: vec![(u64::MAX, u64::MAX); pairs as usize].into_boxed_slice(),
             commands,
             strays: 0,
             timeouts: 0,
@@ -159,8 +161,14 @@ impl Staging {
         self.accept_on(token, pair)
     }
 
-    pub(crate) fn accept_read(&mut self, token: u64) -> Option<u32> {
-        self.accept_on(token, self.least())
+    pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
+        let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
+        let beside = (0..self.out.len())
+            .find(|&pair| joins(&self.last[pair]) && self.out[pair] < self.commands);
+        let pair = beside.unwrap_or_else(|| self.least());
+        let index = self.accept_on(token, pair)?;
+        self.last[pair] = (start, end);
+        Some(index)
     }
 
     /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
