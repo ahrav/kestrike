@@ -1401,7 +1401,9 @@ impl Plan {
     /// show what each side holds. A changed sizing key or a changed constant of this module is refused where it
     /// moves the plan's layout away from a seeded volume's, and passes where the layout stays equal.
     ///
-    /// A mismatch between `shard.reach` and `self.reach` takes precedence over a layout mismatch.
+    /// `vet` reports mismatches in this order: reach, volume name, layout. A plan of a range requires the volume's
+    /// name to encode the planned range's count and index. For a local whole-drive plan, `vet` rejects a volume
+    /// name that encodes a `Split`.
     pub fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
         if shard.reach != self.reach {
             let (recorded, planned) = (shard.reach, self.reach);

@@ -2789,7 +2789,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// # Safety
     ///
-    /// `device` and `memory` passed the admission checks in [`Self::submit`], and the caller keeps `memory` exclusive to the device until the terminal or a proven stop.
+    /// `device` and `memory` passed the admission checks in [`Self::submit`]. `at` is the starting byte offset in the namespace. The caller keeps `memory` exclusive to the device until the terminal or a proven stop.
     #[inline(always)]
     unsafe fn issue(
         &mut self,
