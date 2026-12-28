@@ -744,7 +744,8 @@
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw>", "digest": "f68acfbfd897728669a639a609b4a35d2cba2157d431cb21a45c354ec492c0e5"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn awaited(&self, page: u16) -> Option<Step>", "digest": "225852111e96f82f7b283ac8146fe166b66b66ed62f2cb3f3f53e2a5dfce9cdf"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn settle(", "digest": "58040a7d6bbe0975eed6aa0132c96df644ef5237bc5f1d7145b55643e0efa227"},
-        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "c3fad1c2fecc9c506ec3a3dd8e398fb21278e2f202b6e1cb1617abe24ffd871d"},
+        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "91c5b8e260e10f7730c247fdf6ce217313bdb061b789591e0f139a489bd79c52"},
+        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError>", "digest": "4dbb750458ed8726c5409c43e8b578e0822b47085f3fd5059698dadbe2a5bd68"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn complete_replay(&mut self) -> Result<State, ReadinessError>", "digest": "5186dbc1f464e0070c8ecc62341bc53718d74f5e06832b7ae655c9ecff55fb09"},
         {"path": "crates/kestrike/src/storage/readiness.rs", "quote": "pub(crate) fn next(state: State, event: Event) -> Result<State, ReadinessError>", "digest": "d480980607af89371e42d2a07efb95bd37f97a309b0b580362abdfdf7722de6c"}
       ],
@@ -786,7 +787,8 @@
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn admits(state: State) -> bool", "digest": "7dcf8a0991087ddc02692b2d04f7d541a02bc2b5b2d85048f89b22a5e6fb4e72"},
         {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "820c2a550a948fb2b8e378548a43ac22daff6acac2d1e944f6c28fef96f1d1bc"},
-        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "c3fad1c2fecc9c506ec3a3dd8e398fb21278e2f202b6e1cb1617abe24ffd871d"},
+        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "91c5b8e260e10f7730c247fdf6ce217313bdb061b789591e0f139a489bd79c52"},
+        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError>", "digest": "4dbb750458ed8726c5409c43e8b578e0822b47085f3fd5059698dadbe2a5bd68"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn complete_replay(&mut self) -> Result<State, ReadinessError>", "digest": "5186dbc1f464e0070c8ecc62341bc53718d74f5e06832b7ae655c9ecff55fb09"},
         {"path": "crates/kestrike/src/storage/readiness.rs", "quote": "pub(crate) fn next(state: State, event: Event) -> Result<State, ReadinessError>", "digest": "d480980607af89371e42d2a07efb95bd37f97a309b0b580362abdfdf7722de6c"},
         {"path": "crates/kestrike/src/storage/acquire.rs", "quote": "pub(super) fn reserve(", "digest": "1df2a02fd425fceafa7b540da3dcb3447a31e3293a2cf6ee6d2c65a81babc9e5"}
