@@ -1345,6 +1345,17 @@ fn a_release_keeps_its_record_where_its_eni_stands_on_no_driver_at_an_address_of
         "the controller on nvme carries the recorded serial, and the ENI is read on no driver"
     );
     assert!(world.records() == before, "each record's bytes");
+    world.copied(Owner::B, |record| {
+        record.boot = LATER_BOOT.to_owned();
+        record.eni.as_mut().unwrap().eni.id = OTHER_ENI.to_owned();
+    });
+    let mixed = world.release(Owner::A, true);
+    let boot = LATER_BOOT.to_owned();
+    assert_eq!(
+        mixed.named,
+        blocked(&OtherRecord::Unheld { boot }, ENI_BDF),
+        "an earlier record of the release's own volume and of another ENI: {mixed:?}"
+    );
     let told = world.call(Op::Detached(Owner::A), true);
     let boot = LATER_BOOT.to_owned();
     assert_eq!(
