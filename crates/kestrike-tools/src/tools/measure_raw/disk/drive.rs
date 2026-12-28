@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
 use super::asked::processors;
+use super::climb::OVERWRITE_S;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
 
@@ -26,7 +27,7 @@ pub(super) struct Host {
     pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
     pub(super) moved: fn(&Path) -> io::Result<[u64; 2]>,
     pub(super) program: fn(&Path) -> Result<(), String>,
-    pub(super) overwrites: (Duration, Duration),
+    pub(super) overwrites: (usize, Duration),
 }
 
 impl Host {
@@ -37,7 +38,7 @@ impl Host {
             hold: measure_judge::admitted,
             moved: |_| reaped_sectors(),
             program: elf,
-            overwrites: (Duration::from_secs(1_800), Duration::from_secs(5_400)),
+            overwrites: ((1_800 / OVERWRITE_S) as usize, Duration::from_secs(5_400)),
         }
     }
 
@@ -110,6 +111,7 @@ pub(super) struct Facts {
     pub(super) nsid: u64,
     pub(super) write_cache: String,
     pub(super) queue_entries: u64,
+    pub(super) command_bytes: u64,
     discard_max_bytes: u64,
 }
 
@@ -164,6 +166,7 @@ impl Facts {
             nsid: counted("nsid")?,
             write_cache: stated("queue/write_cache")?,
             queue_entries: counted("device/sqsize")?.saturating_add(1),
+            command_bytes: counted("queue/max_sectors_kb")?.saturating_mul(1_024),
             discard_max_bytes: counted("queue/discard_max_bytes")?,
             node,
         })
@@ -304,7 +307,15 @@ impl Drive {
             let (Some(queue), Some(served)) = (queue, served) else {
                 return Err(format!("{:?} is no queue with processors", entry.path()));
             };
-            serves.extend(served.into_iter().map(|cpu| (cpu, queue)));
+            for cpu in served {
+                if let Some(other) = serves.insert(cpu, queue) {
+                    return Err(format!(
+                        "{:?} gives processor {cpu} its queues {other} and {queue}, and the record \
+                         names one",
+                        self.path
+                    ));
+                }
+            }
         }
         let queue = |cpu: &u32| serves.get(cpu).copied();
         let queues = cpus.iter().map(queue).collect::<Option<_>>();

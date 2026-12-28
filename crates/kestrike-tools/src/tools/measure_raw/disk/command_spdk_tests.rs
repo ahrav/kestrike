@@ -1014,8 +1014,8 @@ fn queues_that_spdk_names_of_one_parity_send_the_climb_to_twice_as_many() {
 
 #[test]
 fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
-    let rung = |in_flight, bytes_per_s, p99_ns| Rung {
-        in_flight,
+    let rung = |depth, bytes_per_s, p99_ns| Rung {
+        shape: (depth, 1),
         bytes_per_s,
         p99_ns,
         queue_ids: Vec::new(),
@@ -1027,6 +1027,10 @@ fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
         load: Load::Read,
         size: Some(SIZE_LEAST),
         bound,
+        held: (bound == Bound::Drive).then_some(Held {
+            ceiling: 2,
+            least: 2,
+        }),
         pages: None,
         rungs: vec![rung(1, 120, 9), rung(2, 100, 20), rung(1, 101, 10)],
     };

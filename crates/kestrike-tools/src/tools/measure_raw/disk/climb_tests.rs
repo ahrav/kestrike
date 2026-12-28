@@ -1,3 +1,4 @@
+use super::super::drive::Host;
 use super::*;
 
 type Walk = (Bound, Vec<(u64, u64)>);
@@ -83,6 +84,47 @@ fn the_rung_that_ends_a_climb_is_the_base_rung_once_more_behind_its_burst() {
     assert_eq!((bound, left), (Bound::Drive, 0));
     let onward = [(2, 1), (4, 1), (2, 2), (2, 1)];
     assert_eq!(rungs, [&[(1, 1)], &round[..], &onward[..]].concat());
+    let gains = [&rises[..7], &[4_080, 4_160, 4_160, 4_070]].concat();
+    assert_eq!(
+        drawn(&gains).0,
+        Bound::Unsettled("repeats"),
+        "a gain gives a climb no third time"
+    );
+    let deeper = [4_342, 4_260, 4_080, 4_080, 4_080, 4_080, 4_080];
+    assert_eq!(
+        drawn(&deeper).0,
+        Bound::Drive,
+        "a doubled depth alone above the repeat"
+    );
+}
+
+#[test]
+fn a_repeat_that_reads_a_new_burst_is_no_ceiling() {
+    let (bound, rungs, left) = drawn(&[3_878, 3_878, 3_878, 4_226, 3_878, 3_878, 3_878]);
+    assert_eq!((bound, left), (Bound::Drive, 0));
+    assert_eq!(rungs.len(), 7);
+}
+
+#[test]
+fn a_list_of_both_halves_ends_no_climb_on_one_of_them() {
+    let four_even = |queues: u64| queues > 4;
+    let halves = |depth: u64, queues: u64| 9_500 * depth.min(2) * if queues > 4 { 2 } else { 1 };
+    let (bound, rungs) = walked_on(16, four_even, halves);
+    assert_eq!(bound, Bound::Drive);
+    assert_eq!(
+        rungs[3..],
+        [(2, 2), (2, 4), (2, 8), (4, 8), (2, 16), (2, 8)]
+    );
+    let (bound, _) = walked_on(6, four_even, halves);
+    assert_eq!(bound, Bound::Unsettled("processors"));
+}
+
+#[test]
+fn a_second_doubling_that_rises_over_the_first_goes_on() {
+    let dips = |_, queues| [0, 1_000, 900, 0, 1_010][queues as usize];
+    let (bound, rungs) = walked_on(4, |_| false, dips);
+    assert_eq!(bound, Bound::Unsettled("processors"));
+    assert_eq!(rungs, [(1, 1), (2, 1), (1, 2), (1, 4), (2, 4)]);
 }
 
 #[test]
@@ -145,11 +187,9 @@ fn a_double_raises_the_rate_from_two_percent_on() {
 }
 
 #[test]
-fn the_least_in_flight_is_the_fewest_within_two_percent_of_the_rate() {
-    let rungs = [(1, 500), (32, 979), (64, 980), (256, 1090), (128, 1000)];
-    assert_eq!(least_in_flight(&rungs, 1000), Some(64));
-    assert_eq!(least_in_flight(&rungs, 1090), Some(256));
-    assert_eq!(least_in_flight(&[], 1000), None);
+fn a_rate_holds_a_ceiling_from_two_percent_below_it_on() {
+    assert!(holds(1000, 980) && holds(1000, 1090));
+    assert!(!holds(1000, 979));
 }
 
 #[test]
@@ -176,37 +216,46 @@ fn five_rates_settle_within_a_range_of_twenty_and_a_line_of_ten_percent() {
     );
 }
 
-fn overwrites(least_s: u64, rates: impl Fn(u64) -> Vec<u64>) -> Settling {
+fn overwrites(runs_least: usize, run_s: u64, rates: impl Fn(u64) -> Vec<u64>) -> Settling {
     let mut run = 0;
-    let made = overwritten(
-        (Duration::from_secs(least_s), Duration::from_secs(5_400)),
-        || {
-            run += 1;
-            Ok::<_, ()>(Overwrite {
-                start: Duration::from_secs((run - 1) * OVERWRITE_S),
-                end: Duration::from_secs(run * OVERWRITE_S),
-                rates: rates(run),
-            })
-        },
-    );
+    let made = overwritten((runs_least, Duration::from_secs(5_400)), || {
+        run += 1;
+        Ok::<_, ()>(Overwrite {
+            start: Duration::from_secs((run - 1) * run_s),
+            end: Duration::from_secs(run * run_s),
+            rates: rates(run),
+        })
+    });
     made.expect("a made run refuses nothing")
 }
 
 #[test]
-fn settled_overwrites_end_at_their_least_time_and_no_sooner() {
-    let settling = overwrites(1_800, |_| vec![1000]);
+fn settled_overwrites_end_at_their_least_count_of_runs_and_no_sooner() {
+    let own = Host::own().overwrites;
+    assert_eq!(own.0 as u64 * OVERWRITE_S, 1_800);
+    assert_eq!(own.1.as_secs(), 5_400);
+    let settling = overwrites(own.0, 80, |_| vec![1000]);
     assert!(settling.settled);
-    assert_eq!((settling.runs, settling.took.as_secs()), (24, 1_800));
-    assert_eq!(settling.window.as_secs(), 300);
+    assert_eq!((settling.runs, settling.took.as_secs()), (24, 24 * 80));
+    assert_eq!(settling.window.as_secs(), 320);
     assert_eq!(settling.rates, [[1000; 5]]);
-    assert_eq!(overwrites(0, |_| vec![1000]).runs, 5);
-    let late = overwrites(0, |run| vec![if run < 4 { 2000 } else { 1000 }]);
+    assert_eq!(overwrites(0, 75, |_| vec![1000]).runs, 5);
+    let late = overwrites(0, 75, |run| vec![if run < 4 { 2000 } else { 1000 }]);
     assert_eq!((late.settled, late.runs), (true, 8));
 }
 
 #[test]
+fn overwrites_that_settle_behind_ninety_minutes_have_not_settled() {
+    let from = |first: u64| move |run: u64| vec![1000 + first.saturating_sub(run) % 2 * 1000];
+    let in_time = overwrites(24, 76, from(67));
+    assert_eq!((in_time.settled, in_time.runs), (true, 71));
+    let late = overwrites(24, 76, from(68));
+    assert_eq!((late.settled, late.runs), (false, 72));
+}
+
+#[test]
 fn overwrites_that_never_settle_on_every_drive_end_at_ninety_minutes() {
-    let settling = overwrites(1_800, |run| vec![1000, 1000 + run % 2 * 500]);
+    let settling = overwrites(24, 75, |run| vec![1000, 1000 + run % 2 * 500]);
     assert!(!settling.settled);
     assert_eq!((settling.runs, settling.took.as_secs()), (72, 5_400));
 }

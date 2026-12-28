@@ -4774,14 +4774,16 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
   one namespace. On the kernel's road it needs read and write access to the drive's node and no other
   right.
-- Read a climb's `ceiling` alone. It is the rate that the drive holds: the last rung of a climb, run
-  once more behind the two doublings that raised nothing. `best_rung` can stand above it, since a
-  drive can serve a burst to the first load that asks for more than it holds.
+- Read a climb's `ceiling` alone. It is the rate that the drive holds: the rung that a climb ended on,
+  run once more behind the doublings that raised nothing. `best_rung` can stand above it, since a
+  drive can serve a burst to the first load that asks for more than it holds. `least_in_flight` is the
+  least depth times queues that holds the ceiling: a rung that read as much ahead of the ceiling's
+  repeat runs once more behind it.
 - `ceiling` is null where `bound` reads `unsettled` or `cut`, and a sweep on one road then exits 1.
   `ran_out` says what an `unsettled` climb lacked. For `processors` give the sweep more of them, on device queues
   of both parities.
-- With `--workload FILE` a sweep adds the sizes of that workload, and `payload_bytes_per_s` counts
-  the objects' own bytes. A point at `--rate` runs each size as a job of its own, and `parts` holds
+- With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws the
+  sizes of that workload. `payload_bytes_per_s` estimates the objects' own bytes in it. A point at `--rate` runs each size as a job of its own, and `parts` holds
   the rates and the percentiles of each.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the

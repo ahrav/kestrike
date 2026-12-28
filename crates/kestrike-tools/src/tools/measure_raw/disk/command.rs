@@ -1,7 +1,7 @@
 //! Attributing the child-sector increase to fio requires fio to be the only child the process reaps
 //! during the `Command::ran` measurement.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -15,9 +15,9 @@ use super::super::NAME;
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{
-    Bound, Limits, OVERWRITE_S, Overwrite, Reached, better, climbed, least_in_flight, overwritten,
+    Bound, Limits, OVERWRITE_S, Overwrite, Reached, better, climbed, holds, overwritten,
 };
-use super::drive::{Drive, Facts, Host};
+use super::drive::{Drive, Host};
 use super::rung::{Group, Job, Load, Options, Side, groups};
 use super::spdk::{Seats, Stop};
 use super::split::Split;
@@ -33,10 +33,12 @@ const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
-const _: () = assert!(3 * (RUNG_S.0 + RUNG_S.1) >= 30);
+const LOAD_AHEAD_OF_REPEAT_S: u64 = 30;
+const _: () = assert!(3 * (RUNG_S.0 + RUNG_S.1) >= LOAD_AHEAD_OF_REPEAT_S);
 const PASS: (u64, u64) = (131_072, 32);
 const OVERWRITE_QUEUES: u64 = 4;
 const OVERWRITE_DEPTH: u64 = 32;
+const SPLIT_REGION_PARTS: u64 = 1_024;
 
 type Part = (Option<u64>, Options, u64);
 
@@ -81,7 +83,7 @@ struct Log {
 }
 
 struct Rung {
-    in_flight: u64,
+    shape: (u64, u64),
     bytes_per_s: u64,
     p99_ns: u64,
     queue_ids: Vec<u64>,
@@ -89,13 +91,29 @@ struct Rung {
     text: String,
 }
 
+/// `ceiling` and `least` are indexes into the climb's `rungs`.
+#[derive(Clone, Copy)]
+struct Held {
+    ceiling: usize,
+    least: usize,
+}
+
 struct Climb {
     road: Road,
     load: Load,
     size: Option<u64>,
     bound: Bound,
+    held: Option<Held>,
     pages: Option<[u64; 2]>,
     rungs: Vec<Rung>,
+}
+
+struct Setting {
+    road: Road,
+    load_ahead_s: u64,
+    offered_per_s: u64,
+    device_in_flight: Option<u64>,
+    region_bytes: u64,
 }
 
 fn list(items: impl IntoIterator<Item = String>) -> String {
@@ -200,7 +218,8 @@ impl Command<'_> {
             (None, Condition::Sustained) => OVERWRITE_QUEUES.min(most),
             (None, _) => 1,
         };
-        let queues = if word == Word::Sweep { most } else { queues };
+        let doubled = most.checked_ilog2().map_or(0, |power| 1 << power);
+        let queues = if word == Word::Sweep { doubled } else { queues };
         let apart = self.asked.point.filter(|_| self.asked.spdk.is_some());
         let apart = apart.map_or(1, |point| self.parts(point).len() as u64);
         if queues == 0 || queues * apart > most {
@@ -210,7 +229,8 @@ impl Command<'_> {
             ));
         }
         let shares = self.split.iter().flat_map(|split| &split.shares);
-        let block = shares.map(|share| share.0).fold(MIB, u64::max);
+        let block = shares.map(|share| share.0.saturating_mul(SPLIT_REGION_PARTS));
+        let block = block.fold(MIB, u64::max);
         for drive in &self.drives {
             let (path, span) = (&drive.path, self.span(drive));
             if span > drive.bytes {
@@ -391,14 +411,16 @@ impl Command<'_> {
             .enumerate();
         let split = self.split.as_ref().filter(|_| point.size.is_none());
         let each = each.map(|(at, (drive, groups))| {
-            let held = match road {
-                Road::Kernel => Some(self.device_in_flight(at, point, parts.len())),
-                Road::Spdk => None,
-            };
             let own = &jobs[at * parts.len()..(at + 1) * parts.len()];
-            let region = own.iter().map(|job| job.region).min().unwrap_or(0);
-            let measured = (point, [load_s, offered, region], held);
-            rung(road, &drive.facts, measured, split, &parts, groups)
+            let setting = Setting {
+                road,
+                load_ahead_s: load_s,
+                offered_per_s: offered,
+                device_in_flight: (road == Road::Kernel)
+                    .then(|| self.device_in_flight(at, point, &parts)),
+                region_bytes: own.iter().map(|job| job.region).min().unwrap_or(0),
+            };
+            rung(drive, point, &setting, split, &parts, groups)
         });
         each.collect()
     }
@@ -449,12 +471,21 @@ impl Command<'_> {
             .collect()
     }
 
-    fn device_in_flight(&self, at: usize, point: Point, parts: usize) -> u64 {
+    fn device_in_flight(&self, at: usize, point: Point, parts: &[Part]) -> u64 {
+        let facts = &self.drives[at].facts;
+        let commands = |size: u64| size.div_ceil(facts.command_bytes.max(1));
+        let drawn = self.split.iter().flat_map(|split| &split.shares);
+        let drawn: u64 = drawn.map(|(size, share)| commands(*size) * share).sum();
+        // `each` is a request's mean count of device commands, in hundredths.
+        let each = parts
+            .iter()
+            .map(|part| part.0.map_or(drawn, |size| 100 * commands(size)));
+        let each = each.sum::<u64>() / parts.len() as u64;
         let mut asked = HashMap::<u64, u64>::new();
         for queue in self.queues[at].iter().take(point.queues as usize) {
-            *asked.entry(*queue).or_default() += point.depth * parts as u64;
+            *asked.entry(*queue).or_default() += point.depth * parts.len() as u64;
         }
-        let held = self.drives[at].facts.queue_entries.saturating_sub(1);
+        let held = facts.queue_entries.saturating_sub(1).saturating_mul(100) / each.max(1);
         asked.values().map(|requests| *requests.min(&held)).sum()
     }
 
@@ -495,8 +526,8 @@ impl Command<'_> {
     }
 
     fn overwrites(&self, log: &mut Log, ahead: Option<Load>) -> Result<(), String> {
-        let (least, most) = self.host.overwrites;
-        let least = ahead.map_or(least, |_| Duration::ZERO);
+        let (runs_least, most) = self.host.overwrites;
+        let runs_least = ahead.map_or(runs_least, |_| 0);
         let point = Point {
             load: Load::Overwrite,
             size: Some(SIZE_LEAST),
@@ -505,7 +536,7 @@ impl Command<'_> {
             rate: None,
         };
         let begun = Instant::now();
-        let settling = overwritten((least, most), || {
+        let settling = overwritten((runs_least, most), || {
             let start = begun.elapsed();
             let rungs = self.rungs(point, (0, OVERWRITE_S), 0)?;
             Ok::<_, String>(Overwrite {
@@ -551,68 +582,70 @@ impl Command<'_> {
         }
     }
 
-    fn climb(
-        &mut self,
-        log: &mut Log,
-        road: Road,
-        (load, size): (Load, Option<u64>),
-    ) -> Result<(), String> {
-        let processors = self.cpus(0).len() as u64;
+    fn again(&mut self, climb: &mut Climb, (depth, queues): (u64, u64)) -> Result<u64, Stop> {
+        let point = Point {
+            load: climb.load,
+            size: climb.size,
+            depth,
+            queues,
+            rate: None,
+        };
+        let ahead = climb.rungs.iter().rev();
+        let ahead = ahead.take_while(|rung| rung.in_flight() >= depth * queues);
+        let load_s = ahead.count() as u64 * (RUNG_S.0 + RUNG_S.1);
+        climb
+            .rungs
+            .extend(self.rungs_on(climb.road, point, load_s)?);
+        Ok(climb.rungs.last().map_or(0, |rung| rung.bytes_per_s))
+    }
+
+    fn climb(&mut self, climb: &mut Climb) -> Result<(), Stop> {
+        let (processors, mapped) = (self.cpus(0).len() as u64, self.queues[0].clone());
+        let (road, given) = (climb.road, Cell::new(false));
         let limits = match road {
             Road::Kernel => Limits::from(processors),
             Road::Spdk => self.seats()?.limits(processors),
         };
-        let (rungs, mapped) = (RefCell::new(Vec::<Rung>::new()), self.queues[0].clone());
         let both_halves = |queues: u64| match road {
             Road::Kernel => of_both_halves(mapped.iter().take(queues as usize)),
-            Road::Spdk => {
-                let rungs = rungs.borrow();
-                rungs
-                    .last()
-                    .is_some_and(|rung| of_both_halves(rung.queue_ids.iter()))
-            }
+            Road::Spdk => given.get(),
         };
-        let ended = climbed(limits, both_halves, |depth, queues| {
-            let point = Point {
-                load,
-                size,
-                depth,
-                queues,
-                rate: None,
-            };
-            let ahead = |rungs: &[Rung]| {
-                let ahead = rungs.iter().rev();
-                ahead
-                    .take_while(|rung| rung.in_flight >= depth * queues)
-                    .count()
-            };
-            let load_s = ahead(&rungs.borrow()) as u64 * (RUNG_S.0 + RUNG_S.1);
-            let read = self.rungs_on(road, point, load_s)?;
-            let rate = read.last().map_or(0, |rung| rung.bytes_per_s);
-            rungs.borrow_mut().extend(read);
+        let bound = climbed(limits, both_halves, |depth, queues| {
+            let rate = self.again(climb, (depth, queues))?;
+            let last = climb.rungs.last();
+            given.set(last.is_some_and(|rung| of_both_halves(rung.queue_ids.iter())));
             Ok::<_, Stop>(rate)
-        });
-        let (bound, pages, ended) = match ended {
-            Ok(bound) => (bound, None, Ok(())),
-            Err(Stop::Pages { needed, free }) => {
-                (Bound::Unsettled("memory"), Some([needed, free]), Ok(()))
-            }
-            Err(Stop::Refused(_)) if self.seats.as_ref().is_some_and(|seats| !seats.alone()) => {
-                return Ok(());
-            }
-            Err(stop) => (Bound::Cut, None, Err(String::from(stop))),
-        };
-        log.climbs.push(Climb {
-            road,
-            load,
-            size,
-            bound,
-            pages,
-            rungs: rungs.into_inner(),
-        });
-        ended
+        })?;
+        if bound == Bound::Drive {
+            let ceiling = climb.rungs.len() - 1;
+            let least = self.least(climb, ceiling)?;
+            climb.held = Some(Held { ceiling, least });
+        }
+        climb.bound = bound;
+        Ok(())
     }
 
+    /// After the rung at `ceiling`, `least` checks whether a leaner rung still holds the ceiling's rate.
+    fn least(&mut self, climb: &mut Climb, ceiling: usize) -> Result<usize, Stop> {
+        let (flight, held) = (
+            climb.rungs[ceiling].in_flight(),
+            climb.rungs[ceiling].bytes_per_s,
+        );
+        let near = climb
+            .rungs
+            .iter()
+            .filter(|rung| holds(held, rung.bytes_per_s));
+        let mut leaner: Vec<_> = near.map(|rung| (rung.in_flight(), rung.shape)).collect();
+        leaner.retain(|rung| rung.0 < flight);
+        leaner.sort_unstable();
+        leaner.dedup();
+        for (_, shape) in leaner {
+            if holds(held, self.again(climb, shape)?) {
+                return Ok(climb.rungs.len() - 1);
+            }
+        }
+        Ok(ceiling)
+    }
     fn refused(&self) -> bool {
         self.seats.as_ref().is_some_and(Seats::refused)
     }
@@ -638,8 +671,26 @@ impl Command<'_> {
                 }
                 let mut ended = Ok(());
                 for &size in &sizes {
-                    ended = self.climb(log, road, (load, size));
-                    if ended.is_err() || (road == Road::Spdk && self.refused()) {
+                    let mut climb = Climb {
+                        road,
+                        load,
+                        size,
+                        bound: Bound::Cut,
+                        held: None,
+                        pages: None,
+                        rungs: Vec::new(),
+                    };
+                    ended = match self.climb(&mut climb) {
+                        Err(Stop::Pages { needed, free }) => {
+                            climb.bound = Bound::Unsettled("memory");
+                            climb.pages = Some([needed, free]);
+                            Ok(())
+                        }
+                        Err(Stop::Refused(_)) if self.roads().len() > 1 => break,
+                        ended => ended.map_err(String::from),
+                    };
+                    log.climbs.push(climb);
+                    if ended.is_err() {
                         break;
                     }
                 }
@@ -717,14 +768,15 @@ impl Command<'_> {
             let queues = queues.map(|(cpu, queue)| format!("[{cpu}, {queue}]"));
             format!(
                 "{{\"path\": {}, \"serial\": {}, \"nsid\": {}, \"bytes\": {}, \"write_cache\": {}, \
-                 \"queue_entries\": {}, \"processor_queues\": {}, \"span_bytes\": {span}, \
-                 \"spdk\": {}}}",
+                 \"queue_entries\": {}, \"command_bytes\": {}, \"processor_queues\": {}, \
+                 \"span_bytes\": {span}, \"spdk\": {}}}",
                 quoted(&drive.path),
                 quoted(&facts.serial),
                 facts.nsid,
                 drive.bytes,
                 quoted(&facts.write_cache),
                 facts.queue_entries,
+                facts.command_bytes,
                 list(queues),
                 stated(seat)
             )
@@ -760,10 +812,10 @@ impl Command<'_> {
     }
 }
 
-struct Marks {
-    best: Option<usize>,
-    held: Option<usize>,
-    least: Option<u64>,
+impl Rung {
+    fn in_flight(&self) -> u64 {
+        self.shape.0 * self.shape.1
+    }
 }
 
 impl Climb {
@@ -771,25 +823,13 @@ impl Climb {
         (self.load, self.size) == (other.load, other.size)
     }
 
-    fn marks(&self) -> Marks {
-        let rungs = self.rungs.iter();
-        let read: Vec<_> = rungs
-            .map(|rung| (rung.in_flight, rung.bytes_per_s))
-            .collect();
-        let best = (0..read.len()).max_by_key(|at| read[*at].1);
-        let held = read
-            .len()
-            .checked_sub(1)
-            .filter(|_| self.bound == Bound::Drive);
-        let least = held
-            .or(best)
-            .and_then(|at| least_in_flight(&read, read[at].1));
-        Marks { best, held, least }
+    fn best(&self) -> Option<usize> {
+        (0..self.rungs.len()).max_by_key(|at| self.rungs[*at].bytes_per_s)
     }
 
     fn reached(&self) -> Option<Reached> {
-        let marks = self.marks();
-        let rung = &self.rungs[marks.held.or(marks.best)?];
+        let ceiling = self.held.map(|held| held.ceiling);
+        let rung = &self.rungs[ceiling.or(self.best())?];
         Some(Reached {
             bound: self.bound,
             bytes_per_s: rung.bytes_per_s,
@@ -798,8 +838,8 @@ impl Climb {
     }
 
     fn ceiling(&self) -> Option<String> {
-        let held = self.marks().held;
-        held.map(|at| format!("{{{}}}", self.rungs[at].rates))
+        let rung = self.held.map(|held| &self.rungs[held.ceiling]);
+        rung.map(|rung| format!("{{{}}}", rung.rates))
     }
 
     fn bound(&self) -> &'static str {
@@ -822,7 +862,18 @@ impl Climb {
     }
 
     fn text(&self) -> String {
-        let marks = self.marks();
+        let best = self.best();
+        let least = match (self.held, best) {
+            (Some(held), _) => Some(self.rungs[held.least].in_flight()),
+            (None, best) => best.and_then(|best| {
+                let best = self.rungs[best].bytes_per_s;
+                let near = self
+                    .rungs
+                    .iter()
+                    .filter(|rung| holds(best, rung.bytes_per_s));
+                near.map(Rung::in_flight).min()
+            }),
+        };
         let ran_out = match self.bound {
             Bound::Unsettled(what) => Some(quoted(what)),
             Bound::Drive | Bound::Cut => None,
@@ -841,18 +892,18 @@ impl Climb {
             stated(ran_out),
             stated(pages),
             stated(self.ceiling()),
-            stated(marks.held),
-            stated(marks.best),
-            stated(marks.least),
+            stated(self.held.map(|held| held.ceiling)),
+            stated(best),
+            stated(least),
             list(self.rungs.iter().map(|rung| rung.text.clone()))
         )
     }
 }
 
 fn rung(
-    road: Road,
-    facts: &Facts,
-    (point, [load_s, offered, region], held): (Point, [u64; 3], Option<u64>),
+    drive: &Drive,
+    point: Point,
+    setting: &Setting,
     split: Option<&Split>,
     parts: &[Part],
     groups: &[Group],
@@ -881,44 +932,54 @@ fn rung(
     let pooled = |at: usize| Side::joined(groups.iter().map(|group| &group.sides[at]));
     let (read, write) = (pooled(0), pooled(1));
     let bytes_per_s = read.bytes_per_s.saturating_add(write.bytes_per_s);
+    let moved = groups.iter().map(|group| {
+        let [read, write, _] = &group.sides;
+        read.bytes_per_s.saturating_add(write.bytes_per_s)
+    });
+    let moved: Vec<u64> = moved.collect();
     let rates = format!(
         "\"requests_per_s\": {}, \"bytes_per_s\": {bytes_per_s}, \"payload_bytes_per_s\": {}",
         read.requests_per_s.saturating_add(write.requests_per_s),
-        stated(split.map(|split| split.payload(bytes_per_s)))
+        stated(split.map(|split| split.payload(&moved)))
     );
     let pacing = point.rate.map(|rate| {
-        format!("{{\"form\": \"linear\", \"asked_per_s\": {rate}, \"offered_per_s\": {offered}}}")
+        format!(
+            "{{\"form\": \"linear\", \"asked_per_s\": {rate}, \"offered_per_s\": {}}}",
+            setting.offered_per_s
+        )
     });
     let queue_ids: Vec<u64> = groups
         .iter()
         .flat_map(|group| &group.queue_ids)
         .copied()
         .collect();
-    let given = (road == Road::Spdk).then(|| list(queue_ids.iter().map(u64::to_string)));
+    let given = (setting.road == Road::Spdk).then(|| list(queue_ids.iter().map(u64::to_string)));
     let every = Side::joined([&read, &write].into_iter());
     let share: f64 = groups.iter().map(|group| group.processor_percent).sum();
     let text = format!(
         "{{\"road\": {}, \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
-         \"queues\": {}, \"queue_ids\": {}, \"region_bytes\": {region}, \"asked_in_flight\": {}, \"device_in_flight\": {}, \
-         \"load_ahead_s\": {load_s}, \"pacing\": {}, {rates}, \"read\": {}, \"write\": {}, \
-         \"processor_percent\": {share:.2}, \"parts\": {}}}",
-        quoted(road.name()),
-        quoted(&facts.serial),
-        facts.nsid,
+         \"queues\": {}, \"queue_ids\": {}, \"region_bytes\": {}, \"asked_in_flight\": {}, \
+         \"device_in_flight\": {}, \"load_ahead_s\": {}, \"pacing\": {}, {rates}, \"read\": {}, \
+         \"write\": {}, \"processor_percent\": {share:.2}, \"parts\": {}}}",
+        quoted(setting.road.name()),
+        quoted(&drive.facts.serial),
+        drive.facts.nsid,
         quoted(point.load.name()),
         sized(point.size),
         point.depth,
         point.queues,
         stated(given),
+        setting.region_bytes,
         point.depth * point.queues * parts.len() as u64,
-        stated(held),
+        stated(setting.device_in_flight),
+        setting.load_ahead_s,
         stated(pacing),
         side(0, &read),
         side(1, &write),
         list(parts.iter().zip(groups).map(part))
     );
     Rung {
-        in_flight: point.depth * point.queues,
+        shape: (point.depth, point.queues),
         bytes_per_s,
         p99_ns: every.percentile_ns(99).unwrap_or(u64::MAX),
         queue_ids,

@@ -58,11 +58,13 @@ pub(super) fn climbed<E>(
         if depth < limits.depth {
             most = rung(2 * depth, queues)?;
             if rises(rate, most) {
-                (depth, rate, repeats) = (2 * depth, most, 0);
+                (depth, rate) = (2 * depth, most);
                 continue;
             }
         }
-        for more in [2 * queues, 4 * queues] {
+        let (mut more, mut last) = (queues, rate);
+        loop {
+            more *= 2;
             if more > limits.queues {
                 let [alone, with_depth] = limits.ran_out;
                 return Ok(Bound::Unsettled(match depth < limits.depth {
@@ -71,17 +73,17 @@ pub(super) fn climbed<E>(
                 }));
             }
             let wider = rung(depth, more)?;
-            if rises(rate, wider) {
-                (queues, rate, repeats) = (more, wider, 0);
+            if rises(rate.min(last), wider) {
+                (queues, rate) = (more, wider);
                 continue 'climb;
             }
-            most = most.max(wider);
-            if both_halves(more) {
+            (most, last) = (most.max(wider), wider);
+            if both_halves(more) || (more == 4 * queues && !both_halves(limits.queues)) {
                 break;
             }
         }
         let held = rung(depth, queues)?;
-        if rises(held, most) {
+        if rises(held, most) || rises(rate, held) {
             if repeats == REPEATS_MAX {
                 return Ok(Bound::Unsettled("repeats"));
             }
@@ -95,17 +97,12 @@ pub(super) fn climbed<E>(
         if rises(traded, held) {
             return Ok(Bound::Unsettled("depth"));
         }
-        (depth, queues, rate, repeats) = (limits.depth / 2, 2 * queues, traded, 0);
+        (depth, queues, rate) = (limits.depth / 2, 2 * queues, traded);
     }
 }
 
-pub(super) fn least_in_flight(rungs: &[(u64, u64)], rate: u64) -> Option<u64> {
-    let near = rungs.iter().filter(|(_, each)| holds(*each, rate));
-    near.map(|(flight, _)| *flight).min()
-}
-
-fn holds(rate: u64, most: u64) -> bool {
-    u128::from(rate) * 100 >= u128::from(most) * PLATEAU_PERCENT
+pub(super) fn holds(ceiling: u64, rate: u64) -> bool {
+    u128::from(rate) * 100 >= u128::from(ceiling) * PLATEAU_PERCENT
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +123,7 @@ pub(super) fn better(roads: &[Reached]) -> Option<usize> {
     let near = roads
         .iter()
         .enumerate()
-        .filter(|(_, road)| road.bound == Bound::Drive && holds(road.bytes_per_s, most));
+        .filter(|(_, road)| road.bound == Bound::Drive && holds(most, road.bytes_per_s));
     near.min_by_key(|(_, road)| road.p99_ns).map(|(at, _)| at)
 }
 
@@ -164,7 +161,7 @@ pub(super) struct Settling {
 }
 
 pub(super) fn overwritten<E>(
-    (least, most): (Duration, Duration),
+    (runs_least, most): (usize, Duration),
     mut run: impl FnMut() -> Result<Overwrite, E>,
 ) -> Result<Settling, E> {
     let mut runs = Vec::new();
@@ -178,7 +175,7 @@ pub(super) fn overwritten<E>(
         let rates: Vec<_> = drives
             .map(|at| last.each_ref().map(|run| run.rates[at]))
             .collect();
-        let settled = took >= least && rates.iter().all(settled);
+        let settled = runs.len() >= runs_least && took <= most && rates.iter().all(settled);
         if settled || took >= most {
             return Ok(Settling {
                 settled,
