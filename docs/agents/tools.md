@@ -24,7 +24,7 @@ for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
 [The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, capture, coverage, creation,
-detect, detect-witness, keyops, loss, route, standbys, suffix and tenure start the binary that
+detect, detect-witness, keyops, loss, prefix, route, standbys, suffix and tenure start the binary that
 `KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
@@ -229,8 +229,8 @@ revision, which [the CI guide](ci.md#hardware-and-fis) gives as
 `judge`, and `readiness-admission`, and the `quint` lane of `scripts/rust-lane.sh`. The lane builds into a
 new `target/quint-tools.XXXXXX` of the checkout ahead of its runner, exports that build's binary as
 `KESTRIKE_REPLAY_TOOLS`, and removes the directory behind the runner or at an earlier exit; `tools` of
-`crates/kestrike/src/bind/fixture.rs` starts that binary for the generated-traces tests of the binder, detect,
-route and detect-witness replays, and starts `bash scripts/tool.sh` where the variable is unset. The receipt verifier's starts of `judge-genmc`
+`crates/kestrike/src/bind/fixture.rs` starts that binary for each generated-traces test that
+[The command](#the-command) lists, and starts `bash scripts/tool.sh` where the variable is unset. The receipt verifier's starts of `judge-genmc`
 run the shared binary, which neither a fresh build nor the check of the
 checked checkout's tracked files binds to the revision. Each rerun
 makes the directory inside a directory of its own under the
@@ -900,7 +900,9 @@ builder. Where a root's prefix length plus its turns overflows `usize`, `handoff
 
 The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
 trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
-`crates/kestrike/src/failover/creation_replay_tests.rs`, and each trace that the `detect_witness_fixtures`
+`crates/kestrike/src/failover/creation_replay_tests.rs`, each trace that the `prefix_fixtures` tool declares
+for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, and each trace
+that the `detect_witness_fixtures`
 tool declares for `generated_detect_witness_traces_replay` of
 `crates/kestrike/src/failover/detect_route_replay_tests/witness.rs`; the committed fixture must equal the
 model's states, so the workspace replay of the committed fixtures replays the model's traces. In
@@ -3014,7 +3016,7 @@ and closes on one line, and it refuses:
   list mark ahead of white space or at the line's end, with no line of `=` or `-` among blanks
   and tabs and with no three or more `*` or `_` among them; a line that opens with a heading
   mark behind such marks also ends the text of
-  its own `[`. A `#` ahead of another character, as in `#tag`, and one or two `*` or `_` are
+  its own `[`. A `#` ahead of another character, as in `#tag`, a `**`, and one or two `_` are
   text. Every other line opens a text of its own, and the reader holds the lines below
   it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
   marks and the quote marks among them, is empty, opens with a heading mark or is such a line
@@ -3071,9 +3073,11 @@ that closes an item, and inside an item that the same line opens. An item closes
 whose text stands left of the item's content, at a line whose opening quote marks differ from
 those of the line above, and at a tab ahead of a line's text. A line can be code where its text
 stands behind a tab, or four or more columns behind the content of its innermost open item, its
-quote marks and its own list marks. Such a line is text where it continues a paragraph: the
+quote marks and its own list marks. Such a line, with no tab ahead of its text, is text where it
+continues a paragraph: the
 line above holds a paragraph's text and the same opening quote marks, and the line holds no
-list mark and no further quote mark. On every other such line the reader refuses a link, and
+list mark and no further quote mark. On every other such line, and on each line whose text
+stands behind a tab, the reader refuses a link, and
 below it a `](` whose `[` stands on it. The rule refuses more than a page shows as code: the
 reader holds no item open behind a line that stands left of it, a lazy line of the item's own
 paragraph included, and none for a list mark with no text, so a paragraph four or more columns
@@ -3156,18 +3160,19 @@ The cuts, each a JSON object:
   that opens with the text;
   `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
   cell is the id in a code span, the row split at each `|` with no backslash directly ahead of it,
-  where one `|` at the row's start and one at its end close no cell. Over a `.md` document the
-  cut gives the cell with one backslash removed from directly ahead of each `|`, as a page reads a
+  where one `|` at the row's start and one at its end close no cell. Over a `.md` document a word
+  row's cut gives the cell with one backslash removed from directly ahead of each `|`, as a page reads a
   table's cell ahead of its inline text: the cell `a \| b` is `a | b` for the keys, inside a code
   span as well. A backslash ahead of that one stays, so the cell `a \\| b` is `a \| b`. The cuts
-  `row` and `line` and every other region give a row as the file spells it. The cut reads a decision row
+  `row` and `line` and every other region give a row as the file spells it, and so does the cut
+  of a hand case, which reads a text and no document's path. The cut reads a decision row
   whose first cell holds a place, so a line inside a literal's content of a `.rs` document is no
   decision row.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
   end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element. The cut
   fails on a region that holds a character of a link's destination, of a fence's info string or of
   a literal's content, since the values it gives carry no places; behind the cut `written` it reads
-  a literal's words. Over a `.md` document the cut also fails on a region that holds a backslash:
+  a literal's words. Over a `.md` document a word row's cut also fails on a region that holds a backslash:
   a parse decodes an escape, and a page shows the escape as the document spells it. The rule
   goes by the backslash alone, so it also refuses an escape that decodes to the character a page
   shows.

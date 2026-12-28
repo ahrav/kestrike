@@ -1626,6 +1626,8 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
     ),
 ];
 
+const BEHIND: [(&str, &str); 2] = [("COMPARE", "whole or edges"), ("ENDS", "saturation")];
+
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
 #[test]
 fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
@@ -1637,9 +1639,18 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
             Some(&named[..end.unwrap_or(named.len())])
         })
         .collect();
-    assert_eq!(listed, EMPTIED.map(|(name, _)| name));
+    let read: Vec<&str> = EMPTIED.iter().map(|(name, _)| *name).collect();
+    let behind: Vec<&str> = BEHIND.iter().map(|(name, _)| *name).collect();
+    assert_eq!(listed, [read, behind].concat());
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
+    for (at, (first, rule)) in BEHIND.into_iter().enumerate() {
+        let emptied: Vec<(&str, &str)> = (listed[EMPTIED.len() + at..].iter())
+            .map(|name| (*name, ""))
+            .collect();
+        let refused = format!("KESTRIKE_CELL_{first}: : {rule}");
+        assert_eq!(refusal(&whole, &emptied), Some(refused), "{first}");
+    }
     for (at, (first, rule)) in EMPTIED.into_iter().enumerate() {
         let emptied: Vec<(&str, &str)> = listed[at..].iter().map(|name| (*name, "")).collect();
         let changed = given(&whole, &emptied);

@@ -1787,6 +1787,8 @@ struct Passed {
     throttled: usize,
     /// The writes that committed or failed their condition.
     answered: usize,
+    /// `unread` counts reads that returned `StoreError::Unavailable`.
+    unread: usize,
     unfenced: usize,
 }
 
@@ -2179,14 +2181,18 @@ impl Fencing {
             if fencing.complete() {
                 return Ok(fencing);
             }
-            if passed.unfenced > passed.throttled {
+            let held = match started {
+                Some(_) => passed.throttled + passed.unread,
+                None => passed.throttled,
+            };
+            if passed.unfenced > held {
                 calls -= pass;
             }
-            if passed.throttled == 0 {
+            if held == 0 {
                 most = most.saturating_mul(2);
                 continue;
             }
-            if passed.throttled * 2 >= passed.written {
+            if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
             let within = match (started, client.pause(FENCE_WAIT_US)) {
@@ -2510,10 +2516,11 @@ impl Fencing {
         // any store error does. The refused read, where there is one, is the last, and its withdrawal returns below,
         // ahead of any write.
         let mut basis = Vec::with_capacity(reads.len());
+        let mut unread = 0;
         for (page, read) in unfenced.into_iter().zip(reads) {
             match read {
                 Ok(read) => basis.push((page, read)),
-                Err(StoreError::Unavailable) => {}
+                Err(StoreError::Unavailable) => unread += 1,
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }
         }
@@ -2531,6 +2538,7 @@ impl Fencing {
         Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
         let mut passed = Passed {
             written: basis.len(),
+            unread,
             ..Passed::default()
         };
         for ((page, _), written) in basis.iter().zip(written) {

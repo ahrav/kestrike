@@ -22,10 +22,11 @@
 //!   `actuate`), which follows the return however long the call ran. When this loop holds no request time for the
 //!   entry, `tick_us` after its first survey serves as the return: a call of an earlier run of the process that
 //!   began before that survey has returned or reached its deadline by then, so a restart preserves or postpones
-//!   the earliest release time. Each listing uses its survey's time. The step keeps a first listing, and writes,
-//!   only behind a listing of the volume read in the same call that omits the instance and parses whole: the
-//!   one an attach or detach step of the call read, or one the release reads itself. A failed read waits
-//!   `Unlisted`; a listing that shows the instance drops the kept listing and waits `Moved`.
+//!   the earliest release time. A kept first listing takes the time of the next survey, and the second listing its
+//!   own survey's. The step keeps a first listing, and writes, only behind a listing of the volume read in the same
+//!   call that omits the instance and parses whole: the one an attach or detach step of the call read, or one the
+//!   release reads itself. A failed read waits `Unlisted`; a listing that shows the instance drops the kept listing
+//!   and waits `Moved`.
 //! - SIGHTING-RESETS: [`ZoneLoop::forget_sighted`] drops a kept listing at each survey whose listing row of the volume
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
@@ -61,7 +62,7 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Reclaim, Tick, Verdict, lane, listing, records,
+    Budget, Reason, Reclaim, Tick, Verdict, lane, listing, lost, records,
 };
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
@@ -1319,11 +1320,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if waited && contradicts() {
             return (Verdict::Wait(Reason::Settling), None);
         }
+        let sought = record
+            .standby
+            .filter(|&standby| fenced || !lost(tick.view, standby));
+        let unlisted = |standby: Host| standby_awaited(held, standby, survey);
+        if (fenced || fence_waits(held, record.owner, host)) && sought.is_some_and(unlisted) {
+            return (Verdict::Wait(Reason::Unlisted), None);
+        }
         if fenced {
-            let standby = record.standby;
-            if standby.is_some_and(|standby| standby_awaited(held, standby, survey)) {
-                return (Verdict::Wait(Reason::Unlisted), None);
-            }
             return self.mark(
                 gate,
                 tick,
@@ -1361,7 +1365,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read = None;
         let newest = || (effects.attachments(&volume)).inspect(|ids| read = Some(ids.clone()));
         let released = (self.reconciler).release_attach(
-            gate, &record, &witness, &listings, timing, &peers, &stated, newest,
+            gate, &record, sought, &witness, &listings, timing, &peers, &stated, newest,
         );
         if released == Err(ReconcileError::RowMismatch) {
             budget.return_write();
