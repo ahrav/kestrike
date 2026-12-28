@@ -827,9 +827,9 @@ pub(super) fn filling_with<C: Call>(
                     let counted = (noted.acked.get(), session);
                     settled(at, counted, (&mut *clock, &mut *pause))
                 })
-                .and_then(|()| match out.as_deref_mut() {
+                .and_then(|()| match out.as_mut() {
                     Some(out) if given.load != 0 => {
-                        full(at, given, (&mut *clock, &mut *pause), out)
+                        full(at, given, (&mut *clock, &mut *pause), &mut **out)
                     }
                     _ => Ok(()),
                 }),

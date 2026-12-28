@@ -1687,7 +1687,9 @@ fn mark_prints_the_table_of_a_loaded_former_and_leaves_no_boundary_where_its_rec
         (0, format!("\nTABLE {table}\n\nBOUNDARY {line}"))
     );
 
-    let voids: [(&str, Option<([(u64, u64); 2], bool)>); 3] = [
+    // A row's name, and the two turns and the stop of its table record, or `None` for no record.
+    type Void<'r> = (&'r str, Option<([(u64, u64); 2], bool)>);
+    let voids: [Void<'_>; 3] = [
         ("one under the count", Some(([(127, 32), (128, 31)], false))),
         ("a requested stop", Some(([(128, 32), (128, 32)], true))),
         ("no record", None),

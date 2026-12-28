@@ -271,7 +271,9 @@ fn with_no_rate_stated_each_kind_s_tenure_keeps_its_words_its_shape_and_its_pool
         concurrency: 1,
         ..shape()
     };
-    let rows: [(Option<DeviceKind>, [u32; 7], (u32, u32)); 3] = [
+    // A kind, the seven members of its shape, and its response and receive-write buffers.
+    type Row = (Option<DeviceKind>, [u32; 7], (u32, u32));
+    let rows: [Row; 3] = [
         (None, [2, 4, 0, 16_384, 8, 1, 0], (8, 16)),
         (
             Some(DeviceKind::Nvme),
