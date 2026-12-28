@@ -977,6 +977,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "and its roll is due {ahead} blocks ahead of the last block"
     ));
+    let span = crate::storage::checkpoint::SuffixBounds::least_region() - 1;
+    page.states(&format!(
+        "A PUT is granted, and its client sends its bytes, while the journal has room ahead of its reserved end \
+         for a record of the widest body, {span} blocks, for each PUT that holds a grant and for itself, and one \
+         block more. The last {span} blocks ahead of each end of a tenure's journal therefore record removals \
+         alone. A PUT that finds that room short waits for it up to {} ms and then ends failed with none of its \
+         bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
+         {} blocks holds {} grants at once and a step of {step} blocks {}",
+        put.run_wait_us / 1_000,
+        SUFFIX.step,
+        (SUFFIX.step - 1) / span,
+        (step - 1) / span
+    ));
     page.states(&format!(
         "so such a plan can lose the records of {above} blocks that way where another can lose those of {}",
         SUFFIX.limits.uncertified

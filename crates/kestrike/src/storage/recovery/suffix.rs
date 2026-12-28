@@ -212,6 +212,9 @@ pub struct SuffixLog {
     below: u32,
     /// The head the last `seal_cut` during open admission returned.
     cut: u64,
+    /// `asked` holds the most blocks past the head that an [`admits_puts`](Self::admits_puts) call found short
+    /// since the last [`extend`](Self::extend), which clears it.
+    asked: u32,
     ring: Ring,
 }
 
@@ -398,6 +401,7 @@ impl SuffixLog {
     /// Raises the reserved end to `end`, bounded by the capacity, after the store recorded it.
     pub fn extend(&mut self, end: u64) {
         self.reserved = self.reserved.max(end.min(self.capacity));
+        self.asked = 0;
     }
 
     /// The LSN of the open block: the next block sealed takes it.
@@ -549,8 +553,19 @@ impl SuffixLog {
     /// publication's record of any shape and, in the blocks it leaves of that span, the removals that an eviction
     /// for the PUT's units appends. The answer is of those ends alone: a log whose admission is closed reads `true`,
     /// and refuses or leaves unrecorded each publication at the publication itself.
-    pub fn admits_puts(&self, puts: u64) -> bool {
-        self.open.is_none() || self.widest_left() >= puts
+    pub fn admits_puts(&mut self, puts: u64) -> bool {
+        let Some((limits, _)) = self.open else {
+            return true;
+        };
+        if self.widest_left() >= puts {
+            return true;
+        }
+        let blocks = puts.saturating_mul(widest_span()).saturating_add(1);
+        if self.reserved < self.capacity && blocks <= limits.uncertified {
+            let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
+            self.asked = self.asked.max(blocks);
+        }
+        false
     }
 
     pub fn paid(&self) -> u64 {
@@ -615,9 +630,11 @@ impl SuffixLog {
 
     pub fn extension_at(&self, (head, durable): (u64, u64), step: u64, margin: u64) -> Option<u64> {
         let end = head.saturating_add(step).min(self.capacity);
+        let asked = head.saturating_add(u64::from(self.asked));
+        let asked = self.reserved < asked && asked <= end;
         let near = self.open.is_some()
             && self.reserved < self.capacity
-            && head.saturating_add(margin) >= self.reserved;
+            && (asked || head.saturating_add(margin) >= self.reserved);
         let due = near || self.certification_due_at((head, durable), margin);
         (due && end > self.reserved).then_some(end)
     }
@@ -633,10 +650,15 @@ impl SuffixLog {
         })
     }
 
-    /// Different stamps imply that `head`, `durable`, `certified`, `reserved`, or `capacity` changed between reads.
     pub fn ends_stamp(&self) -> u64 {
-        [self.durable, self.certified, self.reserved, self.capacity]
-            .iter()
+        let ends = [
+            self.durable,
+            self.certified,
+            self.reserved,
+            self.capacity,
+            u64::from(self.asked) << 32,
+        ];
+        ends.iter()
             .fold(self.head, |sum, end| sum.wrapping_add(*end))
     }
 

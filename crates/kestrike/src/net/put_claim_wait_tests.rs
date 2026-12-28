@@ -699,6 +699,62 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
     }
 }
 
+/// Two PUTs hold a place when the first PREPARE comes, over a journal whose six reserved blocks hold one widest
+/// record and not two. The wrong form asks room for every PUT that holds a place: the first PREPARE then finds
+/// the journal short and waits, though no PUT holds a grant.
+#[test]
+fn a_prepare_asks_journal_room_for_the_puts_that_hold_a_grant_and_itself_and_not_for_one_ahead_of_its_grant()
+ {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        open_log(&scene, 6);
+        assert_eq!(
+            (
+                scene.storage.suffix_admits(1),
+                scene.storage.suffix_admits(2)
+            ),
+            (Some(true), Some(false))
+        );
+        let at = request(1, 1);
+        let first = scene.begin(1, at, 10);
+        let second = scene.begin(0, at, 11);
+        assert_eq!(scene.live(), 2, "premise: both PUTs hold a place");
+        let header = scene.frame(
+            1,
+            Kind::PutPrepare,
+            at,
+            10,
+            super::put_tests::prepare(first, 100, 60_000),
+        );
+        scene.inject(1, &header);
+        scene.polls(3);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(&mut scene, 1), report.journal_waits),
+            (vec![(Kind::PutReady, None)], 0),
+            "the first PREPARE asks room for its own record alone and is granted: {report:?}"
+        );
+        let header = scene.frame(
+            0,
+            Kind::PutPrepare,
+            at,
+            11,
+            super::put_tests::prepare(second, 100, 60_000),
+        );
+        scene.inject(0, &header);
+        scene.polls(3);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                answers(&mut scene, 0),
+                report.journal_waits,
+                report.run_waiters
+            ),
+            (vec![], 1, 1),
+            "the second asks room for the granted PUT's record and its own, and waits: {report:?}"
+        );
+    });
+}
+
 /// Units of the later fill: one free hole of the fragmented volume holds them, so its claim takes a part of the run
 /// the first waiter needs.
 const LATER: u32 = 30;

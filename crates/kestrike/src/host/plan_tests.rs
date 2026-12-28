@@ -4244,6 +4244,162 @@ fn duties_that_step_at_the_period_alone_hold_two_clients_puts_for_the_step_and_f
     );
 }
 
+/// What a tenure under PUTs alone showed of its journal's room.
+#[derive(Debug)]
+struct Stream {
+    published: u64,
+    /// The PUTs that ended `ObjectPressure`.
+    refused: u64,
+    report: crate::net::PutReport,
+    /// The blocks the journal's head passed from the stream's first round.
+    blocks: u64,
+    /// The PUT places of the plan, and the blocks of one store step.
+    plan: (u32, u64),
+}
+
+/// A tenure of `kind`'s own plan for `keys_max` keys under PUTs alone. From the round that finds the journal open,
+/// each of two clients keeps a PUT of 4,096 bytes in flight on each PUT place the plan gives it, each place on a
+/// key of its own, until the journal's head has passed four store steps, and for 20,000 rounds, 2 s, at the most.
+/// A store call takes ten milliseconds and a view comes each half second.
+fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
+    let lab = Config {
+        keys_max,
+        ..lab().0
+    };
+    let (plan, volume) = match kind {
+        DeviceKind::Nvme => {
+            let plan = planned_on(&lab, kind).expect("the configuration plans");
+            let record = VolumeRecord {
+                layout: plan.layout(),
+                ..volume_record()
+            };
+            let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+            let volume = Volume {
+                store: created(shard, |shared| fresh_tests::store(shared, record)),
+                media: media(lab.volume_bytes),
+                registry: shared_table(Vec::new()),
+            };
+            (plan, volume)
+        }
+        _ => {
+            let rated = Config {
+                volume_iops: Some(16_000),
+                ..lab.clone()
+            };
+            let plan = planned(&rated).expect("the configuration plans");
+            let volume = Volume::fresh(&plan, lab.volume_bytes);
+            (plan, volume)
+        }
+    };
+    let (each, step) = (plan.owner.put.peer_puts as usize, plan.suffix.step);
+    SLOTS.set(Some(each as u32));
+    LIMITS.set(Some(lab.limits));
+    let object = vec![0x5A_u8; 4_096];
+    let mut uploads = vec![vec![None; each]; 2];
+    let mut sent = vec![vec![0_u64; each]; 2];
+    let (mut published, mut refused) = (0_u64, 0_u64);
+    let (mut turns, mut began, mut head) = (0_u64, None::<(u64, u64)>, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        turns += 1;
+        let read = (round.storage).with_suffix(|log| log.is_open().then(|| log.head()));
+        if let Ok(Some(read)) = read {
+            head = read;
+            began.get_or_insert((turns, read));
+        }
+        let Some((from, first)) = began else {
+            return;
+        };
+        if head - first >= 4 * step || turns - from >= 20_000 {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                let named = (
+                    turning_key((peer as u32) << 20 | place as u32),
+                    sent[peer][place],
+                );
+                match put(client, upload, named, &object, round.now).0 {
+                    None => continue,
+                    Some(UploadOutcome::Published) => published += 1,
+                    Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+                    Some(other) => panic!("client {peer}'s PUT on place {place} ended {other:?}"),
+                }
+                sent[peer][place] += 1;
+            }
+        }
+    };
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        ..LAB
+    };
+    let serving = (2, Some(stepping));
+    let exit = match kind {
+        DeviceKind::Nvme => {
+            let device = (kind, nvme_facts(lab.volume_bytes));
+            single_reach_serving(device, &plan, (lab.volume_bytes, &volume), serving, script)
+        }
+        _ => {
+            tenure_under(
+                &plan,
+                lab.volume_bytes,
+                (Role::Fresh, &volume),
+                serving,
+                script,
+            )
+            .0
+        }
+    };
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    Stream {
+        published,
+        refused,
+        report: PUTS.take().expect("the tenure's owner reported its PUTs"),
+        blocks: head - began.expect("the journal opened").1,
+        plan: (plan.owner.put.puts, step),
+    }
+}
+
+/// Two clients fill every PUT place they get of the kind's own plan, 32 on a shared volume and 22 of the 23 on an
+/// instance drive, with PUTs of one block each while a store call takes ten milliseconds and the journal's region
+/// is free. The plan for 1,024 keys runs at its own step; the plan for 128 keys has a region of 515 blocks, which
+/// keeps the step of 64. The wrong form counts a record for every PUT that holds a place, the waiting ones among
+/// them, and asks no step for them: 32 PUTs ask 161 blocks where a step reserves 64, so each waits its span and
+/// ends `ObjectPressure`, and the head stands.
+#[test]
+fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_journal_passes_three_steps()
+ {
+    let plans = [
+        (DeviceKind::Ebs, 1_024, 32),
+        (DeviceKind::Ebs, 128, 32),
+        (DeviceKind::Nvme, 1_024, 23),
+    ];
+    for (kind, keys_max, places) in plans {
+        let stream = puts_alone(kind, keys_max);
+        let (puts, step) = stream.plan;
+        assert_eq!(
+            puts, places,
+            "{kind:?}, {keys_max} keys: the plan's PUT places"
+        );
+        assert!(
+            keys_max == 1_024 || step == SUFFIX.step,
+            "{kind:?}, {keys_max} keys: a region under 1,024 blocks keeps the step of 64: {step}"
+        );
+        assert_eq!(
+            (stream.refused, stream.report.failed_publish),
+            (0, 0),
+            "{kind:?}, {keys_max} keys: {stream:?}"
+        );
+        assert!(
+            stream.blocks >= 3 * step,
+            "{kind:?}, {keys_max} keys: {stream:?}"
+        );
+    }
+}
+
 #[test]
 fn one_client_s_puts_below_the_journals_bound_are_each_published_at_a_view_period_of_half_a_second()
 {

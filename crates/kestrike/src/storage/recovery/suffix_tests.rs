@@ -2412,6 +2412,65 @@ fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end_an
     assert!(unopened.admits_puts(1), "a required log that never opened");
 }
 
+/// The step's rule reads what a PUT asked. The wrong form leaves the step to the margin alone: twelve PUTs that
+/// lack one block of their 61 then wait while the head stands 28 blocks ahead of the margin, and no step comes.
+#[test]
+fn a_put_short_of_the_reserved_end_makes_a_step_due_ahead_of_the_margin_where_one_step_holds_its_ask()
+ {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+    };
+    // A shared volume's bounds: a step records 64 blocks past the head and is due 32 blocks ahead of the
+    // reserved end. Twelve widest records and a block are 61 blocks and thirteen are 66.
+    let (step, margin) = (64, 32);
+    for at_capacity in [false, true] {
+        let blocks = if at_capacity { 64 } else { 1_027 };
+        let mut log = opened((limits, blocks), (0, 64), 0);
+        assert!(log.admits_puts(12), "64 blocks hold twelve records");
+        for lsn in 0..4 {
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        let stamp = log.ends_stamp();
+        assert_eq!(log.extension(step, margin), None, "premise: 60 blocks left");
+        assert!(!log.admits_puts(13));
+        assert_eq!(
+            (log.extension(step, margin), log.ends_stamp()),
+            (None, stamp),
+            "an ask of 66 blocks, past the 64 the log admits ahead of its certified end, makes no step due"
+        );
+        assert!(!log.admits_puts(12), "61 blocks asked of 60");
+        if at_capacity {
+            assert_eq!(
+                (log.extension(step, margin), log.ends_stamp()),
+                (None, stamp),
+                "a reserved end at the capacity has nothing to ask of a step"
+            );
+            continue;
+        }
+        assert_eq!(
+            log.extension(60, margin),
+            None,
+            "a step of 60 blocks ends at the reserved end, below the ask"
+        );
+        assert_eq!(
+            log.extension(step, margin),
+            Some(68),
+            "the ask ends at block 65, past the reserved end, and a step from the head holds it"
+        );
+        assert_ne!(
+            log.ends_stamp(),
+            stamp,
+            "the stamp tells the duties to look"
+        );
+        log.extend(68);
+        assert!(log.admits_puts(12));
+        assert_eq!(log.extension(step, margin), None, "the ask is met");
+    }
+}
+
 /// Appends one INSERT to `log` as block `lsn`, seals it and writes every sealed block.
 fn one_block(log: &mut SuffixLog, lsn: u64) -> Result<u64, SuffixRefusal> {
     let appended = log.append(0, &insert(lsn as usize, 8 * lsn));
