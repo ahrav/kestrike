@@ -281,7 +281,7 @@ pub(super) fn release_state(steps: &str) -> State {
 /// runs behind its unlink of the mappings file and its second `observe: ` line, and ahead of its
 /// passing lines: what `behind` leaves at the record's path is what the lane's read behind the
 /// case finds there.
-fn release_ending(steps: &str, behind: &str) -> State {
+pub(super) fn release_ending(steps: &str, behind: &str) -> State {
     let mut state = State::new();
     let roles = at(at(at(&mut state.manifest, "profiles"), RELEASE), "roles");
     let Some(Value::Object(mut owner)) = roles.remove("host") else {
@@ -412,7 +412,7 @@ fn a_release_case_credits_only_with_the_two_events_of_the_record_the_lane_read()
 
 /// The stand-in's steps of a release that runs on the record the lane read: both of its lines
 /// print the digest of the record as the stand-in reads it.
-const RELEASES: &str = "selected=$(digest)\nreleased=$selected\n";
+pub(super) const RELEASES: &str = "selected=$(digest)\nreleased=$selected\n";
 
 /// The judge's line for a release case whose entry holds no admissible digest behind the run.
 fn no_end_digest() -> String {
