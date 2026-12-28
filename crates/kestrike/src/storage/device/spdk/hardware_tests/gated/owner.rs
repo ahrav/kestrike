@@ -10,7 +10,8 @@
 //!   over the layout to be seeded initializes.
 //! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
 //!   whole pair and the adapter's driver issues as that pair.
-//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. The connect takes the fencer's driver
+//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. Over a volume that two hosts reach,
+//!   the connect takes the fencer's driver
 //!   from [`Inside::gated`], and the device adapter's driver admits reads and writes at the gate pass for its own
 //!   pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.

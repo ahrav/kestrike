@@ -163,13 +163,10 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
             "{pointed}: it admits no word beside a word of {instant}"
         ));
     }
-    let refused = |why: String| match point {
-        Some(_) => format!("{pointed}: {why}\n{}", instant::WORDS),
-        None => instant::refused(&why),
-    };
+    let refused = |why: String| unarmed(point.is_some(), &why);
     let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
     let pointing = match armed {
-        hold::Armed::Later(..) => hold::pointing(dir).map_err(|why| instant::refused(&why))?,
+        hold::Armed::Later(..) => hold::pointing(dir).map_err(refused)?,
         _ => None,
     };
     if pointing.is_some_and(|pointing| pointing != point.is_some()) {
@@ -178,7 +175,7 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
             Some(_) => (instant::INSTANT, instants::POINT),
         };
         let (own, other) = (Reader::name(own), Reader::name(other));
-        return Err(instant::refused(&format!(
+        return Err(refused(format!(
             "{WRITES} states a hold that {own} armed, and this command names {other}: both starts of a \
              cycle take the same words"
         )));
@@ -877,7 +874,17 @@ fn unpreceded(armed: hold::Armed, base: &Base, ordinal: u64) -> Result<hold::Arm
              ahead of a cycle's first start, only {quiet}"
         ),
     };
-    Err(instant::refused(&rule))
+    Err(unarmed(matches!(armed, hold::Armed::Pointed(_)), &rule))
+}
+
+fn unarmed(pointed: bool, why: &str) -> String {
+    match pointed {
+        true => {
+            let point = Reader::name(instants::POINT);
+            format!("{point}: {why}\n{}", instant::WORDS)
+        }
+        false => instant::refused(why),
+    }
 }
 
 /// `earlier` refuses, for the owner of the start `ordinal`, a writes record that [`written`] refuses or whose

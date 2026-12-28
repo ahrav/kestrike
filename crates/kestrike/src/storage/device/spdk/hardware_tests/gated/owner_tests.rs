@@ -2006,6 +2006,11 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         refused.is_err_and(|why| why.starts_with("mappings ")),
         "no mappings behind the lock"
     );
+    let single = direct().single(&rig, &local);
+    assert!(
+        single.is_err_and(|why| why.starts_with("mappings ")),
+        "the single-reach read of mappings that do not read is an error, where `Ok(None)` names a shared volume"
+    );
 }
 
 #[test]

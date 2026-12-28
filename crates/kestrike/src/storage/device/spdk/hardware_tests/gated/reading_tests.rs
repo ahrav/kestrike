@@ -6649,6 +6649,18 @@ fn a_start_behind_an_entered_tenure_with_no_writes_record_begins_none() {
         refused.contains(lost) && refused.ends_with(super::instant::WORDS),
         "{refused}"
     );
+    for (armed, variable) in [
+        (first, "KESTRIKE_CELL_INSTANT"),
+        (Armed::Pointed(HELD), "KESTRIKE_CELL_POINT"),
+    ] {
+        let base = base(dir);
+        let by_owner = super::commands::earlier(armed, &base, 2);
+        for refused in [by_owner, super::commands::written(armed, &base)] {
+            let refused = refused.expect_err("behind an entered tenure");
+            let named = format!("{variable}: {lost}");
+            assert!(refused.starts_with(&named), "{variable}: {refused}");
+        }
+    }
     assert_eq!(by_owner(1), Ok(first), "the cycle's first start itself");
     let elsewhere = Base {
         cycle: CYCLE + 1,
