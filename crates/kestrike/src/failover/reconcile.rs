@@ -2900,6 +2900,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         held: Entry,
         lost: impl Fn(&ShardRecord, &VolumeRecord, Host) -> bool,
+        relisted: impl Fn(&ShardRecord, &VolumeRecord, Host) -> bool,
     ) -> Result<bool, ReconcileError> {
         let census = match self.client.read_census(Key::Standbys(zone), &self.census) {
             Err(StoreError::Absent) => return Ok(false),
@@ -2915,8 +2916,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
+        let exits = foreign(volume.value(), shard)
+            && relisted(record.value(), volume.value(), held.host)
+            && match self.entry_exits(zone, shard, volume.value(), held.host) {
+                Ok(()) => true,
+                Err(ReconcileError::ForeignVolume) => false,
+                Err(error) => return Err(error),
+            };
         let live = |host| {
             exit_awaits(volume.value(), shard, host)
+                || (exits && host == held.host)
                 || (!lost(record.value(), volume.value(), host)
                     && volume.value().live(host).is_some())
         };
@@ -5585,6 +5594,8 @@ pub(crate) fn exit_slot(census: &Census, shard: Shard, named: Shard, host: Host)
     slot(shard) == Some(host) && slot(named) != Some(host)
 }
 
+/// The HOLD-UNDER-NAMED-SHARD exit uses `host`'s latest entry in `held` when that entry binds an instance and
+/// `host` is unpaired in `held`.
 pub(crate) fn exit_entry(held: &VolumeRecord, host: Host) -> Option<&AttachmentEvent> {
     let paired = held.pairs.iter().any(|recorded| recorded.host == host);
     let (_, entry) = held.latest_entry(host).filter(|_| !paired)?;

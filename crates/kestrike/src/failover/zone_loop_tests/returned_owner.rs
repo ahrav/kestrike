@@ -9,6 +9,7 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::sources::Elapsed;
+use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::ActivatedEpoch;
 use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, Outcome as Written, Refusal};
@@ -521,6 +522,11 @@ fn an_owner_that_starts_a_tenure_in_every_report_is_ended_on_the_second_nominati
     let (mut cell, owner, standby) = cell();
     let ended = ended_at((&mut cell, owner, standby), 8, |cell, _| raise(cell));
     assert_eq!(ended, Some(1));
+    let marks = |_| {
+        nominated_tick(&mut cell, standby, None);
+        marked(&cell.volume(1), owner)
+    };
+    assert!((0..TICKS).any(marks), "no mark behind the End");
     cell.clean();
 }
 
@@ -537,4 +543,75 @@ fn a_new_loop_ends_a_serving_owner_on_the_first_tick_behind_its_warm_up() {
     let warms = (true, false);
     assert_eq!(ticks, [warms, warms, warms, (false, true)]);
     cell.clean();
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Between {
+    Nothing,
+    AReportBesideTheRecord,
+    AReportBesideNoRecord,
+}
+
+fn second_tenure_ended_at(held_back: bool, between: Between) -> Option<usize> {
+    let (mut cell, owner, standby) = cell();
+    let row = format!("an End held back {held_back}, {between:?}");
+    raise(&cell);
+    let (survey, _) = match held_back {
+        true => nominated_tick(&mut cell, standby, Some(WINDOW)),
+        false => cell.tick(),
+    };
+    assert!(!plans_end(&survey, owner), "{row}: the first tenure");
+    let unread = matches!(between, Between::AReportBesideNoRecord);
+    if !matches!(between, Between::Nothing) {
+        let key = Key::Shard(cell.shard(1).shard);
+        cell.faults.borrow_mut().unread = unread.then_some(key);
+        let (survey, _) = cell.tick();
+        cell.faults.borrow_mut().unread = None;
+        let state = survey.plan().shards[0].state;
+        assert_eq!(matches!(state, ShardState::Unobserved(_)), unread, "{row}");
+        assert!(!plans_end(&survey, owner), "{row}: between the tenures");
+    }
+    raise(&cell);
+    let ended = ended_at((&mut cell, owner, standby), 3, |_, _| {});
+    cell.clean();
+    ended
+}
+
+#[test]
+fn a_second_tenure_takes_the_first_one_s_wait_only_behind_the_report_whose_end_that_wait_held_back()
+{
+    let rows = [
+        (false, Between::Nothing, Some(1)),
+        (false, Between::AReportBesideTheRecord, Some(1)),
+        (false, Between::AReportBesideNoRecord, Some(1)),
+        (true, Between::Nothing, Some(0)),
+        (true, Between::AReportBesideTheRecord, Some(1)),
+        (true, Between::AReportBesideNoRecord, Some(1)),
+    ];
+    let ended = rows.map(|(held_back, between, _)| second_tenure_ended_at(held_back, between));
+    assert_eq!(ended, rows.map(|(_, _, ended)| ended));
+}
+
+fn new_loop_ended_at(silent: bool) -> (usize, Option<usize>) {
+    let (mut cell, owner, standby) = cell();
+    if silent {
+        cell.silent.push(owner.get());
+    }
+    cell.restart();
+    let key = Key::Shard(cell.shard(1).shard);
+    let ticks = (0..6).map(|tick| {
+        cell.faults.borrow_mut().unread = (tick < 3).then_some(key);
+        let (survey, _) = nominated_tick(&mut cell, standby, Some(WINDOW));
+        (survey.status().holds.warm_up, plans_end(&survey, owner))
+    });
+    let ticks: Vec<(bool, bool)> = ticks.collect();
+    cell.clean();
+    let warm = ticks.iter().filter(|(warm_up, _)| *warm_up).count();
+    (warm, ticks.iter().position(|(_, ends)| *ends))
+}
+
+#[test]
+fn a_new_loop_dates_a_silent_owner_s_service_by_its_report_and_a_reporting_owner_s_by_the_survey() {
+    let ended = [true, false].map(new_loop_ended_at);
+    assert_eq!(ended, [(3, Some(3)), (3, Some(4))]);
 }

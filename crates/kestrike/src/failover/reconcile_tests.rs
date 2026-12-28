@@ -5620,7 +5620,14 @@ fn release_reads_the_shard_after_the_census() {
     let mut releasing =
         Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
     assert_eq!(
-        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        releasing.release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Ok(true)
     );
     assert_eq!(census_held(&store).slot(sid()), entry_of(&store, x));
@@ -5643,14 +5650,21 @@ fn release_drops_only_the_entry_its_caller_judged() {
     let other_target = entry_of(&store, first).unwrap();
     for judged in [other_host, other_target] {
         assert_eq!(
-            reconciler(&store).release(&gate, ZONE, sid(), judged, |_, _, _| false),
+            reconciler(&store).release(
+                &gate,
+                ZONE,
+                sid(),
+                judged,
+                |_, _, _| false,
+                |_, _, _| false
+            ),
             Ok(true),
             "{judged:?}"
         );
         assert_eq!(census_held(&store).slot(sid()), Some(listed));
     }
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), listed, |_, _, _| false),
+        reconciler(&store).release(&gate, ZONE, sid(), listed, |_, _, _| false, |_, _, _| false),
         Ok(false)
     );
     assert_eq!(census_held(&store).slot(sid()), None);
@@ -6355,7 +6369,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
     let one = Population { cap: 1 };
     let absent = entry_of(&store, SPARE + 1).unwrap();
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), absent, |_, _, _| false),
+        reconciler(&store).release(&gate, ZONE, sid(), absent, |_, _, _| false, |_, _, _| false),
         Ok(false),
         "an AZ with no census lists no shard"
     );
@@ -6466,12 +6480,26 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
     assert_eq!(census_held(&store).len(), 2);
 
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        reconciler(&store).release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Ok(true)
     );
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        reconciler(&store).release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Ok(true),
         "a host with a live attach of the active volume keeps its entry across the bump"
     );
@@ -6498,19 +6526,40 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
     let mut releasing =
         Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
     assert_eq!(
-        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        releasing.release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Err(ReconcileError::Store(StoreError::Refused(
             Refusal::Condition
         )))
     );
     assert_eq!(census_held(&store).slot(sid()), entry_of(&store, SPARE + 1));
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        reconciler(&store).release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Ok(true)
     );
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        reconciler(&store).release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Ok(false)
     );
     let slot = loser
@@ -6566,7 +6615,14 @@ fn a_restarted_reconciler_converges_on_one_reservation() {
         reconciler(&store).designate(&gate, &slot, active).unwrap();
         bump(&store);
         assert_eq!(
-            reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+            reconciler(&store).release(
+                &gate,
+                ZONE,
+                sid(),
+                slot_held(&store),
+                |_, _, _| false,
+                |_, _, _| false
+            ),
             Ok(true),
             "{arm:?}"
         );
@@ -13132,7 +13188,14 @@ fn end_attach_ends_only_a_third_hosts_attach() {
     crate::failover::takeover::tests::designate(&store, None);
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        reconciler(&store).release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Ok(true),
         "the census entry of a host whose attach is live stays"
     );
@@ -13192,7 +13255,14 @@ fn end_attach_ends_only_a_third_hosts_attach() {
     );
     assert_eq!(commits(&store, Key::Volume(active)), written);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _, _| false),
+        reconciler(&store).release(
+            &gate,
+            ZONE,
+            sid(),
+            slot_held(&store),
+            |_, _, _| false,
+            |_, _, _| false
+        ),
         Ok(false),
         "the ended host's entry leaves as a host with no live attach"
     );
@@ -17261,7 +17331,8 @@ fn a_release_keeps_the_slot_of_a_host_whose_exit_under_another_shard_s_name_has_
         });
         let slot = slot_held(&store);
         assert_ne!(slot.target, Target::of(&shard_held(&store)));
-        let released = reconciler(&store).release(gate, ZONE, sid(), slot, |_, _, _| true);
+        let released =
+            reconciler(&store).release(gate, ZONE, sid(), slot, |_, _, _| true, |_, _, _| false);
         let left = census_held(&store).slot(sid());
         let expected = (Ok(kept), kept.then_some(slot));
         assert_eq!((released, left), expected, "{named:?} {row:?} {state:?}");

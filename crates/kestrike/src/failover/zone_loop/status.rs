@@ -487,9 +487,27 @@ pub struct Exposure {
 #[derive(Debug, Clone, Copy)]
 struct Served {
     target: Target,
-    /// The `read_us` of the `serve` call that opened this entry.
+    /// `since_us` is [`Service::read_us`] of the first survey that read the owner serving at `target`, or the
+    /// `since_us` that [`Exposure::dated`] keeps from an earlier tenure of the same owner and generation.
     since_us: u64,
-    waits: bool,
+    /// `held` becomes true when a survey reads the standby's nomination of the owner and the standby's last
+    /// report advance lies at or before `since_us`.
+    held: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Service {
+    pub target: Target,
+    /// `Some` where the owner's entry reads serving at `target`: the loop time of the owner's last report
+    /// advance, or the loop time of its baseline report where the loop has stamped no advance.
+    pub read_us: Option<u64>,
+    /// The loop time of the standby's last report advance (`HostView::advanced_us`).
+    pub advanced_us: Option<u64>,
+    /// `prior_us` dates the standby report advance preceding `advanced_us`: `advanced_us - gap_us` when
+    /// `HostView::gap_us` is `Some`, or `advanced_us` when it is `None`.
+    pub prior_us: Option<u64>,
+    /// `nominated` records whether the standby nominates the record's owner.
+    pub nominated: bool,
 }
 
 impl Exposure {
@@ -520,31 +538,42 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
-    pub(super) fn served_us(&self, shard: Shard, target: Target, read_us: u64) -> u64 {
+    /// Returns the entry whose `since_us` dates `reading.target`: the entry of that target, or the `held` entry
+    /// of an earlier tenure of the same owner and generation where `reading.prior_us <= since_us`.
+    fn dated(&self, shard: Shard, reading: &Service) -> Option<Served> {
         let owner = |target: Target| (target.generation, target.owner);
-        let stands = |held: &&Served| {
-            held.target == target || (held.waits && owner(held.target) == owner(target))
+        let earlier = |kept: &Served| {
+            kept.held
+                && owner(kept.target) == owner(reading.target)
+                && reading.prior_us.is_some_and(|at_us| at_us <= kept.since_us)
         };
-        let held = self.served.get(&shard).filter(stands);
-        held.map_or(read_us, |held| held.since_us)
+        let kept = self.served.get(&shard).copied();
+        kept.filter(|kept| kept.target == reading.target || earlier(kept))
     }
 
-    pub(super) fn serve(
-        &mut self,
-        shard: Shard,
-        serving: Option<(Target, u64)>,
-        advanced_us: Option<u64>,
-    ) {
-        if let Some((target, read_us)) = serving {
+    /// For a serving owner, `wait` returns the dating entry, the service date, and the END-WAIT result.
+    fn wait(&self, shard: Shard, reading: &Service) -> Option<(Option<Served>, u64, bool)> {
+        let read_us = reading.read_us?;
+        let kept = self.dated(shard, reading);
+        let since_us = kept.map_or(read_us, |kept| kept.since_us);
+        let waits = reading.advanced_us.is_some_and(|at_us| at_us <= since_us);
+        Some((kept, since_us, waits))
+    }
+
+    /// END-WAIT: returns `true` while the owner's entry reads serving and the standby's last report advance lies
+    /// at or before the service date.
+    pub(super) fn waits(&self, shard: Shard, reading: &Service) -> bool {
+        (self.wait(shard, reading)).is_some_and(|(_, _, waits)| waits)
+    }
+
+    pub(super) fn serve(&mut self, shard: Shard, reading: &Service) {
+        if let Some((kept, since_us, waits)) = self.wait(shard, reading) {
             let served = Served {
-                target,
-                since_us: self.served_us(shard, target, read_us),
-                waits: true,
+                target: reading.target,
+                since_us,
+                held: kept.is_some_and(|kept| kept.held) || (waits && reading.nominated),
             };
             self.served.insert(shard, served);
-        }
-        if let Some(served) = self.served.get_mut(&shard) {
-            served.waits &= advanced_us.is_some_and(|at_us| at_us <= served.since_us);
         }
     }
 
