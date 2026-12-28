@@ -668,7 +668,7 @@ mod verification {
             && next.cause == Cause::Loss
             && next.phase == Phase::Open
             && !prior.held
-            && !next.held
+            && (!next.held || (prior.released && next.judged == prior.judged))
             && !next.released;
         if attempt_kept && tenure_kept && (kept || ended) {
             Ok(())
@@ -756,13 +756,16 @@ mod verification {
                 assert!(next.phase == Phase::Open && prior.phase != Phase::Issued);
                 let raised = u32::from(matches!(prior.phase, Phase::Created(_)));
                 assert!(next.attempt - prior.attempt == raised);
-                assert!(!prior.held && !next.held && !next.released);
+                assert!(!prior.held && !next.released);
+                assert!(!next.held || (prior.released && next.judged == prior.judged));
             } else {
                 assert!(next.released || !prior.released);
                 assert_eq!(next.cause, prior.cause);
             }
             kani::cover!(ended && prior.released);
             kani::cover!(ended && prior.phase == Phase::Open);
+            kani::cover!(ended && next.held && prior.phase == Phase::Open);
+            kani::cover!(ended && next.held && next.attempt > prior.attempt);
             assert!(next.attempt >= prior.attempt);
             if let Phase::Created(made) = prior.phase
                 && next.attempt == prior.attempt

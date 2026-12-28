@@ -214,8 +214,10 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     }
 
     pub fn spent(&self) -> Option<u64> {
-        let readings = self.0.borrow();
-        Some(readings.last?.saturating_sub(readings.began?))
+        let readings = &mut *self.0.borrow_mut();
+        let began = readings.began?;
+        let now = (readings.clock)().ok()?;
+        Some(now.saturating_sub(began))
     }
 
     pub fn late(&self, bound_us: u64) -> bool {

@@ -40,7 +40,7 @@ use super::requests::RequestId;
 use super::requests::RequestTable;
 use super::serve::ServeConfig;
 use super::served::Requests;
-use super::session::RekeyError;
+use super::session::{Caps, RekeyError};
 
 pub(crate) struct Scene<'s, 'm> {
     pub(crate) owner: TestOwner<'s, 'm, 'm>,
@@ -200,6 +200,12 @@ pub(crate) fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
 
 pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     scene_over(storage(8), config, put, body);
+}
+
+/// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
+pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
+    scene_over(storage, config, put, body);
 }
 
 pub(super) fn scene_over(
@@ -1064,6 +1070,10 @@ pub(super) fn error(header: &Header) -> Option<Status> {
 impl<'s, 'm> Scene<'s, 'm> {
     pub(super) fn refresh(&mut self, peer: usize) {
         let crc = Crc32c::detect();
+        // A decided earlier template leaves the client's table and frees its wire slot; an undecided one stays live beside the new template.
+        if let Some(ended) = self.template_ids[peer].take() {
+            let _ = self.clients[peer].retire(ended);
+        }
         let id = self.clients[peer]
             .get(key(9), 0, 1 << 20, self.turn * 100, 30_000_000)
             .unwrap();
@@ -1423,31 +1433,7 @@ impl<'s, 'm> Scene<'s, 'm> {
             .unwrap();
         let mut bytes = Vec::new();
         for _ in 0..4_000 {
-            let turn = self.turn;
-            let now = turn * 100;
-            {
-                let nets = &self.nets;
-                let mut advances: Vec<_> = nets
-                    .iter()
-                    .map(|net| move || net.borrow_mut().advance(turn))
-                    .collect();
-                let client = &mut self.clients[reader];
-                let mut client_poll = || {
-                    let _ = client.poll(now);
-                };
-                let control = &self.control;
-                let mut tick = || control.tick(64);
-                let owner = &mut self.owner;
-                let mut owner_poll = || owner.poll(now);
-                let mut acts = Vec::new();
-                push_each(&mut acts, Actor::Link, &mut advances);
-                acts.push(Act::new(Actor::Client(reader as u16), &mut client_poll));
-                acts.push(Act::new(Actor::Disk(0), &mut tick));
-                acts.push(Act::new(Actor::Owner(0), &mut owner_poll));
-                round(&mut acts);
-            }
-            self.turn += 1;
-            self.audited();
+            self.read_round(reader);
             while let Some(fragment) = self.clients[reader].take(id) {
                 bytes.extend_from_slice(fragment.bytes());
             }
@@ -1460,6 +1446,35 @@ impl<'s, 'm> Scene<'s, 'm> {
             assert!(self.clients[reader].retire(id));
         }
         (outcome, bytes)
+    }
+
+    /// One round with `reader` as its one client: the links advance, the reader polls, the device ticks, the owner polls, and the scene's audit reads the owner.
+    pub(super) fn read_round(&mut self, reader: usize) {
+        let turn = self.turn;
+        let now = turn * 100;
+        {
+            let nets = &self.nets;
+            let mut advances: Vec<_> = nets
+                .iter()
+                .map(|net| move || net.borrow_mut().advance(turn))
+                .collect();
+            let client = &mut self.clients[reader];
+            let mut client_poll = || {
+                let _ = client.poll(now);
+            };
+            let control = &self.control;
+            let mut tick = || control.tick(64);
+            let owner = &mut self.owner;
+            let mut owner_poll = || owner.poll(now);
+            let mut acts = Vec::new();
+            push_each(&mut acts, Actor::Link, &mut advances);
+            acts.push(Act::new(Actor::Client(reader as u16), &mut client_poll));
+            acts.push(Act::new(Actor::Disk(0), &mut tick));
+            acts.push(Act::new(Actor::Owner(0), &mut owner_poll));
+            round(&mut acts);
+        }
+        self.turn += 1;
+        self.audited();
     }
 
     pub(super) fn live(&self) -> u32 {
@@ -1553,7 +1568,7 @@ fn a_lost_authority_or_ready_replays_the_same_attempt() {
         assert_eq!(scene.begin(1, at, 5), serial);
         assert_eq!(scene.live(), 1);
         let counted = scene.owner.put_report().refused_in_progress;
-        let other = scene.frame(0, Kind::PutBegin, request(2, 1), 5, |_| {});
+        let other = scene.frame(0, Kind::PutBegin, request(1, 1), 5, |_| {});
         assert_eq!(error(&scene.one(0, &other)), Some(Status::InProgress));
         assert_eq!(scene.owner.put_report().refused_in_progress, counted + 1);
         assert_eq!(scene.live(), 1, "the key holds one attempt");
@@ -1566,7 +1581,7 @@ fn a_lost_authority_or_ready_replays_the_same_attempt() {
         let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
         assert_eq!(error(&scene.one(1, &stop)), Some(Status::Cancelled));
         scene.turns(20);
-        assert_ne!(scene.begin(0, request(2, 2), 5), serial);
+        assert_ne!(scene.begin(0, request(1, 2), 5), serial);
     });
 }
 
@@ -2003,7 +2018,7 @@ fn begin_refusals_admit_nothing() {
         assert_eq!(scene.live(), 0);
         assert_eq!(scene.owner.volume_report(), volume);
         scene.begin(1, request(1, 1), 5);
-        let over = scene.frame(1, Kind::PutBegin, request(2, 1), 6, |_| {});
+        let over = scene.frame(1, Kind::PutBegin, request(0, 1), 6, |_| {});
         assert_eq!(
             error(&scene.one(1, &over)),
             Some(Status::RequestPressure),
@@ -2065,7 +2080,7 @@ fn a_volume_lost_to_a_put_write_refuses_later_begins() {
         );
         assert_eq!(scene.live(), 0);
         for peer in [1, 0] {
-            let begin = scene.frame(peer, Kind::PutBegin, request(2, 1), 6, |_| {});
+            let begin = scene.frame(peer, Kind::PutBegin, request(0, 1), 6, |_| {});
             assert_eq!(
                 error(&scene.one(peer, &begin)),
                 Some(Status::OwnerUnavailable),
@@ -2105,6 +2120,10 @@ fn a_configuration_over_the_put_caps_refuses_start() {
         ),
         (
             OwnerConfig {
+                caps: Caps {
+                    slots: 1,
+                    ..OWNER.caps
+                },
                 request_slots: 1,
                 peer_requests: 1,
                 ..OWNER
@@ -2656,7 +2675,7 @@ fn a_published_empty_object_replays_until_its_window_ends() {
             "success outlives invalidation"
         );
         assert_eq!(scene.owner.volume_report().writes_submitted, writes);
-        let unbegun = scene.frame(1, Kind::PutPrepare, request(2, 1), 5, prepare(9, 0, 60_000));
+        let unbegun = scene.frame(1, Kind::PutPrepare, request(0, 1), 5, prepare(9, 0, 60_000));
         assert_eq!(error(&scene.one(1, &unbegun)), Some(Status::UnknownOutcome));
         scene.turns((OWNER.serve.linger_us + 10_000) / 100 + 1);
         let expired = scene.frame(1, Kind::PutPrepare, at, 5, prepare(serial, 0, 60_000));
@@ -3066,25 +3085,41 @@ fn a_session_slot_cap_below_the_namespace_width_refuses_the_begin() {
     });
 }
 
+/// A peer's two GET records hold its whole share. One GET is live on wire
+/// slot 1. The peer cancelled the other, on wire slot 0: the cancel frees
+/// the wire slot, and the record drains the read the device still holds.
+/// The owner returns `RequestPressure` for the peer's BEGIN on wire slot 0
+/// and for the same BEGIN resent. The refusal leaves the key free: the
+/// owner admits the other peer's BEGIN of the same key.
 #[test]
 fn a_peer_whose_share_gets_hold_refuses_the_begin_and_leaves_the_key_free() {
     scene(&PRINCIPALS, |mut scene| {
-        for slot in [1, 2] {
-            scene.sequences[1] += 1;
-            let get = Header {
-                request: request(slot, 1),
-                sequence: scene.sequences[1],
-                key: key(1),
-                ..scene.templates[1]
-            };
+        for slot in [0, 1] {
+            let get = scene.get(1, request(slot, 1), 1);
             scene.inject(1, &get);
         }
-        scene.polls(2);
+        // The device must still hold wire slot 0's read at the cancel for that GET's record to drain.
+        scene.polls(4);
         assert_eq!(scene.live(), 2, "the peer's GETs hold its share");
+        let cancel = super::window_tests::cancel_frame(&mut scene, 1, request(0, 1));
+        scene.inject(1, &cancel);
+        scene.polls(4);
+        let census = scene.owner.peer_census(PeerId(1));
+        assert_eq!(
+            (census.active, census.draining),
+            (1, 1),
+            "the cancelled GET's record drains its held read"
+        );
+        let freed = scene.owner.request_slot(PeerId(1), 0);
+        assert!(
+            freed.is_some_and(|slot| slot.active.is_none()),
+            "the cancel freed wire slot 0: {freed:?}"
+        );
         for _ in 0..2 {
-            let begin = scene.frame(1, Kind::PutBegin, request(3, 1), 5, |_| {});
-            let replies = scene.send(1, &begin);
-            let put: Vec<_> = replies.iter().filter_map(error).collect();
+            let begin = scene.frame(1, Kind::PutBegin, request(0, 2), 5, |_| {});
+            scene.inject(1, &begin);
+            scene.polls(4);
+            let put: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
             assert_eq!(put, [Status::RequestPressure]);
         }
         scene.begin(0, request(1, 1), 5);
@@ -3181,7 +3216,7 @@ fn begin_after_release(
 fn a_refused_begin_resent_after_the_share_frees_replays_its_refusal() {
     for drain in [Drain::Turns, Drain::Released] {
         scene(&PRINCIPALS, |mut scene| {
-            let (reply, drained) = begin_after_release(&mut scene, request(2, 1), true, drain);
+            let (reply, drained) = begin_after_release(&mut scene, request(0, 1), true, drain);
             assert_eq!(
                 (reply.kind, error(&reply)),
                 (Kind::PutError, Some(Status::RequestPressure)),
@@ -3192,7 +3227,7 @@ fn a_refused_begin_resent_after_the_share_frees_replays_its_refusal() {
                 drained,
                 "{drain:?}: the refused identity admits no attempt"
             );
-            scene.begin(1, request(2, 2), 6);
+            scene.begin(1, request(0, 2), 6);
             assert_eq!(
                 (scene.live(), scene.owner.put_report().begun),
                 (1, drained.begun + 1),
@@ -3210,7 +3245,7 @@ fn a_refused_begin_resent_after_the_share_frees_replays_its_refusal() {
 fn a_begin_first_sent_after_the_share_frees_is_admitted() {
     scene(&PRINCIPALS, |mut scene| {
         let (reply, drained) =
-            begin_after_release(&mut scene, request(2, 1), false, Drain::Released);
+            begin_after_release(&mut scene, request(0, 1), false, Drain::Released);
         assert_eq!(reply.kind, Kind::PutAuthority, "{reply:?}");
         assert_eq!(
             (scene.live(), scene.owner.put_report().begun),
@@ -3305,36 +3340,51 @@ fn begin_behind_unknown(mut scene: Scene<'_, '_>, kind: Kind, version: u64) {
 /// A GET refused under its peer's request share settles its wire identity:
 /// once the share frees, the same GET resent replays the refusal and starts
 /// no read, so a client that took the refusal as final leaves no request on
-/// the owner.
+/// the owner. A GET parked on an upload and the record of a cancelled GET,
+/// draining the read the device still holds, fill the share; the refused
+/// GET arrives on the wire slot the cancel freed.
 #[test]
 fn a_refused_get_resent_after_the_share_frees_replays_its_refusal() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(2 * FRAGMENT_LEN as usize, 47);
         let (at, serial) = ready_upload(&mut scene, &object);
-        for slot in [1, 2] {
-            let parked = scene.get(0, request(slot, 1), 5);
-            scene.inject(0, &parked);
-        }
+        let parked = scene.get(0, request(1, 1), 5);
+        scene.inject(0, &parked);
         scene.turns(4);
+        assert_eq!(scene.owner.parked_count(), 1, "the GET parks on the upload");
+        // The device must still hold the read at the cancel for the cancelled GET's record to drain.
+        let held = scene.get(0, request(0, 1), 1);
+        scene.inject(0, &held);
+        scene.polls(4);
+        let stop = super::window_tests::cancel_frame(&mut scene, 0, request(0, 1));
+        scene.inject(0, &stop);
+        scene.polls(4);
+        let census = scene.owner.peer_census(PeerId(0));
         assert_eq!(
-            scene.owner.parked_count(),
-            2,
-            "both GETs park and hold the peer's share"
+            (census.active, census.draining),
+            (1, 1),
+            "the parked GET and the draining record hold the peer's share"
         );
         let answers = |scene: &mut Scene<'_, '_>| -> Vec<(Kind, Option<Status>)> {
             scene
                 .sent(0)
                 .iter()
-                .filter(|header| header.request == request(3, 1))
+                .filter(|header| header.request == request(0, 2))
                 .map(|header| (header.kind, Status::from_wire(header.status)))
                 .collect()
         };
-        let refused = scene.get(0, request(3, 1), 5);
+        let refused = scene.get(0, request(0, 2), 5);
         scene.inject(0, &refused);
-        scene.turns(4);
+        scene.polls(4);
         assert_eq!(
             answers(&mut scene),
             [(Kind::Error, Some(Status::RequestPressure))]
+        );
+        let refused = scene.owner.serve_report().refused_pressure;
+        assert_eq!(
+            (refused.peer, refused.busy),
+            (1, 0),
+            "the owner refuses for the peer's share, on a wire slot no request binds"
         );
         let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
         scene.inject(1, &stop);
@@ -3343,9 +3393,9 @@ fn a_refused_get_resent_after_the_share_frees_replays_its_refusal() {
         assert_eq!(
             census.active + census.draining,
             0,
-            "the parked GETs ended and released the share"
+            "the parked GET ended, the held read drained, and both released the share"
         );
-        let resent = scene.get(0, request(3, 1), 5);
+        let resent = scene.get(0, request(0, 2), 5);
         scene.inject(0, &resent);
         scene.turns(4);
         assert_eq!(
@@ -4146,7 +4196,7 @@ fn resends_of_two_peers_in_one_group_compare_under_their_own_keys() {
             let objects = [21, 22].map(|seed| payload(3 * FRAGMENT_LEN as usize, seed));
             let mut uploads = [(0, 0); 2];
             for peer in 0..2 {
-                let at = request(2, 1);
+                let at = request(1, 1);
                 let serial = scene.begin(peer, at, names[peer]);
                 let len = objects[peer].len() as u32;
                 let header = scene.frame(
@@ -4560,7 +4610,7 @@ fn a_draining_upload_spends_its_peers_put_share_until_its_writes_end() {
                 "{when}: the refusal counts once, under the peer's share"
             );
         };
-        refused_at_the_share(&mut scene, request(2, 1), 6, "the upload active");
+        refused_at_the_share(&mut scene, request(0, 1), 6, "the upload active");
         for index in 0..2 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
@@ -4577,7 +4627,7 @@ fn a_draining_upload_spends_its_peers_put_share_until_its_writes_end() {
             (0, 1),
             "the cancelled upload drains its writes"
         );
-        refused_at_the_share(&mut scene, request(3, 1), 7, "the upload draining");
+        refused_at_the_share(&mut scene, request(1, 2), 7, "the upload draining");
         let other = scene.frame(0, Kind::PutBegin, request(1, 1), 8, |_| {});
         scene.inject(0, &other);
         scene.polls(4);
@@ -4598,7 +4648,7 @@ fn a_draining_upload_spends_its_peers_put_share_until_its_writes_end() {
             0,
             "the drained record is released"
         );
-        scene.begin(1, request(2, 2), 6);
+        scene.begin(1, request(0, 2), 6);
         let report = scene.owner.put_report();
         assert_eq!(
             (
@@ -4619,7 +4669,7 @@ fn the_same_begin_is_admitted_while_the_peer_holds_no_upload() {
     scene(&PRINCIPALS, |mut scene| {
         let before = (admission(&scene), scene.owner.census().live());
         assert_eq!(before.0.occupancy.peers[1], 0);
-        let begin = scene.frame(1, Kind::PutBegin, request(2, 1), 6, |_| {});
+        let begin = scene.frame(1, Kind::PutBegin, request(0, 1), 6, |_| {});
         scene.inject(1, &begin);
         scene.polls(4);
         let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
@@ -5118,7 +5168,7 @@ fn a_feeder_takes_the_put_acks_of_its_own_upload_alone() {
     };
     let storage = lending_storage(6, 4, 6);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
-        let (at, second) = (request(1, 1), request(2, 1));
+        let (at, second) = (request(1, 1), request(0, 1));
         let objects = [35, 36].map(|seed| payload(8 * FRAGMENT_LEN as usize, seed));
         let other = ready_upload_from(&mut scene, 0, at, 6, &objects[0]);
         let fed = ready_upload_from(&mut scene, 0, second, 7, &objects[1]);
@@ -5917,7 +5967,7 @@ fn a_parked_get_answers_missing_at_its_wake_once_the_withhold_holds() {
         scene.owner.set_serving_clock(Box::new(Clock));
         let object = payload(2 * FRAGMENT_LEN as usize, 47);
         let (at, serial) = ready_upload(&mut scene, &object);
-        let get = scene.get(0, request(2, 1), 5);
+        let get = scene.get(0, request(1, 1), 5);
         scene.inject(0, &get);
         scene.turns(4);
         assert_eq!(scene.owner.parked_count(), 1, "the GET parks on the upload");
@@ -6105,7 +6155,7 @@ fn an_owner_loss_after_an_accepted_submit_ends_unpublished_and_refuses_later_beg
         );
         assert!(replies.iter().all(|reply| reply.kind != Kind::PutResult));
         assert_eq!(scene.live(), 1, "the ended fill keeps its accepted write");
-        let begin = scene.frame(0, Kind::PutBegin, request(2, 3), 6, |_| {});
+        let begin = scene.frame(0, Kind::PutBegin, request(1, 3), 6, |_| {});
         assert_eq!(
             error(&scene.one(0, &begin)),
             Some(Status::OwnerUnavailable),
@@ -6247,16 +6297,16 @@ fn a_replaced_upload_drains_its_own_writes_while_a_successor_publishes_beside_it
             Some(Status::RequestPressure),
             "the draining fill holds the peer's share"
         );
-        let same_key = scene.frame(0, Kind::PutBegin, request(2, 1), 5, |_| {});
+        let same_key = scene.frame(0, Kind::PutBegin, request(1, 1), 5, |_| {});
         assert_eq!(
             error(&scene.one(0, &same_key)),
             Some(Status::InProgress),
             "the draining fill keeps the key's authority"
         );
-        // The InProgress refusal settled peer 0's generation 1 on wire slot 2,
+        // The InProgress refusal settled peer 0's generation 1 on wire slot 1,
         // so its successor takes the next generation.
         let new = payload(FRAGMENT_LEN as usize, 52);
-        let later = request(2, 2);
+        let later = request(1, 2);
         let successor = scene.begin(0, later, 6);
         assert_ne!(successor, serial);
         let prepared = scene.frame(
@@ -6506,7 +6556,7 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
             scene.turns(4);
             scene.sent(1);
             let dropped = scene.owner.serve_report().dropped_replies;
-            let other = scene.frame(1, Kind::PutCancel, request(2, 1), 6, cancel(serial));
+            let other = scene.frame(1, Kind::PutCancel, request(0, 1), 6, cancel(serial));
             let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
             scene.inject(1, &other);
             scene.inject(1, &stop);
@@ -6758,7 +6808,7 @@ fn batch_of_fragment_then(later: Later, distance: u64) -> Batch {
             }),
             Later::Get => Header {
                 sequence,
-                ..scene.get(1, request(2, 1), 9)
+                ..scene.get(1, request(0, 1), 9)
             },
         };
         scene.inject_edited(1, &zero, &body, |_| {});
@@ -7077,6 +7127,114 @@ fn a_prepare_short_of_the_clean_reserve_counts_under_its_part() {
             "{report:?}"
         );
         assert_eq!(report.failed_other, 1, "{report:?}");
+    });
+}
+
+/// Over the storage of the case above, with maintenance idle, a third PREPARE of the largest body waits one unit short of the clean reserve. The invalidation of one published object then retires its charge, which is the whole retired allowance, so each later claim of the waiter meets retired pressure.
+#[test]
+fn a_waiting_claim_at_the_retired_allowance_waits_on_and_claims_once_the_retired_units_return() {
+    const UNITS: u64 = 130;
+    let storage = storage_marked(UNITS as usize, |largest| {
+        UNITS - (u64::from(PUTS) + 1) * largest
+    });
+    let idle = OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..OWNER
+    };
+    scene_over(storage, idle, &PRINCIPALS, |mut scene| {
+        for (generation, name) in [(1, 6), (2, 7)] {
+            let object = payload(BODY_CAP as usize, u64::from(name));
+            publish_upload(&mut scene, request(1, generation), name, &object);
+            scene
+                .storage
+                .service_fills(
+                    crate::index::ShardIndex(0),
+                    3,
+                    &mut WorkBudget::new(1 << 10),
+                )
+                .unwrap();
+        }
+        let at = request(1, 3);
+        let serial = scene.begin(1, at, 10);
+        let header = scene.frame(
+            1,
+            Kind::PutPrepare,
+            at,
+            10,
+            prepare(serial, BODY_CAP, 1_000),
+        );
+        scene.inject(1, &header);
+        scene.polls(2);
+        let before = scene.owner.put_report();
+        let replies = |scene: &mut Scene<'_, '_>| -> Vec<_> {
+            let replies = scene.replies(1);
+            replies
+                .iter()
+                .map(|reply| (reply.kind, error(reply)))
+                .collect()
+        };
+        assert_eq!(
+            (replies(&mut scene), before.run_waiters),
+            (vec![], 1),
+            "premise: the claim waits one unit short of the clean reserve: {before:?}"
+        );
+        scene
+            .owner
+            .invalidate(&key(6), 4, &mut WorkBudget::new(1 << 12))
+            .unwrap();
+        let domain = scene.storage.domain_report().unwrap();
+        assert_eq!(
+            domain.retired_units, domain.retired_limit,
+            "premise: the removal spent the retired allowance while the claim waits: {domain:?}"
+        );
+        scene.polls(3);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (replies(&mut scene), report.run_waiters, scene.live()),
+            (vec![], 1, 1),
+            "each claim of the waiter meets retired pressure, and it waits on for the units' return, as \
+             a waiting placement does; the wrong form ends it StoragePressure at that claim: {report:?}"
+        );
+        assert_eq!(
+            (
+                report.run_waits,
+                report.reserve_refused,
+                refusal_parts(&report)
+            ),
+            (
+                before.run_waits + 3,
+                before.reserve_refused,
+                refusal_parts(&before)
+            ),
+            "one run wait a poll and no refusal: {report:?}"
+        );
+        for _ in 0..64 {
+            if scene.storage.domain_report().unwrap().retired_units == 0 {
+                break;
+            }
+            scene
+                .storage
+                .maintain(&mut WorkBudget::new(1 << 12))
+                .unwrap();
+        }
+        assert_eq!(
+            scene.storage.domain_report().unwrap().retired_units,
+            0,
+            "premise: maintenance returned the retired units"
+        );
+        scene.polls(2);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (replies(&mut scene), report.run_waiters, scene.live()),
+            (vec![(Kind::PutReady, None)], 0, 1),
+            "the waiter claims once the retired units are free: {report:?}"
+        );
+        assert_eq!(
+            (report.reserve_refused, refusal_parts(&report)),
+            (before.reserve_refused, refusal_parts(&before)),
+            "{report:?}"
+        );
     });
 }
 
@@ -7977,7 +8135,8 @@ fn allowances_over_a_burst(
 /// Queueing both peers' fragments before the same turn gives the owner an opportunity to join their writes in one command.
 fn pair_behind_the_burst(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
     const UPLOADS: [(usize, u8); 2] = [(0, 13), (1, 14)];
-    let at = request(2, 1);
+    // One of peer 0's joined GETs used generation 1 on wire slot 0.
+    let at = request(0, 2);
     let objects = [41, 42].map(|seed| payload(1000, seed));
     for (peer, name) in UPLOADS {
         let begin = scene.frame(peer, Kind::PutBegin, at, name, |_| {});
@@ -8741,7 +8900,7 @@ fn cancel_and_close_end_a_run_wait_without_a_tally() {
         );
         assert_eq!(escrow(&scene), 0);
         assert_eq!(run_waiters(&scene), 0);
-        let at = request(2, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 11);
         let header = scene.frame(1, Kind::PutPrepare, at, 11, three_extents(serial));
         scene.inject(1, &header);
@@ -8993,7 +9152,7 @@ fn further_begin(holders: usize, wait: bool, sender: usize) -> FurtherBegin {
         };
         let before = (scene.live(), run_waiters(&scene));
         let from = counts(&scene.owner.put_report());
-        let further = scene.frame(sender, Kind::PutBegin, request(2, 1), 12, |_| {});
+        let further = scene.frame(sender, Kind::PutBegin, request(0, 1), 12, |_| {});
         let reply = scene.one(sender, &further);
         let to = counts(&scene.owner.put_report());
         scene.polls(4);
@@ -9094,7 +9253,7 @@ fn a_waiting_promise_makes_a_one_extent_prepare_wait_for_the_units_it_holds() {
         );
         let promised = escrow(&scene);
         assert_eq!(promised, domain.escrow_units);
-        let at = request(2, 1);
+        let at = request(1, 1);
         let serial = scene.begin(0, at, 12);
         let header = scene.frame(0, Kind::PutPrepare, at, 12, one_extent(serial, units));
         scene.inject(0, &header);
@@ -9185,7 +9344,7 @@ fn without_a_waiter_the_same_one_extent_prepare_reaches_ready() {
             u64::from(units) <= scene.storage.domain_report().unwrap().claimable_units,
             "without the promise {units} units are claimable again"
         );
-        let at = request(2, 1);
+        let at = request(1, 1);
         let serial = scene.begin(0, at, 12);
         let header = scene.frame(0, Kind::PutPrepare, at, 12, one_extent(serial, units));
         scene.inject(0, &header);
@@ -9432,7 +9591,7 @@ fn placement_beside_a_waiter(cap: u32, placed: usize) {
         // A further placement that finds no run meets the same cap.
         let further = refused && placed == 0;
         if further {
-            let again = request(2, 1);
+            let again = request(0, 1);
             let serial = scene.begin(0, again, 12);
             let before = scene.owner.put_report();
             let header = scene.frame(0, Kind::PutPrepare, again, 12, three_extents(serial));
@@ -9483,8 +9642,8 @@ fn placement_beside_a_waiter(cap: u32, placed: usize) {
             free,
             "{cap} {placed}: every extent returned"
         );
-        scene.begin(0, request(if further { 3 } else { 2 }, 1), 13);
-        scene.begin(1, request(2, 1), 14);
+        scene.begin(0, request(1, 2), 13);
+        scene.begin(1, request(1, 2), 14);
         drop(pins);
     });
 }
@@ -10116,13 +10275,13 @@ fn waiters_in_every_put_slot_leave_the_get_reserve_to_gets() {
         }
         assert_eq!(scene.owner.put_report().run_waiters, 2);
         assert_eq!(scene.live(), 2);
-        let get = scene.get(0, request(2, 1), 1);
+        let get = scene.get(0, request(0, 1), 1);
         scene.inject(0, &get);
         scene.polls(2);
         let replies: Vec<_> = scene
             .sent(0)
             .iter()
-            .filter(|header| header.request == request(2, 1))
+            .filter(|header| header.request == request(0, 1))
             .map(|header| (header.kind, Status::from_wire(header.status)))
             .collect();
         assert_eq!(
@@ -10132,7 +10291,7 @@ fn waiters_in_every_put_slot_leave_the_get_reserve_to_gets() {
         );
         assert_eq!(scene.owner.serve_report().refused_pressure.table, 0);
         let name = names_in(scene.storage, 0).nth(1).unwrap();
-        let third = scene.frame(1, Kind::PutBegin, request(2, 1), name, |_| {});
+        let third = scene.frame(1, Kind::PutBegin, request(0, 1), name, |_| {});
         assert_eq!(error(&scene.one(1, &third)), Some(Status::RequestPressure));
         let report = scene.owner.put_report();
         assert_eq!(
@@ -10176,7 +10335,7 @@ fn a_waiter_holding_its_shards_record_refuses_a_begin_there_and_not_in_the_other
             (1, 0, 1),
             "{report:?}"
         );
-        scene.begin(0, request(2, 1), open);
+        scene.begin(0, request(0, 1), open);
         assert_eq!(scene.live(), 2);
         assert_eq!(scene.owner.put_report().refused_fill_slots, 1);
         drop(pins);
@@ -10520,7 +10679,7 @@ fn fill_coverage_checked_twice() {
                 "the timed-out write acknowledges nothing"
             );
             let writes = scene.owner.volume_report().writes_submitted;
-            for (slot, name) in [(1, 5), (2, 6)] {
+            for (slot, name) in [(1, 5), (0, 6)] {
                 let begin = scene.frame(1, Kind::PutBegin, request(slot, 1), name, |header| {
                     header.remaining_ms = 10_000
                 });
@@ -10536,10 +10695,11 @@ fn fill_coverage_checked_twice() {
                 "no payload write"
             );
             let object = payload(100, 3);
-            let serial = ready_named(&mut scene, request(3, 1), 7, &object);
+            // Each refused BEGIN settled generation 1 of its wire slot, so the uploads take generation 2.
+            let serial = ready_named(&mut scene, request(1, 2), 7, &object);
             scene.owner.coverage_mut().unwrap().hold((key(7), zero));
             super::put::SKIP_INSERT_RECHECK.with(|cell| cell.set(skip));
-            let outcome = finish_named(&mut scene, request(3, 1), serial, 7, &object);
+            let outcome = finish_named(&mut scene, request(1, 2), serial, 7, &object);
             super::put::SKIP_INSERT_RECHECK.with(|cell| cell.set(false));
             if skip {
                 assert_eq!(
@@ -10553,9 +10713,9 @@ fn fill_coverage_checked_twice() {
                 (outcome, scene.visible(7)),
                 (Some(Status::Contended), false)
             );
-            let serial = ready_named(&mut scene, request(0, 1), 8, &object);
+            let serial = ready_named(&mut scene, request(0, 2), 8, &object);
             assert_eq!(
-                finish_named(&mut scene, request(0, 1), serial, 8, &object),
+                finish_named(&mut scene, request(0, 2), serial, 8, &object),
                 None
             );
             scene
@@ -10565,7 +10725,7 @@ fn fill_coverage_checked_twice() {
             let resent = scene.frame(
                 1,
                 Kind::PutPrepare,
-                request(0, 1),
+                request(0, 2),
                 8,
                 prepare(serial, 100, 60_000),
             );
@@ -10831,13 +10991,13 @@ fn version_zero_and_named_version_fills_meet_coverage() {
         assert_eq!(error(&scene.one(1, &zero)), Some(Status::Contended));
         assert_eq!(attempts(&scene), before, "version 0 starts no attempt");
         let object = payload(100, 9);
-        let serial = ready_named(&mut scene, request(2, 1), 8, &object);
+        let serial = ready_named(&mut scene, request(1, 1), 8, &object);
         scene
             .owner
             .coverage_mut()
             .unwrap()
             .hold((key(8), versions(5, 9)));
-        let outcome = finish_named(&mut scene, request(2, 1), serial, 8, &object);
+        let outcome = finish_named(&mut scene, request(1, 1), serial, 8, &object);
         assert_eq!(
             (outcome, scene.visible(8)),
             (Some(Status::Contended), false)
@@ -10876,7 +11036,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
                 before,
                 "acknowledged {acknowledged}: version 6 starts no attempt"
             );
-            let other = named_begin(&mut scene, request(2, 1), 8, 6);
+            let other = named_begin(&mut scene, request(1, 1), 8, 6);
             let authority = scene.send(1, &other);
             assert_eq!(
                 authority.iter().map(|reply| reply.kind).collect::<Vec<_>>(),
@@ -10942,7 +11102,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
         );
         drop(lease);
         drop(reader);
-        let begin = scene.frame(1, Kind::PutBegin, request(3, 1), 9, |header| {
+        let begin = scene.frame(1, Kind::PutBegin, request(1, 2), 9, |header| {
             header.remaining_ms = 10_000;
             header.offset = 4;
         });
@@ -10951,13 +11111,13 @@ fn version_zero_and_named_version_fills_meet_coverage() {
         let prepared = scene.frame(
             1,
             Kind::PutPrepare,
-            request(3, 1),
+            request(1, 2),
             9,
             prepare(authority.allocation, 100, 60_000),
         );
         assert_eq!(scene.one(1, &prepared).kind, Kind::PutReady);
         (scene.owner.coverage_mut().unwrap()).hold((key(9), versions(3, 5)));
-        let outcome = finish_named(&mut scene, request(3, 1), authority.allocation, 9, &object);
+        let outcome = finish_named(&mut scene, request(1, 2), authority.allocation, 9, &object);
         assert_eq!(
             (outcome, scene.visible(9)),
             (Some(Status::Contended), false),
@@ -12434,7 +12594,7 @@ fn two_peers_that_ask_for_one_entry_each_keep_their_own_refused_invalidated() {
     });
 }
 
-/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; where it was replaced ahead of the write, peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. In a third row the write is begun first and peer 1's session is replaced while it is in flight, as a write that runs across polls meets it, and the write's reply is applied behind the replacement. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the refused answers the owner keeps those of an active session alone, each read by its own asker as the reply is applied: peer 0's and the new session's where peer 1 was replaced, and none where every session ended. No answer of an ended session holds a place or reaches peer 1, which receives the INVALIDATED of its new session's request where it has one. The write and the polls behind it count no dropped reply: the refused answer of an ended session is dropped uncounted.
+/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; where it was replaced ahead of the write, peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. In a third row the write is begun first and peer 1's session is replaced while it is in flight, as a write that runs across polls meets it, and the write's reply is applied behind the replacement. A ring takes the first INVALIDATED of each active session, each read by its own asker as the reply is applied, and the owner keeps the answers a ring refuses: peer 0's second in the two rows where peer 1 was replaced, and none where every session ended. The new session's answer finds peer 1's ring free. No answer of an ended session holds a place or reaches peer 1, which receives the INVALIDATED of its new session's request where it has one. The write and the polls behind it count no dropped reply: the answer of an ended session is dropped uncounted.
 #[test]
 fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() {
     use super::owner_drain_tests::invalidated;
@@ -12467,7 +12627,7 @@ fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() 
                 "replaced" => {
                     scene.reopen(1);
                     ask(&mut scene, 1, 5);
-                    let kept = vec![(PeerId(0), request(2, 1)), (PeerId(1), request(5, 1))];
+                    let kept = vec![(PeerId(0), request(2, 1))];
                     (kept, vec![request(5, 1)])
                 }
                 "replaced in flight" => {
@@ -13590,7 +13750,7 @@ fn a_command_ended_on_a_peers_other_upload_leaves_the_peer_below_its_share_in_th
     for holder_first in [true, false] {
         let storage = lending_storage(6, 4, 6);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
-            let (at, second) = (request(1, 1), request(2, 1));
+            let (at, second) = (request(1, 1), request(0, 1));
             let (room, share) = (
                 scene.owner.volume_write_room(),
                 scene.owner.put_peer_share(),
@@ -13857,7 +14017,7 @@ fn a_submit_refused_inside_a_receive_after_a_command_ended_on_the_peers_other_up
     for (holder_first, ended) in [(true, false), (false, false), (true, true), (false, true)] {
         let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
-            let (at, second) = (request(1, 1), request(2, 1));
+            let (at, second) = (request(1, 1), request(0, 1));
             let large = payload(6 * FRAGMENT_LEN as usize, 31);
             let waiting = payload(5 * FRAGMENT_LEN as usize, 32);
             let small = payload(FRAGMENT_LEN as usize, 33);
@@ -13958,7 +14118,7 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
     for holder_first in [true, false] {
         let storage = lending_storage(6, 4, 6);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
-            let (at, second) = (request(1, 1), request(2, 1));
+            let (at, second) = (request(1, 1), request(0, 1));
             let room = scene.owner.volume_write_room();
             let share = scene.owner.put_peer_share();
             // With `2 * room - 1` fragments, the holder occupies every write command the idle volume admits.
@@ -15887,13 +16047,12 @@ fn a_run_waits_ahead_of_a_put_s_longer_segment(refusals: u64) {
 }
 
 #[test]
-fn a_put_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_counts_order_waits_and_publishes()
-{
+fn a_put_behind_a_standing_read_on_an_hdd_disk_takes_its_ready_counts_order_waits_and_publishes() {
     let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
     scene(&PRINCIPALS, |mut scene| {
         set_clock(scene.storage, &[Some(5_000_000_000)]);
         let reads = scene.owner.volume_report().reads_submitted;
-        let get = scene.get(0, request(2, 1), 1);
+        let get = scene.get(0, request(1, 1), 1);
         scene.inject(0, &get);
         scene.polls(1);
         assert_eq!(scene.owner.volume_report().reads_submitted, reads + 1);
@@ -15932,13 +16091,55 @@ fn a_put_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_counts_order_wa
 }
 
 #[test]
-fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_and_publishes()
-{
+fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_disk_that_joins_sends_its_write_in_that_turn()
+ {
+    let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
+    let join = crate::storage::volume_fixture::BUFFER;
+    let storage = crate::storage::owner_fixture::storage_joining(join);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        set_clock(scene.storage, &[Some(5_000_000_000)]);
+        let reads = scene.owner.volume_report().reads_submitted;
+        let get = scene.get(0, request(1, 1), 1);
+        scene.inject(0, &get);
+        scene.polls(1);
+        assert_eq!(scene.owner.volume_report().reads_submitted, reads + 1);
+        let read = crate::storage::owner_fixture::last_read(&scene.control).expect("a read");
+        scene.control.hold(read);
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 5);
+        let before = scene.owner.volume_report();
+        let header = scene.frame(1, Kind::PutPrepare, at, 5, prepare(serial, 0, 60_000));
+        let replies = scene.send(1, &header);
+        let kinds: Vec<_> = replies.iter().map(|reply| reply.kind).collect();
+        assert_eq!(
+            kinds,
+            [Kind::PutReady, Kind::PutResult],
+            "the PREPARE draws its READY and its result while the read command stands"
+        );
+        let volume = scene.owner.volume_report();
+        assert_eq!(
+            (
+                volume.reads_done - before.reads_done,
+                volume.writes_submitted - before.writes_submitted,
+                volume.write_members - before.write_members,
+                volume.writes_kept_back - before.writes_kept_back,
+            ),
+            (0, 1, 1, 0),
+            "the header's one write is its own command beside the standing read"
+        );
+        assert!(scene.visible(5), "the empty object publishes");
+        scene.control.release(read);
+        scene.turns(20);
+    });
+}
+
+#[test]
+fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_disk_takes_its_ready_and_publishes() {
     let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
     scene(&PRINCIPALS, |mut scene| {
         set_clock(scene.storage, &[Some(5_000_000_000)]);
         let reads = scene.owner.volume_report().reads_submitted;
-        let get = scene.get(0, request(2, 1), 1);
+        let get = scene.get(0, request(1, 1), 1);
         scene.inject(0, &get);
         scene.polls(1);
         assert_eq!(scene.owner.volume_report().reads_submitted, reads + 1);

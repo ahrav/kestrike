@@ -7,6 +7,7 @@
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
+//! kestrike-inspect owners [--locks <dir>]
 //! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
 //! kestrike-inspect --version
 //! ```
@@ -16,7 +17,8 @@
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
-//! The image scan runs for every other command line.
+//! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor.
+//! The image scan is the default after the version check and first-argument command dispatch.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -1047,7 +1049,7 @@ mod plan_word {
     const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges these values alone
+  every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
@@ -1127,8 +1129,63 @@ mod plan_word {
     }
 }
 
+mod owners_word {
+    use std::ffi::OsString;
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+
+    use kestrike::bind::{DEVICE_LOCKS, OwnerBudgets, Running};
+
+    use super::bind_words::{options, refused};
+    use super::format_words::put;
+
+    const OWNERS: &str = "give owners [--locks <dir>]
+  reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
+  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; then one line owners, with count and sum_bytes
+  an entry whose owner ended is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
+  exit 0: the lines are printed
+  exit 1: the table does not read
+  exit 2: an argument, or an answer that cannot be written";
+
+    fn listed(running: &[Running]) -> String {
+        let mut text = String::new();
+        let mut sum = 0_u128;
+        for owner in running {
+            let processor = owner.processor.map(|processor| processor.to_string());
+            let processor = processor.unwrap_or_else(|| "unknown".to_owned());
+            let (bytes, name) = (owner.bytes, &owner.name);
+            text.push_str(&format!(
+                "owner bytes={bytes} processor={processor} name={name}\n"
+            ));
+            sum += u128::from(bytes);
+        }
+        let count = running.len();
+        text.push_str(&format!("owners count={count} sum_bytes={sum}\n"));
+        text
+    }
+
+    pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let [locks] = match options(["--locks"], args) {
+            Ok(values) => values,
+            Err(message) => return refused("owners", &format!("{message}; {OWNERS}")),
+        };
+        let locks = locks.map_or_else(|| PathBuf::from(DEVICE_LOCKS), PathBuf::from);
+        match OwnerBudgets::running(&locks) {
+            Ok(running) => put("owners", &listed(&running), 0),
+            Err(unread) => {
+                let _ = writeln!(io::stderr(), "kestrike-inspect: owners: {unread}");
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare or plan runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners or plan runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -1162,6 +1219,7 @@ fn main() -> ExitCode {
                 | "clock-writer"
                 | "format-compare"
                 | "format-set"
+                | "owners"
                 | "plan"
         )
     );
@@ -1198,6 +1256,10 @@ fn main() -> ExitCode {
         Some("clock-writer") => {
             args.next();
             clock_writer::run(args)
+        }
+        Some("owners") => {
+            args.next();
+            owners_word::run(args)
         }
         Some("plan") => {
             args.next();
