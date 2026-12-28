@@ -10,10 +10,10 @@ use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::fresh::Check;
 use crate::failover::fresh::resume::Resuming;
 use crate::failover::fresh::tests::twin::{Life, Seam};
-use crate::failover::records::VolumeId;
+use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
 use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
-use crate::storage::store::{Client, StoreError};
+use crate::storage::store::{Client, Refusal as Rejected, StoreError};
 use crate::storage::test_platform::TestPlatform;
 
 type Listing = Result<Vec<String>, Unlisted>;
@@ -36,6 +36,7 @@ struct Start {
     listing: Listed,
     faults: Vec<Option<Fault>>,
     clock: Box<dyn crate::storage::ServingClock>,
+    behind_the_page_fences: Box<dyn FnOnce()>,
 }
 
 impl Start {
@@ -45,6 +46,7 @@ impl Start {
             listing: own_listing(),
             faults: Vec::new(),
             clock: Box::new(ZeroClock),
+            behind_the_page_fences: Box::new(|| {}),
         }
     }
 }
@@ -75,12 +77,19 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
     let issued = commands(&volume.registry).len();
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let _resuming = Resuming::set();
+    let last_page = Key::Page(shard(), 1);
+    let store = hooked(
+        &volume.store,
+        last_page,
+        Point::AfterWrite,
+        start.behind_the_page_fences,
+    );
     let recovery = recover(
         (&HostGate::qualified(), &Source::INITIAL),
         (start.role, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
-            client: &mut client(&volume.store),
+            client: &mut Client::open(store, MemLog::default()).unwrap(),
             local: &mut owner_records(&volume.setup),
             plane: &mut start.listing,
             refusals: &mut Refusals::default(),
@@ -565,50 +574,136 @@ fn paused_behind_its_confirm() -> (Volume, Rc<Life>) {
     (volume, life)
 }
 
-fn woken_with_its_device_reset(volume: &Volume, life: &Rc<Life>) -> Result<(), Short> {
-    ROUND_START.with(|observer| {
-        observer.replace(Some(Box::new(|_, control| control.set_gone())));
-    });
-    let woken = staged_reading_by(
-        (shared_table(Vec::new()), fresh_tests::own(), true),
-        (volume.store.clone(), media(MEDIA)),
-        (|| storage(1), 0, TRUSTED),
-        |disk, arena, fencing_clock, serving| {
-            let fencer = fencer_of(disk, fresh_tests::own(), arena, fencing_clock);
-            let tenure =
-                super::super::recover_tests::tenure(first_start_of(volume, life, fencer, serving));
-            assert_eq!(tenure.target().attempts, 1, "the paused start's own bump");
-            tenure
-        },
-        |staged| staged.map(drop),
-    );
-    ROUND_START.with(|observer| observer.replace(None));
-    woken
+fn woken(volume: &Volume, life: &Rc<Life>) -> (Exit, Option<Cause>) {
+    let (table, disk) = (shared_table(Vec::new()), media(MEDIA));
+    let (disk, control) = host_over(&table, &disk, fresh_tests::own());
+    let arena = arena_with(16, 9);
+    let clock = Driving::new(&control, []);
+    let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
+    let Recovery::Ended(ended) = first_start_of(volume, life, fencer, Box::new(ZeroClock)) else {
+        panic!("the paused start took a tenure beside the resume's");
+    };
+    (ended.exit, ended.cause)
 }
 
 #[test]
-fn a_first_start_paused_behind_its_confirm_reaches_no_serving_once_its_device_was_reset() {
+fn a_first_start_paused_behind_its_confirm_over_a_working_device_takes_no_tenure_beside_the_resume_s()
+ {
     let (volume, life) = paused_behind_its_confirm();
     let volume = Rc::new(volume);
     let ended = Rc::new(RefCell::new(None));
-    let (woken, slot) = (Rc::clone(&volume), Rc::clone(&ended));
+    let (first, slot) = (Rc::clone(&volume), Rc::clone(&ended));
     let page = Key::Page(shard(), 0);
     let store = hooked(&volume.store, page, Point::BeforeWrite, move || {
-        *slot.borrow_mut() = Some(woken_with_its_device_reset(&woken, &life));
+        *slot.borrow_mut() = Some(woken(&first, &life));
     });
     let served = resumed_through(&volume, Behind::Bump, store, 2, |staged| {
         let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
         serve_one_fill(stage, None)
     });
-    let first = Exit::Held {
-        recovery: Target::of(&fresh_tests::shard_record(1)),
-    };
-    let short = (first, Some(MetadataOutcome::Bootstrapping));
+    let lost = Check::Confirm(StoreError::Refused(Rejected::Condition));
     assert_eq!(
         ended.take(),
-        Some(Err(short)),
-        "the paused start is never Live"
+        Some((Exit::Rerun(Rerun::Unactivated), Some(Cause::Fresh(lost))))
     );
     assert_eq!(served, whole());
     assert_eq!(fresh_tests::shard_now(&volume.store).attempts, 2);
+    assert!(!marker_path(&volume.setup, &fresh_tests::local_record()).exists());
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closes {
+    AnotherWriteLanded,
+    Unanswered { commit: bool },
+}
+
+#[test]
+fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_start_is_the_ordinary_restart()
+ {
+    let closes = [
+        (
+            Closes::AnotherWriteLanded,
+            StoreError::Refused(Rejected::Condition),
+        ),
+        (Closes::Unanswered { commit: false }, StoreError::Unknown),
+        (Closes::Unanswered { commit: true }, StoreError::Unknown),
+    ];
+    for (role, first) in [(Role::Fresh, 1), (Role::Restart, 2)] {
+        for (close, error) in closes {
+            for cleared in [false, true] {
+                let name = format!("{role:?}, {close:?}, registration cleared: {cleared}");
+                let volume = match role {
+                    Role::Fresh => awaiting(),
+                    _ => first_start_ending(Behind::Bump, 2),
+                };
+                let store = volume.store.clone();
+                let ran = started(
+                    &volume,
+                    Start {
+                        behind_the_page_fences: Box::new(move || match close {
+                            Closes::AnotherWriteLanded => {
+                                let mut other = client(&store);
+                                let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+                                other.replace(&read, *read.value()).unwrap();
+                            }
+                            Closes::Unanswered { commit } => {
+                                store.schedule(Arm::Timeout { commit })
+                            }
+                        }),
+                        ..Start::of(role)
+                    },
+                );
+                let cause = Cause::Fresh(Check::Confirm(error));
+                assert_eq!(ran.exit, Exit::Rerun(Rerun::Unactivated), "{name}");
+                assert_eq!(ran.cause, Some(cause), "{name}");
+                let (kind, check) = (RecoveryKind::Fresh, RecoveryCheck::Confirm);
+                let part = refused(kind, check, RecoveryNext::Restart, first);
+                assert_eq!(ran.part, part, "{name}");
+                assert_eq!(
+                    (ran.release, ran.marked, ran.parked),
+                    ("driver", false, None),
+                    "{name}"
+                );
+                assert_eq!(
+                    fresh_tests::shard_now(&volume.store).attempts,
+                    first,
+                    "{name}"
+                );
+                let generation = fresh_tests::shard_now(&volume.store).generation.get();
+                let session = (generation << 32) | u64::from(2 * first);
+                assert_eq!(
+                    [0, 1].map(|page| fence_of(&volume, page)),
+                    [session; 2],
+                    "{name}"
+                );
+                if cleared {
+                    volume.registry.borrow_mut().entries.clear();
+                    volume.registry.borrow_mut().rtype = 0;
+                }
+                let shut = later_start(&volume);
+                if cleared {
+                    let resuming = Resuming::set();
+                    let next = later_start(&volume);
+                    drop(resuming);
+                    let unheld = Exit::Refused(Refusal::Restart(restart::Check::Unheld));
+                    assert_eq!((&shut.exit, &next.exit), (&unheld, &unheld), "{name}");
+                    assert_eq!((shut.sent, next.sent), (vec!["report"], vec!["report"]));
+                    assert_eq!(
+                        fresh_tests::shard_now(&volume.store).attempts,
+                        first,
+                        "{name}"
+                    );
+                    continue;
+                }
+                let serving = Exit::Fault("the later start served".to_owned());
+                assert_eq!(shut.exit, serving, "{name}");
+                assert_eq!(shut.sent[..3], ["report", "preempt", "report"], "{name}");
+                assert_eq!(
+                    fresh_tests::shard_now(&volume.store).attempts,
+                    first + 1,
+                    "{name}"
+                );
+            }
+        }
+    }
 }

@@ -711,8 +711,13 @@ impl Fresh {
         let confirmed = self.confirm(client, own_target, committed)?;
         // A fence refusal comes from the shard's record or its coverage pages, which a replacement volume reads
         // unchanged, so it requests no flip, as in the restart and takeover sequences.
-        self.fence(client, confirmed.value(), session)
-            .map_err(|check| Refused { check, flip: None })
+        let fencing = self
+            .fence(client, confirmed.value(), session)
+            .map_err(|check| Refused { check, flip: None })?;
+        if resume::resumes() {
+            close(client, &confirmed)?;
+        }
+        Ok(fencing)
     }
 
     fn records<S: Store, L: WatermarkLog>(
@@ -880,6 +885,17 @@ impl Fresh {
             }
         })
     }
+}
+
+fn close<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    confirmed: &Read<ShardRecord>,
+) -> Result<(), Refused> {
+    let closed = client.replace(confirmed, *confirmed.value());
+    closed.map(drop).map_err(|error| Refused {
+        check: Check::Confirm(error),
+        flip: None,
+    })
 }
 
 /// Whether `now` holds attempt 1 of the tenure `first` holds, with an empty checkpoint and an empty ancestry.

@@ -14,6 +14,8 @@ const BUMP: usize = 5;
 const CONNECT: usize = 6;
 const ACQUIRE: usize = 8;
 const CONFIRM: usize = 13;
+const FENCE: usize = 16;
+const CLOSE: usize = 18;
 
 struct Stands;
 
@@ -55,10 +57,12 @@ impl Life {
         self.act(live)
     }
 
-    fn at(&self, name: &str) -> usize {
+    fn at(&self, name: &str, nth: usize) -> usize {
         let names = self.names.borrow();
-        let found = names.iter().rposition(|act| act == name);
-        found.unwrap_or_else(|| panic!("no {name} in {names:?}"))
+        let mut found = (0..names.len()).filter(|&at| names[at] == name);
+        found
+            .nth(nth)
+            .unwrap_or_else(|| panic!("no {name} {nth} in {names:?}"))
     }
 
     fn due(&self, at: usize) -> Option<Wake> {
@@ -388,10 +392,11 @@ struct Raced {
     ends: (End, End),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Paused {
     locks: bool,
     bump_reply_lost: bool,
+    loses_its_registration: bool,
     at: usize,
 }
 
@@ -401,7 +406,10 @@ fn raced(paused: Paused, wakes: [usize; 2], rests_at: usize) -> Raced {
     let lost = paused.bump_reply_lost.then_some(BUMP);
     first.life.loses_the_reply_of.set(lost);
     assert_eq!(first.wake(Some(paused.at)), End::Stands);
-    assert_eq!(first.life.at("write shard"), BUMP);
+    assert_eq!(first.life.at("write shard", 0), BUMP);
+    if paused.loses_its_registration {
+        world.clear_reservation();
+    }
     let later = Process::of(&world, "later");
     let ended = Rc::new(RefCell::new(End::Stands));
     for (at, rests) in [(wakes[0], Some(rests_at)), (wakes[1], None)] {
@@ -425,13 +433,12 @@ fn raced(paused: Paused, wakes: [usize; 2], rests_at: usize) -> Raced {
     }
 }
 
-fn acts_of_a_later_start(paused: Paused) -> usize {
+fn undisturbed(paused: Paused) -> Rc<Life> {
     let paused = Paused {
         locks: false,
         ..paused
     };
-    let raced = raced(paused, [usize::MAX; 2], usize::MAX);
-    raced.later.life.acts.get()
+    raced(paused, [usize::MAX; 2], usize::MAX).later.life
 }
 
 fn name_of(end: &End) -> &'static str {
@@ -445,12 +452,15 @@ fn name_of(end: &End) -> &'static str {
             (Check::Bump(StoreError::Refused(Refusal::Condition)), None) => "bump lost",
             (Check::Activation(Fault::Foreign(_)), None) => "foreign unit",
             (Check::HostId(Failed(None)), Some(_)) => "no device",
+            (Check::NotSole(_), Some(_)) => "not sole",
             (Check::Fence(_), None) => "fence lost",
+            (Check::Confirm(StoreError::Refused(Refusal::Condition)), None) => "close lost",
             (Check::Restart, None) => "over at attempt 1",
             (Check::Bump(StoreError::Unknown), Some(_)) => "bump unknown",
             _ => "another refusal",
         },
         End::Held(Hold::Held) => "a holder appeared",
+        End::Held(Hold::Fenced(_)) => "page 0 fenced",
         End::Held(_) => "another hold",
         End::Refused(refused) => match refused.check {
             restart::Check::Driver(restart::Driver::LiveQueues) => "locked out",
@@ -462,17 +472,14 @@ fn name_of(end: &End) -> &'static str {
 
 type Pairs = std::collections::BTreeSet<(&'static str, &'static str)>;
 
-fn every_race(locks: bool, bump_reply_lost: bool, pauses: std::ops::Range<usize>) -> Pairs {
+fn every_race(paused: Paused, pauses: std::ops::RangeInclusive<usize>) -> Pairs {
+    let _switch = Resuming::set();
     let mut seen = Pairs::new();
     for at in pauses {
-        let paused = Paused {
-            locks,
-            bump_reply_lost,
-            at,
-        };
-        let acts = acts_of_a_later_start(paused);
+        let paused = Paused { at, ..paused };
+        let acts = undisturbed(paused).acts.get();
         for wakes in (0..=acts).flat_map(|one| (one..=acts).map(move |two| [one, two])) {
-            for rests_at in at..=CONFIRM + 5 {
+            for rests_at in at..=CLOSE + 1 {
                 let ran = raced(paused, wakes, rests_at);
                 let name = format!("{at} {wakes:?} {rests_at}: {:?}", ran.ends);
                 let (first, later) = &ran.ends;
@@ -521,12 +528,13 @@ fn one_owner(ran: &Raced, name: &str) {
 
 #[test]
 fn a_paused_first_start_that_wakes_at_any_act_of_the_resume_leaves_one_owner() {
-    let unlocked = every_race(false, false, CONNECT..ACQUIRE + 1);
+    let unlocked = every_race(Paused::default(), CONNECT..=ACQUIRE);
     let expected = [
         ("first", "bump lost"),
         ("first", "a holder appeared"),
-        ("first", "another hold"),
+        ("first", "page 0 fenced"),
         ("first", "restarted"),
+        ("close lost", "restarted"),
         ("fence lost", "restarted"),
         ("foreign unit", "resumed"),
         ("superseded", "foreign unit"),
@@ -534,16 +542,24 @@ fn a_paused_first_start_that_wakes_at_any_act_of_the_resume_leaves_one_owner() {
         ("superseded", "resumed"),
     ];
     assert_eq!(unlocked, Pairs::from(expected));
-    let locked = every_race(true, false, CONNECT..CONNECT + 1);
+    let locks = Paused {
+        locks: true,
+        ..Paused::default()
+    };
+    let locked = every_race(locks, CONNECT..=CONNECT);
     let expected = [("first", "locked out"), ("no device", "resumed")];
     assert_eq!(locked, Pairs::from(expected));
 }
 
 #[test]
 fn a_paused_first_start_whose_bump_landed_behind_a_lost_reply_leaves_the_shard_to_the_resume() {
-    let _switch = Resuming::set();
     for locks in [false, true] {
-        let seen = every_race(locks, true, BUMP + 1..BUMP + 3);
+        let lost = Paused {
+            locks,
+            bump_reply_lost: true,
+            ..Paused::default()
+        };
+        let seen = every_race(lost, BUMP + 1..=BUMP + 2);
         let expected = [
             ("bump unknown", "resumed"),
             ("over at attempt 1", "resumed"),
@@ -552,69 +568,91 @@ fn a_paused_first_start_whose_bump_landed_behind_a_lost_reply_leaves_the_shard_t
     }
 }
 
-fn behind_the_confirm(locks: bool, stands_at: usize, wakes_behind: &str) -> (World, (End, End)) {
-    let world = World::new(locks);
-    let first = Process::of(&world, "first");
-    assert_eq!(first.wake(Some(stands_at)), End::Stands);
-    assert_eq!(first.life.at("write shard"), CONFIRM);
-    assert_eq!(
-        world.fences(),
-        [0, 0],
-        "the Confirm committed and no page is fenced"
-    );
-    world.clear_reservation();
-    let later = Process::of(&world, "later");
-    let acts = match locks {
-        true => 0,
-        false => {
-            let (twin, _) = behind_the_confirm_alone(stands_at);
-            twin.life.at(wakes_behind) + 1
-        }
-    };
-    let ended = Rc::new(RefCell::new(End::Stands));
-    let (woken, slot) = (first.clone(), Rc::clone(&ended));
-    let wake: Wake = Box::new(move || *slot.borrow_mut() = woken.wake(None));
-    later.life.wakes.borrow_mut().push((acts, wake));
-    let end = later.wake(None);
-    let first = ended.replace(End::Stands);
-    (world, (first, end))
+const CLEARED: Paused = Paused {
+    locks: false,
+    bump_reply_lost: false,
+    loses_its_registration: true,
+    at: 0,
+};
+
+#[test]
+fn of_a_first_start_whose_registration_went_behind_its_acquire_and_a_resume_one_takes_a_tenure() {
+    let ahead_of_the_confirm = every_race(CLEARED, ACQUIRE + 1..=CONFIRM - 1);
+    let expected = [
+        ("first", "bump lost"),
+        ("first", "page 0 fenced"),
+        ("not sole", "resumed"),
+        ("close lost", "resumed"),
+        ("fence lost", "resumed"),
+        ("foreign unit", "resumed"),
+        ("superseded", "foreign unit"),
+        ("superseded", "resumed"),
+    ];
+    assert_eq!(ahead_of_the_confirm, Pairs::from(expected));
+    let from_the_confirm_on = every_race(CLEARED, CONFIRM..=CLOSE);
+    let expected = [
+        ("first", "bump lost"),
+        ("first", "page 0 fenced"),
+        ("close lost", "resumed"),
+        ("fence lost", "resumed"),
+        ("superseded", "resumed"),
+    ];
+    assert_eq!(from_the_confirm_on, Pairs::from(expected));
 }
 
-fn behind_the_confirm_alone(stands_at: usize) -> (Process, World) {
-    let world = World::new(false);
-    let first = Process::of(&world, "first");
-    assert_eq!(first.wake(Some(stands_at)), End::Stands);
-    world.clear_reservation();
-    let later = Process::of(&world, "later");
-    assert_eq!(later.wake(None), End::Resumed(Target::of(&shard_record(2))));
-    (later, world)
+fn behind_the_confirm(stands_at: usize, (act, nth): (&str, usize)) -> (End, End) {
+    let paused = Paused {
+        at: stands_at,
+        ..CLEARED
+    };
+    let later = undisturbed(paused);
+    let confirms = later.at("read shard", 1);
+    let wakes = [confirms, later.at(act, nth) + 1];
+    let ran = raced(paused, wakes, stands_at.max(CONFIRM + 1));
+    one_owner(
+        &ran,
+        &format!("stands at {stands_at}, wakes behind {act} {nth}"),
+    );
+    ran.ends
 }
 
 #[test]
-fn a_first_start_paused_behind_its_confirm_leaves_the_shard_to_the_resume_wherever_it_wakes() {
-    let (attempt_1, attempt_2) = (Target::of(&shard_record(1)), Target::of(&shard_record(2)));
-    let session = (attempt_2.generation.get() << 32) | 4;
-    for stands_at in CONFIRM + 1..=CONFIRM + 3 {
-        for (wakes_behind, fenced) in [
-            ("read page 0", false),
-            ("write shard", false),
-            ("write page 0", true),
+fn a_first_start_paused_behind_its_confirm_leaves_the_shard_to_the_resume_wherever_it_wakes_behind_the_bump()
+ {
+    let _switch = Resuming::set();
+    let resumed = End::Resumed(Target::of(&shard_record(2)));
+    for stands_at in CONFIRM..=FENCE {
+        for (wakes_behind, end) in [
+            (("write shard", 0), "close lost"),
+            (("write shard", 1), "close lost"),
+            (("write page 0", 0), "fence lost"),
+            (("write page 1", 0), "fence lost"),
+            (("write shard", 2), "fence lost"),
         ] {
-            let name = format!("stands at {stands_at}, wakes behind {wakes_behind}");
-            let (world, (first, later)) = behind_the_confirm(false, stands_at, wakes_behind);
-            assert_eq!(later, End::Resumed(attempt_2), "{name}");
-            match fenced {
-                false => assert_eq!(first, End::First(attempt_1), "{name}"),
-                true => assert_eq!(name_of(&first), "fence lost", "{name}"),
-            }
-            assert_eq!(shard_now(&world.store), shard_record(2), "{name}");
-            assert_eq!(world.fences(), [session; 2], "{name}");
+            let (first, later) = behind_the_confirm(stands_at, wakes_behind);
+            let name = format!("stands at {stands_at}, wakes behind {wakes_behind:?}");
+            assert_eq!(later, resumed, "{name}");
+            assert_eq!(name_of(&first), end, "{name}");
         }
-        let (world, (first, later)) = behind_the_confirm(true, stands_at, "read page 0");
-        assert_eq!(
-            (first, name_of(&later)),
-            (End::First(attempt_1), "locked out")
-        );
-        assert_eq!(shard_now(&world.store), shard_record(1));
     }
+}
+
+#[test]
+fn a_first_start_that_closed_ahead_of_the_resume_s_bump_takes_the_one_tenure() {
+    let _switch = Resuming::set();
+    let attempt_1 = Target::of(&shard_record(1));
+    for stands_at in CONFIRM..=FENCE {
+        let (first, later) = behind_the_confirm(stands_at, ("read page 0", 0));
+        assert_eq!(first, End::First(attempt_1), "stands at {stands_at}");
+        assert_eq!(name_of(&later), "bump lost", "stands at {stands_at}");
+    }
+    let world = World::new(false);
+    let first = Process::of(&world, "first");
+    assert_eq!(first.wake(None), End::First(attempt_1));
+    assert_eq!(first.life.at("write shard", 2), CLOSE);
+    world.clear_reservation();
+    let later = Process::of(&world, "later").wake(None);
+    let session = (attempt_1.generation.get() << 32) | 2;
+    assert_eq!(later, End::Held(Hold::Fenced(session)));
+    assert_eq!(shard_now(&world.store), shard_record(1));
 }
