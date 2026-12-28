@@ -8,7 +8,7 @@ use super::fixture::{Live, in_own_working_directory};
 use super::host::serial_of;
 use super::kind::DeviceKind;
 use super::lock::OwnerLock;
-use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
+use super::mappings::{EniBinding, Mappings, MappingsError, Marks, NvmeBinding};
 use super::wc::{WcManifest, WcModule};
 
 pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
@@ -39,6 +39,7 @@ pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
             pci: (0x1d0f, 0x8061),
         }),
         eni: None,
+        marks: Marks::default(),
     }
 }
 
@@ -751,7 +752,7 @@ fn the_owner_lock_admits_one_holder_at_a_time() {
         std::io::ErrorKind::WouldBlock
     );
     drop(held);
-    assert!(OwnerLock::acquire(&dir).is_ok());
+    assert!(super::fixture::acquired_once_free(&dir).is_ok());
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1277,7 +1278,7 @@ fn a_file_over_the_byte_bound_refuses_as_invalid_data_before_its_parse() {
 
 /// The recorded MTU round-trips at 1500 and at 9001. `Mappings::read`
 /// returns `Version` for a file that declares `format=3` and omits the MTU,
-/// and for one that declares `format=5` and holds a key outside the
+/// and for one that declares `format=6` and holds a key outside the
 /// reader's schema.
 #[test]
 fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
@@ -1298,7 +1299,7 @@ fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
             .replace(&format!("eni.mtu={mtu}\n"), "");
         fs::write(&path, previous).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
-        let later = text.replace("format=4\n", "format=5\neni.later=1\n");
+        let later = text.replace("format=4\n", "format=6\neni.later=1\n");
         fs::write(&path, later).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
     }
@@ -3388,5 +3389,146 @@ fn a_number_field_reads_in_its_one_decimal_spelling_and_a_value_holds_no_equals_
         );
     }
     assert_eq!(read(good).ok(), Some(owner), "the written record");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn format_5_text(dir: &std::path::Path) -> (Mappings, String) {
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    owner.write(&path).unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    (owner, replaced_once(&written, "format=4\n", "format=5\n"))
+}
+
+#[test]
+fn a_record_of_format_5_reads_as_format_4_with_the_mark_of_each_device() {
+    let dir = scratch("marked");
+    let path = dir.join("mappings");
+    let (owner, five) = format_5_text(&dir);
+    let read = |text: String| {
+        fs::write(&path, text).unwrap();
+        Mappings::read(&path)
+    };
+    let marks = |nvme: u64, eni: u64| Marks {
+        nvme: Some(super::InstanceMark::of(nvme)),
+        eni: Some(super::InstanceMark::of(eni)),
+    };
+    let marked = |nvme: u64, eni: u64| Mappings {
+        marks: marks(nvme, eni),
+        ..owner.clone()
+    };
+    let behind = read(format!("{five}nvme.mark=4711\neni.mark=4712\n"));
+    assert_eq!(behind.ok(), Some(marked(4711, 4712)));
+    let ahead = read(five.replacen('\n', "\neni.mark=1\nnvme.mark=18446744073709551615\n", 1));
+    assert_eq!(ahead.ok(), Some(marked(u64::MAX, 1)));
+    assert_ne!(marked(4711, 4712), marked(4711, 4713), "two marks differ");
+    let mut client = owner.clone();
+    client.nvme = None;
+    client.write(&path).unwrap();
+    let alone = fs::read_to_string(&path).unwrap();
+    let alone = replaced_once(&alone, "format=4\n", "format=5\n");
+    client.marks.eni = Some(super::InstanceMark::of(9));
+    assert_eq!(read(format!("{alone}eni.mark=9\n")).ok(), Some(client));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_record_of_format_5_without_a_device_s_mark_or_with_a_malformed_one_is_refused_by_the_field() {
+    let dir = scratch("unmarked");
+    let path = dir.join("mappings");
+    let (_, five) = format_5_text(&dir);
+    let both = format!("{five}nvme.mark=4711\neni.mark=4712\n");
+    let rows = [
+        (five.clone(), "nvme.mark"),
+        (format!("{five}eni.mark=4712\n"), "nvme.mark"),
+        (format!("{five}nvme.mark=4711\n"), "eni.mark"),
+        (format!("{five}nvme.mark=\neni.mark=4712\n"), "nvme.mark"),
+        (
+            format!("{five}nvme.mark=04711\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (
+            format!("{five}nvme.mark=+4711\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (
+            format!("{five}nvme.mark=0x1267\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (format!("{five}nvme.mark=-1\neni.mark=4712\n"), "nvme.mark"),
+        (
+            format!("{five}nvme.mark=18446744073709551616\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (
+            format!("{five}nvme.mark=4711\neni.mark=4712 \n"),
+            "eni.mark",
+        ),
+        (format!("{both}nvme.mark=4711\n"), "nvme.mark"),
+        (format!("{both}eni.mark=4712\n"), "eni.mark"),
+    ];
+    for (text, field) in rows {
+        fs::write(&path, &text).unwrap();
+        let read = Mappings::read(&path);
+        assert!(
+            matches!(read, Err(MappingsError::Format(named)) if named == field),
+            "{field}: {read:?}: {text}"
+        );
+    }
+    let mut client = sample(None);
+    client.nvme = None;
+    client.eni = Some(eni(1));
+    client.write(&path).unwrap();
+    let alone = fs::read_to_string(&path).unwrap();
+    let alone = replaced_once(&alone, "format=4\n", "format=5\n");
+    fs::write(&path, format!("{alone}eni.mark=9\nnvme.mark=4711\n")).unwrap();
+    let read = Mappings::read(&path);
+    assert!(
+        matches!(read, Err(MappingsError::Format("nvme.volume"))),
+        "{read:?}"
+    );
+    fs::write(&path, both).unwrap();
+    assert!(Mappings::read(&path).is_ok());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_record_of_format_4_holds_no_mark_and_the_writer_refuses_a_record_that_holds_one() {
+    let dir = scratch("mark-in-4");
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    owner.write(&path).unwrap();
+    let four = fs::read_to_string(&path).unwrap();
+    assert!(four.starts_with("format=4\n"), "{four}");
+    assert!(!four.contains(".mark="), "{four}");
+    for line in ["nvme.mark=4711", "eni.mark=4712"] {
+        fs::write(&path, format!("{four}{line}\n")).unwrap();
+        let read = Mappings::read(&path);
+        assert!(
+            matches!(read, Err(MappingsError::Format("key"))),
+            "{line}: {read:?}"
+        );
+    }
+    fs::write(&path, &four).unwrap();
+    for marks in [
+        Marks {
+            nvme: Some(super::InstanceMark::of(4711)),
+            eni: None,
+        },
+        Marks {
+            nvme: None,
+            eni: Some(super::InstanceMark::of(4712)),
+        },
+    ] {
+        let marked = Mappings {
+            marks,
+            ..owner.clone()
+        };
+        let refused = marked.write(&path).map_err(|error| error.kind());
+        assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput), "{marks:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), four, "{marks:?}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }

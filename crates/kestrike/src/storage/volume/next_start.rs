@@ -506,7 +506,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map_err(|_| StartRefusal::Unwound)?;
         // A shaped start attaches with the shape its gate returns: the one it asked, or the lower one of its own
         // driver's queue. The attach's checks below run over that shape's depth and read share.
-        let (composed, depth) = match next.shaped {
+        let (composed, depth, tick) = match next.shaped {
             true => {
                 AttachShape::admit_kind(driven.facts).map_err(StartRefusal::Shape)?;
                 let held = composed.shape_held(&pooled);
@@ -516,9 +516,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant)
                         .map_err(StartRefusal::Shape)?;
                 let counts = Counts::planned(&kept.shape);
-                (composed.counted(&counts), counts.depth())
+                let tick = match counts.depth() < next.depth {
+                    true => next.tick.held_to(counts.depth()),
+                    false => next.tick,
+                };
+                (composed.counted(&counts), counts.depth(), tick)
             }
-            false => (composed, next.depth),
+            false => (composed, next.depth, next.tick),
         };
         let mut budget = next.budget;
         let shares = next.owner_bytes.saturating_add(next.side_list_bytes);
@@ -530,7 +534,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             next.clock,
             &lent,
             depth,
-            next.tick,
+            tick,
             (&budget, 0),
         )
         .and_then(|plan| shares.map(|()| plan).map_err(AttachError::Envelope));
