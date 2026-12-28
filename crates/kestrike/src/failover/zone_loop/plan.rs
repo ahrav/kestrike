@@ -927,7 +927,10 @@ fn holds_at_device(entry: &VolumeEntry) -> bool {
     let store_step = || {
         let check = entry.recovery.check;
         entry.held_shape() == Some(HeldShape::Refusal)
-            && matches!(check, Some(RecoveryCheck::Bump | RecoveryCheck::Coverage))
+            && matches!(
+                check,
+                Some(RecoveryCheck::Bump | RecoveryCheck::Coverage | RecoveryCheck::Confirm)
+            )
     };
     device_hold(entry) && !store_step()
 }
