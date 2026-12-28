@@ -148,7 +148,11 @@ fn control_a_core_that_backs_off_zero_behind_every_planned_end_fails_the_backoff
     };
     let at_once = Some(Plant::EveryPlannedAtOnce);
     for ran_us in [0, S, ROLL_US - 1] {
-        assert_eq!(script(at_once, ran_us), Err(rules::BACKOFF), "{ran_us}");
+        assert_eq!(
+            script(at_once, ran_us),
+            Err("a backoff above zero precedes each start"),
+            "{ran_us}"
+        );
         let wake = Ok(Some(Output::Wake {
             at_us: 4 * S + ran_us,
         }));

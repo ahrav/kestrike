@@ -773,7 +773,10 @@ fn control_a_core_whose_backoff_never_doubles_fails_the_reference_model() {
 #[test]
 fn control_a_core_that_waits_behind_the_planned_end_of_a_fifty_second_run_fails_the_reference_model()
  {
-    assert_eq!(broken(Plant::RollWaits), Err(MODEL));
+    assert_eq!(
+        broken(Plant::RollWaits),
+        Err("the core agrees with its reference model")
+    );
     let rerun = Some(Ended::Rerun);
     let rolled = super::table_tests::planned_end(3 * S, 53 * S);
     let mut waits = Modelled::new(Some(Plant::RollWaits), None);
