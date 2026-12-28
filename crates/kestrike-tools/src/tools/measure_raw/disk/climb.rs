@@ -7,10 +7,10 @@ use super::asked::DEPTH_MAX;
 
 const RISE_PERCENT: u128 = 102;
 const PLATEAU_PERCENT: u128 = 98;
+const REPEATS_MAX: u32 = 2;
 
 pub(super) const WINDOW_RUNS: usize = 5;
 pub(super) const OVERWRITE_S: u64 = 75;
-const OVERWRITES_MAX: Duration = Duration::from_secs(5_400);
 /// The fifth consecutive overwrite run starts at least five minutes after the first.
 const _: () = assert!((WINDOW_RUNS as u64 - 1) * OVERWRITE_S >= 300);
 
@@ -31,13 +31,14 @@ pub(super) fn climbed<E>(
     both_halves: impl Fn(u64) -> bool,
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
-    let (mut depth, mut queues) = (1, 1);
+    let (mut depth, mut queues, mut repeats) = (1, 1, 0);
     let mut rate = rung(depth, queues)?;
     'climb: loop {
+        let mut most = 0;
         if depth < DEPTH_MAX {
-            let deeper = rung(2 * depth, queues)?;
-            if rises(rate, deeper) {
-                (depth, rate) = (2 * depth, deeper);
+            most = rung(2 * depth, queues)?;
+            if rises(rate, most) {
+                (depth, rate, repeats) = (2 * depth, most, 0);
                 continue;
             }
         }
@@ -52,29 +53,34 @@ pub(super) fn climbed<E>(
             }
             let wider = rung(depth, more)?;
             if rises(rate, wider) {
-                (queues, rate) = (more, wider);
+                (queues, rate, repeats) = (more, wider, 0);
                 continue 'climb;
             }
+            most = most.max(wider);
+        }
+        let held = rung(depth, queues)?;
+        if rises(held, most) {
+            if repeats == REPEATS_MAX {
+                return Ok(Bound::Unsettled("repeats"));
+            }
+            (rate, repeats) = (held, repeats + 1);
+            continue;
         }
         if depth < DEPTH_MAX {
             return Ok(Bound::Drive);
         }
         let traded = rung(DEPTH_MAX / 2, 2 * queues)?;
-        if rises(traded, rate) {
+        if rises(traded, held) {
             return Ok(Bound::Unsettled("depth"));
         }
-        (depth, queues, rate) = (DEPTH_MAX / 2, 2 * queues, traded);
+        (depth, queues, rate, repeats) = (DEPTH_MAX / 2, 2 * queues, traded, 0);
     }
 }
 
-/// Each item of `rungs` is a rung's requests in flight and its rate. `plateau` returns the index of
-/// the last rung with the maximum rate and the smallest in-flight count among rungs reaching at
-/// least 98 percent of that rate.
-pub(super) fn plateau(rungs: &[(u64, u64)]) -> Option<(usize, u64)> {
-    let (best, &(_, most)) = rungs.iter().enumerate().max_by_key(|(_, rung)| rung.1)?;
-    let holds = |rate: u64| u128::from(rate) * 100 >= u128::from(most) * PLATEAU_PERCENT;
-    let near = rungs.iter().filter(|(_, rate)| holds(*rate));
-    Some((best, near.map(|(flight, _)| *flight).min()?))
+pub(super) fn least_in_flight(rungs: &[(u64, u64)], rate: u64) -> Option<u64> {
+    let holds =
+        |(_, each): &&(u64, u64)| u128::from(*each) * 100 >= u128::from(rate) * PLATEAU_PERCENT;
+    rungs.iter().filter(holds).map(|(flight, _)| *flight).min()
 }
 
 /// `settled` tests the steady state of the SNIA Solid State Storage Performance Test Specification
@@ -110,10 +116,8 @@ pub(super) struct Settling {
     pub(super) rates: Vec<[u64; WINDOW_RUNS]>,
 }
 
-/// `overwritten` repeats `run` until `least` has passed and the last five runs settle on every
-/// drive, or until `OVERWRITES_MAX` has passed.
 pub(super) fn overwritten<E>(
-    least: Duration,
+    (least, most): (Duration, Duration),
     mut run: impl FnMut() -> Result<Overwrite, E>,
 ) -> Result<Settling, E> {
     let mut runs = Vec::new();
@@ -128,7 +132,7 @@ pub(super) fn overwritten<E>(
             .map(|at| last.each_ref().map(|run| run.rates[at]))
             .collect();
         let settled = took >= least && rates.iter().all(settled);
-        if settled || took >= OVERWRITES_MAX {
+        if settled || took >= most {
             return Ok(Settling {
                 settled,
                 runs: runs.len(),

@@ -23,6 +23,8 @@ pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) number: fn(&Path) -> Result<u64, String>,
     pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
+    pub(super) moved: fn(&Path) -> io::Result<u64>,
+    pub(super) overwrites: (Duration, Duration),
 }
 
 impl Host {
@@ -31,6 +33,8 @@ impl Host {
             root: PathBuf::from("/"),
             number: block_device,
             hold: measure_judge::admitted,
+            moved: |_| reaped_sectors(),
+            overwrites: (Duration::from_secs(1_800), Duration::from_secs(5_400)),
         }
     }
 
@@ -68,7 +72,7 @@ fn locked(path: &str) -> Result<File, String> {
     }
 }
 
-pub(super) fn block_device(path: &Path) -> Result<u64, String> {
+fn block_device(path: &Path) -> Result<u64, String> {
     let status = fs::metadata(path).map_err(|error| format!("{path:?}: {error}"))?;
     match status.file_type().is_block_device() {
         true => Ok(status.rdev()),
@@ -102,6 +106,14 @@ impl Facts {
             let read = text.parse::<u64>();
             read.map_err(|_| format!("{path:?}: its {name} reads {text:?}, which is no count"))
         };
+        match counted("queue/iostats")? {
+            1 => {}
+            other => {
+                return Err(format!(
+                    "{path:?}: its queue/iostats reads {other} and not 1"
+                ));
+            }
+        }
         Ok(Facts {
             serial: stated("device/serial")?,
             nsid: counted("nsid")?,
@@ -197,7 +209,7 @@ impl Drive {
 
 /// `reaped_sectors` returns the 512-byte sectors that the process's reaped children read from and
 /// wrote to block devices, summed over all devices.
-pub(super) fn reaped_sectors() -> io::Result<u64> {
+fn reaped_sectors() -> io::Result<u64> {
     let mut usage = MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: `usage` is writable storage for one `rusage` that outlives the call.
     if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) } != 0 {

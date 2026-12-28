@@ -154,10 +154,11 @@ impl Side {
 
     pub(super) fn joined<'s>(sides: impl Iterator<Item = &'s Side>) -> Side {
         sides.fold(Side::default(), |mut whole, side| {
-            whole.requests_per_s += side.requests_per_s;
-            whole.bytes_per_s += side.bytes_per_s;
+            whole.requests_per_s = whole.requests_per_s.saturating_add(side.requests_per_s);
+            whole.bytes_per_s = whole.bytes_per_s.saturating_add(side.bytes_per_s);
             for (bin, count) in &side.bins {
-                *whole.bins.entry(*bin).or_default() += count;
+                let held = whole.bins.entry(*bin).or_default();
+                *held = held.saturating_add(*count);
             }
             whole
         })
@@ -208,14 +209,7 @@ fn percent(value: &Value, key: &str) -> Result<f64, String> {
 }
 
 pub(super) fn groups(output: &[u8], jobs: &[Job]) -> Result<Vec<Group>, String> {
-    let text = std::str::from_utf8(output).map_err(|_| "the output is no UTF-8".to_owned())?;
-    let mut json = text;
-    while let Some((notice, rest)) = json.split_once('\n')
-        && notice.starts_with("fio: ")
-    {
-        json = rest;
-    }
-    let root = reader::parse(json.as_bytes()).map_err(|fault| format!("the output: {fault}"))?;
+    let root = reader::parse(output).map_err(|fault| format!("the output: {fault}"))?;
     match child(&root, "fio version")? {
         Value::Text(release) if release == RELEASE => {}
         other => return Err(format!("the release is {other:?} and not {RELEASE:?}")),
@@ -266,7 +260,7 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
             }
         }
         (*kept, beyond) = side(job, read, (issued, bytes), ran_ms)
-            .map(|(side, over)| (side, beyond + over))
+            .map(|(side, over)| (side, over.saturating_add(beyond)))
             .map_err(|why| format!("its {name} side {why}"))?;
     }
     if beyond > job.depth * job.queues {
