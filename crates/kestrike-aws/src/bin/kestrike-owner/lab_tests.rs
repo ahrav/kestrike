@@ -1000,7 +1000,7 @@ impl Metadata for Reader {
 
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
 /// as `instance`, in the boot its mappings were written in.
-fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
+pub(crate) fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
     invoked_in(words, instance.map(|instance| (instance, BOOT)))
 }
 
