@@ -289,7 +289,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   record of another instance or of another boot ends it there, with no read of a device. Only for a record
   of the running boot that names the volume and the address given does it go on to the driver link at that
   address, the `driver:` line that opens with that address. A read that was given `--eni` prints a second
-  `driver:` line, which opens with the ENI's address and is not the controller's. Judge the read's end
+  `driver:` line, which opens with the ENI's address and is not the controller's, only where it went on to
+  the ENI and the record's ENI ID is the one given. Judge the read's end
   ahead of its lines: a
   read counts only where it returned at exit 0 inside three minutes of its start and its whole output is
   kept. The word writes each line as it makes that line's read, the `driver:` line ahead of its read of the
@@ -338,13 +339,15 @@ the device acceptance record, so no hold stands on that record's refusal.
   alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
   the two views cannot be held to each other: the read confirms no cause and opens no provider case, and its
   escalation to `{escalation_owner}` carries the entry and the read and says that no refusal was in hand.
-  Only beside a refusal in hand that names another cause, and a cause of the device, does the hold take
-  the device's route. A ready failure that names no cause, as `restart::Check::Ready failed=Failed(None)`
+  Only beside a refusal in hand that positively names a cause of the device does the hold take
+  the device's route. A refusal that does not goes to `{escalation_owner}` with the entry, the read and the
+  line, and opens no provider case. Examples of such a refusal: a ready failure that names no cause, as
+  `restart::Check::Ready failed=Failed(None)`
   is, a line `SpdkAttachError::Authority error=Instance` or `SpdkAttachError::Authority error=Binding`,
   as an earlier build printed for host IDs that did not read and for a record of another instance or boot,
-  and a refusal that names a holder on the host, as `restart::Check::Driver driver=LiveQueues` does for a
-  held device address or lock, are no such refusal: each goes to `{escalation_owner}` with the entry, the
-  read and the line, and opens no provider case. Beside a refusal that does name a cause of the device,
+  a refusal that names a holder on the host, as `restart::Check::Driver driver=LiveQueues` does for a
+  held device address or lock, and a line that names `SpdkAttachError::Geometry`, which the record's own
+  fields alone can raise, with no read of the namespace. Beside a refusal that does name a cause of the device,
   read the volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open the
   provider case of [step V3](#step-v3-open-the-provider-case) only where those reads show the impairment.
   Where they show none, or one of them gave no answer, open no provider case and escalate the recurring

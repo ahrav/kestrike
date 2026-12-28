@@ -6,7 +6,7 @@
 | Revision | 113 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
-| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for a record of another boot that names the held volume, while that volume is attached, it names the bind over the record, which step 3's item on `AlreadyBound` states, and no release; for a record of the running boot it holds three reads and an escalation, and no release. |
+| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
 | Entry conditions | Each line of [the entry conditions](#the-entry-conditions) holds: each read of that list whose line states a print printed it, and no read of a hosted client bars. A record that an earlier build published under a staging name is moved by [step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock) before an upgraded process first takes the directory's owner lock. |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. A stop of a hosted client reads unresolved on the present boot of `{bind_host}`, by the Entry conditions' rule, or the client use of the host since the boot began cannot be established, at any step. |
 | Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1 to 4). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}` (steps 1 and 3), the checkout `{bind_checkout}` (step 2), `{bind_state_dir}` (steps 3, 4 and U1), each other owner's `{other_state_dir}` (steps 3 and 4) and the units `{lock_units}` (step U1); the owner's error stream or its unit's journal, through the owner's operator (step 4); `{ec2_read_role}`, for step 1's read of the volume's type and its Multi-Attach setting: through the profile `{ec2_read_profile}` for the read's first form, which runs where the operator holds that profile, and without that profile for its second form, which runs where the operator holds the role and not that profile. |
@@ -15,8 +15,8 @@
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings, which hold step 1's device lines, and exited 0; the tool printed `bound` and exited 0; the read of the record and its devices, `kestrike-inspect bind-record`, printed the lines of step 3's Expected invariant, each `driver:` line ending in `/vfio-pci`. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned action: a bind of a volume. A planned action behind that bind, the owner's attach of the bound volume: every refusal of an owner's attach that is known behind a bind of `{bind_state_dir}`, whatever that bind printed, opens step 4 for its reads and its escalation, and that step makes a release only behind a bind that printed `bound` and exited 0, with step 3's verification. A hold that [RB-hold-device step D2](RB-hold-device.md#step-d2-watch-the-hold-end) routed here, a restart of the owner that holds on every rerun behind a mappings record of another boot or instance or behind a controller off `vfio-pci`, as that step's read confirmed: it opens the section A hold that RB-hold-device routed here, to whose reads step 4 refers the two refusals. A line that ends `see RB-bind-volume step 3`, printed by `kestrike-bind` for a bind or a release, by `kestrike-soak` or by `kestrike-client`: it opens the item on a kept staging entry in step 3's Deviation, which asks a release, a `kestrike-soak` run and a client for no other step of this runbook. A planned action: an upgrade of the binaries over a state directory that holds an earlier build's record under a staging name, which opens step U1 alone. A planned action: the install or the removal of the unit `kestrike-bind.service`. That unit in a state other than `active` behind a boot of `{bind_host}`, as `failed`, or `inactive` where the tool made no run, which the deployment's monitoring reports, or a run of that unit that the monitoring reports whatever state the unit reads (the install's item 6). Each of the three opens the section The bind at boot. |
-| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, the Entry conditions' reads of a hosted client as run, with their output and time, a `kestrike-client` process kept by its line with no argument, its executable and its verb, a line with its arguments kept up to its `--` and the journal read kept by the time, the unit and the kind of each line that bars, as the Entry conditions state, the operator's account of the client use of the host since the boot began, the Entry conditions' read of the controller's pair as run, with its output, each read of step 2 with its time, output and exit status, the tool's output and exit status, for a hand-back by step 1's Rollback each service, each volume's ID beside its block's lines, each other owner's operator's agreement with its time and the time of the report that discharged it, for an owner's refused attach what step 4's Evidence names, and for a hold that RB-hold-device routed here the reads that its section names, each with its time, and for each bind over the record its command or the unit's start, its output or the unit's journal of that run, and its exit status, in `{evidence_store}`. |
+| Entry points | A planned action: a bind of a volume. A planned action behind that bind, the owner's attach of the bound volume: every refusal of an owner's attach that is known behind a bind of `{bind_state_dir}`, whatever that bind printed, opens step 4 for its reads and its escalation, and that step makes a release only behind a bind that printed `bound` and exited 0, with step 3's verification. A hold that [RB-hold-device step D2](RB-hold-device.md#step-d2-watch-the-hold-end) routed here, a restart of the owner that holds on every rerun behind a mappings record of another boot or instance or behind a controller off `vfio-pci`, as that step's read confirmed: it opens the section A hold that RB-hold-device routed here, which holds reads and an escalation and runs no bind and no release, and to whose reads step 4 refers the two refusals. A line that ends `see RB-bind-volume step 3`, printed by `kestrike-bind` for a bind or a release, by `kestrike-soak` or by `kestrike-client`: it opens the item on a kept staging entry in step 3's Deviation, which asks a release, a `kestrike-soak` run and a client for no other step of this runbook. A planned action: an upgrade of the binaries over a state directory that holds an earlier build's record under a staging name, which opens step U1 alone. A planned action: the install or the removal of the unit `kestrike-bind.service`. That unit in a state other than `active` behind a boot of `{bind_host}`, as `failed`, or `inactive` where the tool made no run, which the deployment's monitoring reports, or a run of that unit that the monitoring reports whatever state the unit reads (the install's item 6). Each of the three opens the section The bind at boot. |
+| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, the Entry conditions' reads of a hosted client as run, with their output and time, a `kestrike-client` process kept by its line with no argument, its executable and its verb, a line with its arguments kept up to its `--` and the journal read kept by the time, the unit and the kind of each line that bars, as the Entry conditions state, the operator's account of the client use of the host since the boot began, the Entry conditions' read of the controller's pair as run, with its output, each read of step 2 with its time, output and exit status, the tool's output and exit status, for a hand-back by step 1's Rollback each service, each volume's ID beside its block's lines, each other owner's operator's agreement with its time and the time of the report that discharged it, for an owner's refused attach what step 4's Evidence names, and for a hold that RB-hold-device routed here the reads that its section names, each with its time, and its escalation, in `{evidence_store}`. |
 
 ## The precondition
 
@@ -2391,13 +2391,20 @@ What the read does not see:
   the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
   printed.
 - **Action:** read the owner's lines at once, and at the same minute ask the owner's operator for the
-  confirmation and the account below and to hold new starts of the owner from that request, and ask whoever
-  can restore or maintain `{bind_state_dir}` for the vouch below and to hold the directory from that request:
+  confirmation and the account below and to hold new starts of the owner from that request, whatever the
+  refusal, and, for a refusal that this step can make a release for, ask whoever
+  can restore or maintain `{bind_state_dir}` for the vouch below and to hold the directory from that request;
+  for a stale record and for a kernel binding the vouch is recorded as `not applicable`:
   the step has one
   clock, which runs from the print of the refusal, and
   the words are asked beside the reads and not behind them. A custody notice in the lines ends the step at
   once, by the Deviation's first clause, with what is in hand: no second read is waited for, and the record
-  reads `not taken, custody notice` in the place of each read that was not made. Behind a first read that
+  reads `not taken, custody notice` in the place of each read that was not made. An entrant that
+  [RB-hold-device step D2](RB-hold-device.md#step-d2-watch-the-hold-end) routed is held to that step's read
+  of the record and its devices at a first read of the lines that counted and holds no custody notice,
+  ahead of every clause on a refusal: the refusal of this invocation, as those lines show it, stands with
+  the read or disagrees with it as that step states, and one that disagrees, or that nobody can identify in
+  the lines, takes the Deviation's clause on such an entrant. Behind a first read that
   counted and holds no custody notice, make the timed reads below, and one release only on the word of all of
   them; the reads of
   the processes and the release are made as root on `{bind_host}`, in the host's PID namespace. A read that
@@ -2565,12 +2572,14 @@ What the read does not see:
   no veto, the vouch for the directory comes inside that bound, and the release prints
   `released` and exits 0 within `{bind_wait}`.
 - **Timeout:** one clock, the operator's, anchored at the time of the refusal's print, with `{bind_wait}` as
-  its unit. At entry: the first read of the lines, and the requests for the confirmation, the account and the
-  vouch for the directory.
+  its unit. At entry: the first read of the lines, the requests for the confirmation and the account,
+  whatever the refusal, and the request for the vouch for the directory where the refusal is one that this
+  step can make a release for.
   At one `{bind_wait}` behind the print, and not before: the second read of the lines and the read of the
   processes, which are made only behind a first read that holds no custody notice. By twice `{bind_wait}`
   behind the print: the first read, the second read and the read of the processes complete, and the
-  confirmation, the account and the vouch given. A bound that is missed, a read started ahead of its due time
+  confirmation and the account given, and the vouch where it was asked. A bound that is missed, a read
+  started ahead of its due time
   and a
   print whose time is not known end in no release, by the Deviation's clauses on a read that shows nothing
   and on a word that did not come. The hold on new starts, which the request at entry asks for, stays in
@@ -2580,6 +2589,9 @@ What the read does not see:
   command to its confirmed return.
 - **Deviation:** each outcome of the reads and of the release has one clause below, and none has two. A clause
   that names no custody notice and no owner process holds only where every read counted, as the Action states.
+  For an entrant that RB-hold-device step D2 routed, the clause on that step's read stands ahead of every
+  clause but the first, and a clause that names a refusal holds only where the refusal stands with that
+  read, as the Action states.
   - A custody notice in the owner's lines, at either read of them, or an owner process of the shard that the
     second read shows, by a line of `ps` behind its heading or by a line of a lock's holder: the attach kept
     its controller, or is not shown to have given it up. Under the first of the three lines the controller's
@@ -2592,6 +2604,11 @@ What the read does not see:
     that read as recorded, the owner's lines, and the second read's output where that read was made. Behind a
     notice at the first read no second read is waited for, and the record reads `not taken, custody notice`
     in its place.
+  - No custody notice in a first read of the owner's lines that counted, an entrant that RB-hold-device
+    step D2 routed, and in those lines a refusal of this invocation that disagrees with that step's read,
+    or none that anybody can identify as this invocation's: the read confirmed a cause that the owner's
+    lines do not name. Leave the bind and every process as they are, run no release, start no new bind,
+    and escalate to `{escalation_owner}` with both, the read's whole output and the owner's lines.
   - Neither a custody notice nor an owner process in what was read, and a read that shows nothing: a read of
     the lines or of the processes that was not made, was started ahead of its due time, did not complete
     inside its bound of the step's clock, has a bound that cannot be told since the time of the refusal's
@@ -2608,20 +2625,13 @@ What the read does not see:
     as its section states (The soak's inputs, refusals and verdict).
   - No custody notice and no owner process, and a refusal `SpdkAttachError::Stale` or
     `SpdkAttachError::KernelBinding`, the two behind a hold that RB-hold-device routes to this runbook: this
-    step makes no release for either and refers both to the reads of
+    step makes no release for either, records its vouch for the directory as `not applicable` and refers
+    both to the reads of
     [A hold that RB-hold-device routed here](#a-hold-that-rb-hold-device-routed-here). That section adds no
-    release to this step and lifts none of its vetoes: a kernel binding ends there in three reads and an
-    escalation, and a record of another boot alone leads to an act, the bind over the record that step 3's
-    item on `AlreadyBound` states, and to no release. For that bind the section waits on this step's reads
-    of the owner's custody, on the confirmation and on the account, each inside this step's clock, and the
-    hold on new starts of the owner stays in force until the section's bind has returned or the section has
-    ended with none: the report that ends that hold is made then, and not at this referral. This step's
-    vouch for the directory runs from a verified bind of the present boot, for a release that this step
-    makes, and is asked for neither refusal. That section opens on the read of the record and its devices
-    that RB-hold-device step D2 made for the refusal, and holds that read to the refusal as this step's
-    reads of the owner's lines show it: where the two disagree it ends in an escalation. Where this step
-    was entered with no such
-    read, as behind a single refused attach that no held restart stands behind, that read is made now, as
+    release to this step and lifts none of its vetoes: each of the two ends there in reads and an
+    escalation, with no bind and no release. Where this step
+    was entered with no read of RB-hold-device step D2,
+    as behind a single refused attach that no held restart stands behind, that read is made now, as
     that section states it, with `{volume_id}` and the address of the kept `bound` line, and no earlier
     read stands in its place: step 3's read of the record and its devices showed the controller ahead of
     the refusal. Where one of the two inputs is not in hand, or the read does not count there, run no
@@ -2706,7 +2716,7 @@ What the read does not see:
   operator's confirmation and account, each with its
   time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
   the vouch for the directory, with its time and who gave it, or that none came, and the report that ended
-  the hold on the directory, with its time;
+  the hold on the directory, with its time, or `not applicable` for a stale record and for a kernel binding;
   each decision of this step with the clause it rests on; and, where a release was run,
   its command as run with its start time, the time of its return as the operator confirmed it, its output and
   its exit status, and, where it did not return within
@@ -3778,14 +3788,16 @@ mappings record of another boot or of another instance, which an owner's attach 
 no attach. It holds the record's stamps to the instance and the boot that its own shell shows, and only for
 a record of the running boot that names the volume and the address it was given does it read the driver
 link at that address: it shows a state that can cause the refusal, and neither the check at which the
-owner's attach refused nor which volume stands at the address. Each of the two refusals is a refusal of an
-owner's attach, so [step 4](#step-4-route-an-owners-refused-attach) holds for it as for every other: its reads of
-the owner's custody and its vetoes stand ahead of every act below, and this section adds no release to that
-step. Of that step's words this section waits on the confirmation and the account of the owner's operator,
-each inside the step's clock, and on the hold on new starts of the owner, which stays in force until part
-one's bind has returned or this section has ended with none. The step's vouch for the directory runs from a
-verified bind of the present boot, for a release that the step makes, and it makes none for these two
-refusals: this section asks for no such vouch and takes none in the place of a read below. Keep
+owner's attach refused nor which volume stands at the address. This section runs no bind, no start of the
+unit `kestrike-bind.service`, no release in any directory, no move of a staging entry and no removal by
+hand, whatever a linked text or a `remedy:` line of the tool says: each part ends in reads that are kept
+and an escalation to `{escalation_owner}`, with the record left as it is, and the supervisor and the owner
+rebind nothing. Where an owner's attach refused, [step 4](#step-4-route-an-owners-refused-attach) holds for
+that refusal as for every other: its reads of the owner's custody, its confirmation, its account and its
+vetoes stand ahead of whatever the escalation decides, and this section adds no release to that step. A
+stale refusal at the install on a withheld attach, which a lab build of `kestrike-owner` alone makes, is no
+refused attach: it hands the driver back with its controller attached, and that invocation's own stop and
+detach alone give the controller up. Keep
 the whole output of the read that RB-hold-device made. Where step 4 referred here a refusal that no read of
 RB-hold-device step D2 stands behind, as a single refused attach behind a bind and no held restart is, make
 that read now, ahead of the parts below: `kestrike-inspect bind-record` as step 3's Expected invariant gives
@@ -3793,83 +3805,34 @@ it, with `{volume_id}` and the address of the kept `bound` line of the bind that
 only where it returned at exit 0 inside three minutes of its start and its whole output is kept. No earlier
 read stands in its place: step 3's read of the record and its devices showed the controller ahead of the
 refusal. A read that does not count, and one that was not made because the volume's ID or that address is
-not in hand, shows neither part below. A read that was given `--eni` prints a `driver:` line for each of
-two addresses: the parts below read the line that opens with the controller's address, the `nvme.bdf=` of
-the `record:` line, and not the ENI's. Ahead of either part, and of every act that a part links, hold the
-read to the owner's refusal of this invocation as the owner's lines show it, one that step 4's read of those
-lines first brought among them, as RB-hold-device step D2 holds its read: a refusal that names another
-cause than the read shows, or that names a stale record or a kernel binding where the read shows neither,
-disagrees with the read. Where the two disagree, run no release and no bind, and escalate to
-`{escalation_owner}` with both. The supervisor and the owner rebind nothing: each act below is
-`{oncall}`'s.
-
-One condition stands ahead of the first act of either part. Where `{bind_state_dir}` holds a mark of the
-running boot, the entry `cell-unstopped`
-([a start that the mark of the boot refuses](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses)),
-this section takes no act of the binder, neither part one's bind nor any release: the record stays as it
-is, and the road is
-[RB-hold-device step M1](RB-hold-device.md#step-m1-read-the-refused-start-and-ask-for-the-reboot). The
-runbooks hold no read of the mark beside a refused start's line and the entry's name, so the condition
-holds where a start on this boot ended with a line that says `cell-unstopped holds this boot's id`, an
-owner's at status 10 or a hosted client's at status 1, and where `{bind_state_dir}` holds an entry named
-`cell-unstopped` or `cell-unstopped.<pid>.aside`.
+not in hand, shows neither part below. A read that was given `--eni` prints the ENI's `driver:` line only
+where it went on to the ENI, behind its lines of the controller, and the record's ENI ID is the one given:
+the parts below read the line that opens with the controller's address, the `nvme.bdf=` of the `record:`
+line, and not the ENI's. Ahead of either part, hold the read to the owner's refusal of this invocation as
+the owner's lines show it, as RB-hold-device step D2 holds its read and as step 4 holds it at its first
+read of those lines: a refusal that names another cause than the read shows, or that names a stale record
+or a kernel binding where the read shows neither, disagrees with the read. Where the two disagree,
+escalate to `{escalation_owner}` with both.
 
 **A record of another boot.** The read ended `record: of another boot: no read of a device`: the record
 names another boot than the running one, and the read looked at no device. A reboot that kept the record
 leaves such a one, and so does a run of the bind at boot on this boot that refused behind its own record
 and put a record of the earlier boot's ID in its place, as the item on `AlreadyBound` states, so the line
 shows neither when the file was written, nor where a device it names stands, nor that its volume is
-attached. This part holds one act, the bind over the record that the item on `AlreadyBound` of
-[step 3](#step-3-bind)'s Deviation states, and no release.
+attached. Keep three reads, each with its time: the read itself, whole; where the unit
+`kestrike-bind.service` is installed, the journal of its runs of this boot,
+`journalctl -b --no-pager -u kestrike-bind.service`; and the listing of the state directory,
+`LC_ALL=C ls -la {bind_state_dir}`, for each entry that is named `cell-unstopped` or
+`cell-unstopped.<pid>.aside` in any ASCII case. The record stays as it is: escalate to
+`{escalation_owner}` with the three, with the owner's refusal where one is in hand and with step 4's reads
+of the owner's custody. No service counts as restored.
 
-One stop stands ahead of everything that this part links. For this hold, wherever that item,
-[The bind at boot](#the-bind-at-boot), a start of the unit by hand or a `remedy:` line of the tool leads to
-a release of `{bind_state_dir}`, as the item's third and fourth entries, its sentence on
-`EarlierRecord(Devices)` and the paragraph on `identity: not-found` under What each end means do, run no
-release, no other bind and no removal by hand, keep the record as it is, and escalate to
-`{escalation_owner}` with the reads, every output of the tool and, where the unit `kestrike-bind.service`
-is installed, its journal of this boot. Those roads stay as they are for their own entrants.
-
-The item's first two entries hold for this bind as they stand, and this section restates neither: the first
-reads the kept output of the bind that wrote the record, and the second makes its own read of the record
-and keeps every other bind, release and client start off `{bind_state_dir}` from that read until the bind
-has returned. No read of RB-hold-device step D2 and no read of this section's entry stands in the place of
-that read. Ahead of the bind each of the four below holds, and where one of them does not hold or is not
-established, the stop above holds:
-
-- Step 4's reads of the owner's custody counted and showed none, its confirmation and its account came
-  whole inside its clock with no veto, and its hold on new starts of the owner is kept until the bind has
-  returned.
-- The `nvme.volume=` of the read's `record:` line is `{volume_id}`, the volume of the held restart, in its
-  `vol-` form, and its `eni.id=` is the planned bind's ENI, or `none` for a bind that takes none.
-- The attachment listing,
-  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id}`,
-  which an operator without the profile makes as the second form of step 1's read does, shows an attachment
-  of the volume to the instance of `{bind_host}`. Neither the record's stamp nor what stands at its
-  recorded address shows that: a volume that the listing shows with no attachment to that instance, and a
-  listing that was not made or gave no answer, end in the stop.
-- Step 2's read is made anew right before the bind.
-
-The act is step 3's command with `--earlier-boot` and each other option of the planned bind,
-`--other-state-dir` among them, as the item gives it. Where the unit `kestrike-bind.service` is installed
-for `{bind_state_dir}`, the act is a start of the unit by hand, under the checks that The bind at boot sets
-for one (A start by hand); where the unit is enabled, read its runs of this boot first, as What each end
-means states. Where those checks fail or cannot be kept, or a run of this boot rules that the unit is
-started in no way, run no bind from the shell in the unit's place: the stop above holds.
-
-One end alone leads on: the line `cleared the record of the earlier boot <boot>`, with the `boot=` value of
-the read's `record:` line, and behind it the `bound` line, at exit 0. It leads to step 3's read of the
-record and its devices, as its Expected invariant gives it, and to no further bind. Behind
-`identity: not-found` at exit 75 the bind wrote no driver file and the record of the earlier boot stands:
-bind again only where the first block of
-[step 1](#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace) names the volume's
-controller on `nvme`, and only behind a refused run whose lines stand whole. A line of a kept staging
-entry beside that refusal goes through the item on a kept staging entry first, and where that item ends in
-an escalation, start no bind. Where the refused run's sweep of the staging entries reported a failure, or
-its standard error was lost or cut, do not take it that no staging entry was kept: start no bind and
-escalate with what was captured. A read that ended `record: of another instance: no read of a device`
-licenses no bind and no release. Under that read, and behind every other end of the bind, the stop above
-holds.
+One road leads on, and it is not this section's: a planned bind behind a reboot, which follows
+`{escalation_owner}`'s word and no judgement of `{oncall}` alone. It enters at
+[the entry conditions](#the-entry-conditions) with none waived, the item on `AlreadyBound` of
+[step 3](#step-3-bind)'s Deviation owns its conditions and its ends, and the bar of
+[RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses) on a bind while a mark holds
+the running boot's id holds for it.
 
 **A record of the running boot whose controller is off `vfio-pci`.** The read printed the record's line, its
 `boot now:` line and, for the address of the record's `nvme.bdf=`, a `driver:` line that names another
@@ -3909,10 +3872,9 @@ restored. Three states, and what the escalation rules on in each:
   which admits `nvme`, `vfio-pci` and no driver, and would refuse a function of that pair on another driver,
   as one of another pair, with `NotRecorded(...)` (step 3's Rollback): none is run.
 
-A read that shows neither part, a `host:` line among them, a read that the owner's refusal disagrees with, a
-veto of step 4, and a confirmation, an account or a hold on new starts of step 4 that did not come or
-cannot be kept each end the same way: run no release and no bind, and escalate to `{escalation_owner}`
-with the owner's lines and the read.
+A read that shows neither part, a record of another instance and a `host:` line among them, and a read
+that the owner's refusal disagrees with end the same way: the record stays as it is, and the escalation to
+`{escalation_owner}` carries the owner's lines and the read.
 
 ## What a miss costs
 
@@ -4764,10 +4726,7 @@ statements, and what does not:
   the volume's listing and the holder's commands, and neither states what the kernel left at the function's
   address; in this run's 2 such detaches the address stood empty at the next read.
 - A hold that RB-hold-device routed here: no run on a host has taken either part of that section, and no run
-  has made its reads behind a held restart. The act of its first part is the bind over the record that the
-  item on `AlreadyBound` names. The runs of that bind that this section states, by hand above and by the
-  unit below, are component runs, each with the options and the outcome stated there: no run of a routed
-  hold has rehearsed it. Its second part runs no release.
+  has made its reads behind a held restart. Neither part runs a bind or a release.
 - The bind at boot: the unit `kestrike-bind.service` and the tool of the commit `7e83afccb7` ran under the
   system's service manager on one AArch64 host with one io2 volume bound under kind `ebs`, through each of these
   once: a kernel reset, behind which the unit bound at its first start, 9.6 seconds into the boot; the
