@@ -52,8 +52,8 @@ CAMPAIGN_PERF_STATE_ROOT, and prints the METRIC lines and the WORK line. busy_ns
 hits of BUSY, and busy_ns_per_fill is busy_ns less made_ns over fills of FILL-BUSY. With
 CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of those two times of
 processor time behind the run and adds each spend to its time. It exits with the check's status where
-that is not 0, and 128 where it read no whole run, where the run's cell-record is of another run,
-workload, shape or samples file, and where that record states a generator.share_ppm of 250000 or more,
+that is not 0, and 128 where it read no whole run, where the run's cell-record is of another form, exit,
+run, workload, shape, compare or samples file, and where that record states a generator.share_ppm of 250000 or more,
 or none.";
 
 pub(crate) const UNKNOWN: u8 = 128;
@@ -373,6 +373,7 @@ pub(crate) fn driven(
         seed,
         workload_sha256,
         shape_sha256,
+        compare: kind.compare(false),
     };
     let path = state.join(RECORD);
     let stated = |fault: String| unknown(format!("{}: {fault}", path.display()));

@@ -7,8 +7,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::inputs::{Kind, SHAPE, WORKLOAD};
+use crate::record_tests::WRITTEN;
 use crate::verify::{self, CHECK};
-use crate::{Call, Ended, STATE_ROOT, driven, json, options, sha256, slow, taken, workload};
+use crate::{
+    Call, Ended, STATE_ROOT, driven, json, options, sha256, slow, taken, unbounded, workload,
+};
 
 const BENCH: &str = "campaign-perf/bench";
 
@@ -16,6 +19,8 @@ const STAND_IN: &str = r#"#!/bin/sh
 run=check-$$-1-000000001
 state=$CAMPAIGN_PERF_STATE_ROOT/$run
 kind=${STAND_IN_KIND-ebs}
+compare=whole
+if [ "$kind" = nvme ]; then compare=edges; fi
 GENERATOR='{"compared_bytes":67108864,"hit_bytes":24576,"pattern_bytes":67108864,"pattern_us":200,"share_ppm":10000,"span_us":20000}'
 workload=$(sha256sum < "$3/workload.json") || exit 128
 workload=${workload%% *}
@@ -52,7 +57,7 @@ samples=none
 if [ -f "$state/cell-samples" ]; then samples=$(digest "$state/cell-samples"); fi
 if [ -n "${STAND_IN_LATE_ROW-}" ]; then sed -i 's/,10015,/,10016,/' "$state/cell-samples"; fi
 cat > "$state/cell-record" <<EOF
-{"form":1,"kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","generator":${STAND_IN_GENERATOR-$GENERATOR}}
+{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","generator":${STAND_IN_GENERATOR-$GENERATOR}}
 EOF
 echo 'MEASURE {"target": "'"$kind"'.hit-throughput", "value": 1052000849, "low": 1049531224, "high": 1053680042, "members": {"warm_install_run": 1048576}}'
 echo 'MEASURE {"target": "'"$kind"'.fill-throughput", "value": 880321041, "low": 872847957, "high": 885643796, "members": {"warm_install_run": 1048576}}'
@@ -332,6 +337,11 @@ fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
         rig.driven(&[seed, kind, header]),
         "kind ebs and seed 7, and the check ran",
     );
+    let whole = ("STAND_IN_COMPARE", "whole");
+    unknown(
+        rig.driven(&[seed, kind, whole]),
+        "cell-record: the record is of another compare than edges",
+    );
     fs::remove_dir_all(&rig.root).expect("removed");
     fs::create_dir(&rig.root).expect("made");
     let lines = rig.printed(&[seed, kind]);
@@ -452,6 +462,11 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
             "the record is of another shape than",
         ),
         (
+            "STAND_IN_COMPARE",
+            "edges",
+            "cell-record: the record is of another compare than whole",
+        ),
+        (
             "STAND_IN_LATE_ROW",
             "1",
             "cell-samples: other bytes than the record states",
@@ -528,6 +543,34 @@ fn a_run_that_the_generator_bounds_or_whose_share_is_unknown_gives_no_figure() {
         Rig::new("record-run").driven(&[seed, other]),
         "cell-record: the record is of another run",
     );
+}
+
+#[test]
+fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_give() {
+    let generator = |record: &str| {
+        let record = json::parse(record).expect("the record reads");
+        record.member("generator").cloned().expect("a generator")
+    };
+    let span_us = 60_000_366;
+    assert_eq!(unbounded(Some(&generator(WRITTEN)), span_us), Ok(()));
+    for (from, to) in [
+        (
+            r#""compared_bytes":2932928189"#,
+            r#""compared_bytes":67108864"#,
+        ),
+        (
+            r#""pattern_bytes":67108864"#,
+            r#""pattern_bytes":2932928189"#,
+        ),
+    ] {
+        assert_eq!(WRITTEN.matches(from).count(), 1, "{from}");
+        let other = generator(&WRITTEN.replace(from, to));
+        let refusal = unbounded(Some(&other), span_us).expect_err("another share");
+        assert!(
+            refusal.contains("generator.share_ppm is 10202, which its own members do not give"),
+            "{refusal}"
+        );
+    }
 }
 
 #[test]

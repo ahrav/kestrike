@@ -128,13 +128,14 @@ fn launched() -> Launched {
         seed: 3,
         workload_sha256: "ab".to_owned(),
         shape_sha256: "cd".to_owned(),
+        compare: "whole",
     }
 }
 
 fn record_of(samples: &str) -> String {
     let digest = crate::sha256::hex(samples.as_bytes());
     format!(
-        "{{\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"samples_sha256\":\"{digest}\"}}\n"
+        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"samples_sha256\":\"{digest}\"}}\n"
     )
 }
 
@@ -1043,10 +1044,12 @@ readlink "/proc/$$/fd/0" > "$state/input"
 digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
 if [ -e "$plan/samples" ]; then
   cp "$plan/samples" "$state/cell-samples"
-  printf '{"run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"samples_sha256":"%s"}\n' \
+  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"samples_sha256":"%s"}\n' \
+    "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" \
     "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" \
     "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$(digest "$(cat "$plan/shape" 2> /dev/null || echo "$KESTRIKE_CELL_SHAPE")")" \
     "$(digest "$state/cell-samples")" > "$state/cell-record"
+  if [ -e "$plan/unsampled" ]; then rm "$state/cell-samples"; fi
 fi
 if [ -e "$plan/hold" ]; then
   n=0; while [ ! -e "$plan/go" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
@@ -1361,7 +1364,7 @@ fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the
     launched_on_a_disk(&["--compare", "whole"], "KESTRIKE_CELL_COMPARE=whole");
 }
 
-fn launched_on_a_disk(added: &[&str], compare: &str) {
+fn on_a_disk(added: &[&str]) -> (Cell, PathBuf, Options) {
     let cell = Cell::new("disk");
     let disk = cell.top.join(DISK_BENCH);
     fs::create_dir_all(&disk).expect("made");
@@ -1372,6 +1375,27 @@ fn launched_on_a_disk(added: &[&str], compare: &str) {
     let words = words.split(' ').chain(added.iter().copied());
     let words: Vec<String> = words.map(str::to_owned).collect();
     let options = Options::parse(&words).expect("the options read");
+    (cell, disk, options)
+}
+
+#[test]
+fn a_run_of_a_local_disk_whose_record_states_another_compare_than_its_launch_is_unknown() {
+    for (added, stated, launched) in [
+        (&["--compare", "whole"][..], "edges", "whole"),
+        (&[][..], "whole", "edges"),
+    ] {
+        let (cell, _, options) = on_a_disk(added);
+        fs::write(cell.top.join("plan").join("compare"), stated).expect("written");
+        let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
+        let refusal = ran.expect_err("another compare is refused");
+        assert!(refusal.contains("its outcome is unknown"), "{refusal}");
+        let fault = format!("the record is of another compare than {launched}");
+        assert!(refusal.ends_with(&fault), "{refusal}");
+    }
+}
+
+fn launched_on_a_disk(added: &[&str], compare: &str) {
+    let (cell, disk, options) = on_a_disk(added);
     let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
     ran.expect("the run is verified");
     let runs = cell.runs();
@@ -1443,6 +1467,28 @@ fn a_run_whose_samples_are_absent_or_cut_is_unknown() {
         .expect_err("the samples end behind the saturation");
     assert!(reason.contains("ends after 3 of its 5 phases"), "{reason}");
     assert_eq!(cell.runs().len(), 2);
+}
+
+#[test]
+fn a_run_whose_record_is_right_and_whose_samples_file_is_gone_exits_128_and_names_the_file() {
+    let cell = Cell::new("unsampled");
+    cell.plan(0, Some(CLEAN));
+    fs::write(cell.top.join("plan").join("unsampled"), b"").expect("written");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 128);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let samples = state.join("cell-samples");
+    assert!(state.join(CELL_RECORD).is_file() && !samples.exists());
+    let reason = shown(err);
+    assert!(reason.contains("its outcome is unknown"), "{reason}");
+    let named = format!(
+        "{}: it cannot be read: No such file or directory (os error 2)\n",
+        samples.display()
+    );
+    assert!(reason.ends_with(&named), "{reason}");
 }
 
 #[test]

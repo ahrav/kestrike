@@ -5,6 +5,8 @@ use crate::json::{self, Value};
 
 pub(crate) const RECORD: &str = "cell-record";
 
+const FORM: u64 = 1;
+
 /// What a program launched, which the run's record has to state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Launched {
@@ -14,6 +16,7 @@ pub(crate) struct Launched {
     /// The SHA-256 of the workload bytes that the program read for the kind.
     pub(crate) workload_sha256: String,
     pub(crate) shape_sha256: String,
+    pub(crate) compare: &'static str,
 }
 
 pub(crate) struct Record(Value);
@@ -34,17 +37,17 @@ impl Record {
                 &launched.workload_sha256,
             ),
             ("shape", shape.and_then(Value::text), &launched.shape_sha256),
+            ("compare", word("compare"), launched.compare),
         ];
         for (name, stated, wanted) in stated {
             if stated != Some(wanted) {
                 return Err(format!("the record is of another {name} than {wanted}"));
             }
         }
-        if record.member("seed").and_then(Value::whole) != Some(launched.seed) {
-            return Err(format!(
-                "the record is of another seed than {}",
-                launched.seed
-            ));
+        for (name, wanted) in [("form", FORM), ("exit", 0), ("seed", launched.seed)] {
+            if record.member(name).and_then(Value::whole) != Some(wanted) {
+                return Err(format!("the record is of another {name} than {wanted}"));
+            }
         }
         Ok(Self(record))
     }

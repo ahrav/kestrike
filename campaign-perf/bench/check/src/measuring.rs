@@ -87,10 +87,7 @@ pub(crate) struct Options {
 
 impl Options {
     pub(crate) fn compare(&self, kind: Kind) -> &'static str {
-        match (kind, self.whole) {
-            (Kind::Nvme, false) => "edges",
-            (Kind::Nvme, true) | (Kind::Ebs, _) => "whole",
-        }
+        kind.compare(self.whole)
     }
 
     pub(crate) fn parse(arguments: &[String]) -> Result<Self, String> {
@@ -478,6 +475,7 @@ impl Run {
                 seed: options.seed,
                 workload_sha256: contract.workload_sha256,
                 shape_sha256: contract.shape_sha256,
+                compare: options.compare(contract.kind),
             },
             measure,
             state,

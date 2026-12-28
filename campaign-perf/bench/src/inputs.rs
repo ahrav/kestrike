@@ -23,6 +23,13 @@ impl Kind {
         }
     }
 
+    pub(crate) const fn compare(self, whole: bool) -> &'static str {
+        match (self, whole) {
+            (Self::Nvme, false) => "edges",
+            (Self::Nvme, true) | (Self::Ebs, _) => "whole",
+        }
+    }
+
     pub(crate) fn of(workload: &Value) -> Result<Self, String> {
         let word = workload.member("kind").and_then(Value::text);
         let word = word.ok_or("the workload states no kind as a string")?;
