@@ -545,13 +545,15 @@ So the delta blocks bound what an owner takes in the long run:
 - **On a shard of single reach** a tenure takes each delta block and each
   checkpoint slot again once its own settled checkpoint no longer needs it,
   so neither the blocks nor the slots end the tenure. A checkpoint pass is
-  due 32 blocks ahead of the last block the settled cut allows, and the
+  due ahead of the last block the settled cut allows by the blocks that a
+  pass lets in and the margin, which is 32 blocks, or 128 on an NVMe device
+  whose region holds 1,024 blocks or more, and the
   settled publication of that pass gives the tenure the region's blocks
   above its cut. This rests on the premise COMPLETED-LANDS-NO-LATER of
   [the storage assumptions](storage-assumptions.md), and it ends for a
   tenure with the first write of its metadata area that ends without a
   completion the device posted: that tenure holds each block and each slot
-  once from there on, and its roll is due 32 blocks ahead of its last
+  once from there on, and its roll is due that margin ahead of its last
   block, 50 seconds or more behind its open. Such a
   tenure acknowledges changes at the pace of the entry above.
   On the plan's simulated device a tenure of 64 keys, one of 256
