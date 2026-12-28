@@ -1241,7 +1241,7 @@ pub fn sh_bound(slot: usize, count: u32) {
 
 /// The slot's request left the table.
 pub fn sh_released(slot: usize) {
-    if slot < SH_SLOTS {
+    if slot < SH_SLOTS && STATE.with(|s| s.on.get()) {
         let count = SH_COUNT.with(|counts| counts[slot].replace(0));
         let (bytes, frames) = SH_WAIT.with(|wait| wait[slot].replace((0, 0)));
         let own = SH_OWN.with(|own| own[slot].replace(0));
