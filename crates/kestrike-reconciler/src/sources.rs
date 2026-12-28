@@ -24,7 +24,7 @@ use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{Item, Version, Write};
+use kestrike::storage::store::{Item, Key, Version, Watermark, WatermarkLog, Write};
 
 /// The report source that answers `Unreachable` for every host.
 #[derive(Debug, Clone, Copy, Default)]
@@ -57,14 +57,20 @@ pub struct Failed {
     pub count: usize,
     /// The fault that every failed read of the source returned in the tick, `None` where two of them differ.
     pub fault: Option<String>,
+    /// The source's first failed read of the tick whose fault differs from that of `first`, in words.
+    pub other: Option<String>,
 }
 
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.source, self.first)?;
-        match self.count {
-            1 => Ok(()),
-            count => write!(f, "; {count} reads of this source failed in the tick"),
+        if self.count > 1 {
+            let count = self.count;
+            write!(f, "; {count} reads of this source failed in the tick")?;
+        }
+        match &self.other {
+            Some(other) => write!(f, "; the first with another fault: {other}"),
+            None => Ok(()),
         }
     }
 }
@@ -84,6 +90,7 @@ impl Failures {
                 failed.count = failed.count.saturating_add(1);
                 if failed.fault.as_deref() != Some(fault) {
                     failed.fault = None;
+                    failed.other.get_or_insert(first);
                 }
             }
             None => tally.push(Failed {
@@ -91,6 +98,7 @@ impl Failures {
                 first,
                 count: 1,
                 fault: Some(fault.to_owned()),
+                other: None,
             }),
         }
     }
@@ -114,6 +122,7 @@ pub struct Marks<C>(RefCell<Readings<C>>, Cell<Spans>);
 struct Readings<C> {
     clock: C,
     last: Option<u64>,
+    began: Option<u64>,
     longest: Result<u64, String>,
 }
 
@@ -124,6 +133,8 @@ pub struct Spans {
     pub volumes_us: u64,
     pub store_us: u64,
     pub store_reads: u64,
+    pub watermark_us: u64,
+    pub watermark_raises: u64,
 }
 
 impl Spans {
@@ -139,6 +150,11 @@ impl Spans {
         self.store_us = self.store_us.saturating_add(took_us);
         self.store_reads = self.store_reads.saturating_add(1);
     }
+
+    fn watermark(&mut self, took_us: u64) {
+        self.watermark_us = self.watermark_us.saturating_add(took_us);
+        self.watermark_raises = self.watermark_raises.saturating_add(1);
+    }
 }
 
 impl<C: FnMut() -> io::Result<u64>> Marks<C> {
@@ -146,6 +162,7 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
         let readings = Readings {
             clock,
             last: None,
+            began: None,
             longest: Ok(0),
         };
         Rc::new(Self(RefCell::new(readings), Cell::default()))
@@ -191,7 +208,14 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     ///
     /// `take` returns the error text from the first failed clock reading since the previous `take`.
     pub fn take(&self) -> Result<u64, String> {
-        std::mem::replace(&mut self.0.borrow_mut().longest, Ok(0))
+        let readings = &mut *self.0.borrow_mut();
+        readings.began = readings.last;
+        std::mem::replace(&mut readings.longest, Ok(0))
+    }
+
+    pub fn spent(&self) -> Option<u64> {
+        let readings = self.0.borrow();
+        Some(readings.last?.saturating_sub(readings.began?))
     }
 
     pub fn late(&self, bound_us: u64) -> bool {
@@ -259,8 +283,48 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
         self.exchange.write(key, write)
     }
 
+    fn limit(&self, key: &str) -> usize {
+        self.exchange.limit(key)
+    }
+
     fn namespace(&self) -> Namespace {
         self.exchange.namespace()
+    }
+}
+
+pub struct Timed<L, C> {
+    log: L,
+    marks: Rc<Marks<C>>,
+}
+
+impl<L, C> Timed<L, C> {
+    pub fn new(log: L, marks: &Rc<Marks<C>>) -> Self {
+        Self {
+            log,
+            marks: Rc::clone(marks),
+        }
+    }
+}
+
+impl<L: WatermarkLog, C: FnMut() -> io::Result<u64>> WatermarkLog for Timed<L, C> {
+    fn load(&self) -> io::Result<Watermark> {
+        self.log.load()
+    }
+
+    fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        let recorded = self.log.record(mark);
+        let _ = self.marks.read(Spans::watermark);
+        recorded
+    }
+
+    fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
+        let raised = self.log.raise(mark, keys);
+        let _ = self.marks.read(Spans::watermark);
+        raised
+    }
+
+    fn reload(&mut self) -> io::Result<Watermark> {
+        self.log.reload()
     }
 }
 
@@ -322,6 +386,10 @@ where
 
     fn late(&mut self) -> bool {
         self.marks.late(self.late_us)
+    }
+
+    fn spent_us(&mut self) -> Option<u64> {
+        self.marks.spent()
     }
 }
 

@@ -163,6 +163,23 @@ fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_fo
 }
 
 #[test]
+fn the_service_s_configuration_holds_no_release_of_the_unfenced_exit_and_refuses_a_field_for_one() {
+    let scratch = Scratch::new("unfenced-exit");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().unfenced_exit, None);
+    for value in [json!(true), json!("released"), json!({})] {
+        let error = refusal(&scratch, |config| config["unfenced_exit"] = value);
+        let ConfigError::Syntax(message) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            message.contains("unknown field `unfenced_exit`"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_directory_field_is_refused_by_its_position() {
     let scratch = Scratch::new("unknown-directory");
     let path = scratch.config(|_| {});
@@ -375,7 +392,7 @@ fn a_directory_record_written_as_an_array_is_refused() {
 #[test]
 fn a_configuration_record_written_as_an_array_is_refused() {
     let scratch = Scratch::new("array-config-records");
-    let records: [(&str, &[&str]); 3] = [
+    let records: [(&str, &[&str]); 2] = [
         (
             "owner",
             &[
@@ -387,7 +404,6 @@ fn a_configuration_record_written_as_an_array_is_refused() {
                 "clock_error",
             ],
         ),
-        ("replacement", &["units", "slots", "slot_units", "entries"]),
         ("host_hold", &["numerator", "denominator"]),
     ];
     let named = |config: &mut serde_json::Value| {
@@ -580,18 +596,23 @@ fn service_values_outside_their_types_are_refused_by_field() {
 fn a_file_of_another_format_is_refused_by_its_format() {
     let scratch = Scratch::new("format");
     let format = refusal(&scratch, |config| {
-        config["format"] = json!(2);
-        config["tick_seconds"] = json!(10);
+        config["format"] = json!(1);
+        config["replacement"] = json!({"units": 64, "slots": 3, "slot_units": 3, "entries": 64});
     });
-    assert!(matches!(format, ConfigError::Format(2)), "{format:?}");
+    assert!(matches!(format, ConfigError::Format(1)), "{format:?}");
+    let stated = refusal(&scratch, |config| {
+        config["replacement"] = json!({"units": 64, "slots": 3, "slot_units": 3, "entries": 64});
+    });
+    let named = "configuration file: unknown field `replacement`";
+    assert!(stated.to_string().starts_with(named), "{stated}");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| {
-        directory["format"] = json!(3);
+        directory["format"] = json!(4);
         directory["hosts"][0]["role"] = json!("owner");
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(_, DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Format(4))),
         "{error:?}"
     );
 }
@@ -742,30 +763,11 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
     assert_eq!(named(&path), "configuration field \"table\": invalid value");
 }
 
-/// The loaded replacement layout is the file's, field by field: a layout whose four fields differ from each other
-/// and from the fixture's loads with each value in its own field.
-#[test]
-fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
-    let scratch = Scratch::new("replacement");
-    let stated = json!({ "units": 128, "slots": 5, "slot_units": 4, "entries": 96 });
-    let path = scratch.config(|config| config["replacement"] = stated.clone());
-    let layout = load(&path).unwrap().bounds.config().replacement;
-    let (units, slots) = (layout.units, layout.slots);
-    let (slot_units, entries) = (layout.slot_units, layout.entries);
-    let loaded = json!({
-        "units": units,
-        "slots": slots,
-        "slot_units": slot_units,
-        "entries": entries,
-    });
-    assert_eq!(loaded, stated);
-}
-
 #[test]
 fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_seconds() {
     let scratch = Scratch::new("times-each");
     let path = scratch.config(|config| {
-        config["report_period_us"] = json!(12_000);
+        config["report_period_us"] = json!(3_012_000);
         config["tick_us"] = json!(7_000);
         config["stopped_dwell_us"] = json!(310);
         config["impaired_dwell_us"] = json!(190);
@@ -775,24 +777,47 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
         config["debt_max_us"] = json!(1_000_000_000);
         config["enroll_stuck_us"] = json!(330);
         config["create_settle_us"] = json!(340);
-        config["standby_target_us"] = json!(650_000);
+        config["standby_target_us"] = json!(65_000_000);
         config["create_backoff_us"] = json!(61);
         config["create_backoff_max_us"] = json!(620);
-        config["attach_window_us"] = json!(630);
+        config["attach_window_us"] = json!(63_000);
         config["enroll_inflight_max"] = json!(3);
         config["attach_starts_per_window"] = json!(7);
     });
     assert_eq!(
         load(&path).unwrap().times(),
-        "times in force, in microseconds and in seconds: report_period_us=12000 (0.012 s), \
+        "times in force, in microseconds and in seconds: report_period_us=3012000 (3.012 s), \
          tick_us=7000 (0.007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
          attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
          debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
-         standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
-         create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
-         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
-         attach_starts_per_window=7; owner, in the owners' unit: \
+         standby_target_us=65000000 (65 s), create_backoff_us=61 (0.000061 s), \
+         create_backoff_max_us=620 (0.00062 s), attach_window_us=63000 (0.063 s); windows: \
+         fresh=9036000 (9.036 s), silent=18072000 (18.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
+         attach_starts_per_window=7, serves=2 of 2 shards inside standby_target_us; owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+    // One start a window and a window as long as the target: the window admits one start inside the target,
+    // of the fixture directory's two shards. Seven starts in each of 1,032 windows admit more than both.
+    let narrow = scratch.config(|config| {
+        config["standby_target_us"] = json!(600_000_000);
+        config["attach_window_us"] = json!(600_000_000);
+        config["attach_starts_per_window"] = json!(1);
+    });
+    let limits = |times: String| {
+        let from = times.find("serves=").unwrap();
+        let to = times.find("; owner").unwrap();
+        times[from..to].to_owned()
+    };
+    let narrow = load(&narrow).unwrap();
+    assert_eq!(
+        limits(narrow.times()),
+        "serves=1 of 2 shards inside standby_target_us"
+    );
+    std::fs::remove_file(scratch.path().join("directory.json")).unwrap();
+    assert_eq!(
+        limits(narrow.times()),
+        "serves=1 of 2 shards inside standby_target_us",
+        "the count of the directory the service loaded, with no second read of the file"
     );
     assert_eq!(super::seconds(0), "0 s");
     assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");

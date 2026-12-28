@@ -90,13 +90,13 @@ fn a_restart_whose_warm_plan_passes_the_budget_clears_once_and_the_next_restart_
 }
 
 fn capturing_at_once() -> Serving {
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let config = CaptureConfig {
         time_ceiling_ns: 1,
         ..config
     };
     Serving {
-        capture: Some((config, headroom)),
+        capture: Some((config, headroom, 1)),
         ..linked()
     }
 }
@@ -139,7 +139,7 @@ fn stopped_behind_its_own_checkpoint(covered: u8, budget: usize) -> World {
 }
 
 #[test]
-fn a_capturing_tenure_s_stop_under_a_coverage_past_the_room_is_followed_by_one_clear_and_a_cold_tenure_that_serves()
+fn a_capturing_tenure_s_stop_over_64_acknowledged_invalidations_is_followed_by_a_warm_tenure_at_the_charge_of_empty_pages()
  {
     let serving: fn() -> Serving = capturing_at_once;
     let roomy = stopped_behind_its_own_checkpoint(0, 1 << 26);
@@ -163,29 +163,18 @@ fn a_capturing_tenure_s_stop_under_a_coverage_past_the_room_is_followed_by_one_c
     let entries =
         |page: &Vec<u8>| crate::storage::page_coverage::decode_entries(page).map(|held| held.len());
     assert_eq!(held.iter().filter_map(entries).sum::<usize>(), 64);
-    let refused = restart(&world, budget, serving);
-    assert_eq!(open_lines(&refused), [UNFIT]);
-    let ending = refused.ending.expect("the sequence ran");
-    let attempts = stopped.attempts + 1;
-    let parked = matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == attempts);
-    assert!(parked && cleared(&ending), "{:?}", ending.exit);
-    let cleared = ShardRecord {
-        attempts,
-        checkpoint: None,
-        cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
-        ..stopped
-    };
-    assert_eq!(shard_now(&world.store), cleared, "one clear");
     let next = restart(&world, budget, serving);
-    let ending = next.ending.as_ref().expect("the sequence ran");
-    assert!(
-        matches!(ending.open, Opening::Cold(..)),
-        "{:?}",
-        ending.open
+    assert_eq!(
+        (open(&next), next.charged),
+        (Open::Warm, budget),
+        "the 64 intervals add no byte to the start's charge"
     );
-    assert_eq!(ending.exit, Exit::Stopped, "the cold tenure served");
+    let ending = next.ending.as_ref().expect("the sequence ran");
+    assert!(!cleared(ending), "{:?}", ending.fallback);
+    assert_eq!(ending.exit, Exit::Stopped, "the warm tenure served");
     assert!(next.events.contains(&"turn"), "{:?}", next.events);
+    let named = shard_now(&world.store).checkpoint;
+    assert!(named.is_some(), "the restart keeps a checkpoint named");
     assert_eq!(
         pages(&world),
         held,

@@ -11,10 +11,17 @@
 [[ -R POSIXLY_CORRECT || :$SHELLOPTS: == *:posix:* ]] || { POSIXLY_CORRECT=1; } 2> /dev/null
 [[ :$SHELLOPTS: == *:posix:* ]] ||
   POSIX_MODE=${SHELLOPTS[1]:?POSIXLY_CORRECT does not turn posix mode on, so a function can stand in for a builtin the lane runs}
-\unset -f unset exit set shopt unalias printf readonly && \unalias -a || {
+\unset -f unset exit set shopt unalias printf readonly disown && \unalias -a || {
   { \unset -f printf; } 2> /dev/null &&
     \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
+}
+# The job table can hold jobs the startup file started, and `kill` rejects a job specification that matches two
+# jobs. `disown -a` clears the startup file's jobs before the lane starts its own, so the stop's job
+# specifications match the lane's jobs alone.
+disown -a || {
+  printf 'rust-lane.sh: `disown -a` fails, so a job the startup file left can match a job specification of the stop\n' >&2 || :
+  exit 2
 }
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -232,8 +239,11 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::the_usage_text_and_the_statuses_are_one_table
   run::tests::the_one_command_line_reads_into_its_words_and_every_other_reads_as_none
   run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
+  run::tests::the_status_descriptor_s_words_read_behind_the_one_form_alone
+  run::tests::a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
+  run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
@@ -250,6 +260,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took
   run::tests::a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error
   run::tests::an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end
+  run::tests::a_line_that_standard_error_alone_refuses_takes_the_unwritten_status_and_is_named
   run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status
   run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status
   run::tests::a_panic_s_place_and_message_are_kept_as_one_line
@@ -258,6 +269,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
+  supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
   supervise_tests::a_supervision_s_end_names_the_word_s_status
   supervise_tests::a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record
   supervise_tests::status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands
@@ -352,6 +364,12 @@ MOUNT_CASE=(
   state::tests::the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement
   state::tests::a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_with_no_step
   state::tests::a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes
+  state::tests::an_open_under_a_covered_descriptor_directory_is_refused_for_a_path_that_reaches_another_directory
+  state::tests::a_recorded_watermark_is_found_in_the_held_directory_under_a_covered_descriptor_directory
+  state::tests::an_empty_state_directory_lists_no_entry_under_a_covered_descriptor_directory
+  state::tests::the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory
+  status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory
+  status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
@@ -414,6 +432,8 @@ CHILD=
 LAUNCHER=$PWD/scripts/tool.sh
 # Non-empty while `deadline` starts the tool that runs its command, and `stopped` once a stop arrived meanwhile.
 STARTING=${QUINT_UNCHECKED:+1}
+# A QEMU lane holds a stop until `qemu` has unlinked the earlier records.
+[ "${1:-}" != qemu ] || STARTING=1
 # COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
 unset COPY_PID
 
@@ -476,6 +496,8 @@ on_signal() {
       said+="${said:+$'\n'}rust-lane.sh: the ID $held that the shell holds for its job $job names no child of this shell: the lane sends no signal there"
     elif kill "-$signal" "$job" 2>/dev/null; then
       wait "$held" 2>/dev/null || [ "$?" -ne 125 ] || [ "$signal" != TERM ] || code=125
+    else
+      said+="${said:+$'\n'}rust-lane.sh: the signal $signal to the job $job, which the shell holds under the ID $held, failed: the lane waits for no end of that job"
     fi
   done
   if [ -n "$said" ]; then
@@ -595,7 +617,7 @@ LINKED_SET=
 # Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
 EARLIER=()
 case ${1:-} in
-  quint) ;;
+  quint | qemu) ;;
   rc11)
     EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
     [ -z "$OWN_SUMMARY" ] || EARLIER+=(summary.md)
@@ -671,8 +693,8 @@ lock_check() {
 
 commit_changes() {
   local status marks
-  status=$(git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(git -C "$1" ls-files -v 2> /dev/null) || return 1
+  status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
+    && marks=$(deadline 60s git -C "$1" ls-files -v 2> /dev/null) || return 1
   marks=$(grep -v '^H ' <<< "$marks" || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
@@ -685,11 +707,11 @@ commit_record() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed why=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
-  if ! found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
+  if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
     why="Git reads no repository at the lane's start"
   elif [ ! "$found" -ef "$top" ]; then
     why="the lane starts below the top of its repository"
-  elif ! found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
+  elif ! found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
     || [[ ! $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     why="HEAD names no commit"
   elif ! changed=$(commit_changes "$top"); then
@@ -709,7 +731,7 @@ commit_check() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed
   local -x GIT_NO_REPLACE_OBJECTS=1
   [ -n "$LANE_COMMIT" ] || return 0
-  found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
+  found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
   changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
   [ "$found" != "$LANE_COMMIT" ] || [ -n "$changed" ] || return 0
   rm -f -- "$EVIDENCE/commit.txt" || true
@@ -956,13 +978,14 @@ listings() {
 # a job's log keeps: the whole seconds from the suite's start to its end, or to the end of its stop at the watchdog,
 # and the watchdog it ran under, as `step` writes a step's. A watchdog holds a multiple of its suite's measured run
 # on the runner class that runs the lane, and that line is the measure for the runner of the job.
+# The lane clears `$EVIDENCE/*.outcomes` so the judge reads only records from this run.
 judge() {
   local -
   local watchdog=$1 code copier out ended waited began=$SECONDS unwritten=
   shift
   code=0 waited=0
-  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json}) \
-    || fail "the lane could not unlink run.txt, exit.txt or report.json in the evidence and starts no suite"
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json} "$EVIDENCE"/*.outcomes) \
+    || fail "the lane could not unlink run.txt, exit.txt, report.json or an outcome record in the evidence and starts no suite"
   coproc COPY { set -C; exec cat 3>&1 > "$EVIDENCE/run.txt"; }
   copier=$COPY_PID
   exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
@@ -975,8 +998,11 @@ judge() {
   exec {ended}<&-
   if [ "$waited" -gt 128 ]; then
     echo "judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt holds what the suite printed until now" >&2
-    kill -KILL '%?COPY' 2>/dev/null || true
-    wait "$copier" 2>/dev/null || true
+    if kill -KILL '%?COPY' 2>/dev/null; then
+      wait "$copier" 2>/dev/null || true
+    else
+      echo "judge: the signal KILL to the job %?COPY, which the shell holds under the ID $copier, failed: the lane waits for no end of that job" >&2
+    fi
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
@@ -1225,6 +1251,10 @@ workspace() {
   # one level in every selection `build` finds the three targets of the steps ahead of it built.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
+  # Incremental compilation is off, which lowers the peak memory of the compiler of the library's test target.
+  # Cargo's dev profile takes 256 codegen units under incremental compilation and 16 without it, so the lane sets
+  # the 256 it builds with. Both hold for every step, since Cargo builds a unit again where its profile differs.
+  export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
   commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1238,9 +1268,9 @@ workspace() {
     "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
     "${STABLE_CARGO[@]}"
   began=$SECONDS
-  deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+  deadline 1m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
-  echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
+  echo "classify-atomics build took $((SECONDS - began)) s of its 1m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
@@ -1348,15 +1378,24 @@ workspace() {
   # working directory, so `$BUILT` resolves even when the checkout path contains whitespace. A case of the suite
   # that starts the launcher can build the binary again between two test binaries; Cargo runs one test binary at
   # a time, so that build ends before Cargo starts the next one.
+  # PEAK_RSS_OUTCOMES names EVIDENCE. For each test binary with libtest's harness, the runner passes a `--logfile`
+  # path and copies that log to `<binary>.<runner's process ID>.outcomes` in EVIDENCE when the binary ends. The
+  # judge reads those records under `--outcomes`.
   runner_variable
-  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
-    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
+  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
+    WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary
+  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
+  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_INCREMENTAL bash --posix -c '\unset -f cargo &&
+    "$@" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&
+    "$@" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&
+    "$@" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&
+    "$@" test --locked --manifest-path campaign-perf/bench/check/Cargo.toml' bash \
+    "${STABLE_CARGO[@]}"
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
   # holds nothing the lane's `build` step built, so where it is empty this step compiles the worker's
@@ -1906,13 +1945,15 @@ GUEST_EXECUTABLE=usr/lib/kestrike/kestrike-tests
 # outside `KESTRIKE_GUEST_NAME=value`, an unknown or repeated name, a carriage
 # return, or a required input that the file leaves unset.
 guest_inputs() {
-  local line name value ref seen=" "
+  local line name value ref seen=" " copy=$1
   GUEST_ACCEL=kvm GUEST_MEMORY_MIB=2048 GUEST_CPUS=2 GUEST_BACKING_MIB=64
   GUEST_QEMU= GUEST_KERNEL= GUEST_INITRD= GUEST_ARTIFACT= GUEST_REFUSED=
   [ -n "${KESTRIKE_GUEST_INPUTS:-}" ] \
     || { GUEST_REFUSED="KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file"; return; }
   [ -f "$KESTRIKE_GUEST_INPUTS" ] \
     || { GUEST_REFUSED="the guest inputs file $KESTRIKE_GUEST_INPUTS is missing; the platform owner provisions it"; return; }
+  [ -n "$copy" ] && cat -- "$KESTRIKE_GUEST_INPUTS" > "$copy" \
+    || { GUEST_REFUSED="the lane could not copy the guest inputs file $KESTRIKE_GUEST_INPUTS into a directory of its own"; return; }
   while IFS= read -r line || [ -n "$line" ]; do
     [[ $line != *$'\r'* ]] \
       || { GUEST_REFUSED="the guest inputs file holds a carriage return; write it with Unix line ends"; return; }
@@ -1925,7 +1966,7 @@ guest_inputs() {
     [[ $seen != *" $name "* ]] || { GUEST_REFUSED="the guest inputs file sets KESTRIKE_GUEST_$name twice"; return; }
     seen+="$name "
     printf -v "GUEST_$name" '%s' "$value"
-  done < "$KESTRIKE_GUEST_INPUTS"
+  done < "$copy"
   for name in "${GUEST_REQUIRED[@]}"; do
     ref=GUEST_$name
     [ -n "${!ref}" ] || { GUEST_REFUSED="the guest inputs file sets no KESTRIKE_GUEST_$name"; return; }
@@ -1946,38 +1987,61 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size bound reference refused earlier apart=0 at
-  local what=("the guest inputs file" "the artifact reference" "the guest kernel" "the guest initrd") provisioned
-  earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json} \
-    "$EVIDENCE"/{qualified.json,replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json} \
-    "$EVIDENCE"/{build.txt,envelope.txt,guest.txt,guest-initrd.img})
+  local code=0 record install executable overlay initrd envelope size bound reference inputs refused earlier apart=0
+  local provisioned input at line started
+  earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt,receipt.json,credit.json} \
+    "$EVIDENCE"/{build.txt,guest-initrd.img,guest.txt,pkg-config.txt,measure.txt,native.txt} \
+    "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-lineage.txt})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
-  guest_inputs
-  # The lane checks existing `provisioned` files against `earlier` and the `guest` directory until
-  # `provisioned-apart` returns a nonzero status. On exit 1 the lane fails before the removal, and the
-  # provisioned file stays in place. On every other nonzero status the lane removes the files in `earlier` and
-  # `guest` and then fails. When all `provisioned-apart` checks
-  # succeed or are skipped and `guest_inputs` refuses the inputs file, the lane fails after the removal.
-  provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT" "$GUEST_KERNEL" "$GUEST_INITRD")
-  for at in "${!provisioned[@]}"; do
-    [ "$apart" -eq 0 ] && [ -f "${provisioned[at]}" ] || continue
-    refused=$(bash scripts/tool.sh lane-read provisioned-apart "${what[at]}" "${provisioned[at]}" "${earlier[@]}" \
-      "$EVIDENCE/guest") \
-      || apart=$?
-    [ "$apart" -ne 1 ] || fail "$refused"
-  done
+  # The lane reads its own copies of the inputs file and of the artifact reference in QEMU_REFERENCE.
+  # A failed `mktemp` leaves QEMU_REFERENCE empty, and `guest_inputs` then refuses the inputs file.
+  unset -v QEMU_REFERENCE
+  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
+  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") || QEMU_REFERENCE=
+  inputs=${QEMU_REFERENCE:+$QEMU_REFERENCE/guest-inputs.env}
+  guest_inputs "$inputs"
+  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") || GUEST_QEMU=
+  # `provisioned-apart` judges the five provisioned paths against EVIDENCE before the lane unlinks any file there.
+  provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT" "$GUEST_KERNEL" "$GUEST_INITRD" "$GUEST_QEMU")
+  refused=$(bash scripts/tool.sh lane-read provisioned-apart "$EVIDENCE" "${provisioned[0]}" "${provisioned[1]}" "${provisioned[2]}" "${provisioned[3]}" "${provisioned[4]}") \
+    || apart=$?
+  case $apart in
+    0) refused=$GUEST_REFUSED ;;
+    1) ;;
+    *) refused="lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs" ;;
+  esac
+  if [ "$apart" -ne 0 ] || [ -n "$GUEST_REFUSED" ]; then
+    # When `guest_inputs` refuses the inputs file, cleanup treats the text after each line's first `=` as a potential input path.
+    # If cleanup cannot open the refused inputs file for reading, it preserves every earlier record.
+    if [ -n "$GUEST_REFUSED" ] && [ -f "${KESTRIKE_GUEST_INPUTS:-}" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        [[ $line != *=* ]] || provisioned+=("${line#*=}")
+      done < "$KESTRIKE_GUEST_INPUTS" || earlier=()
+    fi
+    # On refusal, cleanup preserves symlinks, directories, and records that refer to the same file as any `provisioned` path.
+    for input in "${provisioned[@]}"; do
+      [ ! "$input" -ef "$GITHUB_STEP_SUMMARY" ] || GITHUB_STEP_SUMMARY=/dev/null
+      for at in "${!earlier[@]}"; do
+        [ ! "$input" -ef "${earlier[at]}" ] || unset "earlier[at]"
+      done
+    done
+    for at in "${earlier[@]}"; do
+      [ -L "$at" ] || [ -d "$at" ] || (set +h; command -p rm -f -- "$at") || :
+    done
+    [ -e "$EVIDENCE/failure.txt" ] || [ -L "$EVIDENCE/failure.txt" ] || fail "$refused"
+    echo "::error::$refused"
+    exit 1
+  fi
   (trap - ERR; set +h; command -p rm -f -- "${earlier[@]}")
+  started=$STARTING STARTING=''
+  [ "$started" != stopped ] || on_signal
   [[ -L $EVIDENCE/guest || ! -d $EVIDENCE/guest ]] || ! mountpoint -q -- "$EVIDENCE/guest" \
     || fail "the old guest output is a mount point: $EVIDENCE/guest"
   (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest") \
     || fail "the old guest output holds an entry the lane could not remove: $EVIDENCE/guest"
-  [ "$apart" -eq 0 ] || fail "lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs"
-  [ -z "$GUEST_REFUSED" ] || fail "$GUEST_REFUSED"
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
-  unset -v QEMU_REFERENCE
-  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
-  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") \
-    || fail "mktemp could not make the directory for the lane's copy of the artifact reference"
   reference=$QEMU_REFERENCE/artifact-reference.json
   cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"
   install=$(bash scripts/tool.sh json-field "$reference" install) \
@@ -2022,14 +2086,13 @@ qemu() {
   envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$reference" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
-    --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \
+    --accel "$GUEST_ACCEL" --inputs "$inputs" --executable "$executable" --initrd "$initrd" \
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
     || { refused=$(cat "$EVIDENCE/envelope.txt"); fail "the qualified envelope was refused: ${refused//"$reference"/"$GUEST_ARTIFACT"}"; }
   rm -rf "$QEMU_REFERENCE"
   trap - EXIT
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
-    || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
+  [ -n "$GUEST_QEMU" ] || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
   RUN=(bash scripts/tool.sh guest-binder --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
     --artifacts "$EVIDENCE/guest" --accel "$GUEST_ACCEL" --memory-mib "$GUEST_MEMORY_MIB" --cpus "$GUEST_CPUS"
     --backing-mib "$GUEST_BACKING_MIB" --handshake-seconds $((QEMU_HANDSHAKE_MINUTES * 60))
@@ -2389,12 +2452,6 @@ kani_setup() {
   export MALLOC_ARENA_MAX=2
 }
 
-kani_inexact() {
-  LC_ALL=C tr '\n' '\t' \
-    | { LC_ALL=C grep -zaE $'[\t\v\f\r]|\xc2[\x85\xa0]|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\\\\(/|$)| $' || [ "$?" -eq 1 ]; } \
-    | LC_ALL=C tr '\0' '\n'
-}
-
 # Cargo writes libkestrike.d as the kestrike library's dependency record.
 kani_built() {
   local -a found
@@ -2409,7 +2466,7 @@ kani_unbuilt() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 opened started recorded inexact stopped=''
+  local index count stem remaining begun left listed=1 named=0 opened started recorded inexact stopped=''
   # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end,d} "$EVIDENCE"/kani-*.{argv,txt,exit,end,d} \
     "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
@@ -2467,12 +2524,9 @@ kani() {
     --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
   bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
-  inexact=$(find . -mindepth 1 \( -path ./target -o -path ./.git \) -prune -o -printf '%P\0' | kani_inexact) \
-    || fail "the lane could not list the entries of the checkout for the check of their names"
-  if [ -n "$inexact" ]; then
-    printf -v inexact 'the checkout holds the name %q, which Cargo'\''s dependency record cannot state: it holds white space other than a space, ends in a space, or has a step that ends in a backslash; a line feed in the name shows here as \\t' "${inexact%%$'\n'*}"
-    fail "$inexact"
-  fi
+  inexact=$(bash scripts/tool.sh lane-read exact-names .) || named=$?
+  [ "$named" -ne 1 ] || fail "$inexact"
+  [ "$named" -eq 0 ] || fail "lane-read exact-names ended with status $named and judged no name of the checkout"
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
@@ -3131,7 +3185,7 @@ quint() {
 # the pinned nightly; then the frame target and the worker's campaign and parser targets, each for the seconds its
 # inventory row declares.
 fuzz() {
-  local dir=crates/kestrike/fuzz seeds runs code listing
+  local dir=crates/kestrike/fuzz seeds runs code listing lse=()
   read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
@@ -3161,7 +3215,8 @@ fuzz() {
   rm -f -- "$EVIDENCE/exit.txt"
   step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
-  deadline 20m cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
+  [ "$(uname -m)" != aarch64 ] || lse=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse")
+  deadline 20m "${lse[@]}" cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
     "$EVIDENCE/seeds" -- -max_total_time="$FRAME_SECONDS" -dict="$PWD/$dir/frame.dict" \
     -artifact_prefix="$EVIDENCE/artifacts/" > "$EVIDENCE/run.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -3191,12 +3246,13 @@ campaign_fuzz() {
   local flags="-Zsanitizer=address -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4"
   flags+=" -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table"
   flags+=" -Cllvm-args=-sanitizer-coverage-trace-compares -Cdebug-assertions"
+  [ "$(uname -m)" != aarch64 ] || flags+=" -Ctarget-feature=+lse -Clink-arg=-Wl,-z,start-stop-gc"
   rm -rf --one-file-system --preserve-root=all "$EVIDENCE/campaign-control"
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
   deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$LIBRARY_TEST_UNITS" \
     cargo "+$NIGHTLY" test --locked --release -p kestrike \
-    --test sim_worker --no-run --target x86_64-unknown-linux-gnu --message-format=json \
+    --test sim_worker --no-run --target "$(uname -m)-unknown-linux-gnu" --message-format=json \
     > "$EVIDENCE/campaign-build.json" 2> "$EVIDENCE/campaign-build.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the instrumented worker build exited $code"

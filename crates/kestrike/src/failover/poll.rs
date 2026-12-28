@@ -50,8 +50,8 @@
 //!   selects nothing. The record can show an end written after the Report sampled the registrants, so a selected
 //!   pair is a candidate: its caller drops it when the Report was submitted after the caller saw the pair ended.
 //! - POST-WITHDRAWAL-POLL: after the owner withdraws with no flip request, on a deposing status,
-//!   `Cause::RecordedHolder`, `Cause::Unheld` or [`Verdict::Withdraw`], its caller keeps this poll's cadence with a
-//!   listing read for each poll until a poll retires or deposes; the listing check is this poll's alone.
+//!   `Cause::RecordedHolder`, `Cause::Unheld` or [`Verdict::Withdraw`], its caller keeps this poll's cadence and one
+//!   listing read for each listing period until a poll retires or deposes; the listing check is this poll's alone.
 //!   After a withdrawal by `Cause::Planned`, `Volume::owner_poll` maps a retiring verdict to [`Verdict::Withdraw`]
 //!   and passes [`Verdict::Deposed`] through (`TransferRetainsVolume`). LAPSE-UNVERIFIED: after a withdrawal by
 //!   `Cause::Unverified`, which requests no flip, this poll is the judge of the lapsed pair: a Report inside its
@@ -157,6 +157,7 @@ enum Check {
     Owner(Shard, Target, Pair, Option<u32>),
     Spare,
     Fresh,
+    Resume,
 }
 
 impl Check {
@@ -164,14 +165,14 @@ impl Check {
     fn held(self) -> Role {
         match self {
             Self::Spare => Role::Spare,
-            Self::Owner(..) | Self::Fresh => Role::Active,
+            Self::Owner(..) | Self::Fresh | Self::Resume => Role::Active,
         }
     }
 
     fn standbys<'a>(self, reads: &Reads<'a>) -> Option<&'a [Peer]> {
         match self {
             Self::Owner(..) => Some(reads.peers),
-            Self::Spare | Self::Fresh => None,
+            Self::Spare | Self::Fresh | Self::Resume => None,
         }
     }
 }
@@ -210,6 +211,7 @@ enum Seen {
     Retire(Retirement),
     /// The volume record ends the holder's own attach.
     Ended,
+    Unnamed,
 }
 
 /// The owner's poll of the volume it serves for `shard` under `target`; a request the poll issues names that
@@ -350,6 +352,12 @@ pub fn fresh(holder: &Holder, reads: &Reads<'_>) -> Verdict {
     judge(holder, Check::Fresh, Ok(()), reads)
 }
 
+/// `resumed` requires the shard record to name the holder owner of its active volume at `E > 0`; [`fresh`] requires
+/// the same at `E = 0`.
+pub(crate) fn resumed(holder: &Holder, reads: &Reads<'_>) -> Verdict {
+    judge(holder, Check::Resume, Ok(()), reads)
+}
+
 /// A deposition first, then the first trigger in the order listing, Report, volume record. A spare or fresh check
 /// takes its target from the shard record, so a check without the shard record is unobserved, and a request it
 /// issues names that record's shard; the owner's names the shard its caller serves.
@@ -367,7 +375,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
             matches!(record.state, VolumeState::Retired | VolumeState::Deleted)
         }),
     };
-    if deposed {
+    if deposed || volume.is_some_and(|record| record.shard.is_none()) {
         return Verdict::Deposed;
     }
     let request = |trigger: Trigger| {
@@ -378,6 +386,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
     let mut settle = |seen: Seen| match seen {
         Seen::Retire(retirement) => Some(Verdict::Retire(retirement)),
         Seen::Ended => Some(Verdict::Withdraw),
+        Seen::Unnamed => Some(Verdict::Deposed),
         Seen::Unobserved => {
             unobserved = true;
             None
@@ -402,12 +411,13 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
     let standbys = kind.standbys(reads);
     let own = match kind {
         Check::Owner(_, _, own, attach) => Some((own, attach)),
-        Check::Spare | Check::Fresh => None,
+        Check::Spare | Check::Fresh | Check::Resume => None,
     };
     let seen = |found: Option<Contradiction>, none: Seen| match found {
         None => none,
         Some(Contradiction::Retire(trigger)) => request(trigger),
         Some(Contradiction::Ended) => Seen::Ended,
+        Some(Contradiction::Unnamed) => Seen::Unnamed,
     };
     let volume = match (volume, reads.shard) {
         (None, _) => Seen::Unobserved,
@@ -444,6 +454,7 @@ fn names(kind: Check, holder: &Holder, shard: &ShardRecord) -> bool {
             .spare
             .is_some_and(|(volume, host)| volume == holder.volume && host == holder.host),
         Check::Fresh => shard.attempts == 0 && active(),
+        Check::Resume => shard.attempts > 0 && active(),
     }
 }
 
@@ -455,6 +466,7 @@ pub(crate) enum Contradiction {
     /// ENDED-GRANTS-NOTHING: when [`VolumeRecord::ended`] returns `true` for the holder's host, the owner withdraws and
     /// both restart and takeover refuse admission.
     Ended,
+    Unnamed,
 }
 
 /// The first contradiction `volume` shows under `shard`: a state other than the one the role requires, then those
@@ -485,6 +497,9 @@ fn judged_volume(
         Role::Spare => VolumeState::Fresh,
         Role::Active => VolumeState::Active,
     };
+    if volume.shard.is_none() {
+        return Some(Contradiction::Unnamed);
+    }
     if volume_state(shard, volume) == Ok(expected) {
         recorded(holder, volume, standbys.filter(|_| shard.attempts > 0), own)
     } else {

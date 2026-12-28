@@ -30,12 +30,11 @@ struct Watcher {
 impl Watcher {
     fn over(world: &World, period_us: u64) -> Self {
         let own = shard_now(&world.store).owner;
-        let peers = [c_host(), host(21), host(22)];
         let agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
-            keys(own, &peers),
+            keys(own),
             reporting(own, period_us),
         )
         .unwrap();
@@ -54,7 +53,7 @@ impl Watcher {
         let records = self.records;
         let synced = Synced {
             records: &records,
-            placement: &self.placement,
+            directory: &directory(1, &self.placement),
         };
         let inputs = Turn {
             statuses,
@@ -492,7 +491,20 @@ fn a_held_end_that_an_unwinding_drop_rewrites_hands_over_no_status() {
     }
     let watcher = sequence.done();
     assert!(watcher.reports.len() >= 9, "{}", watcher.reports.len());
-    assert!(watcher.reports.iter().all(|report| report.own().is_none()));
+    let short = |entry: &VolumeEntry| {
+        let bare = VolumeEntry::unobserved(entry.volume, entry.shard);
+        let labelled = VolumeEntry {
+            phase: entry.phase,
+            ended: Some(Label::Rerun),
+            ..bare
+        };
+        *entry == labelled
+    };
+    let owns = |report: &Sealed| report.own().is_none_or(short);
+    assert!(
+        watcher.reports.iter().all(owns),
+        "a report holds no entry or the short entry of a rerun start"
+    );
     assert_eq!(count(&fired(&watcher.reports), fault.page), 0);
 }
 

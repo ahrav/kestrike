@@ -113,7 +113,7 @@ impl Driven<'_, '_> {
         assert_eq!(serving.client.state(), SessionState::Active);
     }
 
-    fn judged(mut self) -> Report {
+    pub(super) fn judged(mut self) -> Report {
         for (cell, serving) in self.fleet.cells.iter_mut().zip(&self.live) {
             if let Some(serving) = serving {
                 cell.close(serving, true);
@@ -310,7 +310,7 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         held[at] = false;
         held
     };
-    let faults: [(&str, Fault, [bool; 5]); 7] = [
+    let faults: [(&str, Fault, [bool; 5]); 8] = [
         (
             "an expired Report window",
             |fleet| {
@@ -353,6 +353,17 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         (
             "a route bound to a later tenure",
             |fleet| fleet.raise_route(2, FrameKind::Ready),
+            every,
+        ),
+        (
+            "a record with no standby",
+            |fleet| {
+                let record = ShardRecord {
+                    standby: None,
+                    ..fleet.fleet.cells[2].record_read()
+                };
+                super::tests::commit_shard(&fleet.fleet, &record);
+            },
             every,
         ),
     ];
@@ -502,7 +513,9 @@ fn a_store_request_a_tenure_that_stops_or_a_moved_route_on_an_untouched_shard_fa
                     fault(&mut fleet);
                 }
                 fleet.fleet.watch(&fleet.live, &episode);
-                let rows: Vec<Watched> = fleet.fleet.watched.clone();
+                let rows: Vec<Watched> = (fleet.fleet.watched.iter())
+                    .map(|&(watch, _)| watch)
+                    .collect();
                 let shard = fleet.shard(2);
                 (rows, shard, fleet.judged().verdicts.untouched)
             },
@@ -546,7 +559,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
                 fleet.assert_serves(2);
                 fleet.fleet.watch(&fleet.live, &episode);
                 let views: Vec<u64> = (fleet.fleet.watched.iter())
-                    .map(|watch| watch.views.shard)
+                    .map(|(watch, _)| watch.views.shard)
                     .collect();
                 let shard = fleet.shard(2);
                 (views, shard, fleet.judged().verdicts.untouched)
@@ -557,7 +570,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
     assert_eq!(views, [1, 0, 1, 1, 1]);
     let rounds = oracles::VIEW_ROUNDS;
     let at = format!("{shard} reads volume 0 shard 0 other 0 over {rounds} rounds");
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     assert_eq!(untouched, Verdict::Fail(reads, at));
     let (views, _, untouched) = watched(false);
     assert_eq!(views, [1; 5]);
@@ -1063,7 +1076,7 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
                 let at_exit = stored(&fleet.fleet);
                 if seen {
                     serving.exit_seen = Some(serving.records_seen());
-                    assert_eq!(serving.exit_seen.map(|(_, other, _)| other), Some(false));
+                    assert_eq!(serving.exit_seen.map(|(_, other, ..)| other), Some(false));
                 }
                 fleet.record_later_attempt(2);
                 assert!(stored(&fleet.fleet) > at_exit, "a write behind the exit");
@@ -1099,6 +1112,437 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
         },
     );
     assert_eq!(deposed, None);
+}
+
+fn exit_judged(
+    named: (crate::host::Exit, Option<crate::failover::serving::Cause>),
+    ended_first: bool,
+    moved: bool,
+) -> Option<&'static str> {
+    exit_judged_at(named, ended_first, moved, None)
+}
+
+/// [`exit_judged`] with the fence's mark behind the owner's ended entry: `Some(true)` writes it ahead of the
+/// exit's turn, and `Some(false)` behind it.
+fn exit_judged_at(
+    (exit, cause): (crate::host::Exit, Option<crate::failover::serving::Cause>),
+    ended_first: bool,
+    moved: bool,
+    mark: Option<bool>,
+) -> Option<&'static str> {
+    driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            if ended_first {
+                fleet.fleet.end_owner_entry(2);
+            }
+            if mark == Some(true) {
+                mark_ended_entry(&fleet.fleet, 2);
+            }
+            if let Some(cause) = cause {
+                let now = serving.turn * ROUND_US;
+                let event = crate::failover::serving::Event::Withdraw(cause);
+                serving.owner.authority_event(event, now);
+            }
+            assert_eq!(serving.owner.authority_report().withdrawal, cause);
+            serving.duty_exit = Some(exit);
+            serving.exit_seen = Some(serving.records_seen());
+            if mark == Some(false) {
+                mark_ended_entry(&fleet.fleet, 2);
+            }
+            if !ended_first {
+                fleet.fleet.end_owner_entry(2);
+            }
+            if moved {
+                fleet.record_later_attempt(2);
+            }
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
+        },
+    )
+}
+
+#[test]
+fn a_recorded_holder_exit_is_the_fence_s_only_where_its_turn_met_the_owner_s_attach_ended() {
+    let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
+    assert_eq!(hosts::DUTY_EXIT, unscripted);
+    let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
+    assert_eq!(exit_judged((holder.clone(), None), true, false), None);
+    assert_eq!(
+        exit_judged((holder.clone(), None), false, false),
+        Some(hosts::DUTY_EXIT),
+        "an end of the attach behind the exit's turn"
+    );
+    assert_eq!(
+        exit_judged((holder, None), true, true),
+        None,
+        "a later attempt ahead of the close"
+    );
+}
+
+#[test]
+fn a_withdrawn_exit_of_a_tenure_whose_attach_ended_is_no_exit_of_the_fence() {
+    let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
+    assert_eq!(hosts::DUTY_EXIT, unscripted);
+    use crate::failover::serving::{Cause, Deposing};
+    use crate::host::{Exit, Rerun};
+    let withdrawn = || Exit::Rerun(Rerun::Withdrawn);
+    assert_eq!(
+        exit_judged((withdrawn(), None), true, false),
+        Some(hosts::DUTY_EXIT),
+        "a withdrawal behind the end of the attach"
+    );
+    assert_eq!(
+        exit_judged((withdrawn(), None), false, false),
+        Some(hosts::DUTY_EXIT),
+        "an end of the attach behind the exit's turn"
+    );
+    assert_eq!(
+        exit_judged((Exit::Rerun(Rerun::Unwound), None), true, false),
+        Some(hosts::DUTY_EXIT),
+        "an exit the fence does not cause"
+    );
+    let conflict = Cause::Status(Deposing::Conflict);
+    for cause in [
+        Cause::Regression,
+        Cause::Unheld,
+        Cause::RecordedHolder,
+        Cause::Planned,
+        Cause::Status(Deposing::PreemptAborted),
+    ] {
+        assert_eq!(
+            exit_judged((withdrawn(), Some(cause)), true, false),
+            Some(hosts::DUTY_EXIT),
+            "{cause:?}: a withdrawal the fence does not bring about"
+        );
+    }
+    for cause in [Cause::Unverified, conflict] {
+        assert_eq!(
+            exit_judged((withdrawn(), Some(cause)), false, false),
+            Some(hosts::DUTY_EXIT),
+            "{cause:?}: an end of the attach behind the exit's turn"
+        );
+        assert_eq!(
+            exit_judged((Exit::Rerun(Rerun::Unwound), Some(cause)), true, false),
+            Some(hosts::DUTY_EXIT),
+            "{cause:?}: an exit the fence does not cause"
+        );
+        assert_eq!(
+            exit_judged((withdrawn(), Some(cause)), true, false),
+            Some(hosts::DUTY_EXIT),
+            "{cause:?}: an end the fence has not marked, and a lapse no turn read verified"
+        );
+    }
+    let marked = |cause: Cause, ahead: bool| {
+        exit_judged_at((withdrawn(), Some(cause)), true, false, Some(ahead))
+    };
+    assert_eq!(
+        marked(conflict, true),
+        None,
+        "a conflict behind the fence's mark"
+    );
+    assert_eq!(
+        marked(conflict, false),
+        Some(hosts::DUTY_EXIT),
+        "a conflict ahead of the fence's mark"
+    );
+    assert_eq!(
+        marked(Cause::Unverified, true),
+        Some(hosts::DUTY_EXIT),
+        "a lapse no turn read verified, behind the fence's mark"
+    );
+}
+
+/// A store regression behind a lapse withdraws nothing anew: the authority keeps the lapse's cause, and the duties
+/// name the exit for the store's error. No turn read that lapse verified, so the exit is none of the fence's,
+/// whatever the volume record holds of the owner's attach.
+#[test]
+fn a_regression_behind_a_lapse_is_no_exit_of_the_fence() {
+    use crate::failover::serving::{Cause, Event};
+    use crate::host::{Exit, Rerun};
+    let judged = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            fleet.fleet.end_owner_entry(2);
+            mark_ended_entry(&fleet.fleet, 2);
+            let now = serving.turn * ROUND_US;
+            for cause in [Cause::Unverified, Cause::Regression] {
+                serving.owner.authority_event(Event::Withdraw(cause), now);
+            }
+            let withdrawal = serving.owner.authority_report().withdrawal;
+            assert_eq!(withdrawal, Some(Cause::Unverified), "the first cause stays");
+            assert!(!serving.owner.lapse_verified());
+            serving.duty_exit = Some(Exit::Rerun(Rerun::Withdrawn));
+            serving.exit_seen = Some(serving.records_seen());
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
+        },
+    );
+    assert_eq!(judged, Some(hosts::DUTY_EXIT));
+}
+
+/// Writes the takeover fence's mark behind the ended entry of the owner of the shard at `at`, and returns the
+/// volume record's store version.
+fn mark_ended_entry(fleet: &Fleet<'_>, at: usize) -> u64 {
+    use crate::failover::records::EventKind;
+    rewrite_volume(fleet, at, |held, owner| {
+        let (_, entry) = held.latest(owner).expect("the owner's ended entry");
+        let era = entry.era;
+        let mark = held.push(EventKind::Detach, owner, era);
+        mark.expect("a number for the mark");
+    })
+}
+
+fn rewrite_volume(
+    fleet: &Fleet<'_>,
+    at: usize,
+    change: impl FnOnce(&mut VolumeRecord, Host),
+) -> u64 {
+    let record = fleet.cells[at].record_read();
+    let key = Key::Volume(record.active);
+    let item = fleet.store.0.borrow().current(&key).cloned();
+    let item = item.expect("the shard's volume record");
+    let mut held = VolumeRecord::decode(&item.value).expect("a volume record");
+    change(&mut held, record.owner);
+    let write = Write::Exact {
+        expect: item.version,
+        value: held.encode(),
+    };
+    let committed = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+    volume_version(fleet, at)
+}
+
+fn volume_version(fleet: &Fleet<'_>, at: usize) -> u64 {
+    let key = Key::Volume(fleet.cells[at].record_read().active);
+    let store = fleet.store.0.borrow();
+    let stored = store.current(&key).map(|item| item.version.get());
+    stored.expect("the shard's volume record")
+}
+
+fn restarted(fleet: &mut Driven<'_, '_>, at: usize) {
+    fleet.crash(at);
+    let serving = fleet.live[at].as_ref().expect("a restarted tenure");
+    assert!(serving.duties.is_some(), "the restarted tenure runs duties");
+    assert_eq!(serving.owner.authority_report().state, State::Serving);
+    let record = fleet.fleet.cells[at].record_read();
+    assert!(record.attempts > 0);
+    assert_eq!(record.reach, crate::failover::records::Reach::Shared);
+}
+
+#[test]
+fn a_withdrawal_on_a_conflict_behind_the_fence_s_mark_is_an_exit_of_the_fence() {
+    use crate::failover::serving::{Cause, Deposing};
+    use crate::host::{Exit, Rerun};
+    driven(
+        &six(),
+        (&ALL, &[2]),
+        |_| {},
+        |mut fleet| {
+            restarted(&mut fleet, 2);
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            assert!(
+                duties_opened(&mut serving, &mut actors::duties),
+                "the duties' open"
+            );
+            fleet.fleet.end_owner_entry(2);
+            let marked = mark_ended_entry(&fleet.fleet, 2);
+            assert!(serving.detached(), "the device reads the fence's mark");
+            let n = fleet.fleet.config.shape.objects + 1;
+            let world = &mut fleet.fleet.cells[2].world;
+            let published = filled(world, &mut serving, n, &mut actors::duties_alone);
+            assert!(!published, "the fenced device completes no write");
+            assert!(!serving.conflicted.is_empty(), "a command met the conflict");
+            let exit = Exit::Rerun(Rerun::Withdrawn);
+            assert_eq!(serving.duty_exit, Some(exit));
+            let conflict = Some(Cause::Status(Deposing::Conflict));
+            assert_eq!(serving.owner.authority_report().withdrawal, conflict);
+            let fenced = serving.exit_seen.and_then(|(_, _, _, fenced, ..)| fenced);
+            assert_eq!(fenced, Some(marked));
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            let (.., records) = report.duties.exits.last().expect("the exit's row");
+            assert_eq!(records.withdrawal, conflict);
+            assert_eq!(hosts::unscripted_exit(&report), None);
+        },
+    );
+}
+
+/// Writes the takeover of the shard at `at` by `successor` behind the record's own tenure: the next attempt under
+/// the new owner, with no standby named.
+fn take_over_record(fleet: &Fleet<'_>, at: usize, successor: Host) {
+    let cell = &fleet.cells[at];
+    let key = Key::Shard(cell.placement.shard);
+    let stored = fleet.store.0.borrow().current(&key).cloned();
+    let item = stored.expect("a stored shard record");
+    let read = cell.decoded(&item);
+    let taken = ShardRecord {
+        owner: successor,
+        attempts: read.attempts + 1,
+        standby: None,
+        ..read
+    };
+    let write = Write::Exact {
+        expect: item.version,
+        value: taken.encode(),
+    };
+    let committed = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+}
+
+/// The fence marks the owner's ended entry, another host's takeover commits, and a command of the old owner then
+/// meets the conflict: the exit's turn samples a shard record that names the successor, and the exit is the
+/// fence's. A judge that asks the sampled record to name the tenure itself fails the run for an unscripted exit.
+#[test]
+fn a_withdrawal_on_a_conflict_behind_the_successor_s_write_is_an_exit_of_the_fence() {
+    use crate::failover::serving::{Cause, Deposing};
+    use crate::host::{Exit, Rerun};
+    driven(
+        &six(),
+        (&ALL, &[2]),
+        |_| {},
+        |mut fleet| {
+            restarted(&mut fleet, 2);
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            assert!(
+                duties_opened(&mut serving, &mut actors::duties),
+                "the duties' open"
+            );
+            let own = fleet.fleet.cells[2].record_read();
+            fleet.fleet.end_owner_entry(2);
+            let marked = mark_ended_entry(&fleet.fleet, 2);
+            let successor = fleet.fleet.cells[3].record_read().owner;
+            assert_ne!(successor, own.owner);
+            take_over_record(&fleet.fleet, 2, successor);
+            assert!(serving.detached(), "the device reads the fence's mark");
+            let n = fleet.fleet.config.shape.objects + 1;
+            let world = &mut fleet.fleet.cells[2].world;
+            let published = filled(world, &mut serving, n, &mut actors::duties_alone);
+            assert!(!published, "the fenced device completes no write");
+            assert!(!serving.conflicted.is_empty(), "a command met the conflict");
+            let exit = Exit::Rerun(Rerun::Withdrawn);
+            assert_eq!(serving.duty_exit, Some(exit));
+            let conflict = Some(Cause::Status(Deposing::Conflict));
+            assert_eq!(serving.owner.authority_report().withdrawal, conflict);
+            let seen = serving.exit_seen.expect("the exit's sample");
+            let later = (own.generation.get(), u64::from(own.attempts + 1) * 2);
+            assert_eq!((seen.0, seen.3), (later, Some(marked)));
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            assert_eq!(hosts::unscripted_exit(&report), None);
+        },
+    );
+}
+
+#[test]
+fn a_withdrawal_of_a_lapse_verified_behind_the_fence_s_end_is_an_exit_of_the_fence() {
+    use crate::failover::identity::Exhid;
+    use crate::failover::records::{AttachmentEvent, EventKind};
+    use crate::failover::serving::Cause;
+    use crate::failover::takeover::tests::{d_host, instance_of};
+    use crate::host::{Exit, Rerun};
+    driven(
+        &six(),
+        (&ALL, &[2]),
+        |_| {},
+        |mut fleet| {
+            restarted(&mut fleet, 2);
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            {
+                let mut faults = fleet.fleet.faults.store.borrow_mut();
+                faults.set_now(1);
+                faults.outage(Some(duty_actor(2)), 1, 2);
+            }
+            let mut standby = None;
+            rewrite_volume(&fleet.fleet, 2, |held, owner| {
+                let (_, entry) = held.latest(owner).expect("the owner's attach");
+                let (era, host) = (entry.era, d_host());
+                let seq = held.next;
+                held.next += 1;
+                held.events.push(AttachmentEvent {
+                    seq,
+                    kind: EventKind::Attach,
+                    host,
+                    era,
+                    instance: Some(instance_of(host)),
+                });
+                let pair = Pair {
+                    exhid: Exhid::new([0x5e; 16]).expect("a host ID"),
+                    key: held.attach_key(host).expect("the attach derives a key"),
+                };
+                let enrolled = held.enroll(host, pair, &reconcile::bounds());
+                let enrolled = enrolled.expect("the checked enrollment");
+                *held = enrolled.expect("a pair the attach has not enrolled");
+                standby = Some(pair);
+            });
+            let standby = standby.expect("the enrolled pair");
+            let mut table = serving.registry.borrow_mut();
+            table.entries.push(registrant(standby, 30, false));
+            drop(table);
+            let lapsed = |serving: &super::super::Serving<'_>| {
+                let authority = serving.owner.authority_report();
+                (authority.state, authority.withdrawal)
+                    == (State::Withdrawn, Some(Cause::Unverified))
+            };
+            let mut rounds = 0;
+            while !lapsed(&serving) {
+                let authority = serving.owner.authority_report();
+                assert!(
+                    rounds < 8 * WINDOW / ROUND_US,
+                    "the deferral lapses while the reads fail: {:?} {:?}",
+                    authority.state,
+                    authority.withdrawal
+                );
+                let exit = super::actors::duties(&mut serving);
+                assert_eq!(exit, None, "round {rounds}: no exit ahead of the lapse");
+                rounds += 1;
+            }
+            for round in 0..2 * DUTY_VIEW_US / ROUND_US {
+                let exit = super::actors::duties(&mut serving);
+                assert_eq!(exit, None, "round {round}: no exit while the reads fail");
+            }
+            fleet.fleet.end_owner_entry(2);
+            let ended = volume_version(&fleet.fleet, 2);
+            fleet.fleet.faults.store.borrow_mut().set_now(2);
+            let mut rounds = 0;
+            while serving.duty_exit.is_none() {
+                assert!(rounds < 64, "a turn behind the outage names the exit");
+                let _ = super::actors::duties(&mut serving);
+                rounds += 1;
+            }
+            let exit = Exit::Rerun(Rerun::Withdrawn);
+            assert_eq!(serving.duty_exit, Some(exit));
+            let withdrawal = serving.owner.authority_report().withdrawal;
+            assert_eq!(withdrawal, Some(Cause::Unverified));
+            let fenced = serving.exit_seen.and_then(|(_, _, _, fenced, ..)| fenced);
+            assert_eq!(fenced, Some(ended));
+            // A turn whose duties named an exit of their own, as for a store error, is not read as the lapse's.
+            serving.duties_named = true;
+            let (.., lapse) = serving.records_seen();
+            assert!(
+                !lapse,
+                "an exit the duties named in the turn that verified the lapse"
+            );
+            serving.duties_named = false;
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            let (.., records) = report.duties.exits.last().expect("the exit's row");
+            assert_eq!(records.withdrawal, Some(Cause::Unverified));
+            assert!(
+                records.lapse_verified,
+                "the exit's turn read the lapse verified"
+            );
+            assert_eq!(hosts::unscripted_exit(&report), None);
+        },
+    );
 }
 
 /// A tenure's serving duties are built as a deployed owner's are, under a capture policy, and the duties of a cell

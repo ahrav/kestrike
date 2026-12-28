@@ -431,6 +431,18 @@ raise it with the unit before you assign a larger `wall`.
 `LimitNOFILE=65536` exceeds the five descriptors the sweep holds per
 worker.
 
+A command line that `sim-host` refuses, the unit's `ExecStart` among
+them, prints its cause as `sim-host: ` with the cause and, behind it,
+`sim-host --help prints the commands and their options`, on standard
+error, and exits 64. The unit restarts such a start every 30 seconds,
+so its journal holds the cause and that line for each attempt.
+`sim-host --help`, or `-h`, as the only word prints the usage on
+standard output and exits 0. A flag's value of no bytes is refused:
+`--state "$STATE"` with the variable unset reads no directory. A word
+that is one of the command's own flags is no value either, so the flag
+ahead of it is named as lacking its value; a relative path of such a
+name is passed behind `./`, as `--state ./--bucket`.
+
 At start the runner moves itself into `runner/` under the unit's cgroup,
 enables the `cpu`, `memory` and `pids` controllers for that cgroup's
 children and for the children of `confirm/`, and passes the sibling
@@ -591,7 +603,13 @@ seconds when no document was read either.
 | `processes` | processes per worker (`--processes`), 1 to 4194304 |
 | `stint` | seconds per stint (`--for`), and the wait after a failure, 1 to 4294967295 |
 
-Any other field makes the document unreadable. The build comes from
+Any other field makes the document unreadable. A member whose value is of
+another type than its row states is refused by its name, as
+`the assignment's memory: invalid type: string "1GiB", expected u64`. A
+member given twice keeps the reader's own line, which names a
+`duplicate field` or gives the line and column of an earlier value of
+another type; where its last value is of another type, that value is
+refused by the member's name. The build comes from
 `current.json`. The whole copy takes force together, once the pair of
 its build and its profiles has a verdict that admits it. With the build
 and the set of `profiles` of the copy in force, that verdict stands, so
@@ -1395,7 +1413,7 @@ place.
    | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
    | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated with the same `COUNT`; each call that lands appends one entry, a `resolved` with the call's evidence. Read every entry added since the kept listing, not the last one alone: where one of them is a `harness` or a `release-blocker`, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
    | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2. Behind that look they meet a started `dispose`: `retire` ends one that still runs at its next look, which is exit 10, and a `dispose` that has ended by then keeps the exit this table gives its code |
-   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root`, `--finding` and `--dispositions` come together, the last a whole number |
+   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, `--root`, `--finding` and `--dispositions` come together, the last a whole number, and no flag takes an empty value, which an unset `STATE` or `BUILD` gives |
 
    The first form exits 0 with every root listed, 1 where a root's
    listing failed, and 2 and 64 as above.
@@ -2251,7 +2269,11 @@ partition below that, and `status` then exits 1 for each measured stint
 below 0.9 while the host sweeps at its partition's limit.
 
 `sim-host status --state DIR` prints the record with `share`,
-`root_share`, `stale`, `verdict` and `reasons` added. A reason whose
+`root_share`, `stale`, `age`, `verdict` and `reasons` added. `age` is the
+whole seconds from the record's `written` to the second `status` read
+its clock at, so a stale record states for how long the runner has
+written none; it prints `unknown` for a record with no `written` or one
+written ahead of that clock. A reason whose
 cause the record holds as a text ends with `: ` and that text: `phase`
 and a critical phase's name with the record's `reason`, `confirmation`
 and an outcome other than `idle` or `running` with its
@@ -2261,7 +2283,12 @@ and an outcome other than `idle` or `running` with its
 its whole length. `report` and the watch's host events copy these
 reasons. A missing field
 prints `unknown`; an error field with no error prints `null`. With no readable record it prints only `error` and
-`verdict: unknown`.
+`verdict: unknown`. The `error` names the path it read: `no health record:`
+with the record's path where the state directory holds none, `no health
+record: the state directory <DIR> does not exist` where nothing stands at
+`--state`, as at a mistyped path, and the record's path ahead of the
+cause where the record does not open, is no regular file, holds more
+than 1 MiB or does not parse.
 
 | Exit | When |
 | --- | --- |
@@ -2367,11 +2394,11 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks three of the
-   patches, two by the symbols of the NVMe archive and of the environment
-   archive and one by the code of the ENA driver's two queue release
-   functions, so it links an install built from a patch set that differs
-   in another patch and reports nothing. Take the patches from a
+   the host builds links it. The archive build checks each
+   patch by the symbols or the code of the install's archives, as the
+   documentation of `crates/spdk-sys` lists, and it links an install built
+   from another text of a patch that passes those checks and reports
+   nothing. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
    install's once `make install` has exited 0. A later build of the
@@ -2405,16 +2432,15 @@ Prepare the host once, as root unless a step says otherwise:
    git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/native/patches
    ```
 
-   The archive build keeps the flags of `campaign_fuzz` in
-   `scripts/rust-lane.sh`,
-   AddressSanitizer with coverage counters, and adds two for this host.
+   The archive build takes the flags that `campaign_fuzz` in
+   `scripts/rust-lane.sh` gives the worker on an aarch64 host:
+   AddressSanitizer with coverage counters, and two of the architecture.
    `-C target-feature=+lse` compiles atomic operations to the LSE
    instructions of the host's cores. `-Clink-arg=-Wl,-z,start-stop-gc`
    lets GNU `ld` drop libFuzzer's unused entry point; a link that keeps
    it fails on the undefined `rust_fuzzer_test_input`. `RUSTFLAGS`
    replaces the flags a Cargo configuration file sets, so every flag is
-   named here. Compare the flags through `-Cdebug-assertions` with the
-   lane script before each build:
+   named here. Compare the flags with the lane script before each build:
 
    ```sh
    # as fuzz, in /data/fuzz-src
@@ -2802,3 +2828,17 @@ little free space; the case of the reserve's refusal reads the free
 space of its state file system and passes a reserve above it.
 The one-host run of the pinned image and the two-host check are the
 end-to-end checks.
+
+The unit tests make their scratch directories under `TMPDIR`, or `/tmp`
+where it is unset, and the `host` target makes its cases' directories
+under `tmp` of Cargo's target directory, `target/tmp` by default,
+whatever `TMPDIR` reads, both by the rule `run` holds its state
+directory to: `TMPDIR`, or that `tmp`, and each directory above it up to
+`/` belongs to root or to the user who runs the tests, and its group or
+others can write it only where it is sticky. Where a user namespace
+shows root's directories under another user ID, as it can show `/home`
+and `/tmp`, each unit test that makes a scratch directory under one of
+them fails with `<directory> holds <scratch directory> and belongs to
+another user`. Run the unit tests with `TMPDIR` set to a directory that
+meets the rule; the `host` target needs a target directory that meets
+it.

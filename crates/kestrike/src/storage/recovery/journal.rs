@@ -179,6 +179,13 @@ impl JournalWords {
         };
         self.block_write().is_some() && !self.bound().is_some_and(opens)
     }
+
+    /// The bound layout reserves its trailing `delta_blocks` units for delta blocks.
+    pub(crate) fn delta_region(&self, units: u64) -> Option<std::ops::Range<u64>> {
+        let bound = self.bound().filter(|bound| bound.units == units)?;
+        let blocks = delta_blocks(&bound);
+        (blocks > 0).then(|| units - blocks..units)
+    }
 }
 
 /// A pool-gate holder's view of every slot's position word and the shared words.

@@ -143,6 +143,18 @@ pub(crate) fn stations_charge(peers: usize) -> usize {
     peers.saturating_mul(size_of::<Station>())
 }
 
+/// Whether two of `peers`, each an address and the first of its `ports` consecutive UDP ports, share an address with overlapping port ranges, so that a frame could name either. [`Wire::new`] refuses such a pair as [`WireError::Overlap`], and this is the comparison of two slots of its source table, so a caller that refuses a configuration ahead of the wire's stage asks this same question and copies no comparison. The peers share one count of ports, so where two of them overlap, two that stand next to each other in the order of their addresses and first ports overlap as well: the check sorts a copy of the list and compares neighbours.
+pub(crate) fn overlapping(peers: &[(std::net::Ipv4Addr, u16)], ports: u16) -> bool {
+    let source = |&(ip, port): &(std::net::Ipv4Addr, u16)| Source {
+        ip: u32::from(ip),
+        port: u32::from(port),
+        range: u32::from(ports) << 16,
+    };
+    let mut sources: Vec<Source> = peers.iter().map(source).collect();
+    sources.sort_unstable_by_key(|source| (source.ip, source.port));
+    sources.windows(2).any(|pair| pair[0].overlaps(pair[1]))
+}
+
 impl<'c> Wire<'c> {
     /// The addressing of `local` and its `peers`, indexed by [`PeerId`],
     /// charging its source table and header templates to `budget`.

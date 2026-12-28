@@ -563,8 +563,9 @@ pub(super) fn led_by(
 /// of an unreaped leader names it and the group it leads. The read depends on what the stop
 /// did:
 ///
-/// - `process::Unstopped::Refused` preserves the caller's hold on the leader. `process::held`
-///   checks that hold without reaping the leader, and a failed check counts as a held leader.
+/// - `process::Unstopped::Refused` preserves the caller's hold on the leader, and
+///   `process::held` preserves it during the check. `stopped` sends SIGKILL to the group and
+///   leader only when the check returns `Ok(Held::Running)` or `Ok(Held::Ended(_))`.
 /// - Every other failure can stand behind a wait of the stop, so `stopped` reads the handle,
 ///   whose answer is the leader's own: a leader that runs has its group ended.
 ///
@@ -587,7 +588,7 @@ pub(super) fn stopped(
         }
         Err(Unstopped::Refused(error)) => {
             let held = process::held(child.id());
-            (error, !matches!(held, Ok(Held::Gone)))
+            (error, matches!(held, Ok(Held::Running | Held::Ended(_))))
         }
         Err(Unstopped::Failed(error)) => (error, matches!(child.try_wait(), Ok(None))),
     };

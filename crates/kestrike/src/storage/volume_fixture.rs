@@ -166,7 +166,7 @@ pub(crate) fn pools_maintained<P: super::os::Platform>(
 }
 
 #[cfg(test)]
-fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
+pub(crate) fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
     let validated = buffer_config(pools).validate().expect("valid");
     BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
         .expect("arena")
@@ -465,11 +465,18 @@ impl super::ServingClock for ServingTime {
 ///
 /// # Panics
 ///
-/// When the bootstrap refuses or stays unfinished after 64 rounds; the outcome is read once more after the last.
+/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus one round per metadata unit in the prefix.
 #[cfg(test)]
 pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
-    for round in 0..=ROUNDS {
+    let prefix = volume
+        .storage()
+        .pool()
+        .descriptor()
+        .geometry
+        .metadata_units();
+    let rounds = u64::from(ROUNDS) + prefix;
+    for round in 0..=rounds {
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
                 let feed = volume.storage().feed;
@@ -488,7 +495,7 @@ pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
             MetadataOutcome::Bootstrapping => {}
             outcome => panic!("the bootstrap ended {outcome:?}\n{}", control.describe()),
         }
-        if round == ROUNDS {
+        if round == rounds {
             break;
         }
         // Outside the controller's rounds, so a test's generated schedule orders the same rounds with or without the bootstrap before them.
@@ -907,6 +914,21 @@ pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery:
         .map(|root| root.map(|(format, _)| format))
 }
 
+/// # Panics
+///
+/// Panics when either root of `store` does not decode or the two roots carry different format IDs.
+#[cfg(test)]
+pub(crate) fn committed_label(store: &Media) -> crate::failover::records::Label {
+    let [Some(id), Some(other)] = root_formats(store, IO_UNIT as u32) else {
+        panic!("the device holds two roots");
+    };
+    assert_eq!(id, other, "both roots carry one format ID");
+    crate::failover::records::Label {
+        state: crate::failover::records::LabelState::Committed,
+        id,
+    }
+}
+
 #[cfg(test)]
 pub(crate) use super::recovery::Undecodable as RootRefusal;
 
@@ -997,7 +1019,7 @@ pub(crate) fn probed_root(store: &Media, slot: super::recovery::Slot) -> RootPro
 }
 
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.
-pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
+pub(crate) fn fenced(covered: &[[u8; 32]]) -> std::sync::Arc<super::cache::coverage::Coverage> {
     fenced_over(covered, (0, 0))
 }
 
@@ -1005,7 +1027,7 @@ pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
 pub(crate) fn fenced_over(
     covered: &[[u8; 32]],
     (low, high): (u64, u64),
-) -> super::cache::coverage::Coverage {
+) -> std::sync::Arc<super::cache::coverage::Coverage> {
     use super::cache::coverage::{Coverage, Interval, Limits, merged};
     let limits = Limits {
         intervals: 4,
@@ -1016,7 +1038,7 @@ pub(crate) fn fenced_over(
         crate::failover::records::CoveragePage::default(),
         |page, key| merged(&page, (*key, interval), limits).unwrap(),
     );
-    Coverage::of_pages(std::num::NonZeroU16::MIN, &[page])
+    std::sync::Arc::new(Coverage::of_pages(std::num::NonZeroU16::MIN, &[page]))
 }
 
 /// A layout over `storage`'s metadata units: three slots of two units, each holding one data unit's entries, the

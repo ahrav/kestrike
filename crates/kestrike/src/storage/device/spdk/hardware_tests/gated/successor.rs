@@ -35,6 +35,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::retire::Target;
 use crate::failover::standbys::{Population, Zone};
 use crate::host::incarnation::{Device, Waiting};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Inputs, Link};
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
@@ -280,6 +281,10 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
             return Err(format!(
                 "start {before} left an open record and entered no tenure"
             ));
+        }
+        // A start with neither record is a try only where no other record of an entered owner stands for it.
+        if let Some(name) = super::hold::left(dir, before)? {
+            return Err(format!("{name} stands with no tenure record of its start"));
         }
         boot(before)?;
         tries += 1;
@@ -584,7 +589,7 @@ impl Taking {
         (lock, pair): (&crate::bind::OwnerLock, Pair),
         inputs: &Inputs,
         (client, local): (&mut Client<S, L>, &FreshRecords<'_>),
-        (arena, clock): (&BufferArena<TestPlatform>, &dyn ServingClock),
+        (arena, clock, time): (&BufferArena<TestPlatform>, &dyn ServingClock, &Source<'_>),
     ) -> Result<(), Refusal> {
         let Some(words) = &self.words else {
             return Ok(());
@@ -640,11 +645,16 @@ impl Taking {
             let ticks = crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME);
             ticks.map_or(u64::MAX, |ticks| ticks / 1_000)
         };
+        let mut plane = crate::failover::fresh::tests::plane_of(&holder);
         let waited = crate::host::incarnation::standby(
-            (&gate, &standby),
-            (&link, crate::host::link::tests::run(std::process::id())),
-            (inputs, &|_| None),
-            (client, local),
+            (&gate, &standby, time),
+            (
+                &link,
+                crate::host::link::tests::run(std::process::id()),
+                &mut crate::host::Settling::new(false),
+            ),
+            (inputs, &|_| None, &mut |_, _, _, _| Ok(())),
+            (client, &mut plane, local),
             Device {
                 connect,
                 arena,
@@ -1397,6 +1407,7 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
+    let var: Var<'_> = &cell::passed_once(var);
     let read = taken(var, takes).and_then(|words| match words {
         Some(_) => Words::passed(var),
         None => Ok(Vec::new()),
@@ -1409,7 +1420,6 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
         true => OWNER_CASE,
         false => RESTART_CASE,
     };
-    let var: Var<'_> = &super::instant::once(var, Reader::name("BYTES"));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),

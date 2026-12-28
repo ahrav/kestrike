@@ -11,7 +11,7 @@ use kestrike::failover::rollout::Family;
 use kestrike::soak::{
     BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, Selected, SoakConfig, complain,
     device_acceptance, environment_refusal, exit_status, helped, names_mappings, no_iommu,
-    selected, soak_bound, soak_status, startup_notice,
+    owner_clock_reading, selected, soak_bound, soak_status, startup_notice,
 };
 use kestrike::version::{self, Access, Format};
 
@@ -43,7 +43,7 @@ fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
                 given: false,
             });
         }
-        Some(text) => text.to_str()?.parse().ok()?,
+        Some(text) => kestrike::bind::canonical_number(text.as_encoded_bytes())?,
     };
     Some(Given { value, given: true })
 }
@@ -81,18 +81,32 @@ fn named(run: impl FnOnce() -> u8) -> u8 {
     }
 }
 
+fn clock_reading() -> u8 {
+    match owner_clock_reading() {
+        Ok((status, line)) => match helped(&line) {
+            (0, None) => status,
+            undelivered => ended(undelivered),
+        },
+        Err(error) => {
+            complain(format_args!("kestrike-soak: {error}"));
+            2
+        }
+    }
+}
+
 fn status() -> u8 {
     let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
     let words = std::env::args_os().skip(1);
-    let run = || named(|| soak(std::env::var_os, ran));
+    let run = || named(|| soak(std::env::var_os, REVISION, ran));
     let accept = |selector: &OsStr| named(|| acceptance(selector));
     match selected(words, selector.as_deref(), run, accept) {
         Ok(Selected::Ran(status)) => status,
         Ok(Selected::Version) => version::answer("kestrike-soak", REVISION, &FORMATS),
         Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
+        Ok(Selected::Clock) => named(clock_reading),
         Ok(Selected::Refused(word)) => {
             complain(format_args!(
-                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists"
+                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
             ));
             2
         }
@@ -132,7 +146,11 @@ fn ran(run: Run<'_>) -> Ran {
     soak_status(outcome, receipt)
 }
 
-fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_>) -> Ran) -> u8 {
+fn soak(
+    read: impl Fn(&'static str) -> Option<OsString>,
+    revision: Option<&'static str>,
+    ran: impl FnOnce(Run<'_>) -> Ran,
+) -> u8 {
     let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
         read("KESTRIKE_MAPPINGS"),
         read("KESTRIKE_SOAK_RECEIPT"),
@@ -155,7 +173,7 @@ fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_
         receipt: Path::new(&receipt),
         config,
         bound,
-        taken: InForce::soak(seconds, seed, allow_no_iommu, stated),
+        taken: InForce::soak(revision, seconds, seed, allow_no_iommu, stated),
     }))
 }
 
@@ -201,7 +219,7 @@ mod tests {
                 .find(|(given, _)| *given == name)
                 .map(|(_, value)| value.into()),
         };
-        let status = soak(read, |run| {
+        let status = soak(read, None, |run| {
             assert_eq!(
                 (run.mappings, run.receipt),
                 (Path::new("state/mappings"), Path::new("receipt"))
@@ -258,5 +276,62 @@ mod tests {
         for refused in [(SECONDS, "0"), (SECONDS, "a minute"), (SEED, "-1")] {
             assert_eq!(asked(&[refused], (0, None)), (2, None), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn a_run_s_inputs_for_its_receipt_hold_the_revision_its_build_recorded() {
+        const BUILT: &str = "0123456789abcdef0123456789abcdef01234567";
+        fn default<T>(value: T) -> Given<T> {
+            Given {
+                value,
+                given: false,
+            }
+        }
+        let read = |name: &'static str| match name {
+            "KESTRIKE_MAPPINGS" => Some("state/mappings".into()),
+            "KESTRIKE_SOAK_RECEIPT" => Some("receipt".into()),
+            _ => None,
+        };
+        let taken =
+            |revision| InForce::soak(revision, default(60), default(1), default(false), |_| None);
+        assert_ne!(
+            taken(Some(BUILT)),
+            taken(None),
+            "premise: the inputs of two builds differ"
+        );
+        for revision in [Some(BUILT), None] {
+            let mut handed = None;
+            let status = soak(read, revision, |run| {
+                handed = Some(run.taken);
+                (0, None)
+            });
+            assert_eq!((status, handed), (0, Some(taken(revision))), "{revision:?}");
+        }
+    }
+
+    #[test]
+    fn the_seconds_and_the_seed_take_the_one_decimal_spelling_of_their_number() {
+        const SECONDS: &str = "KESTRIKE_SOAK_SECONDS";
+        const SEED: &str = "KESTRIKE_SOAK_SEED";
+        const GREATEST: &str = "18446744073709551615";
+        for name in [SECONDS, SEED] {
+            for value in ["+3", "003", "00", "18446744073709551616"] {
+                let refused = [(name, value)];
+                assert_eq!(asked(&refused, (0, None)), (2, None), "{refused:?}");
+            }
+            let (status, handed) = asked(&[(name, GREATEST)], (0, None));
+            let (run, seed, ..) = handed.expect("a run with the greatest number");
+            let taken = match name {
+                SECONDS => run.as_secs(),
+                _ => seed,
+            };
+            assert_eq!((status, taken), (0, u64::MAX), "{name}");
+        }
+        let (status, handed) = asked(&[(SEED, "0")], (0, None));
+        assert_eq!(
+            (status, handed.map(|(_, seed, ..)| seed)),
+            (0, Some(0)),
+            "a seed of zero"
+        );
     }
 }

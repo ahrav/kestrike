@@ -17,6 +17,7 @@ const REFUSED: &str =
 const HELD: &str =
     "authority-unconfirmed-1111111111111111111111111111111111111111111111111111111111111111.tmp";
 const PROOF: &str = "bytes its record's proof refuses";
+const KEPT: &str = "kept the staging entry \"mappings.tmp\": ";
 const SPELLING: &str = "another spelling of a record's staging name";
 
 fn scratch(name: &str) -> PathBuf {
@@ -76,6 +77,14 @@ fn listed(dir: &Path) -> Vec<String> {
 
 fn reports(kept: &[KeptStaging]) -> Vec<String> {
     kept.iter().map(ToString::to_string).collect()
+}
+
+fn removed(name: &str, user: u32, bytes: usize) -> String {
+    let held = match bytes {
+        0 => "empty".to_owned(),
+        _ => format!("{bytes} bytes that its record's proof accepts"),
+    };
+    format!("removed the staging entry {name:?}: a file of user {user} with one name, {held}")
 }
 
 /// `Foreign` marks an entry outside the owner's records. The sweep skips such entries.
@@ -170,7 +179,7 @@ const ROWS: [(&str, Plant, Swept); 32] = [
     ),
     (
         "authority.tmp",
-        |at| drop(std::os::unix::net::UnixListener::bind(at).unwrap()),
+        |at| super::fixture::make_socket(at),
         Swept::Kept("a socket"),
     ),
     (
@@ -256,6 +265,7 @@ fn the_sweep_removes_an_empty_or_whole_staging_file_of_the_owner_and_keeps_and_n
         sample(None).write(&dir.join("mappings")).unwrap();
         let record = fs::read(dir.join("mappings")).unwrap();
         plant(&dir.join(name));
+        let planted = fs::symlink_metadata(dir.join(name)).unwrap().len();
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
@@ -269,7 +279,10 @@ fn the_sweep_removes_an_empty_or_whole_staging_file_of_the_owner_and_keeps_and_n
         assert_eq!(fs::read(dir.join("mappings")).unwrap(), record, "{name}");
         fs::remove_dir_all(&dir).unwrap();
         let (listing, report) = match swept_as {
-            Swept::Removed => (vec!["mappings".to_owned()], vec![]),
+            Swept::Removed => (
+                vec!["mappings".to_owned()],
+                vec![removed(name, owner, planted as usize)],
+            ),
             Swept::Kept(cause) => (
                 listed_with(name),
                 vec![format!("kept the staging entry {name:?}: {cause}")],
@@ -315,8 +328,10 @@ fn the_sweep_removes_a_digest_named_stage_only_under_the_name_its_record_derives
     fs::remove_dir_all(&dir).unwrap();
     let mut reported = reports(&kept);
     reported.sort();
-    let mut expected =
-        [REFUSED, HELD].map(|name| format!("kept the staging entry {name:?}: {PROOF}"));
+    let mut expected = [REFUSED, HELD]
+        .map(|name| format!("kept the staging entry {name:?}: {PROOF}"))
+        .to_vec();
+    expected.extend([&refusal, &hold].map(|name| removed(name, owner, authority_bytes().len())));
     expected.sort();
     assert_eq!(reported, expected);
     let mut stood = vec![REFUSED.to_owned(), HELD.to_owned()];
@@ -356,6 +371,10 @@ fn the_sweep_keeps_and_names_a_device_node_of_the_owner_at_a_staging_name() {
     if made != 0 {
         let refused = std::io::Error::last_os_error();
         fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            matches!(refused.raw_os_error(), Some(libc::EPERM | libc::EACCES)),
+            "the node's creation failed otherwise than for the caller's privilege: {refused}"
+        );
         return super::fixture::not_run(&format!(
             "the directory takes no character device node 0:0 from this user: {refused}"
         ));
@@ -486,7 +505,8 @@ fn the_owner_sweep_holds_a_staging_file_to_the_filesystem_uid_of_its_status_and_
         let stands = vec!["mappings.tmp".to_owned()];
         match read {
             Ok(owner) if owner == user => {
-                assert_eq!((kept, names), (vec![], vec![]), "{name}");
+                let gone = vec![removed("mappings.tmp", user, 0)];
+                assert_eq!((kept, names), (gone, vec![]), "{name}");
             }
             Ok(_) => {
                 let another =
@@ -524,7 +544,8 @@ fn the_owner_sweep_reads_its_user_on_a_thread_whose_name_is_no_utf_8() {
         let kept = reports(&super::mappings::sweep(&held, &OWNER_RECORDS));
         let names = listed(&dir);
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(kept, Vec::<String>::new());
+        let user = fs::metadata("/proc/thread-self").unwrap().uid();
+        assert_eq!(kept, [removed("mappings.tmp", user, 0)]);
         assert_eq!(names, Vec::<String>::new(), "the sweep removed the file");
     })
     .join()
@@ -569,7 +590,11 @@ fn the_sweep_s_allocations_do_not_grow_with_the_plain_entries_of_its_directory()
         let names = listed(&dir).len();
         drop(held);
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(reports(&kept), Vec::<String>::new(), "{count}");
+        assert_eq!(
+            reports(&kept),
+            [removed("mappings.tmp", user, 0)],
+            "{count}"
+        );
         assert_eq!(
             names, count,
             "{count}: the sweep removed the empty staging file"
@@ -590,15 +615,17 @@ fn a_failed_unlink_keeps_its_staging_file_and_a_failed_sync_is_reported_behind_t
         (
             RecordStep::Unlink,
             vec!["mappings.tmp"],
+            vec![],
             "kept the staging entry \"mappings.tmp\": its unlink failed",
         ),
         (
             RecordStep::DirectorySync,
             vec![],
+            vec![removed("mappings.tmp", owner, 0)],
             "the directory sync behind the staging sweep's unlinks failed",
         ),
     ];
-    for (step, left, report) in rows {
+    for (step, left, gone, report) in rows {
         let dir = scratch("failed-step");
         private(&dir.join("mappings.tmp"), b"");
         SCRIPT.set(Some(Script {
@@ -614,10 +641,9 @@ fn a_failed_unlink_keeps_its_staging_file_and_a_failed_sync_is_reported_behind_t
         assert!(reached.contains(&failed), "{reached:?}");
         assert_eq!(names, left, "{step:?}");
         let reported = reports(&kept);
-        assert!(
-            matches!(&reported[..], [line] if line.starts_with(report)),
-            "{step:?}: {reported:?}"
-        );
+        let (failed, removals) = reported.split_last().unwrap();
+        assert_eq!(removals, gone, "{step:?}: the removals reported");
+        assert!(failed.starts_with(report), "{step:?}: {reported:?}");
     }
 }
 
@@ -637,7 +663,15 @@ fn the_owner_lock_removes_a_whole_and_an_empty_staging_file_and_the_next_writes_
     let written = (listed(&dir), fs::read(dir.join("authority")).unwrap());
     drop(lock);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(kept, Vec::<String>::new());
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let mut gone = [
+        removed("mappings.tmp", user, mappings_bytes().len()),
+        removed("authority.tmp", user, 0),
+    ];
+    gone.sort();
+    let mut kept = kept;
+    kept.sort();
+    assert_eq!(kept, gone);
     assert_eq!(swept_names, ["bind.lock"]);
     assert_eq!(
         written,
@@ -648,6 +682,285 @@ fn the_owner_lock_removes_a_whole_and_an_empty_staging_file_and_the_next_writes_
             authority
         )
     );
+}
+
+fn volume_bytes(volume: &str, boot: u8) -> Vec<u8> {
+    let dir = scratch("encoded-volume");
+    let mut record = sample(None);
+    record.boot = format!("6f2a9a1c-0000-4000-8000-00000000000{boot}");
+    let nvme = record.nvme.as_mut().unwrap();
+    nvme.volume = format!("vol-{volume}");
+    nvme.serial = format!("vol{volume}");
+    record.write(&dir.join("mappings")).unwrap();
+    let bytes = fs::read(dir.join("mappings")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    bytes
+}
+
+#[test]
+fn the_owner_lock_keeps_and_names_a_whole_staged_record_of_another_volume_than_the_record_beside_it()
+ {
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let (own, later, other) = (
+        volume_bytes("0123456789abcdef0", 1),
+        volume_bytes("0123456789abcdef0", 2),
+        volume_bytes("0fedcba9876543210", 1),
+    );
+    assert_ne!(own, later, "premise: the two records of one volume differ");
+    let unread = b"format=4\ninstance=cut".to_vec();
+    let rows = [
+        ("the directory's volume", Some(&own), &later, true),
+        ("another volume", Some(&own), &other, false),
+        ("no record beside it", None, &other, true),
+        (
+            "a record beside it that does not parse",
+            Some(&unread),
+            &other,
+            false,
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (case, beside, staged, gone) in rows {
+        let dir = scratch("other-volume");
+        if let Some(beside) = beside {
+            private(&dir.join("mappings"), beside);
+        }
+        private(&dir.join("mappings.tmp"), staged);
+        let mut lock = OwnerLock::acquire(&dir).unwrap();
+        let report = reports(&lock.take_kept());
+        let left = fs::read(dir.join("mappings.tmp")).ok();
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        let line = match (case, gone) {
+            (_, true) => removed("mappings.tmp", user, staged.len()),
+            ("another volume", false) => {
+                format!("{KEPT}a whole record of another volume than the record beside it")
+            }
+            _ => format!("{KEPT}its read failed: the record beside it does not read: Format("),
+        };
+        let stated = matches!(&report[..], [only] if only.starts_with(&line) && (gone == only.starts_with("removed ")));
+        let whole = case == "a record beside it that does not parse" || report == [line];
+        seen.push((case, stated && whole, left));
+        expected.push((case, true, (!gone).then(|| staged.clone())));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the case, the one report line reads as stated, the staged bytes that stand)"
+    );
+}
+
+fn client_bytes(id: &str, boot: u8) -> Vec<u8> {
+    let dir = scratch("encoded-client");
+    let mut record = sample(None);
+    record.boot = format!("6f2a9a1c-0000-4000-8000-00000000000{boot}");
+    record.nvme = None;
+    let mut bound = eni(1);
+    bound.eni.id = id.to_owned();
+    record.eni = Some(bound);
+    record.write(&dir.join("mappings")).unwrap();
+    let bytes = fs::read(dir.join("mappings")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    bytes
+}
+
+fn unnamed(record: &[u8]) -> Vec<u8> {
+    let text = std::str::from_utf8(record).unwrap();
+    replaced_once(
+        text,
+        "nvme.volume=vol-0123456789abcdef0\n",
+        "nvme.volume=\n",
+    )
+    .into_bytes()
+}
+
+const WITNESS: &str = "its read failed: the record beside it is no witness: ";
+const MIXED: &str =
+    "a whole record with a volume beside a record with none, or with none beside a record with one";
+
+#[test]
+fn the_owner_lock_keeps_a_whole_staged_record_that_no_admitted_record_beside_it_shows_to_be_its_own()
+ {
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let (own, later) = (
+        volume_bytes("0123456789abcdef0", 1),
+        volume_bytes("0123456789abcdef0", 2),
+    );
+    let (client, client_later, other_client) = (
+        client_bytes("eni-0123456789abcdef0", 1),
+        client_bytes("eni-0123456789abcdef0", 2),
+        client_bytes("eni-0fedcba9876543210", 2),
+    );
+    let (blank, blank_later) = (unnamed(&own), unnamed(&later));
+    let idless = |record: &[u8]| {
+        let text = std::str::from_utf8(record).unwrap();
+        replaced_once(text, "eni.id=eni-0123456789abcdef0\n", "eni.id=\n").into_bytes()
+    };
+    let (anonymous, anonymous_later) = (idless(&client), idless(&client_later));
+    for parsed in [&blank, &blank_later] {
+        let text = std::str::from_utf8(parsed).unwrap();
+        let volume = Mappings::parsed(text).map(|record| record.nvme.map(|nvme| nvme.volume));
+        assert_eq!(
+            volume.ok(),
+            Some(Some(String::new())),
+            "premise: a record with an empty volume parses"
+        );
+    }
+    let held = |mode: u32| {
+        format!(
+            "{KEPT}{WITNESS}it is user {user}'s, with mode {mode:04o}, where user {user} or root is to own it \
+             and no other user is to write it"
+        )
+    };
+    let rows = [
+        ("the directory's volume", &own, 0o600, &later, None),
+        (
+            "a record beside it that its group can write",
+            &own,
+            0o620,
+            &later,
+            Some(held(0o620)),
+        ),
+        (
+            "a record beside it that others can write",
+            &own,
+            0o602,
+            &later,
+            Some(held(0o602)),
+        ),
+        (
+            "two records of one text that is no volume ID",
+            &blank,
+            0o600,
+            &blank_later,
+            Some(format!("{KEPT}{WITNESS}it names no volume ID: \"\"")),
+        ),
+        (
+            "two records of no volume and one text that is no ENI ID",
+            &anonymous,
+            0o600,
+            &anonymous_later,
+            Some(format!("{KEPT}{WITNESS}it names no ENI ID: \"\"")),
+        ),
+        (
+            "two records of one ENI and no volume",
+            &client,
+            0o600,
+            &client_later,
+            None,
+        ),
+        (
+            "two records of no volume and two ENIs",
+            &client,
+            0o600,
+            &other_client,
+            Some(format!(
+                "{KEPT}a whole record of another ENI than the record beside it"
+            )),
+        ),
+        (
+            "a record of a volume beside a record of an ENI alone",
+            &client,
+            0o600,
+            &later,
+            Some(format!("{KEPT}{MIXED}")),
+        ),
+        (
+            "a record of an ENI alone beside a record of a volume",
+            &own,
+            0o600,
+            &client_later,
+            Some(format!("{KEPT}{MIXED}")),
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (case, beside, mode, staged, kept) in rows {
+        let dir = scratch("witness");
+        private(&dir.join("mappings"), beside);
+        fs::set_permissions(dir.join("mappings"), fs::Permissions::from_mode(mode)).unwrap();
+        private(&dir.join("mappings.tmp"), staged);
+        let mut lock = OwnerLock::acquire(&dir).unwrap();
+        let report = reports(&lock.take_kept());
+        let left = fs::read(dir.join("mappings.tmp")).ok();
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        let stands = left.map(|left| left == *staged);
+        seen.push((case, report, stands));
+        let line = kept.clone();
+        let line = line.unwrap_or_else(|| removed("mappings.tmp", user, staged.len()));
+        expected.push((case, vec![line], kept.map(|_| true)));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the case, the report, whether the stage stands with its bytes)"
+    );
+}
+
+#[test]
+fn the_volume_proof_takes_no_witness_whose_mount_does_not_read_or_that_another_user_owns() {
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let (own, later) = (
+        volume_bytes("0123456789abcdef0", 1),
+        volume_bytes("0123456789abcdef0", 2),
+    );
+    let dir = scratch("witness-place");
+    private(&dir.join("mappings"), &own);
+    private(&dir.join("mappings.tmp"), &later);
+    let held = HeldDirectory::open(&dir).unwrap();
+    let faulted = |_: &[u8], staged: &fs::File| {
+        super::held_directory::UNREAD.set(Some(libc::EIO));
+        Mappings::staged_beside(&held, user, staged)
+    };
+    let [mappings, _] = OWNER_RECORDS;
+    let family = super::mappings::Family {
+        whole: &faulted,
+        ..mappings
+    };
+    let unread = swept(&held, user, &[family]);
+    let took = super::held_directory::UNREAD.take().is_none();
+    assert!(took, "the proof's read of the witness took the fault");
+    let unread = (
+        reports(&unread),
+        unread
+            .iter()
+            .map(KeptStaging::misplaced)
+            .collect::<Vec<_>>(),
+        fs::read(dir.join("mappings.tmp")).ok() == Some(later),
+    );
+    let proof = |owner: u32| {
+        let staged = fs::File::open(dir.join("mappings.tmp")).unwrap();
+        Mappings::staged_beside(&held, owner, &staged).map_err(|error| error.to_string())
+    };
+    let other = user.checked_add(1).unwrap();
+    let (by_owner, by_other) = (proof(user), proof(other));
+    drop(held);
+    fs::remove_dir_all(&dir).unwrap();
+    let error = std::io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        unread,
+        (
+            vec![format!(
+                "{KEPT}its read failed: the mount of the file mappings or of its directory could not be read: \
+                 {error}"
+            )],
+            vec![true],
+            true
+        ),
+        "(the report, each line's misplaced answer, whether the stage stands with its bytes)"
+    );
+    assert_eq!(by_owner, Ok(true));
+    let refused = format!(
+        "the record beside it is no witness: it is user {user}'s, with mode 0600, where user {other} or \
+         root is to own it and no other user is to write it"
+    );
+    match user {
+        0 => assert_eq!(by_other, Ok(true)),
+        _ => assert_eq!(by_other, Err(refused)),
+    }
 }
 
 #[test]
@@ -679,7 +992,7 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     private(&dir.join("mappings.tmp"), &mappings_bytes());
     super::mappings::PROCFS_USER.set(Some(("/proc/self", other)));
     let acquired = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
-    let removed = listed(&dir);
+    let swept_names = listed(&dir);
     private(&dir.join("authority.tmp"), &authority_bytes());
     let opened = fs::File::open(&dir).unwrap();
     let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
@@ -689,8 +1002,11 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     super::mappings::PROCFS_USER.set(None);
     let kept = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(acquired.unwrap(), Vec::<String>::new());
-    assert_eq!(removed, ["bind.lock"]);
+    assert_eq!(
+        acquired.unwrap(),
+        [removed("mappings.tmp", user, mappings_bytes().len())]
+    );
+    assert_eq!(swept_names, ["bind.lock"]);
     let kept_of = |name: &str| format!("kept the staging entry {name:?}: a file of user {user}");
     assert_eq!(
         at_leader,
@@ -761,18 +1077,48 @@ fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
     let dir = scratch("unchecked");
     drop(OwnerLock::acquire(&dir).unwrap());
     private(&dir.join("mappings.tmp"), b"");
-    let entry = dir.join("bind.lock");
-    let ahead = super::replay_control::ahead_of("ownerLockLook", move || {
-        fs::remove_file(&entry).unwrap();
-        private(&entry, b"");
-    });
+    let (runs, kept) = (std::rc::Rc::default(), std::rc::Rc::default());
+    super::lock_name_tests::replace_ahead_of_each_look(
+        dir.join("bind.lock"),
+        std::rc::Rc::clone(&runs),
+        std::rc::Rc::clone(&kept),
+    );
+    let refused = OwnerLock::acquire(&dir).map(drop);
+    kept.borrow_mut().clear();
+    let named = refused
+        .as_ref()
+        .err()
+        .and_then(super::lock::LockNameRefusal::of);
+    let names = listed(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (runs.get(), named),
+        (4, Some(super::lock::LockNameRefusal { tries: 4 })),
+        "(replacements of the lock entry, the refusal)"
+    );
+    assert_eq!(names, ["bind.lock", "mappings.tmp"]);
+}
+
+#[test]
+fn an_acquire_the_directory_s_lock_refuses_leaves_the_staging_files_as_they_stand() {
+    let _live = super::fixture::Live::enter();
+    let dir = scratch("unchecked-directory");
+    drop(OwnerLock::acquire(&dir).unwrap());
+    private(&dir.join("mappings.tmp"), b"");
+    let reader = fs::File::open(&dir).unwrap();
+    let alone = super::lock::alone_on(&reader, super::lock::DIRECTORY_BYTE).ok();
     let refused = OwnerLock::acquire(&dir)
         .map(drop)
         .map_err(|error| error.kind());
-    drop(ahead);
+    drop(reader);
     let names = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(refused, Err(std::io::ErrorKind::Other));
+    assert_eq!(
+        alone,
+        Some(true),
+        "premise: the reader holds the byte alone"
+    );
+    assert_eq!(refused, Err(std::io::ErrorKind::WouldBlock));
     assert_eq!(names, ["bind.lock", "mappings.tmp"]);
 }
 
@@ -917,7 +1263,11 @@ fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothin
         let names = listed(&dir);
         let left = displaced.map(|name| fs::read(dir.join(name)).unwrap());
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(reports(&kept), [""; 0], "{sweep}: no entry is reported");
+        assert_eq!(
+            reports(&kept),
+            [removed("record.tmp", owner, b"a whole record".len())],
+            "{sweep}: the staging file's removal is the one line, and no displaced entry is reported"
+        );
         let mut stands = displaced.to_vec();
         stands.sort_unstable();
         assert_eq!(names, stands, "{sweep}: the staging file alone is removed");
@@ -931,6 +1281,35 @@ fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothin
     }
 }
 
+#[test]
+fn a_kept_and_a_removed_line_show_each_byte_of_their_directory_outside_printable_ascii_escaped() {
+    use std::os::unix::ffi::OsStrExt;
+    let _live = super::fixture::Live::enter();
+    let dir = scratch("located");
+    private(&dir.join("mappings.tmp"), b"no record");
+    private(&dir.join("authority.tmp"), b"");
+    let mut lock = OwnerLock::acquire(&dir).unwrap();
+    let report = lock.take_kept();
+    drop(lock);
+    fs::remove_dir_all(&dir).unwrap();
+    let named = Path::new(std::ffi::OsStr::from_bytes(
+        b"/run/k\xc3\xa9b\xc2\xa0\xff \"s\\\n\x7f'",
+    ));
+    let mut lines: Vec<String> = report
+        .iter()
+        .map(|line| line.located(named, "act").to_string())
+        .collect();
+    lines.sort();
+    let shown = r#" in /run/k\xc3\xa9b\xc2\xa0\xff \"s\\\n\x7f\': "#;
+    let opens = [
+        format!("kept the staging entry \"mappings.tmp\"{shown}"),
+        format!("removed the staging entry \"authority.tmp\"{shown}"),
+    ];
+    let held: Vec<bool> = (lines.iter().zip(&opens))
+        .map(|(line, open)| line.starts_with(open.as_str()))
+        .collect();
+    assert_eq!((lines.len(), held), (2, vec![true; 2]), "{lines:#?}");
+}
 thread_local! {
     static PROVED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
@@ -991,9 +1370,15 @@ fn the_sweep_keeps_a_staging_file_whose_mount_comparison_fails_ahead_of_its_proo
         );
         assert_eq!(
             control,
-            (Vec::new(), Vec::new(), proofs, 3, None),
-            "{case}: with the mount read, the sweep removes the entry: an unlink, the directory's open and \
-             its sync"
+            (
+                vec![removed("record.tmp", owner, bytes.len())],
+                vec![false],
+                proofs,
+                3,
+                None
+            ),
+            "{case}: with the mount read, the sweep removes the entry and reports it: an unlink, the \
+             directory's open and its sync"
         );
     }
 }
