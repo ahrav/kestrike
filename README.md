@@ -15,6 +15,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
+| write the contract of a deploy controller, or build one | [docs/agents/deploy-controller.md](docs/agents/deploy-controller.md), which states what a controller has to show and the rules that the rollout runbooks hold for it |
 | say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
 
 The comment at the head of each program's source file states what the program
@@ -27,7 +28,11 @@ of `crates/kestrike/help/kestrike-bind.md`, of
 `crates/kestrike/help/kestrike-record.txt` and of
 `crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
 from environment variables and reads its command line ahead of them, so with
-`--help` as its only argument it starts no run, whichever variables are set.
+`--help` or `-h` as its only argument it starts no run, whichever variables
+are set; `format-set` as its one word prints the format set its build declares,
+`clock-reading` as its one word prints one reading of the owner reader's
+clock, and every other word ends 2, except `--version` and `-V`, which answer
+the version at any place among the words.
 Run the same way, `kestrike-client`, `kestrike-inspect`, `kestrike-measure` and
 `kestrike-owner` each print one line or their usage and exit 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and

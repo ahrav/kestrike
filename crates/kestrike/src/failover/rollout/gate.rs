@@ -284,6 +284,10 @@ impl Action {
         }
     }
 
+    fn reported(&self) -> bool {
+        (self.seen).is_none_or(|(boot, sequence)| boot != [0; 16] && sequence >= 1)
+    }
+
     fn compared(&self, shard: Shard, running: Option<[u8; 32]>) -> [Option<End>; 2] {
         let own = (Some(self.host), running);
         match self.kind {
@@ -815,7 +819,7 @@ impl Reason {
         }
     }
 
-    /// A refusal the zone waits out in `Verifying`: a cap, the spacing, the canary or a host's unverified action.
+    /// When `waits()` returns `false`, the gate returns `State::Held` with the refusal reason.
     /// [`Gate::retry`] holds on a `Busy` for another unreleased action of the gate.
     fn waits(self) -> bool {
         matches!(
@@ -1308,7 +1312,12 @@ impl Admitted {
     }
 
     fn clean(&self) -> bool {
-        matches!(self.latched, Latched::Shown(_)) && self.resumed_us.is_none()
+        self.unlatched() && self.resumed_us.is_none()
+    }
+
+    /// A row in [`Latched::Shown`] remains eligible to record a takeover regardless of `resumed_us`.
+    fn unlatched(&self) -> bool {
+        matches!(self.latched, Latched::Shown(_))
     }
 
     fn countered(&self, before: &Self) -> bool {
@@ -1316,9 +1325,17 @@ impl Admitted {
     }
 
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
-        if target(&self.action).is_some() {
-            let read = graded(&self.action, observation, bounds, false);
-            (self.latched).against(&self.action, observation, read);
+        match target(&self.action) {
+            Some(_) => {
+                let read = graded(&self.action, observation, bounds, false);
+                (self.latched).against(&self.action, observation, read);
+            }
+            None => {
+                let taken = Grade::Unhealthy(Reason::Takeover);
+                if grade(&self.action, observation, bounds) == taken {
+                    self.latched = Latched::Taken;
+                }
+            }
         }
         self.rebooted |= rebooted(&self.action, observation);
         if resumed(&self.action, observation) {
@@ -1556,9 +1573,8 @@ pub struct TickOutcome {
 
 /// The gate of one zone.
 ///
-/// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log and its standing moves.
-/// The module's CAPS, APART, NAMED, SUPERSEDED, BOUND, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold
-/// for it.
+/// A new gate requires a successful [`Gate::rebuild`] before admission. The rebuild uses the controller's action
+/// log, its standing moves, and a [`Handover`], which holds the replaced gate's record or is empty.
 #[derive(Debug, Clone)]
 pub struct Gate {
     bounds: Bounds,
@@ -1907,6 +1923,13 @@ impl Gate {
             self.rebuilt = false;
             return Err(RebuildError::Unfit(reason));
         }
+        let unreported = (earlier.as_deref())
+            .and_then(|gate| gate.actions.iter().find(|row| !row.action.reported()))
+            .map(|row| row.action.id);
+        if let Some(id) = unreported {
+            self.rebuilt = false;
+            return Err(RebuildError::Malformed(id));
+        }
         let taken = earlier.map(|earlier| self.succeed(*earlier, now_us));
         let handed = taken.is_some();
         let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us, handed);
@@ -2254,6 +2277,9 @@ impl Gate {
             }
             let (_, _, attempts) = action.shard;
             if !action.well_formed() || action.seen.is_none() || attempts > ATTEMPTS_MAX {
+                return Err(RebuildError::Malformed(action.id));
+            }
+            if !action.reported() {
                 return Err(RebuildError::Malformed(action.id));
             }
             let logged_us = action.admitted_us;
@@ -2791,8 +2817,11 @@ impl Gate {
         for admitted in &mut self.actions {
             let pending = omitted.contains(&admitted.action.id.bytes());
             let taken = Grade::Unhealthy(Reason::Takeover);
-            if pending && admitted.clean() && grade(&admitted.action, observation, bounds) == taken
-            {
+            let open = match target(&admitted.action) {
+                Some(_) => admitted.clean(),
+                None => admitted.unlatched(),
+            };
+            if pending && open && grade(&admitted.action, observation, bounds) == taken {
                 admitted.latched = Latched::Taken;
                 self.ended_taken = true;
             }
@@ -3130,7 +3159,7 @@ impl Gate {
             let dropped = self.began.ended.contains(&admitted.action.id.bytes());
             if dropped && !transfer {
                 let read = grade(&admitted.action, observation, &self.bounds);
-                against |= read == Grade::Unhealthy(Reason::Takeover) && admitted.clean();
+                against |= read == Grade::Unhealthy(Reason::Takeover) && admitted.unlatched();
                 continue;
             }
             let ended = transfer && dropped;
@@ -3830,6 +3859,7 @@ impl Gate {
         self.owners.remove(&shard);
         self.kept.remove(&shard);
         self.debts.remove(&shard);
+        self.last_read.remove(&shard);
         if let Some(started) = self.wave.as_mut() {
             started.members.remove(&shard);
         }
@@ -4636,6 +4666,7 @@ impl Gate {
         }
     }
 
+    /// [`Gate::check_in_place`] returns [`Reason::Store`] as its last check when `unpaired` returns `true` (APART).
     fn unpaired(&self, observation: &Observation<'_>) -> bool {
         !self.moves.is_empty() && !observation.inputs.inventory
     }
@@ -5629,6 +5660,8 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 /// For each family, the first flag requires the running build to read every version the target writes, and the
 /// second requires the target to read every version the running build writes. A new family compiles only with
 /// its two flags. The gate checks [`Family::WaveGrade`] only when `rollback` is false.
+///
+/// The zone loop both writes and reads [`Family::Census`].
 pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
     match family {
         Family::ShardRecord | Family::VolumeRecord => (true, true),
@@ -5650,6 +5683,7 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
         | Family::Link
         | Family::Heartbeat
         | Family::Probe
+        | Family::SuffixRun
         | Family::GenerationWait => (false, false),
     }
 }

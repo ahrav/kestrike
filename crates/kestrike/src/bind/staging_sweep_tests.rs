@@ -50,6 +50,11 @@ fn mappings_bytes() -> Vec<u8> {
     bytes
 }
 
+fn format_5_bytes(record: &[u8], marks: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(record).unwrap();
+    (replaced_once(text, "format=4\n", "format=5\n") + marks).into_bytes()
+}
+
 /// The encoder's bytes of a record with an ENI and one next hop. Under `edit` the one text of the record that
 /// reads as its first word is replaced by its second, and no other byte differs: the record's proof refuses a
 /// file that is whole otherwise.
@@ -97,7 +102,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 32] = [
+const ROWS: [(&str, Plant, Swept); 35] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -160,6 +165,21 @@ const ROWS: [(&str, Plant, Swept); 32] = [
     (
         "mappings.tmp",
         |at| private(at, b"format=5\n"),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &format_5_bytes(&mappings_bytes(), "nvme.mark=4711\n")),
+        Swept::Removed,
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &format_5_bytes(&mappings_bytes(), "")),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, b"format=6\n"),
         Swept::Kept(PROOF),
     ),
     (
@@ -817,6 +837,13 @@ fn the_owner_lock_keeps_a_whole_staged_record_that_no_admitted_record_beside_it_
     let rows = [
         ("the directory's volume", &own, 0o600, &later, None),
         (
+            "the directory's volume in two records of format 5",
+            &format_5_bytes(&own, "nvme.mark=4711\n"),
+            0o600,
+            &format_5_bytes(&later, "nvme.mark=4711\n"),
+            None,
+        ),
+        (
             "a record beside it that its group can write",
             &own,
             0o620,
@@ -998,7 +1025,8 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
     private(&dir.join("mappings.tmp"), &mappings_bytes());
     super::mappings::PROCFS_USER.set(Some(("/proc/thread-self", other)));
-    let at_thread = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
+    let at_thread =
+        super::fixture::acquired_once_free(&dir).map(|mut lock| reports(&lock.take_kept()));
     super::mappings::PROCFS_USER.set(None);
     let kept = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
@@ -1083,7 +1111,7 @@ fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
         std::rc::Rc::clone(&runs),
         std::rc::Rc::clone(&kept),
     );
-    let refused = OwnerLock::acquire(&dir).map(drop);
+    let refused = super::fixture::acquired_once_free(&dir).map(drop);
     kept.borrow_mut().clear();
     let named = refused
         .as_ref()

@@ -92,7 +92,7 @@ pub(super) fn played_racing(
 }
 
 /// [`played`] over the seeded fleet as `arm` leaves it.
-fn played_over(
+pub(super) fn played_over(
     config: &Config,
     script: Vec<Episode>,
     arm: impl FnOnce(&mut Fleet<'_>),
@@ -1057,6 +1057,7 @@ fn outage_with_a_wider_gap() -> (Report, Report, u64) {
 /// the round s0's sweep ended in, and the run passes. `relocated` moves s1's row two rounds later at its length,
 /// in the copy without the refused takeovers past the row's end (`outage_with_a_wider_gap`), and s0's row keeps
 /// its end.
+/// In `early`, moving the takeovers one round earlier preserves `Verdict::Pass`; also moving s0's row start to `first - 1` yields `missing`.
 /// Each moved row starts after its takeover and within two rounds of the
 /// takeover or the sweep before it, and lasts at most the rounds a sweep may. One clause of the row's judgment
 /// reads the round a sweep started in (`oracles::sweep_start` in `oracles::recovery_sweep`), and each copy passes
@@ -8942,7 +8943,8 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
             let boot = booted.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
             assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
-            assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+            let outside = (boot.read_bytes, boot.peak_bytes, boot.saturated);
+            assert_eq!(outside, (16_384, 0, 0), "root {root} s{at}: {boot:?}");
             assert!(
                 boot.sweep
                     .is_some_and(|(of, served)| of > 0 && of == served),
@@ -9782,6 +9784,7 @@ fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
     assert_eq!(report.zones.acknowledged, 2, "{}", report.summary());
 }
 
+/// `meets_limiter` requires each recovery load to encounter at least one refused charge.
 #[test]
 fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge() {
     let unrefused = "a recovery load met no share window whose limiter refused a charge";
@@ -10384,6 +10387,7 @@ fn a_role_read_that_returns_the_fresh_role_logs_no_planted_activation() {
         ..record
     };
     commit_shard(&fleet, &unattempted);
+    unobserve(&fleet, member);
 
     let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
@@ -11831,6 +11835,14 @@ pub(super) fn commit(fleet: &Fleet<'_>, key: Key, value: Vec<u8>) {
 /// Commits `record` as the next version of its shard's stored record.
 pub(super) fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     commit(fleet, Key::Shard(record.shard), record.encode());
+}
+
+/// `unobserve` preserves `member`'s watermark marks and sets each presence to unobserved.
+pub(super) fn unobserve(fleet: &Fleet<'_>, member: usize) {
+    use crate::storage::store::WatermarkLog;
+    let mut log = fleet.hosts[member].log.clone();
+    let bare = log.held().unobserved();
+    log.record(&bare).expect("a record of the host's log");
 }
 
 /// Three view periods of the wait of s0's standby. The first reads s0's record. The store then commits a bump of
@@ -14979,7 +14991,7 @@ pub(super) fn the_two_held_case_fails_when_declarations_count_on(root: u64, rule
         "{run:?}"
     );
     assert_eq!(shard_owner_changes(&run.report)[3], 0, "s3 never moves");
-    assert_eq!(taken(&run.report), [(6, H1)], "H1 takes s5 after the heal");
+    assert_eq!(taken(&run.report), [(6, H5)], "H5 takes s5 after the heal");
 }
 
 /// Three hosts that declare at once: on `small`, s3's, s4's and s5's volumes stall together, so H3, H2 and H4 each

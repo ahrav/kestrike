@@ -1316,14 +1316,21 @@ fn written_of(top: &Members) -> Result<Option<Written<'_>>, String> {
     let write = members(stated, &WRITE)?;
     at_of(write, "ended")?;
     optional(write, "why").map_or(Ok(""), |_| text(write, "why"))?;
+    let (outcome, status) = (text(write, "outcome")?, status_of(write, "status")?);
+    if !matches!(
+        (outcome, status),
+        ("ended", _) | ("refused" | "outstanding", None)
+    ) {
+        return Err("the write states an outcome or a status outside its form".to_owned());
+    }
     Ok(Some(Written {
         byte: number(write, "byte")?,
         len: number(write, "len")?,
         line: text(write, "line")?,
         sha256: text(write, "sha256")?,
         at: at_of(write, "at")?.ok_or("the write states no instant")?,
-        outcome: text(write, "outcome")?,
-        status: status_of(write, "status")?,
+        outcome,
+        status,
     }))
 }
 
@@ -1869,9 +1876,17 @@ pub(crate) fn ahead(
     let lock = OwnerLock::acquire(&base.state);
     let lock = lock.map_err(|error| super::authority::unlocked(error.kind()))?;
     let size = measure::device(base, binder, &lock)?.size;
-    last_block(byte, size)?;
-    stood(&lock.0)?;
+    admitted_ahead(byte, size, &lock.0)?;
     Ok(last)
+}
+
+pub(crate) fn admitted_ahead(
+    byte: u64,
+    size: u64,
+    lock: &crate::bind::OwnerLock,
+) -> Result<(), String> {
+    last_block(byte, size)?;
+    stood(lock).map(drop)
 }
 
 pub(crate) fn last_block(byte: u64, size: u64) -> Result<(), String> {
@@ -1918,10 +1933,7 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
         {
             printed(&verdict, out)
         }
-        Ok(_) => {
-            told(format_args!("{name} names another run, cycle or ordinal"));
-            1
-        }
+        Ok(_) => unread("the record names another run, cycle or ordinal".to_owned()),
         Err(why) => unread(why),
     }
 }

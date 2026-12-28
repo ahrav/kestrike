@@ -246,6 +246,57 @@ pub enum Alarm {
     Namespace,
 }
 
+/// The client retries [`ReadFailure::Lost`] once when `left > 0` and `took_us < bound_us`.
+pub(crate) struct Resends<'a> {
+    left: u32,
+    took_us: u64,
+    bound_us: u64,
+    /// The caller supplies clock readings in microseconds.
+    clock: Option<&'a mut dyn FnMut() -> Option<u64>>,
+}
+
+impl<'a> Resends<'a> {
+    pub(crate) fn none() -> Self {
+        Self {
+            left: 0,
+            took_us: 0,
+            bound_us: 0,
+            clock: None,
+        }
+    }
+
+    pub(crate) fn timed(
+        left: u32,
+        (took_us, tick_us): (u64, u64),
+        clock: &'a mut dyn FnMut() -> Option<u64>,
+    ) -> Self {
+        Self {
+            left,
+            took_us,
+            bound_us: tick_us / 2,
+            clock: Some(clock),
+        }
+    }
+
+    pub(crate) fn left(&self) -> u32 {
+        self.left
+    }
+
+    pub(crate) fn took_us(&self) -> u64 {
+        self.took_us
+    }
+
+    fn take(&mut self) -> bool {
+        let left = self.left.checked_sub(1);
+        let left = left.filter(|_| self.took_us < self.bound_us);
+        left.map(|left| self.left = left).is_some()
+    }
+
+    fn now_us(&mut self) -> Option<u64> {
+        self.clock.as_mut().and_then(|clock| clock())
+    }
+}
+
 /// A record value at a version: one the client read, or one its own acknowledged create or exact-version write
 /// committed.
 /// Only the client makes one, so every exact-version write the client issues conditions on a value it knows was
@@ -668,8 +719,10 @@ impl Tracked for ShardRecord {
         mark.check_checkpoint(self)?;
         mark.check_presence(self, version)?;
         let raised = mark.observe(key, (version, (self.generation.get(), self.attempts)))?;
-        mark.note_presence(self);
-        Ok(raised)
+        // A presence that differs from the one the mark held is written with the mark, so the log holds what
+        // the client last observed: a client that reopens compares it as this one does.
+        let noted = mark.note_presence(self);
+        Ok(raised || noted)
     }
 
     fn adopt(&self, mark: &mut Watermark) {
@@ -863,7 +916,10 @@ pub struct Client<S, L> {
     tally: Tally,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
+    watch: Option<Watch>,
 }
+
+pub type Watch = Box<dyn FnMut(u64, u64) + Send>;
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A client over `store` whose results are checked against the watermark `log` holds. A host records
@@ -889,6 +945,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             alarm: Alarm::Clear,
             tally: Tally::default(),
             volumes: VolumeMemo::default(),
+            watch: None,
         })
     }
 
@@ -900,6 +957,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     pub fn pause(&mut self, us: u64) -> Option<u64> {
         self.store.pause(us)
+    }
+
+    pub fn watch(&mut self, watch: Option<Watch>) -> Option<Watch> {
+        std::mem::replace(&mut self.watch, watch)
+    }
+
+    pub fn gained(&mut self, begun_us: u64, at_us: u64) {
+        if let Some(watch) = &mut self.watch {
+            watch(begun_us, at_us);
+        }
     }
 
     #[cfg(test)]
@@ -931,8 +998,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
-    /// Reads `key` as [`Client::read`] does. If the first send returns [`ReadFailure::Lost`] and `*resends > 0`,
-    /// the client decrements `*resends` and sends the read once more (RESEND).
+    /// Reads `key` as [`Client::read`] does and retries [`ReadFailure::Lost`] once when `resends` permits.
     ///
     /// # Errors
     ///
@@ -940,7 +1006,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(crate) fn read_resent<R: Tracked>(
         &mut self,
         key: Key,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<R>, StoreError> {
         let read = self.fetch(key, R::decoded, resends);
         self.settle_one(read)
@@ -997,6 +1063,22 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.read_until(keys, usize::MAX, |_| false)
     }
 
+    /// Reads `keys` as [`Client::read_all`] does, in store calls of at most `width(bytes).min(AT_ONCE)` keys. A key
+    /// whose first send returns [`ReadFailure::Lost`] gets one retry if `resends` admits it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read_all`].
+    pub(crate) fn read_all_resent<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        bytes: usize,
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let width = self.width(bytes).min(AT_ONCE);
+        self.read_groups(keys, width, resends, |_| false)
+    }
+
     /// `read_until` reads records of at most `bytes` bytes by key and passes each result to `refuses` in key order
     /// before the log write. The first
     /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
@@ -1017,13 +1099,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         keys: &[Key],
         bytes: usize,
+        refuses: impl FnMut(Result<&R, StoreError>) -> bool,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let width = self.width(bytes);
+        self.read_groups(keys, width, &mut Resends::none(), refuses)
+    }
+
+    fn read_groups<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        width: usize,
+        resends: &mut Resends<'_>,
         mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
             let mut rest = keys;
-            let width = client.width(bytes);
             while !rest.is_empty() {
                 // The loop judges each read of a key before it issues another read of that key.
                 let most = rest.len().min(width);
@@ -1032,7 +1124,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 rest = later;
                 let issued = client.admit().is_ok();
                 let mut items = match issued {
-                    true => whole(client.store.read_all(group), group.len()).into_iter(),
+                    true => client.sent_all(group, resends).into_iter(),
                     false => Vec::new().into_iter(),
                 };
                 for &key in group {
@@ -1068,14 +1160,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         key: Key,
         memo: &Option<Census>,
     ) -> Result<Read<Census>, StoreError> {
-        self.read_census_resent(key, memo, &mut 0)
+        self.read_census_resent(key, memo, &mut Resends::none())
     }
 
     pub(crate) fn read_census_resent(
         &mut self,
         key: Key,
         memo: &Option<Census>,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<Census>, StoreError> {
         let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo), resends);
         self.settle_one(read)
@@ -1091,7 +1183,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The errors of [`Client::read`].
     pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), &mut 0);
+        let none = &mut Resends::none();
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), none);
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -1151,7 +1244,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
-        self.fetch(key, R::decoded, &mut 0)
+        self.fetch(key, R::decoded, &mut Resends::none())
     }
 
     /// Reads `key` as [`Client::read`] does, decoding the store's bytes with `decode`, and returns the read and
@@ -1160,7 +1253,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         key: Key,
         decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
         let read = self.sent(&key, resends);
@@ -1284,7 +1377,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// checked as a read checks it, an absent page regresses under any mark, and a page that does not decode
     /// regresses at or below the mark's version, since every mark was raised over bytes that decoded.
     fn unwritten(&mut self, key: Key) -> Result<bool, StoreError> {
-        let held = self.read_store(&key, &mut 0)?;
+        let held = self.read_store(&key, &mut Resends::none())?;
         let Some(Item { version, value }) = held else {
             self.mark
                 .absent(key)
@@ -1746,7 +1839,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Each [`Store::read_all`] or [`Store::write_all`] call for records of at most `bytes` bytes handles at most
     /// `width(bytes)` records.
-    fn width(&self, bytes: usize) -> usize {
+    pub(crate) fn width(&self, bytes: usize) -> usize {
         let within = self.store.call_bytes() / bytes.max(1);
         self.store.at_once().min(within).max(AT_ONCE)
     }
@@ -1774,21 +1867,72 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Reads `key` from the store for every client read; a store read error counts as unavailable under the key's
     /// record class. `resends` is the caller's count of second sends (RESEND).
-    fn read_store(&mut self, key: &Key, resends: &mut u32) -> Result<Option<Item>, StoreError> {
+    fn read_store(
+        &mut self,
+        key: &Key,
+        resends: &mut Resends<'_>,
+    ) -> Result<Option<Item>, StoreError> {
         let read = self.sent(key, resends);
         self.available(key, read)
     }
 
-    fn sent(&mut self, key: &Key, resends: &mut u32) -> Result<Option<Item>, Unavailable> {
+    fn sent(&mut self, key: &Key, resends: &mut Resends<'_>) -> Result<Option<Item>, Unavailable> {
+        let first_us = resends.now_us();
         let mut read = self.store.read_cause(key);
-        if read == Err(ReadFailure::Lost)
-            && let Some(left) = resends.checked_sub(1)
-        {
-            *resends = left;
+        if read != Err(ReadFailure::Lost) {
+            return read.map_err(|_| Unavailable);
+        }
+        let second_us = resends.now_us();
+        if resends.take() {
             self.tally.add(key, Tallied::Unavailable);
             read = self.store.read_cause(key);
+            // A read lost at both sends adds the time of both to `took_us`; any other second send adds its own.
+            let from_us = match read {
+                Err(ReadFailure::Lost) => first_us,
+                _ => second_us,
+            };
+            if let Some((from_us, after_us)) = from_us.zip(resends.now_us()) {
+                let took_us = after_us.saturating_sub(from_us);
+                resends.took_us = resends.took_us.saturating_add(took_us);
+            }
         }
         read.map_err(|_| Unavailable)
+    }
+
+    fn sent_all(
+        &mut self,
+        keys: &[Key],
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Option<Item>, Unavailable>> {
+        let first_us = resends.now_us();
+        let mut read = whole(self.store.read_all_cause(keys), keys.len());
+        let second_us = resends.now_us();
+        let lost = |item: &Result<Option<Item>, ReadFailure>| *item == Err(ReadFailure::Lost);
+        let again: Vec<usize> = (0..read.len())
+            .filter(|&at| lost(&read[at]))
+            .take_while(|_| resends.take())
+            .collect();
+        if !again.is_empty() {
+            let resent: Vec<Key> = again.iter().map(|&at| keys[at]).collect();
+            for key in &resent {
+                self.tally.add(key, Tallied::Unavailable);
+            }
+            let second = whole(self.store.read_all_cause(&resent), resent.len());
+            let from_us = match second.iter().any(lost) {
+                true => first_us,
+                false => second_us,
+            };
+            if let Some((from_us, after_us)) = from_us.zip(resends.now_us()) {
+                let took_us = after_us.saturating_sub(from_us);
+                resends.took_us = resends.took_us.saturating_add(took_us);
+            }
+            let mut second = second.into_iter();
+            for at in again {
+                read[at] = second.next().unwrap_or(Err(ReadFailure::Other));
+            }
+        }
+        let read = read.into_iter();
+        read.map(|item| item.map_err(|_| Unavailable)).collect()
     }
 
     fn available(
