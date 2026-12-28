@@ -12,7 +12,8 @@
 //!   that no locked entry names. `enter` uses the processors returned by `spread` as candidates, restricting
 //!   them to the controller's node when that node contains at least one of them. `enter` takes
 //!   [`Seating::standing`] if it is a candidate and the highest candidate otherwise.
-//!   A later call reads the locked entry and takes another processor.
+//!   A later call reads the locked entry and takes another processor. When the bind returns
+//!   `Ok(Some(refused))`, `enter` writes the entry and appends a line containing `refused` to `seat.said`.
 //! - NODES-SPREAD: for each node that holds a free processor, `spread` sums the bytes of the locked entries
 //!   whose processors stand on that node. An entry's bytes are the `bytes` its owner passed to `enter`, and
 //!   the bytes of an entry that names no processor count for node 0. If any node with a free processor
@@ -71,7 +72,8 @@ pub struct Seating<'a> {
     pub controller: Option<&'a str>,
     /// NODES-SPREAD: the length in bytes of the 2 MiB hugepages that the caller's arena maps.
     pub arena: u64,
-    pub bind: &'a dyn Fn(u32) -> io::Result<()>,
+    /// `Ok(Some(refused))` means the processor bind succeeded, but the kernel refused `MPOL_LOCAL`.
+    pub bind: &'a dyn Fn(u32) -> io::Result<Option<io::Error>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,7 +299,7 @@ impl OwnerBudgets {
         let free: Vec<u32> = free
             .filter(|processor| !processors.contains(&Some(*processor)))
             .collect();
-        let Some(seat) = seat(host, seating, &permitted, &free, &standing, &processors) else {
+        let Some(mut seat) = seat(host, seating, &permitted, &free, &standing, &processors) else {
             let names = standing.into_iter().map(|(name, _)| name);
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
@@ -307,7 +309,15 @@ impl OwnerBudgets {
             });
         };
         let processor = seat.processor;
-        (seating.bind)(processor).map_err(|failed| BudgetsRefusal::Bind { processor, failed })?;
+        let bound = (seating.bind)(processor);
+        let policy = bound.map_err(|failed| BudgetsRefusal::Bind { processor, failed })?;
+        if let Some(refused) = policy {
+            seat.said.push(format!(
+                "the owner's thread keeps the memory policy it had: the kernel refused MPOL_LOCAL \
+                 ({refused}); the start goes on, and where kernel.numa_balancing is on the kernel walks \
+                 this owner's memory on its threads"
+            ));
+        }
         let line = format!("{bytes} \"{processor}\" {name}\n");
         #[cfg(test)]
         super::replay_control::act_ahead_of("budgetsSummed");

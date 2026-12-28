@@ -338,10 +338,10 @@ impl Seated {
     }
 }
 
-pub(crate) fn bound(processor: u32) -> io::Result<()> {
+pub(crate) fn bound(processor: u32) -> io::Result<Option<io::Error>> {
     let one = CpuSet::from_cpus(&[processor as usize]);
     let one = one.ok_or_else(|| io::Error::other("the CPU is beyond the affinity mask"))?;
-    one.apply_current()
+    one.seat_current()
 }
 
 /// `Unheld` identifies why an owner fails the startup memory check (BUDGETS-HELD).
