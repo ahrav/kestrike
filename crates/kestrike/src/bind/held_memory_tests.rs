@@ -558,7 +558,7 @@ fn a_child_killed_by_sigkill_leaves_its_mark_and_its_files_and_the_next_start_is
 
     let shown = Some(("i-0123456789abcdef0", BOOT));
     let ahead = marked_ahead(&state, shown);
-    let refused = quiet_boot(&Host::system(), &lock, shown, None, &ahead, &pool).unwrap_err();
+    let refused = quiet_boot(&Host::system(), &lock, shown, &ahead, &pool).unwrap_err();
     let said = format!(
         "cell-unstopped holds this boot's id: a process may have taken this state directory's device in this \
          boot, and no proof of a quiet controller lifts the mark: the mapped device entry carries no mark of \
