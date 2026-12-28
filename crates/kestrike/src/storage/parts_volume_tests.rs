@@ -15,7 +15,7 @@ use super::portable::PortableExpiry;
 use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, TRIES, index_config, storage_config, storage_from};
 use super::reserve::Restored;
-use super::tables::SlotIndex;
+use super::tables::{SlotIndex, Turn};
 use super::test_platform::TestPlatform;
 use super::word;
 use crate::index::{IndexConfig, Key};
@@ -157,6 +157,7 @@ fn warm_load(
                 expires_at_s: 1 << 30,
                 locator,
                 tail,
+                visited: false,
             });
         }
         access.release();
@@ -180,7 +181,11 @@ fn warm_load(
         lane.install(binding, WRITER).expect("premise: the install");
     }
     let folds = vec![lane.done()];
-    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
+    let turn = Turn {
+        writer: WRITER,
+        hand: None,
+    };
+    if tables.fold_lanes(live, &capture, folds, Some(turn)) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);

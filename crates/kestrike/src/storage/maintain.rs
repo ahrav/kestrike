@@ -152,7 +152,9 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN};
+use super::evict::{
+    Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
+};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -232,13 +234,11 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    pub(super) sweep: SweepWords,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at [`KEPT_MOST`].
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
-    /// `met_step` holds `u64::MAX` until the Headroom stage's first reading, then
-    /// stores the pool's insertion clock at that reading and at each later
-    /// reading that is not short while the longest free run holds the kept run.
     pub(super) met_step: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
@@ -259,6 +259,7 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            sweep: SweepWords::none(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             met_step: AtomicU64::new(u64::MAX),
@@ -377,6 +378,8 @@ pub struct DomainReport {
     pub longest_run: u64,
     /// KEPT-RUN's threshold in units.
     pub kept_run: u64,
+    pub sweep_step: u64,
+    pub sweep_taken: u32,
 }
 
 impl DomainReport {
@@ -393,9 +396,7 @@ impl DomainReport {
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
     fn policy_keeps_runs(&self) -> bool {
         let payload_units = self.used_units + self.free_units;
-        self.ordered
-            || (self.members as u64 * self.charge_units <= 8 * self.used_units
-                && self.free_units <= payload_units / 32)
+        self.ordered && self.free_units <= payload_units / 32
     }
 
     /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.
@@ -498,6 +499,7 @@ pub struct MaintainReport {
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
     pub beyond_allowance: bool,
+    pub window_resting: bool,
     /// The budget stopped execution before a stage or a repeated Headroom
     /// step.
     /// `budget_exhausted` equals `stopped_by.is_some()`.
@@ -735,7 +737,16 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
-                MaintainStage::Headroom if deferred => report.more_work = true,
+                MaintainStage::Headroom if deferred => {
+                    report.more_work = true;
+                    // An object published while expiry defers the Headroom stage's first
+                    // reading survives the ensuing window eviction.
+                    let met_step = &self.maintain.met_step;
+                    if met_step.load(Ordering::Relaxed) == u64::MAX {
+                        let clock = self.pool.insert_step.load(Ordering::Relaxed);
+                        met_step.store(clock, Ordering::Relaxed);
+                    }
+                }
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
@@ -1164,6 +1175,10 @@ impl<P: Platform> Storage<P> {
             if only_in_flight && self.maintain.certify_stalled.load(Ordering::Relaxed) {
                 report.blocked_by_readers_or_io = true;
             }
+            report.window_resting |= domain.longest_run < domain.kept_run
+                && evicted.visited > 0
+                && evicted.commit.is_none()
+                && !evicted.budget_exhausted;
             let members = domain.members;
             // The hold applied any pending mark before the predicate, so its
             // count is tallied whether or not a victim was chosen.
@@ -1287,7 +1302,7 @@ impl<P: Platform> Storage<P> {
             Stepped::Named => evicted.commit != Some(Commit::Contended),
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
-        let refused = evicted.commit == Some(Commit::History);
+        let refused = matches!(evicted.commit, Some(Commit::History | Commit::Replacing));
         report.more_work |= match stepped {
             Stepped::Passing => true,
             Stepped::Named => !refused,
@@ -1295,6 +1310,7 @@ impl<P: Platform> Storage<P> {
         };
         report.beyond_allowance |= stepped == Stepped::Allowance;
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
+        report.window_resting |= stepped == Stepped::Resting;
     }
 
     /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
@@ -1323,6 +1339,7 @@ impl<P: Platform> Storage<P> {
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
         let escrow_units = self.pool.telemetry().escrow();
+        let sweep = self.sweep();
         DomainReport {
             free_units,
             placeable_units,
@@ -1348,6 +1365,8 @@ impl<P: Platform> Storage<P> {
             read_limit: marks.read_units,
             longest_run: tables.longest_part_run(),
             kept_run: self.pool.telemetry().kept_run(),
+            sweep_step: sweep.start,
+            sweep_taken: sweep.victims,
         }
     }
 }

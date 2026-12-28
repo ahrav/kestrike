@@ -11,7 +11,7 @@ use super::store::{
     AT_ONCE, Bumped, Client, Item, Key, Outcome, ReadFailure, Refusal, Regression, Store,
     StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
-use super::store::{Enrolled, Read};
+use super::store::{Enrolled, Read, Resends};
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::records::{
     ATTEMPTS_MAX, Ancestry, CodecError, CoveragePage, CreationSource, Host, Layout, Lineage,
@@ -74,6 +74,16 @@ pub(crate) fn record() -> ShardRecord {
 /// A client over `store` with its own durable log.
 pub(crate) fn client(store: &Shared) -> Client<Shared, MemLog> {
     Client::open(store.clone(), MemLog::default()).unwrap()
+}
+
+/// The store checks `read.version()` and treats `next.encode()` as opaque bytes.
+pub(crate) fn overwrite(store: &Shared, read: &Read<ShardRecord>, next: &ShardRecord) {
+    let write = Write::Exact {
+        expect: read.version(),
+        value: next.encode(),
+    };
+    let outcome = store.clone().write(&Key::Shard(next.shard), &write);
+    assert!(matches!(outcome, Outcome::Committed(_)));
 }
 
 /// The single-reach form of `record`: `Reach::Instance`, with no spare and no standby.
@@ -1889,15 +1899,14 @@ fn a_lost_read_takes_one_second_send_from_the_caller_s_count_and_each_failed_sen
         let created = client.create(key, record()).unwrap();
         let failed = faults.len() as u64;
         table.0.borrow_mut().faults = faults.iter().cloned().collect();
-        let mut resends = before;
-        let result = client.read_resent::<ShardRecord>(key, &mut resends);
+        let (result, left) = read_resent(&mut client, key, before);
         let expected = if read {
             Ok(created)
         } else {
             Err(StoreError::Unavailable)
         };
         assert_eq!(result, expected, "{faults:?} at {before}");
-        assert_eq!(resends, behind, "{faults:?} at {before}");
+        assert_eq!(left, behind, "{faults:?} at {before}");
         assert_eq!(table.0.borrow().gets, sends, "{faults:?} at {before}");
         let tallied = client.outcomes().total(Tallied::Unavailable);
         assert_eq!(tallied, failed, "{faults:?} at {before}");
@@ -1917,20 +1926,27 @@ fn a_lost_read_keeps_its_cause_across_another_client_s_refused_read_inside_its_s
         let mut table = table.0.borrow_mut();
         table.faults = [Fault::Transport, throttled].into();
         table.nested = Some(Box::new(move || {
-            let mut resends = 1;
-            let read = second.read_resent::<ShardRecord>(key, &mut resends);
-            *seen.borrow_mut() = Some((read, resends));
+            *seen.borrow_mut() = Some(read_resent(&mut second, key, 1));
         }));
     }
-    let mut resends = 1;
-    let read = first.read_resent::<ShardRecord>(key, &mut resends);
-    assert_eq!((read, resends), (Ok(created), 0));
+    assert_eq!(read_resent(&mut first, key, 1), (Ok(created), 0));
     let refused = (Err(StoreError::Unavailable), 1);
     assert_eq!(inside.borrow_mut().take(), Some(refused));
     assert_eq!(table.0.borrow().gets, 3);
 }
 
 type OverDynamo = Client<Dynamo<TableExchange>, MemLog>;
+
+fn read_resent(
+    client: &mut OverDynamo,
+    key: Key,
+    left: u32,
+) -> (Result<Read<ShardRecord>, StoreError>, u32) {
+    let mut unread = || None;
+    let mut resends = Resends::timed(left, (0, 2), &mut unread);
+    let read = client.read_resent::<ShardRecord>(key, &mut resends);
+    (read, resends.left())
+}
 
 /// A client over the production class and a fresh table, with handles on the table and on the client's log.
 fn over_dynamo() -> (OverDynamo, TableExchange, MemLog) {
@@ -2123,7 +2139,7 @@ fn watermark_round_trips_through_its_file_log() {
     let bytes = mark.encode().unwrap();
     assert_eq!(
         bytes.len(),
-        64 * (1 + 64),
+        128 * (1 + 64),
         "a header and the 64-slot minimum"
     );
     assert_eq!(Watermark::decode(&bytes), Ok(mark.clone()));
@@ -2134,7 +2150,7 @@ fn watermark_round_trips_through_its_file_log() {
     let mut extended = bytes.clone();
     extended.push(0);
     assert_eq!(Watermark::decode(&extended), Err(CodecError::Length));
-    for at in [20, 64 + 20, 128 + 63, 64 * 64 + 1] {
+    for at in [20, 128 + 20, 256 + 127, 128 * 64 + 1] {
         let mut flipped = bytes.clone();
         flipped[at] ^= 1;
         assert_eq!(
@@ -2145,7 +2161,7 @@ fn watermark_round_trips_through_its_file_log() {
     }
     for slot in [1, 2, 64] {
         let mut zeroed = bytes.clone();
-        zeroed[64 * slot..64 * (slot + 1)].fill(0);
+        zeroed[128 * slot..128 * (slot + 1)].fill(0);
         assert_eq!(
             Watermark::decode(&zeroed),
             Err(CodecError::Checksum),
@@ -2153,7 +2169,7 @@ fn watermark_round_trips_through_its_file_log() {
         );
     }
     let mut freed = bytes.clone();
-    freed.copy_within(64 * 3..64 * 4, 64 * 2);
+    freed.copy_within(128 * 3..128 * 4, 128 * 2);
     assert_eq!(
         Watermark::decode(&freed),
         Err(CodecError::Checksum),
@@ -2329,26 +2345,26 @@ fn file_log_raises_each_mark_in_place() {
             ..record()
         })
         .unwrap();
-    assert_eq!(held(&owner), 64 * (1 + 64), "the 64-slot minimum");
+    assert_eq!(held(&owner), 128 * (1 + 64), "the 64-slot minimum");
     for (at, page) in (0..pages).rev().enumerate() {
         let marks = at + 2;
         let slots = if marks <= 64 { 64 } else { 130 };
         let read = owner
             .read::<CoveragePage>(Key::Page(shard(), page))
             .unwrap();
-        assert_eq!(held(&owner), 64 * (1 + slots), "{marks} marks");
+        assert_eq!(held(&owner), 128 * (1 + slots), "{marks} marks");
         let fenced = CoveragePage {
             fence: 5,
             ..read.value().clone()
         };
         owner.replace(&read, fenced).unwrap();
-        assert_eq!(held(&owner), 64 * (1 + slots), "{marks} marks");
+        assert_eq!(held(&owner), 128 * (1 + slots), "{marks} marks");
     }
     let mut proved = created;
     for _ in 1..=3 {
         let next = *proved.value();
         proved = owner.replace(&proved, next).unwrap();
-        assert_eq!(held(&owner), 64 * (1 + 130));
+        assert_eq!(held(&owner), 128 * (1 + 130));
     }
 
     let mark = owner.watermark().clone();
@@ -2361,7 +2377,7 @@ fn file_log_raises_each_mark_in_place() {
 
     let mut bytes = Watermark::encode(&mark).unwrap();
     let free = Watermark::default().encode().unwrap();
-    bytes[64 * 2..64 * 3].copy_from_slice(&free[64 * 2..64 * 3]);
+    bytes[128 * 2..128 * 3].copy_from_slice(&free[128 * 2..128 * 3]);
     assert_eq!(Watermark::decode(&bytes), Err(CodecError::Flag));
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -2395,8 +2411,8 @@ fn file_log_crash_leaves_previous_or_new_slot() {
         inode,
         "the bump writes the recorded file in place"
     );
-    let changed: Vec<usize> = (0..previous.len() / 64)
-        .filter(|&slot| previous[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..previous.len() / 128)
+        .filter(|&slot| previous[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed, [1], "the bump rewrites the shard record's slot");
     let load = || FileLog::new(path.clone()).unwrap().load();
@@ -2404,7 +2420,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(&load().unwrap(), expected);
     }
-    let at = 64 * changed[0];
+    let at = 128 * changed[0];
     let mut torn = previous.clone();
     torn[at..at + 32].copy_from_slice(&next[at..at + 32]);
     std::fs::write(&path, &torn).unwrap();
@@ -2454,8 +2470,8 @@ fn file_log_reload_replaces_the_file_and_keeps_the_new_one_for_in_place_raises()
     owner.bump(&read).unwrap();
     let next = std::fs::read(&path).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
-    let changed: Vec<usize> = (0..held.len() / 64)
-        .filter(|&slot| held[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..held.len() / 128)
+        .filter(|&slot| held[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed, [1], "the bump rewrites the shard record's slot");
     assert_eq!(
@@ -2872,6 +2888,7 @@ fn recorded(host: u64) -> crate::failover::records::RecordedPair {
             ),
         },
         attach: host as u32 - 1,
+        limits: None,
     }
 }
 
@@ -3480,11 +3497,34 @@ fn records_at_their_caps_commit_under_the_item_limit() {
         shard: Some(shard()),
         ..volume
     };
-    assert_eq!(named_volume.encode().len(), VOLUME_MAX);
+    assert_eq!(named_volume.encode().len(), 951);
     owner.replace(&unnamed, named_volume.clone()).unwrap();
     assert_eq!(
         *client(&store).read::<VolumeRecord>(key).unwrap().value(),
         named_volume
+    );
+    let limits = crate::failover::records::StatedLimits {
+        slots: core::num::NonZeroU64::new(64).unwrap(),
+        payload_units: core::num::NonZeroU64::new(4096).unwrap(),
+        reserve_units: core::num::NonZeroU64::new(1).unwrap(),
+        chunk_len: NonZeroU32::new(65536).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::new(17).unwrap(),
+        admitted: true,
+    };
+    let mut stating = VolumeRecord {
+        volume: VolumeId::new("vol-0e").unwrap(),
+        ..named_volume.clone()
+    };
+    for pair in &mut stating.pairs {
+        pair.limits = Some(limits);
+    }
+    assert_eq!(stating.encode().len(), VOLUME_MAX);
+    let key = Key::Volume(stating.volume);
+    owner.create(key, stating.clone()).unwrap();
+    assert_eq!(
+        *client(&store).read::<VolumeRecord>(key).unwrap().value(),
+        stating
     );
     let narrow = Shared::new();
     narrow.0.borrow_mut().limit = SHARD_MAX - 1;
@@ -4020,15 +4060,15 @@ fn file_log_raises_held_marks_in_place_and_records_new_marks_whole() {
     assert_eq!(inode(), recorded, "held marks rise in place");
     let (next, after) = (std::fs::read(&path).unwrap(), owner.watermark().clone());
     drop(owner);
-    let changed: Vec<usize> = (0..previous.len() / 64)
-        .filter(|&slot| previous[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..previous.len() / 128)
+        .filter(|&slot| previous[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed.len(), keys.len(), "one slot per raised mark");
     for subset in 0..1usize << changed.len() {
         let mut bytes = previous.clone();
         for (bit, &slot) in changed.iter().enumerate() {
             if subset >> bit & 1 == 1 {
-                bytes[64 * slot..][..64].copy_from_slice(&next[64 * slot..][..64]);
+                bytes[128 * slot..][..128].copy_from_slice(&next[128 * slot..][..128]);
             }
         }
         std::fs::write(&path, &bytes).unwrap();
@@ -4261,15 +4301,15 @@ fn file_log_records_two_new_marks_whole_and_raises_one_new_mark_in_place() {
     );
     let (next, after) = (std::fs::read(&path).unwrap(), owner.watermark().clone());
     drop(owner);
-    let changed: Vec<usize> = (0..previous.len() / 64)
-        .filter(|&slot| previous[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..previous.len() / 128)
+        .filter(|&slot| previous[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed.len(), 3, "two held slots and the next free slot");
     for subset in 0..1usize << changed.len() {
         let mut bytes = previous.clone();
         for (bit, &slot) in changed.iter().enumerate() {
             if subset >> bit & 1 == 1 {
-                bytes[64 * slot..][..64].copy_from_slice(&next[64 * slot..][..64]);
+                bytes[128 * slot..][..128].copy_from_slice(&next[128 * slot..][..128]);
             }
         }
         std::fs::write(&path, &bytes).unwrap();

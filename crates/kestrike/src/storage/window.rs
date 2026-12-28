@@ -12,7 +12,7 @@ use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
 const SPAN: usize = 2 * DIRECT_UNITS as usize;
 
-pub(super) const PASS: usize = 512;
+pub(crate) const PASS: usize = 512;
 
 pub(super) const ROUND: u32 = 4;
 

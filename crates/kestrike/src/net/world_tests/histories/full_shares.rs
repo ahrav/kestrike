@@ -5,10 +5,11 @@
 //! ends at A's client with the typed outcome `Pressure(RequestPressure)`. The rule this file judges is
 //! UNTYPED below.
 //!
-//! Both histories run the single-owner world, in which a peer's share is two requests. Client 0 is peer A
-//! and uploads; client 1 is peer B. Key 1 holds the resident object.
+//! Both histories run the single-owner world under `FOUR_SLOTS`, in which a peer's share is four requests.
+//! Client 0 is peer A and uploads; client 1 is peer B. Key 1 holds the resident object.
 //!
-//! - `fs1-get-past-a-full-share`: A issues a GET of key 1 whose read the device holds, then
+//! - `fs1-get-past-a-full-share`: two draining records of A, cancelled GETs whose reads the device holds,
+//!   leave two places of A's share. A issues a GET of key 1 whose read the device holds, then
 //!   begins and prepares an upload that it does not supply. Once the owner began the upload, the premise
 //!   FULL forms when `Owner::peer_census` reads A's charge equal to the share and the upload is undecided.
 //!   A then issues one more GET of key 1 with the wait `WAIT_US`. The step `a-capped` runs once A's client
@@ -34,7 +35,8 @@
 //!
 //! In both histories B's GET of key 1 then completes with the resident object's exact bytes within one
 //! `WAIT_US` of its issue. `Owner::peer_census` reads exactly one upload attempt and, for A, the full
-//! share in the first history and from one request through the full share in the sibling. B's share
+//! share in the first history and, in the sibling, from one request through the two A issued there, its
+//! upload and its one GET, whatever the share holds. B's share
 //! carries exactly one GET charge while the history holds the GET response's transmit references.
 //! A missed GET deadline triggers STARVED. An incorrect upload-attempt count or A charge triggers
 //! MISCHARGED. A B charge other than one GET while the transmit references are held triggers RETAINED.
@@ -49,8 +51,8 @@
 
 use super::super::super::frame::Kind;
 use super::super::super::rules::{Effect, Rule};
-use super::super::{OWNER, WAIT_US};
-use super::incidents::{a_get, a_over_decided, i7_rules_on, toward_client};
+use super::super::WAIT_US;
+use super::incidents::{a_get_in_a_drained_share, a_over_decided, i7_rules_on, toward_client};
 use super::*;
 
 /// The rule both histories judge.
@@ -71,7 +73,7 @@ const RETAINED: &str = "a retained GET left its peer's share before its release"
 
 const NO_GET: &str = "A holds no GET";
 const UNHELD: &str = "the device holds no read";
-const FULL: &str = "A's GET and pending upload fill its share";
+const FULL: &str = "A's GET, upload and two draining records fill its share";
 const ROOM: &str = "A's pending upload leaves its share room";
 const ISSUED: &str = "A issued one more GET";
 const STAYED_FULL: &str = "A's share stayed full to the decision";
@@ -86,6 +88,9 @@ const A: usize = 0;
 
 /// Peer B's client.
 const B: usize = 1;
+
+/// The requests A issues in the sibling: its upload and its one GET.
+const A_ISSUED: u32 = 2;
 
 /// The live requests the owner charges to `client`'s share.
 fn charged(world: &Mixed<'_, '_, '_>, client: usize) -> u32 {
@@ -119,9 +124,10 @@ fn upload_begun(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     world.scene.owner.put_report().begun > world.history.begun || !upload_pending(world)
 }
 
-/// The premise of the first history: A's held GET and pending upload are its whole share.
+/// The premise of the first history: two draining records, A's held GET and its pending upload are its whole
+/// share.
 fn share_full(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let full = upload_pending(world) && charged(world, A) == OWNER.peer_requests;
+    let full = upload_pending(world) && charged(world, A) == world.plan.peer_share();
     premised(world, full, FULL)
 }
 
@@ -189,7 +195,7 @@ fn judge_capped(world: &mut Mixed<'_, '_, '_>, now: u64, outcome: Option<Outcome
         .ids
         .first()
         .is_some_and(|&held| world.scene.clients[A].outcome(held).is_none());
-    let full = first_live && upload_pending(world) && charged(world, A) == OWNER.peer_requests;
+    let full = first_live && upload_pending(world) && charged(world, A) == world.plan.peer_share();
     if premised(world, full, STAYED_FULL) == 0 {
         return 0;
     }
@@ -222,7 +228,8 @@ fn b_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// B's GET completes with the resident object's bytes within `WAIT_US` of its issue.
 /// The owner begins one upload. While the history holds transmit references for B's GET, that GET
 /// accounts for B's entire charge. A's charge equals the whole share when `full`. Otherwise, A's
-/// charge ranges from one request through the whole share, inclusive.
+/// charge ranges from one request through [`A_ISSUED`], inclusive: the owner charges A no request A
+/// did not issue, however many the share holds.
 fn judge_b(
     world: &mut Mixed<'_, '_, '_>,
     now: u64,
@@ -251,13 +258,13 @@ fn judge_b(
     if premised(world, live, B_LIVE) == 0 {
         return 0;
     }
-    let share = OWNER.peer_requests;
+    let share = world.plan.peer_share();
     let (a, b) = (charge(world, A), charge(world, B));
     let attempts = world.scene.owner.put_report().begun - world.history.begun;
     let a_within = if full {
         a == share
     } else {
-        (1..=share).contains(&a)
+        (1..=A_ISSUED).contains(&a)
     };
     if !a_within || b > 1 || attempts != 1 {
         return fail(world, Obligation::Resources, rule!(MISCHARGED));
@@ -302,7 +309,7 @@ fn a_idle(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 
 const CAPPED: [Step; 16] = [
     step("arm", always, arm),
-    step("a-get", active_put, a_get),
+    step("a-get", active_put, a_get_in_a_drained_share),
     step("a-read-held", read_held, mark_read_held),
     step("a-put-begin", active_put, put_begin),
     step("a-put-prepare", always, put_prepare),
@@ -419,86 +426,86 @@ const B_LATE_PREMISE: &[&str] = &[FULL, REFUSED_TYPED];
 
 pub(super) const FULL_SHARES: [History; 7] = [
     uploading(
-        history(
+        four_slots(history(
             "fs1-get-past-a-full-share",
             &CAPPED,
             CAPPED_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         1,
     ),
     uploading(
-        history(
+        four_slots(history(
             "fs1-get-inside-the-share",
             &ROOMY,
             ROOMY_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         1,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-get-capped-late",
                 &CAPPED_LATE,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, OUTLIVED),
-            ),
+            )),
             1,
         ),
         LATE_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-b-uncharged",
                 &CAPPED_B_UNCHARGED,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, RETAINED),
-            ),
+            )),
             1,
         ),
         UNCHARGED_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-get-capped-read-complete",
                 &CAPPED_READ_COMPLETE,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, UNTYPED),
-            ),
+            )),
             1,
         ),
         TYPED_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-b-late",
                 &CAPPED_B_LATE,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Progress, STARVED),
-            ),
+            )),
             1,
         ),
         B_LATE_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-wrong-peer",
                 &CAPPED_WRONG_PEER,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, MISCHARGED),
-            ),
+            )),
             1,
         ),
         UNCHARGED_PREMISE,

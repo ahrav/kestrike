@@ -387,6 +387,15 @@ pub(crate) fn publication_stuck() -> Twin<Option<bool>> {
     }
 }
 
+/// Only the fault twin produces the one-report increase in `captures.refused` that the `replacement-refused` alarm
+/// requires.
+pub(crate) fn replacement_refused() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// Both twins have one abandoned pass so the capture-side-list alarm test isolates `captures.side_list`.
 pub(crate) fn capture_side_list() -> Twin<Captures> {
     let clean = Captures {
@@ -801,6 +810,27 @@ pub(crate) fn frames_other_version() -> Twin<[u64; 2]> {
     }
 }
 
+pub(crate) fn read_failed() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn write_failed() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn statuses_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
 pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     Twin {
         fault: Some(Metadata::Unformatted),
@@ -933,7 +963,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 96] = [
+    let rows: [(&'static str, Build); 100] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1109,6 +1139,17 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("publication_stuck", |row, f| {
             entries(span(row), |_, e| {
                 e.publication_due = publication_stuck().pick(f)
+            })
+        }),
+        ("replacement_refused", |row, f| {
+            let counts = replacement_refused().pick(f);
+            entries(span(row), |at, e| {
+                e.publication_due = Some(true);
+                e.retention = unit_disputed().clean;
+                e.captures = Captures {
+                    refused: Some(counts[(at as usize).min(1)]),
+                    ..capture_side_list().clean
+                }
             })
         }),
         ("capture_side_list", |row, f| {
@@ -1513,6 +1554,24 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = frames_other_version().pick(f);
             hosts(span(row), |at, h| {
                 h.other_version_frames = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("read_failed", |row, f| {
+            let counts = read_failed().pick(f);
+            entries(span(row), |at, e| {
+                e.read_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("write_failed", |row, f| {
+            let counts = write_failed().pick(f);
+            entries(span(row), |at, e| {
+                e.write_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("statuses_other_version", |row, f| {
+            let counts = statuses_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_statuses = Some(counts[(at as usize).min(1)])
             })
         }),
         ("first_format_held", |row, f| {

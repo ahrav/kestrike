@@ -117,8 +117,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(entry) = self.inventory.nvme.as_ref() else {
             return Err("the bound claim: the mappings record no device entry".to_owned());
         };
-        // An entry read from the mappings file carries no mark of the instance its bind bound.
-        let claimed = BoundClaim::acquire(self.host, entry, None);
+        let claimed = BoundClaim::acquire(self.host, entry, self.inventory.marks.nvme);
         self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
         Ok(())
     }
