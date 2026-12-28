@@ -37,13 +37,11 @@
 //! table. A Reclaim stage whose service call counted a nonzero
 //! `awaiting_journal` has work left. The count holds each parked resident
 //! the call's park pass retired while a volume was attached and each
-//! retired slot with no right or anchor left that `reusable` refused
-//! against the loaded durable prefix. A later call's retired pass returns a
+//! retired slot with no right or anchor left that `reusable` refused.
+//! A later call's retired pass returns a
 //! counted slot once no right or anchor remains and `reusable` admits its
 //! position: service releases an anchor once the slot's retirement era lies
-//! below the certified era, and a position that names a suffix block is
-//! admitted once the volume's tick stores a prefix past that block or
-//! admission closes. The count reads zero once the
+//! below the certified era. The count reads zero once the
 //! open volume's metadata halts. A stage skipped for a missing clock sample (`clock_unavailable`)
 //! or a poisoned gate (`contended`, `certify_stall`) leaves the call clean,
 //! and the report keeps those observations separate. A call funded
@@ -902,7 +900,7 @@ impl<P: Platform> Storage<P> {
                 // return leaves that slot for a later visit.
                 // A slot the park pass retired while a volume was attached,
                 // or a retired slot with no right or anchor left that
-                // `reusable` refused against the loaded durable prefix,
+                // `reusable` refused,
                 // returns at a later call's retired pass once no right or
                 // anchor remains and `reusable` admits its position, so
                 // it leaves work; the count is zero once the open volume's

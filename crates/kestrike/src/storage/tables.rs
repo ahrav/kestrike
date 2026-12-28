@@ -53,7 +53,6 @@ use super::blocks::Block;
 use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
-use super::device::Rest;
 use super::extent::{
     ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, HoldFloor, RunNode, index_capacity,
     index_table_nodes, space_words,
@@ -171,7 +170,6 @@ pub(crate) struct PoolState {
     /// The number of slots the waiting set marks.
     pub waiting: usize,
     pub waiting_under: u64,
-    pub rest: Rest,
 }
 
 impl PoolState {
@@ -339,9 +337,9 @@ pub(crate) struct TableImage {
     retired_summary: Field<u64>,
     /// The waiting set: one bit per slot, set under the gate by service's
     /// retired pass, while admission is open, for a retired slot that no
-    /// right or anchor holds and whose position lies outside the durable
-    /// prefix the pass loaded. The pass leaves a marked slot
-    /// unvisited, and a service call that loads another prefix or finds
+    /// right or anchor holds and whose position lies at or above
+    /// `Walk::under`. The retired pass skips a marked slot, and a service call
+    /// whose `Walk::under` differs from `waiting_under` or that finds
     /// admission closed clears every mark before its pass.
     waiting: Field<u64>,
     /// One bit per slot, set by a park once its exchange flagged the slot
@@ -820,9 +818,9 @@ impl Tables<'_> {
     }
 
     /// Marks retired `slot` in the waiting set: admission is open, no right
-    /// or anchor holds the slot and its position lies
-    /// outside the durable prefix the marks are made under, so service's
-    /// retired pass leaves it unvisited until
+    /// or anchor holds the slot and its position lies at or above
+    /// the recorded `Walk::under`, so service's
+    /// retired pass skips it until
     /// [`clear_waiting`](Self::clear_waiting).
     #[inline(always)]
     pub(crate) fn mark_waiting(&mut self, slot: usize) {
@@ -830,12 +828,12 @@ impl Tables<'_> {
         self.state.waiting += 1;
     }
 
-    /// Clears every mark of the waiting set and records `prefix` as the
-    /// durable prefix later marks are made under. A marked slot has no
+    /// Clears every mark of the waiting set and records `under` as the
+    /// `Walk::under` for subsequent marks. A marked slot has no
     /// owner, right or anchor, so only a visit of the retired pass returns
     /// it and it stays retired until then; the bitmap words the retired
     /// summary marks therefore hold every mark.
-    pub(crate) fn clear_waiting(&mut self, prefix: u64) {
+    pub(crate) fn clear_waiting(&mut self, under: u64) {
         if self.state.waiting != 0 {
             for (group, &summary) in self.retired_summary.iter().enumerate() {
                 let mut words = summary;
@@ -846,7 +844,7 @@ impl Tables<'_> {
             }
             self.state.waiting = 0;
         }
-        self.state.waiting_under = prefix;
+        self.state.waiting_under = under;
     }
 
     /// The volume's policy domain, over the records and the `next` table.
@@ -1065,7 +1063,6 @@ impl TableImage {
                 pass_earliest: u32::MAX,
                 waiting: 0,
                 waiting_under: 0,
-                rest: Rest::NONE,
             });
             self.extent_root.init(control, |_| ExtentRoot::default());
             self.extent_space.init(control, |_| 0);

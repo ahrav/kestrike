@@ -532,7 +532,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .maintenance
         .map(|marks| marks.low_units);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
-    assert_eq!((nvme.0, nvme.1, nvme.2), (ebs.0, ebs.1, ebs.2));
+    let rest = plan.storage.geometry().payload_units() / 200;
+    assert_eq!(
+        (nvme.0, nvme.1, nvme.2, rest),
+        (ebs.0, ebs.1, ebs.2 + rest, 1_289),
+        "the nvme plan's low-unit mark stands its rest, one part in 200 of the lab volume's payload units, \
+         above the mark of ebs"
+    );
     assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
     page.states(&format!(
         "The counts are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which holds {} puts \

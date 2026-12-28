@@ -82,7 +82,7 @@ use crate::storage::warm_sim::{carrying, object_key};
 use crate::storage::{
     AttachError, AttachFacts, AttachShape, BufferArena, BufferConfig, CacheVersion, CaptureEntry,
     CapturePolicy, CpuSet, Crc32c, Disk, EngineBudget, ExtentLocator, IO_UNIT, LoadLimits,
-    LoadRefusal, MetadataOutcome, PoolKind, Readiness, ReservationLimits, ServingAuthority,
+    LoadRefusal, MetadataOutcome, PoolKind, Readiness, ReservationLimits, Rest, ServingAuthority,
     ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
 };
 
@@ -551,6 +551,58 @@ fn the_recovery_cpus_leave_out_the_one_cpu_the_read_returns_as_the_owner_s() {
         assert_eq!(refused, words);
     });
     case.join().expect("the case's thread");
+}
+
+/// The plan of the most keys an owner's largest sizing holds, 1,834,171, and the plan of 1,000,000 keys, each
+/// over a volume of 128 GiB, whose payload holds 200 times the 133,088 units. The slots are the keys and 64, so
+/// one part in 200 of them is 9,171 and 5,000: the `nvme` plan rests 8,000 slots of the first and 5,000 of the
+/// second. Its retired allowance and its low-unit mark stand 133,088 units above the `ebs` and `hdd` plans' and
+/// its free-slot floor those slots above their 64, with every other mark equal. A plan that raised a mark of
+/// `ebs` or `hdd`, or that left one of the three `nvme` marks where it stood, fails the case.
+#[test]
+fn an_nvme_plan_stands_its_rest_above_the_marks_of_the_ebs_and_hdd_plans_at_its_most_keys_and_at_a_million()
+ {
+    for (keys_max, slots) in [(1_834_171_u64, 8_000_usize), (1_000_000, 5_000)] {
+        let config = Config {
+            volume_bytes: 1 << 37,
+            keys_max,
+            engine_bytes: 1 << 33,
+            ..configured()
+        };
+        let marked = |plan: Result<Plan, Refused>| {
+            let plan = plan.unwrap_or_else(|refused| panic!("{keys_max} keys plan: {refused:?}"));
+            let marks = plan.storage.volume().maintenance;
+            (marks.expect("the plan's watermarks"), plan.rest)
+        };
+        let (shared, unmapped) = marked(planned(&config));
+        assert_eq!(
+            (shared.min_free_slots, unmapped),
+            (64, Rest::NONE),
+            "{keys_max} keys: a shared volume rests nothing: {shared:?}"
+        );
+        for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+            let planned = marked(planned_on(&config, kind));
+            assert_eq!(planned, (shared, Rest::NONE), "{keys_max} keys on {kind}");
+        }
+        let (nvme, rest) = marked(planned_on(&config, DeviceKind::Nvme));
+        let stated = Rest {
+            units: 133_088,
+            slots,
+        };
+        let raised = VolumeWatermarks {
+            low_units: shared.low_units + 133_088,
+            min_free_slots: 64 + slots,
+            retired_units: shared.retired_units + 133_088,
+            ..shared
+        };
+        assert_eq!(
+            (rest, nvme),
+            (stated, raised),
+            "{keys_max} keys on nvme: the rest beside the retired allowance of {} units, over the shared \
+             plan's {shared:?}",
+            nvme.retired_units
+        );
+    }
 }
 
 /// Plans with equal layouts have equal object-slot counts and index limits.

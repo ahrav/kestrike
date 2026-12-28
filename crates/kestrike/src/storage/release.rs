@@ -57,11 +57,11 @@
 //! pending obligation is revisited after finitely many calls that take the
 //! gate and fund the member's return work, and one held object never keeps
 //! a pass from the members after it. While admission is open, a retired
-//! slot that no right or anchor holds and whose position lies outside
-//! the durable prefix joins the waiting set at the visit that
-//! finds it so, and the retired pass leaves the set's slots unvisited: none
-//! can return while that prefix stands and admission is open. A call that
-//! loads another prefix or finds admission closed clears the set before its
+//! slot that no right or anchor holds and whose position `reusable` refuses
+//! against `Walk::under` joins the waiting set on that visit. The retired
+//! pass skips waiting slots because they remain ineligible for return while
+//! admission stays open and `Walk::under` stays unchanged. A call whose
+//! `Walk::under` differs or that finds admission closed clears the set before its
 //! pass, so every retired slot is visited under the value that may return
 //! it.
 //! [`Storage::service_minimum`], the call controls and each pass's two
@@ -296,7 +296,7 @@ pub struct ServiceReport {
     /// took the gate. A call that found neither had no obligation to return,
     /// costs its controls alone and leaves no work behind.
     pub pending: bool,
-    /// Parked residents this call's park pass retired while a volume was attached, which a later retired pass returns once no right remains, and retired slots with no right left that `reusable` refused against the loaded prefix, the waiting set's unvisited slots included. The count is zero once the open volume's metadata halts, so a zero count can leave retired slots in place.
+    /// Parked residents this call's park pass retired while a volume was attached, which a later retired pass returns once no right remains, and retired slots with no right left that `reusable` refused against `Walk::under`, the waiting set's unvisited slots included. The count is zero once the open volume's metadata halts, so a zero count can leave retired slots in place.
     pub awaiting_journal: usize,
 }
 
@@ -761,7 +761,7 @@ impl<P: Platform> Storage<P> {
 
     /// A `true` result caps the durable prefix used to test retired slots for reuse at the certified end.
     fn rests(&self, live: &Pool, tables: &mut Tables<'_>) -> bool {
-        let rest = tables.state.rest;
+        let rest = self.rest();
         let halted = live.journal_words().halted.load(Ordering::Relaxed);
         if rest == Rest::NONE || halted || !self.readiness.holds(State::Live) {
             return false;
@@ -799,10 +799,18 @@ impl<P: Platform> Storage<P> {
         if rest != Rest::NONE && !marks.is_some_and(held) {
             return Err(RestRefused::Marks(marks));
         }
-        let mut access = live.lock().ok_or(RestRefused::Pool)?;
-        access.tables().state.rest = rest;
+        let access = live.lock().ok_or(RestRefused::Pool)?;
+        self.rest[0].store(rest.units, Ordering::Relaxed);
+        self.rest[1].store(rest.slots as u64, Ordering::Relaxed);
         access.release();
         Ok(())
+    }
+
+    pub(crate) fn rest(&self) -> Rest {
+        Rest {
+            units: self.rest[0].load(Ordering::Relaxed),
+            slots: self.rest[1].load(Ordering::Relaxed) as usize,
+        }
     }
 
     /// Runs or resumes the engine-wide grace certification pass over every
@@ -1268,8 +1276,8 @@ impl Walk<'_, '_> {
     /// position, the visit returns the last held extent of a sequence that
     /// holds two or more and leaves the slot pending, or else returns the
     /// slot with what it still holds. While admission is open, a slot that
-    /// no right or anchor holds and whose position lies outside the durable
-    /// prefix stays retired and is counted as awaiting its suffix block; in
+    /// no right or anchor holds and whose position `reusable` refuses against
+    /// `under` stays retired, and the visit counts the slot as awaiting its suffix block; in
     /// the retired pass it also joins the waiting set. Every other slot is
     /// held and counted. `ahead` is the next member in the slot's bitmap
     /// word, whose record is hinted for the store while a return runs.
@@ -1427,10 +1435,6 @@ impl Walk<'_, '_> {
             tally.serviced += 1;
             return;
         }
-        // A slot with no right left whose position the durable prefix does
-        // not cover keeps its eviction in flight until a later call; in the
-        // retired pass it joins the waiting set, since only another prefix
-        // or a close can return it.
         if refs == 0 {
             self.awaiting += 1;
             if pass == Pass::Retired {

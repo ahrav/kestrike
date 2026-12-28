@@ -438,20 +438,66 @@ const LAG: u64 = 5;
 /// The fills a full-pool run counts, behind the ones that fill the pool.
 const COUNTED: u32 = 100;
 
-/// What the counted fills of a full-pool run showed.
+/// One full-pool run's shape.
+#[derive(Clone, Copy)]
+struct Run {
+    /// Whether the storage rests what its watermarks hold; a run that rests nothing is the rule of a storage
+    /// with a zero rest.
+    rests: bool,
+    /// The rest the watermarks hold, in largest objects and in slots.
+    rest: usize,
+    /// The counted fills, from the first number to below the second, behind which the certified end stands
+    /// where it stood.
+    stalled: (u32, u32),
+    /// Whether the certified end passes the durable prefix behind the last fill.
+    passes: bool,
+}
+
+/// One counted fill of a full-pool run.
+#[derive(Debug, Clone, Copy)]
+struct Filled {
+    published: bool,
+    /// Whether the fill found every returned removal below the certified end at its start.
+    certain: bool,
+    /// The units of retired objects that slot service had not returned behind the fill's maintenance.
+    retired: u64,
+}
+
+/// What a full-pool run showed.
 #[derive(Debug)]
 struct FullPool {
     /// Whether the suffix log opened, and what the storage answered the rest.
     opened: bool,
     rested: Result<(), crate::storage::RestRefused>,
-    /// The counted fills that published.
-    published: u32,
-    /// The counted fills that found every returned removal below the certified end at their start.
-    certain: u32,
+    /// The units of the rest the watermarks hold.
+    rest: u64,
+    fills: Vec<Filled>,
     /// The evictions the counted fills' maintenance committed.
     evicted: u64,
     /// The most blocks the certified end stood behind the durable prefix at a counted fill's start.
     behind: u64,
+    /// The slots at rest behind the last fill, then each slot service call of four times the least allowance
+    /// made behind a certified end that passed them all: the slots it returned and the steps it debited.
+    resting: usize,
+    turns: Vec<(usize, usize)>,
+    allowance: usize,
+    /// The free units and the retired units before the storage's close, the same two behind the slot
+    /// services that followed it, and the conservation judge's refusal there.
+    open: (u64, u64),
+    closed: (u64, u64),
+    fault: Option<String>,
+}
+
+impl FullPool {
+    fn published(&self) -> usize {
+        self.fills.iter().filter(|fill| fill.published).count()
+    }
+
+    /// The fills from `first` to below `end` that found every returned removal certified.
+    fn certain(&self, first: usize, end: usize) -> usize {
+        let fills = &self.fills[first..end];
+        fills.iter().filter(|fill| fill.certain).count()
+    }
 }
 
 /// The watermarks the host's plan composes for `config` under one PUT: a retired allowance of two largest
@@ -469,18 +515,28 @@ fn rested_marks(
     }
 }
 
-/// Fills a pool under [`rested_marks`] of six largest objects and six slots past its low-unit mark and counts
-/// [`COUNTED`] further fills of a new key each. Every fill is followed by maintenance, by the ticks that
-/// persist its blocks, by a certified end [`LAG`] blocks behind the durable prefix, and by maintenance again.
-/// The storage rests the six where `rests`, above the three removals that [`LAG`] blocks hold, and nothing
-/// otherwise.
-fn full_pool(rests: bool) -> FullPool {
+/// The retired slots and the units of retired objects that slot service has not returned.
+fn retired(storage: &Storage<TestPlatform>) -> (usize, u64) {
+    let pool = storage.live_pool().unwrap();
+    let mut access = pool.lock().unwrap();
+    let tables = access.tables();
+    let held = (tables.state.ledger.retired, tables.domain.retired_units);
+    access.release();
+    held
+}
+
+/// Fills a pool under [`rested_marks`] past its low-unit mark and counts [`COUNTED`] further fills of a new
+/// key each. Every fill is followed by maintenance, by the ticks that persist its blocks, by a certified end
+/// [`LAG`] blocks behind the durable prefix unless the fill is stalled, and by maintenance again. Behind the
+/// last fill of a run that passes, the certified end passes the durable prefix and slot service runs until no
+/// slot is retired. Then the storage closes.
+fn full_pool(run: Run) -> FullPool {
     let _region = super::warm_sim::regioned(REGION);
     let mut rest = crate::storage::Rest::NONE;
     let storage = super::warm_sim::storage_sized(65, |config| {
         rest = crate::storage::Rest {
-            units: 6 * super::super::owner_fixture::largest_charge(config),
-            slots: 6,
+            units: run.rest as u64 * super::super::owner_fixture::largest_charge(config),
+            slots: run.rest,
         };
         config.volume.maintenance = Some(rested_marks(config, rest));
     });
@@ -496,7 +552,7 @@ fn full_pool(rests: bool) -> FullPool {
     limits.uncertified = REGION;
     let opened = storage
         .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
-    let rested = storage.rest_until_certified(match rests {
+    let rested = storage.rest_until_certified(match run.rests {
         true => rest,
         false => crate::storage::Rest::NONE,
     });
@@ -506,71 +562,286 @@ fn full_pool(rests: bool) -> FullPool {
             let _ = storage.maintain(&mut WorkBudget::new(1 << 20));
         }
     };
-    let mut seen = FullPool {
-        opened: matches!(opened, Ok(true)),
-        rested,
-        published: 0,
-        certain: 0,
-        evicted: 0,
-        behind: 0,
+    let certify = |storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>, end: u64| {
+        let certified = storage.with_suffix(|log| log.certified(end)).is_ok();
+        dev.volume.certify_to(end);
+        certified
     };
-    let (mut n, mut counted) = (0_u8, 0);
-    while counted < COUNTED && n < u8::MAX {
+    let (mut fills, mut evicted, mut behind) = (Vec::new(), 0, 0);
+    let mut n = 0_u8;
+    while fills.len() < COUNTED as usize && n < u8::MAX {
         n += 1;
         let before = storage.maintain_totals().evicted;
         let certain = dev.volume.certain();
-        let behind = prefix(&dev).saturating_sub(dev.volume.certified_to());
+        let stood = prefix(&dev).saturating_sub(dev.volume.certified_to());
         let published = publish(&storage, &mut dev, n, &[n; 40]);
         maintain(&storage);
         let settled = settle(&storage, &mut dev);
+        let counted = fills.len() as u32;
+        let stalled = before > 0 && (run.stalled.0..run.stalled.1).contains(&counted);
         let end = prefix(&dev).saturating_sub(LAG);
-        let certified = storage.with_suffix(|log| log.certified(end)).is_ok();
-        dev.volume.certify_to(end);
+        let certified = stalled || certify(&storage, &mut dev, end);
         maintain(&storage);
         if before > 0 {
-            counted += 1;
-            seen.published += u32::from(published && settled && certified);
-            seen.certain += u32::from(certain);
-            seen.evicted += storage.maintain_totals().evicted - before;
-            seen.behind = seen.behind.max(behind);
+            fills.push(Filled {
+                published: published && settled && certified,
+                certain,
+                retired: retired(&storage).1,
+            });
+            evicted += storage.maintain_totals().evicted - before;
+            behind = behind.max(stood);
         }
     }
+    let resting = retired(&storage).0;
+    let allowance = 4 * storage.service_minimum();
+    let passed = prefix(&dev);
+    let _ = run.passes && certify(&storage, &mut dev, passed);
+    let mut turns = Vec::new();
+    while run.passes && retired(&storage).0 > 0 && turns.len() < 64 {
+        let before = retired(&storage).0;
+        let mut budget = WorkBudget::new(allowance);
+        let _ = storage.certify(&mut WorkBudget::new(1 << 10));
+        let _ = storage.service(&mut budget);
+        let returned = before - retired(&storage).0;
+        turns.push((returned, allowance - budget.remaining()));
+    }
+    let open = (free(&storage), retired(&storage).1);
+    storage.close();
+    for _ in 0..8 {
+        let _ = storage.certify(&mut WorkBudget::new(1 << 10));
+        let _ = storage.service(&mut WorkBudget::new(1 << 10));
+    }
+    let closed = (free(&storage), retired(&storage).1);
+    let fault = super::super::claim_exit_tests::judged(&storage).err();
+    let fault = fault.map(|fault| format!("{fault:?}"));
     drop(dev);
     drop(buffers);
     drop(storage);
-    seen
+    FullPool {
+        opened: matches!(opened, Ok(true)),
+        rested,
+        rest: rest.units,
+        fills,
+        evicted,
+        behind,
+        resting,
+        turns,
+        allowance,
+        open,
+        closed,
+        fault,
+    }
 }
+
+/// The premises of a full-pool run.
+fn full(run: &str, seen: &FullPool) {
+    assert!(
+        seen.opened && seen.rested == Ok(()),
+        "premise: the {run} run's suffix opened and its storage took its rest: {seen:?}"
+    );
+    assert!(
+        seen.fills.len() == COUNTED as usize && seen.evicted >= u64::from(COUNTED) - 10,
+        "premise: the {run} run counted {COUNTED} fills into a pool at its low-unit mark, which evicted for \
+         them: {seen:?}"
+    );
+    assert!(
+        seen.behind >= LAG,
+        "premise: the certified end stood {LAG} blocks behind the durable prefix in the {run} run: {seen:?}"
+    );
+}
+
+const STEADY: Run = Run {
+    rests: true,
+    rest: 6,
+    stalled: (0, 0),
+    passes: true,
+};
 
 /// A service that returned a removed slot at the durable prefix, with the certified end behind it, fails the
 /// first assertion: every fill of the control run finds a returned removal above the certified end.
 #[test]
 fn a_full_pool_that_rests_its_removals_returns_them_below_the_certified_end_for_99_of_100_fills() {
-    let rested = full_pool(true);
-    let control = full_pool(false);
+    let rested = full_pool(STEADY);
+    let control = full_pool(Run {
+        rests: false,
+        ..STEADY
+    });
 
-    for (run, seen) in [("rested", &rested), ("control", &control)] {
-        assert!(
-            seen.opened && seen.rested == Ok(()),
-            "premise: the {run} run's suffix opened and its storage took its rest: {seen:?}"
-        );
-        assert!(
-            seen.published == COUNTED && seen.evicted >= u64::from(COUNTED) - 10,
-            "premise: each counted fill of the {run} run published into a pool at its low-unit mark, which \
-             evicted for it: {seen:?}"
-        );
-        assert!(
-            seen.behind >= LAG,
-            "premise: the certified end stood {LAG} blocks behind the durable prefix in the {run} run: {seen:?}"
-        );
-    }
+    full("rested", &rested);
+    full("control", &control);
+    let all = COUNTED as usize;
+    assert_eq!(
+        (rested.published(), control.published()),
+        (all, all),
+        "every counted fill of both runs published: {rested:?} {control:?}"
+    );
     assert!(
-        rested.certain >= 99,
+        rested.certain(0, all) >= 99,
         "a pool that rests its removals returns each below the certified end, so a fill finds every returned \
          removal certified: {rested:?}"
     );
     assert!(
-        control.certain <= 10,
+        control.certain(0, all) <= 10,
         "the control: a pool that rests nothing returns each removal at the durable prefix, above the \
          certified end: {control:?}"
+    );
+}
+
+/// The certified end stands still behind the fills 30 to 59 of 100. A service that kept its removals at rest
+/// there refuses fills at the retired allowance, where the control that rests nothing publishes each: the
+/// case fails on the published count and on the retired units.
+#[test]
+fn a_certified_end_that_stands_still_gives_the_rest_up_at_the_durable_prefix_and_refuses_no_fill() {
+    let stalled = Run {
+        stalled: (30, 60),
+        ..STEADY
+    };
+    let rested = full_pool(stalled);
+    let control = full_pool(Run {
+        rests: false,
+        ..stalled
+    });
+
+    full("rested", &rested);
+    full("control", &control);
+    let all = COUNTED as usize;
+    assert_eq!(
+        (rested.published(), control.published()),
+        (all, all),
+        "a pool that rests refuses no fill that the pool with no rest publishes: {rested:?} {control:?}"
+    );
+    assert!(
+        rested.certain(0, 30) >= 29,
+        "premise: ahead of the standstill every fill found its returned removals certified: {rested:?}"
+    );
+    let most = rested.fills.iter().map(|fill| fill.retired).max();
+    let largest = rested.rest / STEADY.rest as u64;
+    assert!(
+        most.is_some_and(|most| most >= rested.rest / 2 && most <= rested.rest + 3 * largest),
+        "the retired units reach the rest and stay within three objects of it, so slot service returned the \
+         removals behind it at the durable prefix: {most:?} of a rest of {}: {rested:?}",
+        rested.rest
+    );
+    assert!(
+        rested.certain(30, 60) < 30,
+        "a return at the durable prefix lies above the certified end that stands still, and a fill behind it \
+         finds that: {rested:?}"
+    );
+    assert!(
+        rested.certain(80, all) == all - 80,
+        "once the certified end has passed those returns, every fill finds its returned removals certified \
+         again: {rested:?}"
+    );
+}
+
+/// The certified end stands still behind the last 40 fills of both runs, so slots rest behind the last. One
+/// run closes there: a service that left a slot at rest across the close, or returned one twice, fails the
+/// unit counts or the conservation judge. The other rests 24 slots and its certified end then passes them
+/// all at once: each slot service call returns no
+/// more slots than the steps it debited pay for at [`SERVICE_PER_SLOT`](crate::storage::SERVICE_PER_SLOT)
+/// each.
+#[test]
+fn a_close_with_slots_at_rest_returns_every_unit_and_a_certified_end_past_them_returns_within_each_allowance()
+ {
+    let at_rest = full_pool(Run {
+        stalled: (60, COUNTED),
+        passes: false,
+        ..STEADY
+    });
+    let certified = full_pool(Run {
+        rest: 24,
+        stalled: (60, COUNTED),
+        ..STEADY
+    });
+
+    full("stalled", &at_rest);
+    full("certified", &certified);
+    assert!(
+        at_rest.resting >= 2,
+        "premise: slots rest at the stop: {at_rest:?}"
+    );
+    let (free, retired) = at_rest.open;
+    assert!(
+        retired > 0,
+        "premise: the slots at rest hold units: {at_rest:?}"
+    );
+    assert_eq!(
+        (at_rest.closed, &at_rest.fault),
+        ((free + retired, 0), &None),
+        "the close returns every unit at rest to the free units, none stays retired, and the conservation \
+         judge passes: {at_rest:?}"
+    );
+
+    let per_slot = crate::storage::SERVICE_PER_SLOT;
+    let returned: usize = certified.turns.iter().map(|turn| turn.0).sum();
+    assert!(
+        certified.resting >= 2,
+        "premise: slots rest behind the last fill: {certified:?}"
+    );
+    assert_eq!(
+        returned, certified.resting,
+        "the calls behind the certified end's passing return every slot at rest: {certified:?}"
+    );
+    assert!(
+        (certified.turns.iter())
+            .all(|&(slots, steps)| { slots * per_slot <= steps && steps <= certified.allowance }),
+        "each call returns no more slots than the steps it debited fund, inside its allowance: {certified:?}"
+    );
+    assert_eq!(
+        (certified.closed.1, &certified.fault),
+        (0, &None),
+        "the conservation judge passes behind the close: {certified:?}"
+    );
+}
+
+/// The fixture's largest object charges one unit, so the watermarks of a rest of six stand at a low-unit mark
+/// of 11 units over a floor of 2, a retired allowance of 9 over a floor of 1 and a free-slot floor of 7 over a
+/// floor of 1. A storage that took a rest of 9 units would judge "has room" against a retired allowance of
+/// zero, and one that took 7 slots against a free-slot floor of zero.
+#[test]
+fn a_storage_takes_the_rest_its_watermarks_hold_and_refuses_one_they_do_not_with_the_rest_it_held()
+{
+    use crate::storage::{Rest, RestRefused};
+    let mut marks = None;
+    let storage = super::warm_sim::storage_sized(65, |config| {
+        let six = Rest { units: 6, slots: 6 };
+        marks = Some(rested_marks(config, six));
+        config.volume.maintenance = marks;
+    });
+    let rows = [
+        (Rest { units: 6, slots: 6 }, true),
+        (Rest { units: 8, slots: 6 }, true),
+        (Rest { units: 9, slots: 6 }, false),
+        (Rest { units: 6, slots: 7 }, false),
+        (
+            Rest {
+                units: 10,
+                slots: 0,
+            },
+            false,
+        ),
+        (Rest::NONE, true),
+    ];
+    let mut shown = Vec::new();
+    let mut held = storage.rest();
+    for (rest, taken) in rows {
+        let answered = storage.rest_until_certified(rest);
+        let expected = match taken {
+            true => Ok(()),
+            false => Err(RestRefused::Marks(marks)),
+        };
+        held = if taken { rest } else { held };
+        shown.push((rest, answered == expected, storage.rest() == held));
+    }
+    drop(storage);
+
+    assert_eq!(
+        marks.map(|marks| (marks.low_units, marks.retired_units, marks.min_free_slots)),
+        Some((11, 9, 7)),
+        "premise: the fixture's watermarks of a rest of six"
+    );
+    assert!(
+        shown.iter().all(|&(_, answered, held)| answered && held),
+        "each rest with whether its answer and the rest the storage then held are the row's: {shown:?}"
     );
 }
