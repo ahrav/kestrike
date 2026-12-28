@@ -1312,16 +1312,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             {
                 self.survey.slots.stepped(shard, host, verdict);
             }
-            // LISTED-STANDBY: the step's own read of the volume shows the instance attached, so the slot's clock
-            // counts no absence that the zone's listing alone states.
-            if let Step::Attach { shard, host, .. } = step
-                && verdict == Verdict::Advance
-                && reply.is_none()
-            {
-                let held = records(view, shard);
-                let named = held.is_some_and(|held| held.record.standby == Some(host));
-                self.survey.slots.attached(shard, host, named, now_us);
-            }
             let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
             if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)
             {
@@ -1754,7 +1744,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let alarms = |shard: Shard, host: Host| {
             let read = records(view, shard).zip(view.directory.host(host));
             let refused = read.and_then(|(held, entry)| {
-                let named = held.record.standby == Some(host);
+                let named = held.record.standby.is_some();
                 requestable(&held.active, shard, host, entry.instance, named).err()
             });
             refused.is_some_and(|refused| matches!(refused.verdict(), Verdict::Alarm(_)))
@@ -2547,6 +2537,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Unlisted), None);
             }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {
+                self.survey.slots.attached(shard, host, named, now_us);
                 return (Verdict::Advance, None);
             }
             Ok(ids) if ids.iter().any(|id| InstanceId::new(id).is_none()) => {

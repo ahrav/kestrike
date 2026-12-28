@@ -22,7 +22,7 @@ use crate::failover::zone_loop::evidence::{HostEvidence, ListedVolumeState};
 use crate::failover::zone_loop::observe::{ShardRecords, ShardView, ZoneView};
 use crate::failover::zone_loop::plan::{Moves, created, pending, stated};
 use crate::failover::zone_loop::replace::Replaced;
-use crate::failover::zone_loop::sources::ListedVolume;
+use crate::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -232,7 +232,12 @@ fn read_of(shard: &ShardView) -> Option<&ShardRecords> {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    pub(super) fn prove(&mut self, view: &mut ZoneView, now_us: u64) {
+    pub(super) fn prove(
+        &mut self,
+        view: &mut ZoneView,
+        now_us: u64,
+        sources: &mut impl VolumeSource,
+    ) {
         let single = |records: &&ShardRecords| records.record.reach != Reach::Shared;
         for records in view.shards.iter().filter_map(read_of).filter(single) {
             let record = &records.record;
@@ -278,7 +283,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             !actives.iter().all(kept)
         });
         if owed || read().any(picks) {
-            view.disks = self.disk_records(&view.directory);
+            view.disks = self.disk_records(&view.directory, sources);
             self.sweep(view, actives);
         }
     }

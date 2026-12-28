@@ -425,7 +425,7 @@ fn the_loop_reads_the_record_of_each_listed_disk_past_a_failed_read() {
     let made = reconciler(cell.store()).provision(id(1), recorded, layout(), Reach::Shared);
     let made = made.unwrap().into_value();
     let directory = cell.fixture.directory();
-    let read = cell.zone.disk_records(&directory);
+    let read = (cell.zone).disk_records(&directory, &mut cell.fixture.world);
     let undecoded = |read| matches!(read, &Err(Source::Store(StoreError::Codec(_))));
     assert!(undecoded(&read[&garbled]), "{:?}", read[&garbled]);
     let failed = Err(Source::Store(StoreError::Unavailable));
@@ -464,7 +464,7 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let receipt = claimed.unwrap().unwrap().into_value();
     let picked = |cell: &mut Cell, survey: &Survey, due: Due| {
         let view = survey.observation().zone.as_ref().unwrap();
-        let read = cell.zone.disk_records(&view.directory);
+        let read = (cell.zone).disk_records(&view.directory, &mut cell.fixture.world);
         picks_of(view, &Moves::NONE, &read, &[due])
     };
     let first = picked(&mut cell, &survey, (record, receipt.clone()));
