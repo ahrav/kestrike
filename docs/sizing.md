@@ -513,8 +513,9 @@ steps for both.
   of owners.
 - Rest more objects on a larger volume once the keys bind.
 - Record more than 16,387 delta blocks of changes in one tenure, which ends
-  by a roll only where the shard record names a standby or the shard is of
-  single reach.
+  by a roll where the shard record names a standby, or, where it names
+  none, 50 seconds or more behind the tenure's open on an owner that holds
+  a composition of its next start.
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.
 - Move a shard to a standby or replace a volume in a program of this tree:
