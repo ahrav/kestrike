@@ -787,7 +787,7 @@ fn bound_run<W: Write>(
         }
     };
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     admit(&config, bound)?;
     // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
     // initialization so every storage build uses the original CPU set.

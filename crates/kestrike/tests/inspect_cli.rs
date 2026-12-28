@@ -2785,8 +2785,8 @@ mod format_words {
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=GenerationWait reads=1-1 writes=1-1");
-        assert_eq!(lines[6], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=SuffixRun reads=1-1 writes=1-1");
+        assert_eq!(lines[7], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
         let _ = fs::remove_dir_all(&dir);
@@ -3269,7 +3269,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1088192776 headroom_bytes=1073741824 sum_bytes=2698805512"
+            "budgets start_bytes=1088192809 headroom_bytes=1073741824 sum_bytes=2698805545"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
