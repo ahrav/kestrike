@@ -2,7 +2,7 @@
 //! yet released; a fragment is accepted only when its index lies at or above the receipt base and below the
 //! cumulative grant, so the grant counts every slot the request can fill.
 //!
-//! Each test drives one GET of a `FetchCore` with a START and DATA frames it builds, encodes
+//! Each test drives one GET of a `FetchCore` with DATA frames it builds, encodes
 //! and parses itself, so each frame is one the codec admits, of an object with more fragments than the grant.
 //! The owner in these tests sends what a production owner never does: a fragment at or above the cumulative
 //! grant. Such a fragment is refused by `wants`, counted in `report().dropped`, never handed out by `take`,
@@ -61,12 +61,11 @@ struct World {
     crc: Crc32c,
     session: Admitted,
     id: RequestId,
-    start: Header,
+    hit: Header,
     count: u32,
 }
 
 impl World {
-    /// Starts the GET and admits its START; the manifest ACK that follows carries base 0 and the initial grant.
     fn new(window: u32, count: u32) -> Self {
         assert!(
             count > window,
@@ -107,8 +106,8 @@ impl World {
             get.grant, window,
             "premise: the GET carries the initial grant"
         );
-        let start = Header {
-            kind: Kind::Start,
+        let hit = Header {
+            kind: Kind::Data,
             allocation: 9,
             total: u64::from(count) * u64::from(FRAGMENT_LEN),
             metadata_len: 0,
@@ -118,23 +117,15 @@ impl World {
             remaining_ms: 0,
             ..get
         };
-        let mut world = Self {
+        Self {
             client,
             pool,
             crc,
             session,
             id,
-            start,
+            hit,
             count,
-        };
-        let admitted = world.admitted(start, &[]);
-        world.client.start(session, &admitted, 0);
-        assert_eq!(
-            world.acks(),
-            [(0, window)],
-            "premise: the manifest ACK carries base 0 and the initial grant"
-        );
-        world
+        }
     }
 
     /// Encodes `header` over `body` as the owner's datagram and returns the bytes with the header `parse` admits.
@@ -177,7 +168,7 @@ impl World {
             kind: Kind::Data,
             index,
             offset: u64::from(index) * u64::from(FRAGMENT_LEN),
-            ..self.start
+            ..self.hit
         };
         let (bytes, header) = self.frame(header, &body);
         assert_eq!(
@@ -486,7 +477,7 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
             Header {
                 kind: Kind::Complete,
                 index: count,
-                ..world.start
+                ..world.hit
             },
             &[],
         );

@@ -17,7 +17,8 @@ use super::frame::{Kind, Status, parse};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, TxRelease, network};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, client, collect, drive, hold_next_read, key, open, payload, pool, start,
+    OWNER, PRINCIPALS, RECEIPT_TURNS, client, collect, drive, hold_next_read, key, open, payload,
+    pool, start,
 };
 use super::put_tests::{cancel, error, request, scene_with, send_all, upload_at};
 use super::reserve_tests::audited;
@@ -190,7 +191,7 @@ fn a_successor_is_served_while_the_replaced_requests_fragment_read_and_reference
         &control,
         &nets,
         turn,
-        4,
+        RECEIPT_TURNS,
         |_| false,
     );
     assert_eq!(

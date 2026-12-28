@@ -1422,6 +1422,7 @@ impl<'s, 'm> Scene<'s, 'm> {
             )
             .unwrap();
         let mut bytes = Vec::new();
+        let (mut outcome, mut left) = (None, 0);
         for _ in 0..4_000 {
             let turn = self.turn;
             let now = turn * 100;
@@ -1448,16 +1449,24 @@ impl<'s, 'm> Scene<'s, 'm> {
             }
             self.turn += 1;
             self.audited();
+            if outcome.is_some() {
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+                continue;
+            }
             while let Some(fragment) = self.clients[reader].take(id) {
                 bytes.extend_from_slice(fragment.bytes());
             }
-            if self.clients[reader].outcome(id).is_some() {
-                break;
+            outcome = self.clients[reader].outcome(id);
+            if outcome.is_some() {
+                assert!(self.clients[reader].retire(id));
+                if outcome != Some(super::fetch::Outcome::Complete) {
+                    break;
+                }
+                left = super::owner_tests::RECEIPT_TURNS;
             }
-        }
-        let outcome = self.clients[reader].outcome(id);
-        if outcome.is_some() {
-            assert!(self.clients[reader].retire(id));
         }
         (outcome, bytes)
     }

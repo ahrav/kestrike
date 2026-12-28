@@ -7159,6 +7159,9 @@ fn an_idle_deposed_tenure_withdraws_on_its_report_only_when_its_clock_moves() {
         serve_taken(&mut world, c_host(), |world, c, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "{strategy:?}");
             assert_eq!(c.read_all(world).len(), 4);
+            for _ in 0..super::owner_tests::RECEIPT_TURNS {
+                c.step();
+            }
             assert_eq!(c.owner.authority_report().state, State::Serving);
             world.designate_fresh();
             c.idle_device();
