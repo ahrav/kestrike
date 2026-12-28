@@ -965,7 +965,9 @@ pub struct Inputs {
     pub operator: bool,
     /// The reconciler's store client raised a regression alarm.
     pub store_alarm: bool,
-    /// The loop is in its warm-up, or has not yet accepted a report of every zone host since its start.
+    /// `warming` is true during the loop's warm-up, while a listed host short of `retired` awaits its first
+    /// accepted report, or while an unsettled retired host awaits an answered report read of this run
+    /// (`ZoneLoop::view_of`).
     pub warming: bool,
     /// The loop wrote or attempted a standby designation this tick, so the tick's records may name an old standby.
     pub designating: bool,
@@ -3838,6 +3840,9 @@ impl Gate {
         let unread = |fact: &HostFact<'_>| !fact.fresh || fact.report.is_none();
         if observation.hosts.iter().any(unread) {
             return Decision::Refused(Reason::Stale);
+        }
+        if observation.inputs.warming {
+            return Decision::Refused(Reason::Rebuilding);
         }
         if self.unkept || self.named.iter().any(|&(of, _)| of == shard) {
             return Decision::Refused(Reason::Inventory);

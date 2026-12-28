@@ -1,19 +1,23 @@
 //! These tests count retired-host report reads and retired-volume record reads per tick.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Reach, VolumeId, VolumeState};
+use crate::failover::records::{Host, Reach, VolumeId, VolumeState};
+use crate::failover::report::{ExitOperation, VolumeEntry};
+use crate::failover::rollout::{Command, Decision, Reason, State};
 use crate::failover::sim::{host, instance, layout};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{
-    Instance, InstanceState, ListedVolumeState, StatusCheck, VolumeStatus,
+    Ending, Instance, InstanceState, ListedVolumeState, StatusCheck, VolumeStatus,
 };
-use crate::failover::zone_loop::observe::{HostView, READS_EVERY_HOST, RESENDS_A_TICK};
+use crate::failover::zone_loop::observe::{HostView, READS_EVERY_HOST, RESENDS_A_TICK, Settled};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, plant_stored};
+use super::actuate::{Cell, plant_stored, relist, shard};
 use super::deploy::{deadline, gate_bounds};
-use super::directory::entry;
+use super::directory::{entry, host_key};
 use super::observe::{condition, entry as volume_entry, error, id, reconciler, volume};
 use super::world::{Event, UNITS};
 use super::zone_size::{TICKS, Told, lose_host_1_of, standing, tick_once};
@@ -141,6 +145,40 @@ fn a_run_s_restart_read_reads_each_of_5_000_retired_volumes_once() {
     assert_eq!(reads.iter().sum::<usize>(), 5_000, "{reads:?}");
 }
 
+#[test]
+fn a_retired_volume_that_the_listing_left_out_on_the_tick_of_its_first_read_is_read_again_at_its_return()
+ {
+    let mut cell = Cell::new(4, 1);
+    drop(cell.run_until(80, Cell::designated));
+    displace(&mut cell, 1, false);
+    cell.restart();
+    let record = Key::Volume(displaced(0));
+    cell.faults.borrow_mut().unread = Some(record);
+    cell.tick();
+    cell.faults.borrow_mut().unread = None;
+    let listed = cell.fixture.world.volumes.clone();
+    let rows = &mut cell.fixture.world.volumes;
+    rows.retain(|row| row.volume != displaced(0));
+    let ahead = cell.fixture.world.events().len();
+    let (left_out, _) = cell.tick();
+    let from = cell.fixture.world.events().len();
+    cell.fixture.world.volumes = listed;
+    let (returned, _) = cell.tick();
+    let reads = |events: &[Event]| {
+        let read = |event: &&Event| **event == Event::Read(record);
+        events.iter().filter(read).count()
+    };
+    let events = cell.fixture.world.events();
+    assert_eq!(
+        (reads(&events[ahead..from]), reads(&events[from..])),
+        (1, 1)
+    );
+    let answered =
+        |survey: &crate::failover::zone_loop::plan::Survey| survey.observation().answered;
+    assert!(answered(&left_out) && answered(&returned));
+    cell.clean();
+}
+
 fn report_reads(cell: &Cell, from: usize, number: u64) -> usize {
     let events = cell.fixture.world.events();
     let read = |event: &&Event| **event == Event::Report(host(number));
@@ -188,6 +226,117 @@ fn a_retired_host_whose_instance_a_listing_shows_again_is_read_again() {
     cell.clean();
 }
 
+#[test]
+fn a_host_settled_by_its_absence_is_read_again_at_a_terminated_row_and_no_more_while_the_row_stands()
+ {
+    let mut cell = Cell::new(4, 1);
+    drop(cell.run_until(80, Cell::designated));
+    let record = cell.shard(1);
+    let roles = [Some(record.owner), record.standby];
+    let free = |number: &u64| !roles.contains(&Some(host(*number)));
+    let spare = (1..=4).find(free).unwrap();
+    cell.list(host(spare), DirectoryState::Retired);
+    let listed = &mut cell.fixture.world.instances;
+    listed.retain(|row| row.instance != instance(spare));
+    cell.silent.push(spare);
+    let absent = cell.bounds.config().absent_ticks as usize;
+    (0..=absent).for_each(|_| drop(cell.tick()));
+    let from = cell.fixture.world.events().len();
+    (0..5).for_each(|_| drop(cell.tick()));
+    assert_eq!(report_reads(&cell, from, spare), 0);
+
+    cell.fixture
+        .publish(spare, &[volume_entry(volume(2).as_str(), 2, 1, 1)]);
+    cell.fixture.world.instances.push(Instance {
+        instance: instance(spare),
+        state: InstanceState::Terminated,
+        system_check: StatusCheck::Ok,
+        instance_check: StatusCheck::Ok,
+    });
+    cell.tick();
+    let from = cell.fixture.world.events().len();
+    let (survey, _) = cell.tick();
+    assert_eq!(report_reads(&cell, from, spare), 1);
+    let views = &survey.observation().zone.as_ref().unwrap().hosts;
+    let view = views.iter().find(|view| view.entry.host == host(spare));
+    let view = view.unwrap();
+    let entries = view.report.as_ref().map(|report| report.entries.len());
+    assert_eq!((entries, view.read, view.answered), (Some(1), true, true));
+    let from = cell.fixture.world.events().len();
+    (0..5).for_each(|_| drop(cell.tick()));
+    assert_eq!(report_reads(&cell, from, spare), 0);
+    cell.clean();
+}
+
+fn open(cell: &mut Cell, started_s: u32) {
+    let gate = StandbyGate::qualified();
+    let opened = (cell.zone).open_served(&gate, gate_bounds(), deadline(), started_s);
+    assert_eq!(opened, Ok(()));
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+}
+
+fn gate_after_a_tick(cell: &mut Cell) -> (State, Option<Reason>) {
+    cell.tick();
+    let outcome = cell.zone.deployed().unwrap();
+    (outcome.state, outcome.reason)
+}
+
+const WAITING: (State, Option<Reason>) = (State::Held, Some(Reason::Rebuilding));
+
+#[test]
+fn the_gate_stays_held_for_a_retired_host_whose_source_fails_ahead_of_its_first_turn_and_opens_at_its_answer()
+ {
+    let mut cell = Cell::new(4, 1);
+    drop(cell.run_until(80, Cell::designated));
+    open(&mut cell, 100);
+    let idle = gate_after_a_tick(&mut cell);
+    assert_ne!(idle.0, State::Held);
+    retire_rows(&mut cell, OWED as u64 + 1);
+    let last = host(RETIRED + OWED as u64);
+    cell.fixture.world.faults.reports.insert(last);
+    for tick in 0..12 {
+        assert_eq!(gate_after_a_tick(&mut cell), WAITING, "tick {tick}");
+    }
+    assert_eq!(cell.zone.reports_owed, 1);
+    cell.fixture.world.faults.reports.clear();
+    assert_eq!(gate_after_a_tick(&mut cell), idle);
+    cell.clean();
+}
+
+fn lost_beside_a_source_that_never_answers(retired: u64) -> Told {
+    let mut cell = standing(HOSTS);
+    retire_rows(&mut cell, retired);
+    let unanswered = (RETIRED..RETIRED + retired).map(host);
+    cell.fixture.world.faults.reports.extend(unanswered);
+    cell.restart();
+    open(&mut cell, 100);
+    lose_host_1_of(cell, 7_000)
+}
+
+#[test]
+fn a_lost_host_beside_an_ended_retired_host_whose_source_never_answers_is_taken_over_as_beside_none()
+ {
+    let beside = lost_beside_a_source_that_never_answers(1);
+    let alone = lost_beside_a_source_that_never_answers(0);
+    assert_eq!(alone.taken_over.len(), alone.lost_owners);
+    assert_eq!(beside.taken_over, alone.taken_over);
+}
+
+#[test]
+fn the_gate_stays_held_through_the_run_that_recovers_beside_a_source_that_never_answers() {
+    let beside = lost_beside_a_source_that_never_answers(1);
+    let alone = lost_beside_a_source_that_never_answers(0);
+    assert_eq!(beside.taken_over.len(), beside.lost_owners);
+    let held = |told: &Told| {
+        let waiting = told.gates.iter().filter(|gate| **gate == Some(WAITING));
+        waiting.count()
+    };
+    assert_eq!(held(&beside), beside.gates.len());
+    assert!(held(&alone) < alone.gates.len());
+    assert_ne!(alone.gates.last(), Some(&Some(WAITING)));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Life {
     Active,
@@ -197,14 +346,36 @@ enum Life {
     Absent,
 }
 
-#[derive(Debug, PartialEq, Eq)]
 struct Seen {
-    verdicts: String,
+    compared: [(&'static str, String); 8],
     views: String,
-    rows: String,
-    gate: String,
-    acts: String,
-    records: String,
+    inventory: String,
+    reads: BTreeSet<u64>,
+    acted: bool,
+    accepted: bool,
+    waiting: bool,
+}
+
+fn apart(new: &str, every: &str) -> String {
+    let same = new.bytes().zip(every.bytes()).take_while(|(a, b)| a == b);
+    let from = same.count().saturating_sub(80);
+    let cut = |text: &str| text.chars().skip(from).take(240).collect::<String>();
+    format!("at {from}: {} | {}", cut(new), cut(every))
+}
+
+impl Seen {
+    fn differs(&self, every: &Self, views: bool) -> Vec<String> {
+        let mut found = Vec::new();
+        for ((name, new), (_, other)) in self.compared.iter().zip(&every.compared) {
+            if new != other {
+                found.push(format!("{name} {}", apart(new, other)));
+            }
+        }
+        if views && self.views != every.views {
+            found.push(format!("views {}", apart(&self.views, &every.views)));
+        }
+        found
+    }
 }
 
 struct Pair {
@@ -224,66 +395,114 @@ impl Pair {
     fn open(&mut self) {
         self.started_s += 1;
         let started_s = self.started_s;
-        self.each(|cell| {
-            let gate = StandbyGate::qualified();
-            let opened = (cell.zone).open_served(&gate, gate_bounds(), deadline(), started_s);
-            assert_eq!(opened, Ok(()));
-            let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
-            assert_eq!(rebuilt, Some(Ok(())));
-        });
+        self.each(|cell| open(cell, started_s));
     }
 
-    fn tick(&mut self) -> ([Seen; 2], usize) {
-        let mut seen = Vec::new();
-        self.each(|cell| seen.push(seen_on(cell)));
-        let owed = self.cells[0].zone.reports_owed;
-        assert_eq!(self.cells[1].zone.reports_owed, 0);
-        let [new, every] = <[Seen; 2]>::try_from(seen).unwrap();
-        ([new, every], owed)
+    fn tick(&mut self, named: Option<(u64, VolumeEntry)>) -> [Seen; 2] {
+        let [new, every] = &mut self.cells;
+        let candidate = seen_on(new, None, named);
+        READS_EVERY_HOST.set(true);
+        let other = seen_on(every, Some(new.zone.reports_owed), named);
+        READS_EVERY_HOST.set(false);
+        [candidate, other]
     }
 }
 
-fn seen_on(cell: &mut Cell) -> Seen {
-    let survey = cell.survey();
-    let answers = cell.zone.gate_answers(&survey, cell.now_us);
-    let gate = format!(
-        "{:?}",
-        answers.map(|[(outcome, sends, _), _]| (outcome, sends))
-    );
+fn seen_on(cell: &mut Cell, held: Option<usize>, named: Option<(u64, VolumeEntry)>) -> Seen {
+    let from = cell.fixture.world.events().len();
+    let survey = cell.survey_of(|number| match named {
+        Some((host, entry)) if host == number => vec![entry],
+        _ => Vec::new(),
+    });
+    let events = cell.fixture.world.events();
+    let read = |event: &Event| match event {
+        Event::Report(host) => Some(host.get()),
+        _ => None,
+    };
+    let reads = events[from..].iter().filter_map(read).collect();
+    if let Some(owed) = held {
+        cell.zone.reports_owed = owed;
+    }
+    let before = cell.fixture.world.requests.len();
     let outcomes = cell.try_actuate(&survey);
+    let outcome = cell.zone.deployed().cloned().unwrap();
+    let gate = cell.zone.gate().unwrap();
+    let kept: Vec<_> = gate.kept().collect();
+    let kept = format!("{kept:?} {:?}", gate.members());
     cell.after_actuate();
     let zone = survey.observation().zone.as_ref().unwrap();
     let retired = |view: &&HostView| view.entry.state == DirectoryState::Retired;
+    let sequence = |view: &HostView| view.report.as_ref().map(|report| report.sequence);
     let view = |view: &HostView| {
-        let sequence = view.report.as_ref().map(|report| report.sequence);
-        let read = (view.answered, view.read, sequence);
+        let read = (view.answered, view.read, sequence(view));
         (view.entry.host, read, view.last_stated, view.down)
     };
     let verdicts: Vec<_> = (zone.hosts.iter())
         .map(|view| (view.entry.host, view.verdict))
         .collect();
     let views: Vec<_> = zone.hosts.iter().filter(retired).map(view).collect();
+    let inventory: Vec<_> = (zone.hosts.iter().filter(retired))
+        .map(|view| (view.entry.host, sequence(view)))
+        .collect();
     let rows: Vec<_> = (survey.status().shards.iter())
         .map(|row| (row.shard, row.state, row.blocker))
         .collect();
     let records = cell.snapshot();
+    let accepts = |decision: &Decision| matches!(decision, Decision::Accepted);
+    let accepted = outcome.decisions.iter().any(accepts);
+    let decided = |decision: &Decision| match decision {
+        Decision::Admitted(action) => format!("{:?}", (action.id, action.host, action.shard)),
+        decision => format!("{decision:?}"),
+    };
+    let decided: Vec<String> = outcome.decisions.iter().map(decided).collect();
+    let admitted: Vec<_> = outcome.admitted.iter().map(|action| action.id).collect();
+    let gate = (outcome.state, outcome.reason, decided, admitted);
+    let sent: Vec<Host> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
     Seen {
-        verdicts: format!("{verdicts:?}"),
+        compared: [
+            ("holds", format!("{:?}", survey.status().holds)),
+            ("verdicts", format!("{verdicts:?}")),
+            ("rows", format!("{rows:?}")),
+            ("gate", format!("{gate:?}")),
+            ("kept", kept),
+            ("acts", format!("{:?} {outcomes:?}", survey.plan().steps)),
+            (
+                "records",
+                format!("{:?} {:?}", records.shards, records.census),
+            ),
+            ("requests", format!("{sent:?}")),
+        ],
         views: format!("{views:?}"),
-        rows: format!("{rows:?}"),
-        gate,
-        acts: format!("{:?} {outcomes:?}", survey.plan().steps),
-        records: format!("{:?} {:?}", records.shards, records.census),
+        inventory: format!("{inventory:?}"),
+        reads,
+        acted: accepted || !outcome.admitted.is_empty() || sent.len() > before,
+        accepted,
+        waiting: (outcome.state, outcome.reason) == WAITING,
     }
 }
 
 const ZONE_HOSTS: u64 = 24;
 const ZONE_SHARDS: u32 = 6;
+const DRAWS: [&str; 11] = [
+    "restart",
+    "listing failed",
+    "listing late",
+    "source failed",
+    "report key",
+    "terminated return",
+    "handoff",
+    "shard omitted",
+    "removal",
+    "removal accepted",
+    "transient name",
+];
 
 fn turn(cell: &mut Cell, number: u64, from: Life, to: Life) {
-    let running = Instance {
+    let row = |state: InstanceState| Instance {
         instance: instance(number),
-        state: InstanceState::Running,
+        state,
         system_check: StatusCheck::Ok,
         instance_check: StatusCheck::Ok,
     };
@@ -299,7 +518,7 @@ fn turn(cell: &mut Cell, number: u64, from: Life, to: Life) {
         Life::Runs => {
             let listed = &mut cell.fixture.world.instances;
             listed.retain(|row| !own(row));
-            listed.push(running);
+            listed.push(row(InstanceState::Running));
             cell.silent.retain(|&silent| silent != number);
         }
         Life::Stopped | Life::Ended => {
@@ -308,7 +527,8 @@ fn turn(cell: &mut Cell, number: u64, from: Life, to: Life) {
                 _ => InstanceState::Terminated,
             };
             let listed = &mut cell.fixture.world.instances;
-            listed.iter_mut().find(|row| own(row)).unwrap().state = state;
+            listed.retain(|row| !own(row));
+            listed.push(row(state));
             silence(cell);
         }
         Life::Absent => {
@@ -318,74 +538,299 @@ fn turn(cell: &mut Cell, number: u64, from: Life, to: Life) {
     }
 }
 
-fn change(draws: &mut SplitMix64, lives: &mut [Life], pair: &mut Pair) -> bool {
-    let event = draws.below(12);
-    let (from, to): (&[Life], Life) = match event {
-        0 | 1 => (&[Life::Active], Life::Runs),
-        2 => (&[Life::Runs, Life::Stopped], Life::Ended),
-        3 => (&[Life::Runs], Life::Stopped),
-        4 => (&[Life::Runs, Life::Stopped, Life::Ended], Life::Absent),
-        5 => (&[Life::Stopped, Life::Absent], Life::Runs),
-        _ => (&[], Life::Active),
-    };
-    let found: Vec<usize> = (0..lives.len())
-        .filter(|&at| from.contains(&lives[at]))
-        .collect();
-    let active = lives.iter().filter(|life| **life == Life::Active).count();
-    if !found.is_empty() && (event > 1 || active > 8) {
-        let at = found[draws.below(found.len() as u64) as usize];
-        let (number, was) = (at as u64 + 1, lives[at]);
-        pair.each(|cell| turn(cell, number, was, to));
-        lives[at] = to;
-    }
-    if event == 6 {
-        pair.each(Cell::restart);
-        pair.open();
-    }
-    event == 7
+struct History {
+    draws: SplitMix64,
+    pair: Pair,
+    lives: Vec<Life>,
+    rows: u64,
+    drawn: [usize; DRAWS.len()],
+    started: usize,
+    unreachable: Option<(Host, usize, usize)>,
+    omitted: Vec<u32>,
+    handoffs: u8,
+    shown: BTreeSet<u64>,
+    returned: BTreeMap<u64, Option<usize>>,
+    owed: usize,
+    unread: bool,
 }
 
-fn history(seed: u64, ticks: usize) -> (usize, usize) {
-    let mut draws = SplitMix64::new(seed);
-    let cells = [
-        Cell::new(ZONE_HOSTS, ZONE_SHARDS),
-        Cell::new(ZONE_HOSTS, ZONE_SHARDS),
-    ];
-    let mut pair = Pair {
-        cells,
-        started_s: 100,
-    };
-    pair.each(|cell| drop(cell.run_until(120, Cell::designated)));
-    pair.open();
-    let rows = [0, 12, 40][draws.below(3) as usize];
-    pair.each(|cell| retire_rows(cell, rows));
-    let mut lives = vec![Life::Active; ZONE_HOSTS as usize];
-    let (mut compared, mut owed_ticks) = (0, 0);
-    for tick in 0..ticks {
-        let unlisted = change(&mut draws, &mut lives, &mut pair);
-        pair.each(|cell| cell.fixture.world.faults.instances = unlisted);
-        let ([new, every], owed) = pair.tick();
-        match owed {
-            0 => {
-                assert_eq!(new, every, "seed {seed}, tick {tick}, {lives:?}");
-                compared += 1;
+impl History {
+    fn new(seed: u64) -> Self {
+        let mut draws = SplitMix64::new(seed);
+        let cells = [
+            Cell::new(ZONE_HOSTS, ZONE_SHARDS),
+            Cell::new(ZONE_HOSTS, ZONE_SHARDS),
+        ];
+        let mut pair = Pair {
+            cells,
+            started_s: 100,
+        };
+        pair.each(|cell| drop(cell.run_until(120, Cell::designated)));
+        pair.open();
+        let rows = [0, 20, 40][draws.below(3) as usize];
+        pair.each(|cell| {
+            retire_rows(cell, rows);
+            for number in RETIRED..RETIRED + rows {
+                cell.fixture.rekey(number, &host_key(number));
+                cell.fixture.publish(number, &[]);
             }
-            _ => {
-                assert!(new.gate.contains("state: Held"), "{}", new.gate);
-                owed_ticks += 1;
-            }
+        });
+        Self {
+            draws,
+            pair,
+            lives: vec![Life::Active; ZONE_HOSTS as usize],
+            rows,
+            drawn: [0; DRAWS.len()],
+            started: 0,
+            unreachable: None,
+            omitted: Vec::new(),
+            handoffs: 0,
+            shown: BTreeSet::new(),
+            returned: BTreeMap::new(),
+            owed: 0,
+            unread: false,
         }
     }
-    (compared, owed_ticks)
+
+    fn count(&mut self, draw: &str) {
+        let at = DRAWS.iter().position(|name| *name == draw).unwrap();
+        self.drawn[at] += 1;
+    }
+
+    fn pick(&mut self, from: &[Life]) -> Option<u64> {
+        let found: Vec<usize> = (0..self.lives.len())
+            .filter(|&at| from.contains(&self.lives[at]))
+            .collect();
+        let at = *found.get(self.draws.below(found.len().max(1) as u64) as usize)?;
+        Some(at as u64 + 1)
+    }
+
+    fn live(&mut self, from: &[Life], to: Life) -> Option<u64> {
+        let number = self.pick(from)?;
+        let was = self.lives[number as usize - 1];
+        let absent = Some(&(Settled::Unpublished, Ending::Absent));
+        let held = Some(&(Settled::Held, Ending::Absent));
+        let settled = self.pair.cells[0].zone.settled.get(&host(number));
+        if was == Life::Absent && (settled == absent || settled == held) {
+            self.returned.insert(number, None);
+        }
+        if to == Life::Absent {
+            self.returned.remove(&number);
+        }
+        if matches!(to, Life::Ended | Life::Absent) {
+            self.shown.remove(&number);
+        }
+        self.pair.each(|cell| turn(cell, number, was, to));
+        self.lives[number as usize - 1] = to;
+        Some(number)
+    }
+
+    fn restart(&mut self, tick: usize) {
+        self.pair.each(Cell::restart);
+        self.pair.open();
+        self.started = tick;
+        self.shown.clear();
+        self.returned.clear();
+        self.count("restart");
+        let last = RETIRED + self.rows.saturating_sub(1);
+        if self.rows > 0 && self.draws.below(2) == 0 {
+            self.unreachable = Some((host(last), tick + 1, tick + 12));
+            self.count("source failed");
+        }
+    }
+}
+
+impl History {
+    fn listed_shard(&mut self) -> u32 {
+        let listed: Vec<u32> = (1..=ZONE_SHARDS)
+            .filter(|number| !self.omitted.contains(number))
+            .collect();
+        listed[self.draws.below(listed.len() as u64) as usize]
+    }
+
+    fn command(&mut self, command: Command) {
+        self.pair.each(|cell| _ = cell.zone.phased(command.clone()));
+    }
+
+    fn remove(&mut self) {
+        if let Some(&number) = self.omitted.first() {
+            let directory = self.pair.cells[0].fixture.listing.as_ref().unwrap().version;
+            let shard = shard(number);
+            self.command(Command::Removed { shard, directory });
+            self.count("removal");
+        }
+    }
+
+    fn change(&mut self, tick: usize) -> (bool, bool, Option<(u64, VolumeEntry)>) {
+        let settling = tick < self.started + 2;
+        let event = self.draws.below(20);
+        let (mut failed, mut late, mut named) = (false, false, None);
+        let active = (self.lives.iter()).filter(|life| **life == Life::Active);
+        let active = active.count();
+        match event {
+            0 | 1 if active > 8 => drop(self.live(&[Life::Active], Life::Runs)),
+            2 => drop(self.live(&[Life::Runs, Life::Stopped], Life::Ended)),
+            3 => drop(self.live(&[Life::Runs], Life::Stopped)),
+            4 => drop(self.live(&[Life::Runs, Life::Stopped, Life::Ended], Life::Absent)),
+            5 => drop(self.live(&[Life::Stopped, Life::Absent], Life::Runs)),
+            6 => self.restart(tick),
+            7 if !settling => {
+                failed = true;
+                self.count("listing failed");
+            }
+            8 if !settling => {
+                late = true;
+                self.count("listing late");
+            }
+            9 if self.unreachable.is_none() => {
+                let number = match self.rows > 0 && self.draws.below(2) == 0 {
+                    true => RETIRED + self.draws.below(self.rows),
+                    false => 1 + self.draws.below(ZONE_HOSTS),
+                };
+                if !self.pair.cells[0].zone.settled.contains_key(&host(number)) {
+                    let until = tick + self.draws.below(4) as usize;
+                    self.unreachable = Some((host(number), tick, until));
+                    self.count("source failed");
+                }
+            }
+            10 => {
+                if let Some(number) = self.pick(&[Life::Active, Life::Runs]) {
+                    self.count("report key");
+                    let key = [0x40 + (self.drawn[4] % 0x80) as u8; 32];
+                    self.pair.each(|cell| {
+                        cell.fixture.rotate(number, &key);
+                        relist(cell, |_| {});
+                    });
+                }
+            }
+            11 => {
+                if self.live(&[Life::Absent], Life::Ended).is_some() {
+                    self.count("terminated return");
+                }
+            }
+            12 if self.handoffs < 250 => {
+                let listed = self.listed_shard();
+                let record = self.pair.cells[0].shard(listed);
+                self.handoffs += 1;
+                self.command(Command::Handoff {
+                    id: ExitOperation::new([self.handoffs; 16]).unwrap(),
+                    shard: record.shard,
+                    generation: record.generation,
+                    attempts: record.attempts,
+                });
+                self.count("handoff");
+            }
+            13 if self.omitted.len() < 2 => {
+                let number = self.listed_shard();
+                let omit = |cell: &mut Cell| {
+                    relist(cell, |shards| {
+                        shards.retain(|entry| entry.shard.get() != number);
+                    });
+                    cell.fixture.gone.insert(number);
+                };
+                self.pair.each(omit);
+                self.omitted.push(number);
+                self.count("shard omitted");
+            }
+            14 => self.remove(),
+            15 => {
+                let runs = self.pick(&[Life::Runs]);
+                if let Some((number, &of)) = runs.zip(self.omitted.get(1)) {
+                    let record = self.pair.cells[0].shard(of);
+                    let (generation, attempts) = (record.generation.get(), record.attempts);
+                    let entry = volume_entry(record.active.as_str(), of, generation, attempts);
+                    named = Some((number, entry));
+                    self.count("transient name");
+                }
+            }
+            _ => {}
+        }
+        if event != 14 && (self.owed > 0 || self.unread) && self.draws.below(3) == 0 {
+            self.remove();
+        }
+        (failed, late, named)
+    }
+
+    fn tick(&mut self, tick: usize) -> (bool, Vec<String>) {
+        let (failed, late, named) = self.change(tick);
+        self.unreachable = self.unreachable.filter(|&(.., until)| tick <= until);
+        let begun = self.unreachable.filter(|&(_, from, _)| from <= tick);
+        let unreachable = begun.map(|(host, ..)| host);
+        self.pair.each(|cell| {
+            let faults = &mut cell.fixture.world.faults;
+            (faults.instances, faults.late.0) = (failed, late);
+            faults.reports = unreachable.into_iter().collect();
+        });
+        let writes = |number: &&u64| {
+            let life = self.lives[**number as usize - 1];
+            matches!(life, Life::Runs | Life::Stopped)
+        };
+        let running: Vec<u64> = self.shown.iter().filter(writes).copied().collect();
+        let [new, every] = self.pair.tick(named);
+        let mut found = Vec::new();
+        for number in running {
+            if !new.reads.contains(&number) {
+                found.push(format!("host {number} runs and is read on no turn"));
+            }
+        }
+        if !failed {
+            for (at, life) in self.lives.iter().enumerate() {
+                if matches!(life, Life::Runs | Life::Stopped) {
+                    self.shown.insert(at as u64 + 1);
+                }
+            }
+            for seen in self.returned.values_mut() {
+                seen.get_or_insert(tick);
+            }
+        }
+        let unread = |number: &u64, seen: &mut Option<usize>| {
+            !seen.is_some_and(|seen| tick > seen && new.reads.contains(number))
+        };
+        self.returned.retain(unread);
+        let overdue =
+            |(_, seen): &(&u64, &Option<usize>)| seen.is_some_and(|seen| tick >= seen + 6);
+        let overdue: Vec<_> = self.returned.iter().filter(overdue).collect();
+        if !overdue.is_empty() {
+            found.push(format!("a listed row and no read behind it: {overdue:?}"));
+        }
+        self.unread = new.inventory != every.inventory;
+        if self.unread && new.acted {
+            found.push("the gate acts on an unread report".to_string());
+        }
+        if new.accepted {
+            self.count("removal accepted");
+        }
+        if new.waiting && new.accepted {
+            found.push("the gate accepts a removal while it waits".to_string());
+        }
+        self.owed = self.pair.cells[0].zone.reports_owed;
+        found.extend(new.differs(&every, self.owed == 0));
+        (self.owed > 0, found)
+    }
 }
 
 #[test]
-fn drawn_histories_read_as_under_a_loop_that_reads_every_host_but_on_a_tick_with_an_owed_read() {
-    let (mut compared, mut owed) = (0, 0);
+fn drawn_histories_plan_and_send_as_under_a_loop_that_reads_every_host_on_each_tick() {
+    let (mut owed, mut drawn) = (0, [0; DRAWS.len()]);
+    let mut apart = Vec::new();
     for seed in 1..=40 {
-        let (same, skipped) = history(seed, 160);
-        compared += same;
-        owed += skipped;
+        let mut history = History::new(seed);
+        for tick in 0..160 {
+            let (owing, differs) = history.tick(tick);
+            if !differs.is_empty() {
+                let started = history.started;
+                apart.push(format!(
+                    "seed {seed}, tick {tick}, started {started}, owed {owing}: {differs:?}"
+                ));
+                break;
+            }
+            owed += usize::from(owing);
+        }
+        for (sum, count) in drawn.iter_mut().zip(history.drawn) {
+            *sum += count;
+        }
     }
-    assert_eq!((compared, owed), (5_034, 1_366));
+    assert_eq!(apart, [] as [String; 0]);
+    let counted = [329, 296, 318, 236, 319, 159, 328, 80, 702, 239, 208];
+    assert_eq!((owed, drawn), (1_685, counted));
 }

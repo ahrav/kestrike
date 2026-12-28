@@ -829,6 +829,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
                 debug_assert!(cleared.is_err());
                 self.none_listed();
+                self.reports_wait = true;
                 for run in self.runs.values_mut() {
                     *run = ViewRun::unjudged(tick);
                 }
@@ -874,15 +875,36 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             _ => Vec::new(),
         };
         let rule = HostRule::of(&self.bounds);
-        let shown = |host: &Host| self.instances.ending(*host, &rule) == Ending::Listed;
-        let shown: Vec<Host> = self.settled.keys().copied().filter(shown).collect();
-        for host in shown {
-            self.settled.remove(&host);
-            self.reports.unanswered(host, now_us);
-            read.remove(&host);
-            owed.insert(host);
+        let (mut owing, mut waits) = (0_usize, false);
+        for entry in directory.zone_hosts() {
+            let host = entry.host;
+            let retired = entry.state == DirectoryState::Retired;
+            let ending = self.instances.ending(host, &rule);
+            if ending == Ending::Listed {
+                self.shown.insert(host);
+            }
+            let returned = matches!(
+                (self.settled.get(&host), ending),
+                (Some(_), Ending::Listed) | (Some((_, Ending::Absent)), Ending::Terminated)
+            );
+            if returned {
+                self.settled.remove(&host);
+                self.heard.remove(&host);
+                self.reports.unanswered(host, now_us);
+                read.remove(&host);
+                owed.insert(host);
+            }
+            let passed = owed.contains(&host);
+            let unsettled = retired && !self.settled.contains_key(&host);
+            owing += usize::from(unsettled && (passed || !self.heard.contains(&host)));
+            let unanswered = unanswered.contains(&host) && !(retired && ending.ended());
+            waits |= unanswered || (passed && ending == Ending::Listed);
         }
-        self.reports_owed = owed.len();
+        self.reports_owed = match reads_every_host() {
+            true => 0,
+            false => owing,
+        };
+        self.reports_wait = waits;
         if late_instances {
             self.instances.late();
         }
@@ -1041,6 +1063,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             for host in next.rekeyed(held) {
                 self.reports.forget(host);
                 self.settled.remove(&host);
+                self.heard.remove(&host);
                 self.forget_runs(host);
                 self.tags.remove(&host);
                 self.refused.remove(&host);
@@ -1070,11 +1093,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let host = entry.host;
             let retired = entry.state == DirectoryState::Retired;
             match self.settled.get(&host).filter(|_| retired) {
-                Some(Settled::Held) => {
+                Some((Settled::Held, _)) => {
                     self.repeated(host, now_us, &mut read);
                     continue;
                 }
-                Some(Settled::Unpublished) => {
+                Some((Settled::Unpublished, _)) => {
                     self.unpublished(host, now_us, &mut absent);
                     continue;
                 }
@@ -1132,9 +1155,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     }
                 }
             };
-            let ended = || self.instances.ending(host, &rule) == Ending::Ended;
-            if let Some(answer) = answer.filter(|_| retired && !reads_every_host() && ended()) {
-                self.settled.insert(host, answer);
+            if let Some(answer) = answer {
+                self.heard.insert(host);
+                let ending = self.instances.ending(host, &rule);
+                if retired && !reads_every_host() && ending.ended() {
+                    self.settled.insert(host, (answer, ending));
+                }
             }
         }
         for &host in unanswered.iter().chain(&owed) {
@@ -1164,18 +1190,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory: &Directory<ReconcilerProjection>,
         zone: &[Host],
     ) -> BTreeSet<Host> {
-        self.settled
-            .retain(|host, _| zone.binary_search(host).is_ok());
+        let listed = |host: &Host| zone.binary_search(host).is_ok();
+        self.settled.retain(|host, _| listed(host));
+        self.shown.retain(listed);
+        self.heard.retain(listed);
         if reads_every_host() {
             return BTreeSet::new();
         }
-        let rule = HostRule::of(&self.bounds);
         let retired = |entry: &&HostEntry| entry.state == DirectoryState::Retired;
         let mut waiting = Vec::new();
         for entry in directory.zone_hosts().filter(retired) {
-            let listed = self.instances.ending(entry.host, &rule) == Ending::Listed;
-            if !listed && !self.settled.contains_key(&entry.host) {
-                waiting.push(entry.host);
+            let host = entry.host;
+            if !self.shown.contains(&host) && !self.settled.contains_key(&host) {
+                waiting.push(host);
             }
         }
         let most = usize::try_from(RESENDS_A_TICK).unwrap_or(usize::MAX);

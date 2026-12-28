@@ -360,13 +360,19 @@ pub fn instance_healthy(instance: InstanceEvidence) -> bool {
 /// absence count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ending {
-    /// The instance is listed terminated, or absent from `max(1, absent_ticks)` consecutive complete listings.
-    Ended,
+    Terminated,
+    Absent,
     /// A listed instance stays [`Ending::Listed`] until its state reaches `InstanceState::Terminated`.
     Listed,
     /// `InstanceMemory::ending` returns [`Ending::Unknown`] for an untracked host or an absence count below
     /// `rule.absent_ticks.max(1)`.
     Unknown,
+}
+
+impl Ending {
+    pub(crate) fn ended(self) -> bool {
+        matches!(self, Self::Terminated | Self::Absent)
+    }
 }
 
 fn status_ok(status: VolumeStatus) -> Option<bool> {
@@ -1019,9 +1025,9 @@ impl InstanceMemory {
     pub(crate) fn ending(&self, host: Host, rule: &HostRule) -> Ending {
         let terminated = InstanceState::Terminated;
         match self.hosts.get(&host) {
-            Some((_, Dwell::Listed { state, .. })) if *state == terminated => Ending::Ended,
+            Some((_, Dwell::Listed { state, .. })) if *state == terminated => Ending::Terminated,
             Some((_, Dwell::Listed { .. })) => Ending::Listed,
-            Some((_, Dwell::Absent(ticks))) if *ticks >= rule.absent_ticks.max(1) => Ending::Ended,
+            Some((_, Dwell::Absent(ticks))) if *ticks >= rule.absent_ticks.max(1) => Ending::Absent,
             Some((_, Dwell::Absent(_))) | None => Ending::Unknown,
         }
     }

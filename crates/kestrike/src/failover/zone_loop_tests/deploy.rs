@@ -3119,6 +3119,65 @@ fn a_retired_host_s_second_report_reaches_the_gate_while_its_instance_runs_and_a
     );
 }
 
+fn verdict_behind_two_failed_listings() -> Vec<Result<(), Reason>> {
+    use crate::failover::zone_loop::evidence::{Instance, StatusCheck};
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    let listing = zone.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.hosts[BYSTANDER as usize - 1].state = DirectoryState::Retired;
+    for number in 10_001..10_049 {
+        let mut row = super::directory::entry(number, 0);
+        row.state = DirectoryState::Retired;
+        listing.hosts.push(row);
+        zone.fixture.world.instances.push(Instance {
+            instance: instance(number),
+            state: InstanceState::Running,
+            system_check: StatusCheck::Ok,
+            instance_check: StatusCheck::Ok,
+        });
+    }
+    zone.step();
+    zone.step();
+    zone.fixture.world.faults.instances = true;
+    zone.step();
+    zone.step();
+    zone.fixture.world.faults.instances = false;
+    let record = zone.record();
+    let (generation, attempts) = (record.generation.get(), record.attempts);
+    zone.bystander = Some(entry(volume(2).as_str(), 2, generation, attempts));
+    let world = &mut zone.fixture.world;
+    world.volume(volume(2), in_use());
+    world.attach(volume(2), instance(TARGET));
+    zone.step();
+    zone.bystander = None;
+    for _ in 0..3 {
+        zone.step();
+    }
+    assert_eq!(zone.unreleased(), 1);
+    zone.publish();
+    let survey = zone.survey();
+    let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
+    every.1
+}
+
+#[test]
+fn one_of_49_running_retired_hosts_names_a_volume_behind_two_failed_listings_in_a_report_it_then_replaces()
+ {
+    use crate::failover::zone_loop::observe::READS_EVERY_HOST;
+    for every in [true, false] {
+        READS_EVERY_HOST.set(every);
+        let verdict = verdict_behind_two_failed_listings();
+        READS_EVERY_HOST.set(false);
+        assert_eq!(verdict, [Err(Reason::Inventory)], "every host: {every}");
+    }
+}
+
 #[test]
 fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
     assert_eq!(requests_sent(Some(VolumeState::Retired)), (2, vec![Ok(())]));

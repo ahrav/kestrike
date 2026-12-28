@@ -4,6 +4,7 @@ use crate::failover::arbiter::Partition;
 use crate::failover::records::{Host, ShardRecord, VolumeRecord};
 use crate::failover::report::VolumeEntry;
 use crate::failover::retire::Target;
+use crate::failover::rollout::{Reason, State};
 use crate::failover::zone_loop::actuate::Discard;
 use crate::failover::zone_loop::config::ZoneConfig;
 use crate::failover::zone_loop::directory::Color;
@@ -26,6 +27,7 @@ pub(super) struct Told {
     pub(super) taken_over: BTreeMap<u32, usize>,
     pub(super) discards: usize,
     pub(super) surveys: Vec<Vec<Event>>,
+    pub(super) gates: Vec<Option<(State, Option<Reason>)>>,
 }
 
 fn configured(hosts: u64) -> ZoneConfig {
@@ -162,6 +164,8 @@ pub(super) fn tick_once(cell: &mut Cell, told: &mut Told, tick: usize, cost_us: 
         Err(Discard::Overrun) => told.discards += 1,
         Err(discard) => panic!("{discard:?}"),
     }
+    let gate = cell.zone.deployed();
+    (told.gates).push(gate.map(|outcome| (outcome.state, outcome.reason)));
     let took = cell.lag_us + requests(cell, from) * cost_us;
     let latest = cell.zone.latest.clone().expect("a survey");
     cell.zone.ended(&latest, started + took);

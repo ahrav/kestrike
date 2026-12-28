@@ -22,7 +22,7 @@
 //!
 //! Building the status part reads the survey through shared borrows and makes no store request.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::Host;
@@ -32,7 +32,9 @@ use crate::failover::report::status::{
 use crate::failover::report::{Reader, TAG_LEN};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
-use crate::failover::zone_loop::evidence::{InstanceMemory, ReportMemory, ViewRun, VolumeMemory};
+use crate::failover::zone_loop::evidence::{
+    Ending, InstanceMemory, ReportMemory, ViewRun, VolumeMemory,
+};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -79,9 +81,12 @@ pub struct ZoneLoop<S, L> {
     /// its last accepted report. The value is the duplicate's tag.
     refused: BTreeMap<Host, [u8; TAG_LEN]>,
     reports: ReportMemory,
-    settled: BTreeMap<Host, observe::Settled>,
+    settled: BTreeMap<Host, (observe::Settled, Ending)>,
+    shown: BTreeSet<Host>,
+    heard: BTreeSet<Host>,
     reports_from: Option<Host>,
     reports_owed: usize,
+    reports_wait: bool,
     instances: InstanceMemory,
     volumes: VolumeMemory,
     /// Per directory shard of the last admitted call, its run of complete views (`VolumeJudgement::streak` and
@@ -201,8 +206,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             refused: BTreeMap::new(),
             reports: ReportMemory::default(),
             settled: BTreeMap::new(),
+            shown: BTreeSet::new(),
+            heard: BTreeSet::new(),
             reports_from: None,
             reports_owed: 0,
+            reports_wait: true,
             instances,
             ticks: 0,
             counted_us: None,

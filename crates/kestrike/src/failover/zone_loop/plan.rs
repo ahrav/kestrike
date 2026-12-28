@@ -5349,8 +5349,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return;
         }
         let view = observation.zone.as_ref().ok();
-        if let Some(listed) = view.and_then(|view| view.volumes.as_ref().ok()) {
-            let listed: BTreeSet<VolumeId> = listed.iter().map(|row| row.volume).collect();
+        let listed = view.and_then(|view| view.volumes.as_ref().ok());
+        let listed: Option<BTreeSet<VolumeId>> =
+            listed.map(|listed| listed.iter().map(|row| row.volume).collect());
+        if let Some(listed) = &listed {
             memory.retired.retain(|volume| listed.contains(volume));
         }
         match view.and_then(|view| Some((view, self.due(view)?))) {
@@ -5364,7 +5366,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     debts.name(volume, at, started_us);
                 }
                 self.survey.unread = pass.unread;
-                self.survey.retired.extend(pass.retired);
+                let listed = |volume: &VolumeId| {
+                    (listed.as_ref()).is_some_and(|listed| listed.contains(volume))
+                };
+                (self.survey.retired).extend(pass.retired.into_iter().filter(listed));
                 self.survey.due = Some(due);
             }
             Some((_, due)) => {
@@ -5419,13 +5424,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         memory.issued = Some(Arc::clone(&issued));
         memory.last_us = Some(now_us);
         let Completeness {
-            reports,
-            instances,
-            volumes,
-            ..
+            instances, volumes, ..
         } = observation.complete;
         let seen = &mut memory.seen;
-        seen.reports |= reports;
+        seen.reports |= !self.reports_wait;
         seen.instances |= instances;
         seen.volumes |= volumes;
         seen.store |= observation.answered;
