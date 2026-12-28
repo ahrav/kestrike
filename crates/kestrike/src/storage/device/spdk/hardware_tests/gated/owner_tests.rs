@@ -5156,6 +5156,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         (40, 40),
     );
     within(
+        "the session slot cap within one peer's share",
+        (wider(config.caps.slots), wider(share)),
+        (40, 40),
+    );
+    within(
         "one peer's PUT share within the PUT cap",
         (wider(put.peer_puts), wider(put.puts)),
         (32, 32),
