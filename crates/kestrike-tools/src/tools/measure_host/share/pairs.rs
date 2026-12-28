@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::super::unit::{Refusal, refusal};
+use super::ceiling::Ceiling;
 use super::series::{Load, Metric, Pair, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::reader::Value;
@@ -10,14 +11,15 @@ const UNTRUSTED: &str = "segment-untrusted";
 
 pub(super) struct Judged {
     pub(super) series: Series,
+    pub(super) ceiling: Ceiling,
     pub(super) build: Option<Settings>,
 }
 
-fn unread(why: String) -> Refusal {
+pub(super) fn unread(why: String) -> Refusal {
     refusal("unread", why)
 }
 
-fn cut(side: &Side) -> Result<Option<String>, String> {
+pub(super) fn cut(side: &Side) -> Result<Option<String>, String> {
     for record in [&side.condition, &side.record] {
         let (exit, stated) = (record.number("exit")?, record.at("refusal")?);
         let (name, refusal) = (&record.name, settings::shown(stated));
@@ -61,6 +63,7 @@ impl Series {
     fn compared(
         &self,
         (at, pair): (usize, &Pair),
+        ceiling: &Ceiling,
         build: &mut Option<Settings>,
     ) -> Result<(), Refusal> {
         let name = |side: &str| format!("the {side} side of pair {}", at + 1);
@@ -74,6 +77,13 @@ impl Series {
         if let Some(cache) = &pair.cache
             && whole(cache).map_err(unread)?
         {
+            let (ran, own) = (cache.record.text("workload_sha256"), self.workload.sha256());
+            let ran = ran.map_err(unread)?;
+            if ran != own {
+                let of = name("cache");
+                let why = format!("{of} ran the workload {ran} and the series is of {own}");
+                return Err(refusal("unlike", why));
+            }
             let side = settings::cache(name("cache"), cache, self);
             sides.push((cache, side.map_err(unread)?));
             self.built(name("cache"), cache, build)?;
@@ -83,9 +93,17 @@ impl Series {
             let made =
                 settings::condition(of, &side.condition, self.workload.kind()).map_err(unread)?;
             made.alike(settings)?;
+            ceiling.settings.alike(settings)?;
         }
         match &sides[..] {
-            [(_, raw), (_, cache)] => raw.alike(cache),
+            [(_, raw), (_, cache)] => {
+                let unpaced = raw.get(settings::OFFERED) == settings::UNPACED;
+                let mixed = (self.metric, self.load) == (Metric::Mixed, Load::Saturation);
+                match mixed && unpaced {
+                    true => raw.without(&[settings::OFFERED]).alike(cache),
+                    false => raw.alike(cache),
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -134,14 +152,15 @@ impl Series {
                 }
                 if side.conditioned_us <= last {
                     let why = format!(
-                        "a side of pair {} was conditioned at {}, ahead of a first request at {last} \
+                        "a side of pair {} was conditioned at {}, ahead of the work at {last} \
                          of a side that the series puts before it",
                         at + 1,
                         side.conditioned_us
                     );
                     return Err(refusal("order", why));
                 }
-                last = side.first_us;
+                let ended = side.record.number("phases.2.end_us").unwrap_or(0);
+                last = side.first_us.max(ended);
             }
         }
         Ok(())
@@ -162,12 +181,13 @@ impl Series {
         }
         self.ordered()?;
         self.distinct()?;
-        let mut build = None;
+        let (ceiling, mut build) = (self.held_ceiling()?, None);
         for (at, pair) in self.pairs.iter().enumerate() {
-            self.compared((at, pair), &mut build)?;
+            self.compared((at, pair), &ceiling, &mut build)?;
         }
         Ok(Judged {
             series: self,
+            ceiling,
             build,
         })
     }

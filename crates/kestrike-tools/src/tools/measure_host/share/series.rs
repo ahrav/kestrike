@@ -7,6 +7,7 @@ use crate::measure::workload::Workload;
 
 const FILE_MAX_BYTES: u64 = 1 << 26;
 const FORM: u64 = 1;
+const BURST_LEAST_S: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Metric {
@@ -62,6 +63,13 @@ impl Doc {
         }
     }
 
+    pub(super) fn figure(&self, path: &str) -> Result<f64, String> {
+        match self.number(path)? {
+            0 => Err(format!("{} reads 0 at {path}", self.name)),
+            number => Ok(number as f64),
+        }
+    }
+
     pub(super) fn count(&self, path: &str) -> Result<usize, String> {
         match self.at(path)? {
             Value::Array(items) => Ok(items.len()),
@@ -104,13 +112,36 @@ pub(super) struct Series {
     pub(super) sha256: String,
     pub(super) metric: Metric,
     pub(super) load: Load,
+    pub(super) burst_s: u64,
     pub(super) condition: String,
     pub(super) commit: String,
     pub(super) executable: String,
     pub(super) workload: Workload,
     pub(super) sizes: Workload,
+    pub(super) sweeps: Vec<Doc>,
+    pub(super) point: Option<Side>,
     pub(super) set: u64,
     pub(super) pairs: Vec<Pair>,
+}
+
+impl Series {
+    pub(super) fn build(&self) -> (&str, &str) {
+        (&self.commit, &self.executable)
+    }
+
+    pub(super) fn words(&self) -> (&'static str, &'static str) {
+        let metric = match self.metric {
+            Metric::Hit => "hit",
+            Metric::Fill => "fill",
+            Metric::Mixed => "mixed",
+        };
+        let load = match self.load {
+            Load::Saturation => "saturation",
+            Load::Half => "half",
+            Load::Ninety => "ninety",
+        };
+        (metric, load)
+    }
 }
 
 struct Reader<'r> {
@@ -235,6 +266,12 @@ impl Series {
         if doc.number("form")? != FORM {
             return Err("its form is not 1".to_owned());
         }
+        let burst_s = doc.number("burst_s")?;
+        if burst_s < BURST_LEAST_S {
+            return Err(format!(
+                "its burst_s reads {burst_s}, under {BURST_LEAST_S}"
+            ));
+        }
         let metric = match doc.text("metric")? {
             "hit" => Metric::Hit,
             "fill" => Metric::Fill,
@@ -251,17 +288,22 @@ impl Series {
         let dir = parent.unwrap_or(Path::new("."));
         let reader = Reader { dir, doc };
         let doc = &reader.doc;
+        let sweeps = 0..doc.count("ceiling.sweeps")?;
+        let sweeps = sweeps.map(|at| reader.record(&format!("ceiling.sweeps.{at}"), Some("sweep")));
         let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at));
         Ok(Series {
             name: name.to_owned(),
             sha256: doc.sha256.clone(),
             metric,
             load,
+            burst_s,
             condition: doc.text("condition")?.to_owned(),
             commit: doc.text("build.commit")?.to_owned(),
             executable: doc.text("build.executable_sha256")?.to_owned(),
             workload: reader.workload("workload")?,
             sizes: reader.workload("sizes")?,
+            sweeps: sweeps.collect::<Result<_, _>>()?,
+            point: reader.side("ceiling.point", Some("point"))?,
             set: doc.number("pairs_set")?,
             pairs: pairs.collect::<Result<_, _>>()?,
         })

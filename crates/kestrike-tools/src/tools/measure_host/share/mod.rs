@@ -1,3 +1,4 @@
+mod ceiling;
 mod command;
 mod pairs;
 mod rows;

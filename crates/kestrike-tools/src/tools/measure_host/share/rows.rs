@@ -15,19 +15,32 @@ impl Judged {
 }
 
 pub(super) fn series(judged: &Judged) -> String {
-    let series = &judged.series;
+    let (series, ceiling) = (&judged.series, &judged.ceiling);
     let (metric, load) = series.words();
+    let set = |name: &str| quoted(ceiling.settings.get(name));
     members([
         ("sha256", quoted(&series.sha256)),
         ("metric", quoted(metric)),
         ("load", quoted(load)),
         ("condition", quoted(&series.condition)),
+        ("burst_s", series.burst_s.to_string()),
         (
             "population",
             series.workload.population_objects().to_string(),
         ),
         ("commit", quoted(&series.commit)),
         ("executable_sha256", quoted(&series.executable)),
+        ("instance_type", set("instance")),
+        ("boot_id", set("boot")),
+        ("drives", set("drives")),
+        ("span_bytes", set("span")),
+        ("road", set("road")),
+        ("rung", set("rung")),
+        ("climbed", quoted(&ceiling.shapes)),
+        (
+            "ceiling_bytes_per_s",
+            format!("{:.0}", ceiling.payload_per_s),
+        ),
         ("shape", judged.stated("shape")),
         ("compare", judged.stated("compare")),
         ("clock", judged.stated("clock")),

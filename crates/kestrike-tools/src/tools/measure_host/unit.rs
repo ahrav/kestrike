@@ -32,6 +32,13 @@ pub(super) struct Refusal {
 }
 
 impl Refusal {
+    pub(super) fn within(self, name: &str) -> Refusal {
+        let why = format!("{name}: {}", self.why);
+        Refusal { why, ..self }
+    }
+}
+
+impl Refusal {
     pub(super) fn of(mut self, serial: &str) -> Refusal {
         self.serial = Some(serial.to_owned());
         self

@@ -4873,8 +4873,8 @@ who owns the state directories. It starts no owner, and no program of the reposi
 bash scripts/tool.sh measure-host share --series FILE [--series FILE]... --record FILE
 ```
 
-`share` reads runs of the raw drives and of the cache in pairs and refuses sides that do not compare. It starts
-no run. A series file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and
+`share` reads runs of the raw drives and of the cache in pairs and refuses sides that do not compare with
+each other or with the ceiling. It starts no run. A series file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and
 one build, and names each record by a file under its own directory with that file's SHA-256. `measure-host share`
 without words prints the words of a refusal and the exit codes.
 
@@ -4892,6 +4892,13 @@ without words prints the words of a refusal and the exit codes.
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
   first request. They hold the order that the series states, and no record is named by two sides.
+- A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
+  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves.
+- Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
+  behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
+  share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.
+- `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
+  `saturation` to 1.10 of it beside an unpaced raw side.
 
 ## The raw drive words
 
