@@ -115,7 +115,7 @@ fn no_frame(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// The sibling's judgment: with no frame, the row and the counter read as they did.
 fn retained_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     if world.history.forged != Some(counters(world)) {
-        return fail(world, Obligation::Contain, MOVED_MORE);
+        return fail(world, Obligation::Contain, rule!(MOVED_MORE));
     }
     mark(world, RETAINED_KEPT)
 }

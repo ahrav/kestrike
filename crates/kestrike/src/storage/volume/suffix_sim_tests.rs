@@ -508,6 +508,41 @@ fn a_removed_slot_returns_only_after_its_remove_block_persisted_and_a_failed_wri
 /// invalidation makes the pass unpublishable.
 #[test]
 fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_over_it() {
+    replayed_by_the_takeover(false);
+
+    let session = predecessor_session().get();
+    let storage = super::sim_tests::storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    for n in 1..=2 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    storage.start_capture(1024, true, 1024).unwrap();
+    let counter = storage.pool().capture_lock().unwrap().counter();
+    let mut budget = WorkBudget::new(1 << 20);
+    assert!(
+        storage
+            .invalidate(&key(2), 4, &mut budget)
+            .unwrap()
+            .removed
+            .is_some()
+    );
+    let _ = drain(&storage);
+    assert_eq!(
+        storage.cut_intact((shard(), session), counter).err(),
+        Some(super::super::super::recovery::CaptureError::Released),
+        "with a suffix the tenure never required, the invalidation of a snapshot member makes the pass unpublishable"
+    );
+}
+
+#[test]
+fn an_owner_lost_behind_a_store_step_of_unknown_outcome_leaves_a_record_whose_warm_load_serves_every_acknowledged_change()
+ {
+    replayed_by_the_takeover(true);
+}
+
+fn replayed_by_the_takeover(lost: bool) {
+    use super::super::super::checkpoint::WriteRefused;
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -592,7 +627,14 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
             tick(&mut dev.volume, &dev.control);
             dev.volume.take_unit_for(&mut stage)
         });
-        assert_eq!(done, Some(UnitDone::Read { slot, unit }));
+        assert_eq!(
+            done,
+            Some(UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            })
+        );
     }
     let predecessor = Suffix {
         session,
@@ -623,6 +665,61 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
     );
     assert_eq!(published.value().checkpoint, Some(stage.named()));
     let named = stage.named();
+    let mut reserved = predecessor.end;
+    if lost {
+        let unwritten = Record::Remove {
+            identity: super::super::super::recovery::delta::Identity {
+                key: key(9),
+                allocation: 1,
+                session,
+                version: 1,
+            },
+            cause: Cause::Evict,
+        };
+        let sealed = storage.with_suffix(|log| {
+            log.append(1, &unwritten).unwrap();
+            log.seal_cut();
+            (log.head(), log.durable())
+        });
+        assert_eq!(
+            sealed,
+            Ok((durable + 1, durable)),
+            "premise: one sealed block stands unwritten above the durable prefix"
+        );
+        let bounds = SuffixBounds {
+            limits: SUFFIX_LIMITS,
+            step: 16,
+            margin: 16,
+        };
+        records.schedule(Arm::Timeout { commit: true });
+        let (refused, _) = suffix_step_under_refused_bounds(
+            &mut host,
+            &mut possible,
+            (published, target),
+            &storage,
+            bounds,
+        );
+        assert!(
+            matches!(refused, Err(WriteRefused::Store(_))),
+            "{refused:?}"
+        );
+        reserved = 22;
+        assert_eq!(
+            restart_tests::shard_now(&records).ancestry.as_slice(),
+            [Suffix {
+                certified: durable,
+                end: reserved,
+                ..predecessor
+            }],
+            "the store applied one write of both ends: the durable prefix, below the unwritten block, and head + 16 \
+             cut at the region's 22 blocks"
+        );
+        assert_eq!(
+            storage.with_suffix(|log| log.recorded()),
+            Ok(predecessor),
+            "the log takes neither end of a write the store left unknown"
+        );
+    }
     drop(dev);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     takeover(
@@ -659,10 +756,14 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
 
             // The successor certifies the predecessor's suffix, records its own and opens its log.
             let ends = (volume.certified()).expect("the load committed");
+            let raised: &[(u64, u64)] = match lost {
+                true => &[],
+                false => &[(session, durable)],
+            };
             assert_eq!(
                 ends.as_slice(),
-                [(session, durable)],
-                "the load read the predecessor's blocks whole to its hole"
+                raised,
+                "the load read the predecessor's blocks whole to its hole, the end the lost step's write certified"
             );
             let successor = volume.authority.session().get();
             let mut host = client(&records);
@@ -688,21 +789,25 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
             assert!(opened);
             let mine = Suffix {
                 session: successor,
-                start: 16,
-                certified: 16,
-                end: 18,
+                start: reserved,
+                certified: reserved,
+                end: reserved + 2,
             };
             assert_eq!(
                 read.value().ancestry.as_slice(),
                 [
                     Suffix {
                         certified: durable,
+                        end: reserved,
                         ..predecessor
                     },
                     mine
                 ]
             );
             assert_eq!(storage.with_suffix(|log| log.recorded()), Ok(mine));
+            if lost {
+                return;
+            }
 
             // A removal in the successor's tenure is recorded, written at its unit and certified by the store step.
             let mut budget = WorkBudget::new(1 << 20);
@@ -765,30 +870,6 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
                 "the log's reserved end is the store's"
             );
         },
-    );
-
-    // The control: the same pass with a suffix the tenure never required is unpublishable.
-    let storage = super::sim_tests::storage(1);
-    let buffers = arena_with(4, 9);
-    let mut dev = cold(&storage, &buffers);
-    for n in 1..=2 {
-        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
-    }
-    storage.start_capture(1024, true, 1024).unwrap();
-    let counter = storage.pool().capture_lock().unwrap().counter();
-    let mut budget = WorkBudget::new(1 << 20);
-    assert!(
-        storage
-            .invalidate(&key(2), 4, &mut budget)
-            .unwrap()
-            .removed
-            .is_some()
-    );
-    let _ = drain(&storage);
-    assert_eq!(
-        storage.cut_intact((shard(), session), counter).err(),
-        Some(super::super::super::recovery::CaptureError::Released),
-        "with a suffix the tenure never required, the invalidation of a snapshot member makes the pass unpublishable"
     );
 }
 
@@ -966,6 +1047,20 @@ impl RemovalDraw {
         self.before.iter().chain(&self.after).copied()
     }
 
+    /// Step 1 publishes objects in the returned order.
+    fn published(&self, removal: Removal) -> Vec<u8> {
+        let entry = [self.entry];
+        let mut order: Vec<u8> = (self.before.iter().chain(&entry))
+            .chain(&self.after)
+            .copied()
+            .collect();
+        if removal == Removal::EvictedRefilled && self.after.is_empty() && order.len() > 1 {
+            let last = order.len() - 1;
+            order.swap(last - 1, last);
+        }
+        order
+    }
+
     /// What the lookups of the bystanders' keys give where every bystander serves its own published bytes.
     fn bystanders_served(&self) -> Vec<Looked> {
         self.bystanders()
@@ -1087,7 +1182,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     // so the suffix drains before the pass is published.
     let (entry, body) = (key(draw.entry), draw.body(draw.entry));
     let mut id = None;
-    for n in (draw.before.iter().chain([&draw.entry])).chain(&draw.after) {
+    for n in &draw.published(removal) {
         let lease = publish(&storage, &mut dev, &key(*n), &draw.body(*n))
             .expect("premise (step 1): the bystanders and the entry publish");
         id = id.or((*n == draw.entry).then(|| lease.id()));
@@ -2138,6 +2233,9 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
 const ENTRY: u8 = 1;
 /// The object a lease keeps resident through the closed-return history.
 const BYSTANDER: u8 = 2;
+/// The closed-return history publishes `NEWEST` after `ENTRY` and evicts `ENTRY`. The successor of the
+/// late-landing history publishes `NEWEST` after its refill and evicts the refill.
+const NEWEST: u8 = 6;
 /// The object of the open arm's refill, of the closed arm's refused fill and of the control's planted record.
 const OTHER: u8 = 3;
 
@@ -2289,6 +2387,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     let lease = publish(&storage, &mut dev, &key(ENTRY), &[ENTRY; 40]).unwrap();
     let id = lease.id();
     drop(lease);
+    drop(publish(&storage, &mut dev, &key(NEWEST), &[NEWEST; 40]).unwrap());
     settle(&storage, &mut dev.volume, &dev.control);
     serve(&storage);
     let lsn = log(&storage).1;
@@ -2300,8 +2399,8 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
             })
             .collect()
     };
-    let inserted =
-        inserts(0..cut) == [Some(key(BYSTANDER))] && inserts(cut..lsn) == [Some(key(ENTRY))];
+    let inserted = inserts(0..cut) == [Some(key(BYSTANDER))]
+        && inserts(cut..lsn) == [ENTRY, NEWEST].map(|n| Some(key(n)));
     let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
     let written = extent(&storage, &dev.control, locator);
     let (start, end) = (
@@ -2857,11 +2956,14 @@ fn late_landing(lands: bool) -> LateLanding {
             });
             let late_key = key(LATE);
             let refilled = fill_beside(storage, volume, control, &late_key, (&late_key, &REFILL));
+            let newest = key(NEWEST);
+            let newer = fill_beside(storage, volume, control, &newest, (&newest, &REFILL));
             drop(aside);
             assert_eq!(
-                refilled,
-                (Some(LookupError::Missing), Ok(())),
-                "premise: the late key misses, and the successor's refill of it is acknowledged"
+                (refilled, newer.1),
+                ((Some(LookupError::Missing), Ok(())), Ok(())),
+                "premise: the late key misses, and the successor's refill of it and its fill behind that \
+                 refill are acknowledged"
             );
             let mut reader = storage.register().unwrap();
             let refill =
@@ -2893,10 +2995,10 @@ fn late_landing(lands: bool) -> LateLanding {
             let durable = storage.with_suffix(|log| log.durable()).unwrap();
             let landed = range_records(&media.borrow(), successor, start..durable);
             assert!(
-                matches!(&landed[..], [Record::Insert(entry), Record::Remove { identity, .. }]
-                    if entry.key == late_key && *identity == identity_of(entry)),
-                "premise: the successor's suffix holds, on the media, the INSERT of its refill and the REMOVE \
-                 that names that refill alone: {landed:?}"
+                matches!(&landed[..], [Record::Insert(entry), Record::Insert(newer), Record::Remove { identity, .. }]
+                    if entry.key == late_key && newer.key == newest && *identity == identity_of(entry)),
+                "premise: the successor's suffix holds, on the media, the INSERT of its refill, the INSERT of \
+                 its fill behind that refill and the REMOVE that names that refill alone: {landed:?}"
             );
 
             // Step 6.

@@ -120,7 +120,7 @@ fn judge(n: u8, captured: bool, excluded: Option<u64>, held: Option<bool>) -> Re
         None => script.recovered_lookup(DURABLE, key, Outcome::Missing, None),
     }
     match check(&script.finish()) {
-        Verdict::Violation(violation) => Err(violation.rule.to_owned()),
+        Verdict::Violation(violation) => Err(violation.rule.text().to_owned()),
         pass if pass.satisfies(&[Obligation::Restart]) => Ok(()),
         other => Err(format!("{other:?}")),
     }

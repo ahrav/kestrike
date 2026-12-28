@@ -26,7 +26,7 @@ use std::sync::{Mutex, TryLockError};
 
 use crate::oracle::{
     Continuation, Entry, Geometry, LIMITS, Label, Obligation, Ordinal, Owner, Pending, Row,
-    Verdict, WideOp,
+    RuleText, Verdict, WideOp,
 };
 use crate::storage::conservation::{Fault, Holdings};
 use crate::storage::lenses::{Binding, SlotFact};
@@ -208,7 +208,7 @@ const NOT_RESIDENT: &str = "a binding names a slot holding no resident object at
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Failure {
     /// A named obligation broke.
-    Violation(Obligation, &'static str),
+    Violation(Obligation, RuleText),
     /// The oracle judged the recorded rows other than a pass.
     Oracle(Verdict),
     /// A report the check needs was missing, poisoned or unreadable, a bound
@@ -323,12 +323,12 @@ impl<'w> Media<'w> {
             .get(identity.slot as usize)
             .filter(|fact| fact.resident && fact.incarnation as u16 == identity.incarnation_low)
         else {
-            return Err(Failure::Violation(Obligation::History, NOT_RESIDENT));
+            return Err(Failure::Violation(Obligation::History, rule!(NOT_RESIDENT)));
         };
         let Some(range) = fact.media() else {
             return Err(Failure::Violation(
                 Obligation::Bytes,
-                "a bound slot's extent lies outside the device",
+                rule!("a bound slot's extent lies outside the device"),
             ));
         };
         if !self.control.try_device_into(range, buffer) {
@@ -339,7 +339,10 @@ impl<'w> Media<'w> {
             self.storage
                 .record_payload(buffer, allocation.record_tag(), fact, self.session)
         else {
-            return Err(Failure::Violation(Obligation::Bytes, UNCHECKED_RECORD));
+            return Err(Failure::Violation(
+                Obligation::Bytes,
+                rule!(UNCHECKED_RECORD),
+            ));
         };
         let Some((shard, tag, fingerprint)) = self.storage.fingerprint_of(&key) else {
             return Err(Failure::Unsuccessful("the storage was no longer live"));
@@ -347,7 +350,7 @@ impl<'w> Media<'w> {
         if shard != binding.shard || tag != identity.tag || fingerprint != fact.fingerprint {
             return Err(Failure::Violation(
                 Obligation::History,
-                "a binding names a slot of another key",
+                rule!("a binding names a slot of another key"),
             ));
         }
         Ok((key, metadata, payload))
@@ -398,7 +401,7 @@ pub(crate) fn boundary(
         .extend(lenses.bindings.iter().map(|binding| binding.identity.slot));
     lenses.slots.sort_unstable();
     if lenses.slots.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(Failure::Violation(Obligation::History, DUPLICATE));
+        return Err(Failure::Violation(Obligation::History, rule!(DUPLICATE)));
     }
     lenses.routes.clear();
     for &binding in &lenses.bindings {
@@ -407,11 +410,14 @@ pub(crate) fn boundary(
         if !registry.knows(&key) {
             return Err(Failure::Violation(
                 Obligation::History,
-                "an unexpected binding",
+                rule!("an unexpected binding"),
             ));
         }
         if !registry.holds(&key, metadata, payload) {
-            return Err(Failure::Violation(Obligation::Bytes, UNREGISTERED_BYTES));
+            return Err(Failure::Violation(
+                Obligation::Bytes,
+                rule!(UNREGISTERED_BYTES),
+            ));
         }
         let fingerprint = lenses.facts[binding.identity.slot as usize].fingerprint;
         lenses.routes.push((binding.shard, fingerprint));
@@ -420,7 +426,7 @@ pub(crate) fn boundary(
     if lenses.routes.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(Failure::Violation(
             Obligation::History,
-            "two bindings route one fingerprint",
+            rule!("two bindings route one fingerprint"),
         ));
     }
     judge_tables(storage, lenses)?;
@@ -488,7 +494,7 @@ pub(crate) fn accounts(
                 )
             });
     let dropped = |reason: DropReason| owner.dropped_by[reason as usize];
-    let unaccounted = Err(Failure::Violation(Obligation::Contain, UNACCOUNTED));
+    let unaccounted = Err(Failure::Violation(Obligation::Contain, rule!(UNACCOUNTED)));
     if delivered != Some(owner.received) {
         return unaccounted;
     }
@@ -507,19 +513,20 @@ pub(crate) fn accounts(
 
 /// The failure [`conserved`] raises for `fault`.
 pub(crate) fn conservation_failure(fault: Fault) -> Failure {
+    const FREE_RUNS: RuleText = rule!(self::FREE_RUNS);
     match fault {
         Fault::Unreadable(reason) => Failure::Unsuccessful(reason),
-        Fault::Malformed { .. } => Failure::Violation(Obligation::Resources, MALFORMED),
+        Fault::Malformed { .. } => Failure::Violation(Obligation::Resources, rule!(MALFORMED)),
         Fault::PastVolume { .. } | Fault::Overlap { .. } => {
-            Failure::Violation(Obligation::Resources, OVERLAP)
+            Failure::Violation(Obligation::Resources, rule!(OVERLAP))
         }
         Fault::FreeRuns => Failure::Violation(Obligation::Resources, FREE_RUNS),
         Fault::SlotCounts | Fault::FreeSlots { .. } | Fault::RawFree => {
-            Failure::Violation(Obligation::Resources, LEDGER)
+            Failure::Violation(Obligation::Resources, rule!(LEDGER))
         }
-        Fault::DuplicateBinding { .. } => Failure::Violation(Obligation::History, DUPLICATE),
-        Fault::NotResident { .. } => Failure::Violation(Obligation::History, NOT_RESIDENT),
-        Fault::UnboundResident { .. } => Failure::Violation(Obligation::History, UNBOUND),
+        Fault::DuplicateBinding { .. } => Failure::Violation(Obligation::History, rule!(DUPLICATE)),
+        Fault::NotResident { .. } => Failure::Violation(Obligation::History, rule!(NOT_RESIDENT)),
+        Fault::UnboundResident { .. } => Failure::Violation(Obligation::History, rule!(UNBOUND)),
     }
 }
 
@@ -540,7 +547,7 @@ pub(crate) enum Tables {
 pub(crate) fn tables(storage: &Storage<TestPlatform>, lenses: &mut Lenses) -> Tables {
     match conserved(storage, lenses) {
         Ok(()) => Tables::Conserved,
-        Err(Failure::Violation(_, rule)) => Tables::Violated(rule),
+        Err(Failure::Violation(_, rule)) => Tables::Violated(rule.text()),
         Err(Failure::Unsuccessful(reason)) => Tables::Unreadable(reason),
         Err(failure) => unreachable!("the conservation rule raises {failure:?}"),
     }
