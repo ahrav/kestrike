@@ -284,8 +284,14 @@ impl Host {
         match result {
             Ok(line) => (line, 0, writes),
             Err(error) => {
-                let again = matches!(act, Act::Unit(_))
-                    && matches!(error, BindError::Identity(IdentityError::NotFound));
+                let waits = match &error {
+                    BindError::Identity(IdentityError::NotFound | IdentityError::Namespaces(0)) => {
+                        matches!(act, Act::Unit(_))
+                    }
+                    BindError::Lock(held) => held.kind() == io::ErrorKind::WouldBlock,
+                    _ => false,
+                };
+                let again = waits && !matches!(act, Act::Release(_));
                 let word = match &error {
                     BindError::EarlierBoot(_) => "Mappings(Boot)".to_owned(),
                     BindError::AlreadyBound { .. } => "AlreadyBound".to_owned(),

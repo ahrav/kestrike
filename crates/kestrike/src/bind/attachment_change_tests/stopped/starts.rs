@@ -377,3 +377,80 @@ fn negative_control_a_write_outside_the_owner_s_addresses_fails_the_walk() {
     let judged = walk([EBS, NONE], &[(Device::DiskOf(false), Z)], false);
     judged.typed(&stands.host(), Act::Unit(false));
 }
+
+#[derive(Debug, Clone, Copy)]
+enum Wait {
+    OwnerLock,
+    DeviceLock,
+    LeavesNvme,
+    NamespaceGone,
+}
+
+#[test]
+fn starts_behind_a_start_that_waits_ahead_of_its_record_and_behind_it() {
+    for wait in [
+        Wait::OwnerLock,
+        Wait::DeviceLock,
+        Wait::LeavesNvme,
+        Wait::NamespaceGone,
+    ] {
+        for at in [X, Z] {
+            for next in [at, SPARES[2], Y] {
+                let sets = [EBS, EBS];
+                let beside = (Device::DiskOf(true), SPARES[1]);
+                let first = walk(sets, &[(Device::DiskOf(false), at), beside], false);
+                let mut host = first.host();
+                let fixture = &host.world.fixture;
+                let name = host.world.at[at].clone();
+                let class = fixture.host.sys.join("class/nvme").join(&name);
+                let place = match wait {
+                    Wait::NamespaceGone => class.join(format!("{name}n1")),
+                    _ => class,
+                };
+                let aside = fixture.root.join("aside");
+                let owner = matches!(wait, Wait::OwnerLock)
+                    .then(|| super::super::super::lock::OwnerLock::acquire(&fixture.state_dir()));
+                let device = matches!(wait, Wait::DeviceLock).then(|| fixture.lock_device(at));
+                let ahead = matches!(wait, Wait::LeavesNvme | Wait::NamespaceGone).then(|| {
+                    let (from, to) = (place.clone(), aside.clone());
+                    replay_control::ahead_of("secondCapture", move || {
+                        fs::rename(from, to).unwrap();
+                    })
+                });
+                let (line, status) = first.typed(&host, Act::Unit(false));
+                drop((owner, device, ahead));
+                assert_eq!(status, 75, "{wait:?} at {at}: {line}");
+                let behind = state(&host, &[at]);
+                if aside.exists() {
+                    fs::rename(&aside, &place).unwrap();
+                }
+                host.world.leave(at);
+                host.place(Device::DiskOf(false), next);
+                let second = walk(sets, &[(Device::DiskOf(false), next), beside], false);
+                let (lines, ended) = unit(&second, &host, 2);
+                println!(
+                    "WAIT | {wait:?} | at {} then {} | start 1: {line} {status} | {behind} | {} -> {ended} | {}",
+                    named(Some(at)),
+                    named(Some(next)),
+                    lines.join("; "),
+                    state(&host, &[next])
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_volume_that_another_owner_s_record_of_an_earlier_boot_names_at_another_address_binds() {
+    let sets = [EBS, EBS];
+    let mut taken_over = walk(sets, &[(Device::DiskOf(false), Z)], false);
+    let [own, _] = taken_over.records.clone();
+    taken_over.records = [None, own];
+    let host = taken_over.host();
+    let (line, status) = taken_over.typed(&host, Act::Bind(false));
+    assert_eq!((line.as_str(), status), ("bound", 0));
+    let mut in_place = walk(sets, &[(Device::DiskOf(false), X)], false);
+    in_place.records = taken_over.records.clone();
+    let (line, status) = in_place.typed(&in_place.host(), Act::Bind(false));
+    assert_eq!((line.as_str(), status), ("OtherOwner(1f.0)", 1));
+}
