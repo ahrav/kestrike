@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
@@ -26,6 +27,7 @@ const PAGE_MIB: u64 = 2;
 const MEMORY_SPARE_MIB: u64 = 512;
 const PAGES: &str = "sys/kernel/mm/hugepages/hugepages-2048kB";
 const BINDER_WITHIN: Duration = Duration::from_secs(600);
+const ASK_AGAIN: Duration = Duration::from_millis(200);
 const SAID_MAX_BYTES: u64 = 4096;
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const ENV: &str = "/usr/bin/env";
@@ -88,6 +90,14 @@ struct Seat {
     state: StateDir,
     bound: bool,
     refused: Option<String>,
+    asks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Refused,
+    InUse,
+    Silent,
 }
 
 pub(super) struct Seats<'c> {
@@ -184,10 +194,24 @@ impl Seat {
             volume,
             bound: false,
             refused: None,
+            asks: 0,
         })
     }
 
-    fn bind(&self, asked: &Spdk) -> Result<(), (bool, String)> {
+    fn bind(&mut self, asked: &Spdk, interrupt: &Interrupt) -> Result<(), (Answer, String)> {
+        let cutoff = Instant::now() + asked.settle;
+        loop {
+            self.asks += 1;
+            let bound = self.bind_once(asked);
+            let in_use = matches!(bound, Err((Answer::InUse, _)));
+            if !in_use || Instant::now() >= cutoff || interrupt.recorded().is_some() {
+                return bound;
+            }
+            thread::sleep(ASK_AGAIN);
+        }
+    }
+
+    fn bind_once(&self, asked: &Spdk) -> Result<(), (Answer, String)> {
         let mut command = Command::new(&asked.bind);
         command.arg("--wc-manifest").arg(&asked.manifest);
         command.args(["--volume", &self.volume, "--kind", &asked.kind]);
@@ -206,17 +230,23 @@ impl Seat {
         self.answered(command).map_err(|(_, reason)| reason)
     }
 
-    /// The error flag classifies the failure: `true` means `answered` treats it as a drive refusal.
-    fn answered(&self, mut command: Command) -> Result<(), (bool, String)> {
+    fn answered(&self, mut command: Command) -> Result<(), (Answer, String)> {
         command.arg("--state-dir").arg(&self.state.0);
         let started = Started::new(command, &self.state.0, "kestrike-bind");
-        let mut binder = started.map_err(|reason| (false, reason))?;
+        let mut binder = started.map_err(|reason| (Answer::Silent, reason))?;
         let reason = match exited_within(&mut binder.child, BINDER_WITHIN, None) {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 let said = binder.said();
-                let refuses = status.code() == Some(1) && !said.contains("identity: unverifiable");
-                return Err((refuses, format!("{status}: {said}")));
+                let says = |code: &str| said.contains(code);
+                let answer = match status.code() {
+                    Some(1) if says("identity: in-use") || says("Identity(OpenFile(") => {
+                        Answer::InUse
+                    }
+                    Some(1) if !says("identity: unverifiable") => Answer::Refused,
+                    _ => Answer::Silent,
+                };
+                return Err((answer, format!("{status}: {said}")));
             }
             Ok(None) => format!(
                 "kestrike-bind runs on as process {} behind {} s",
@@ -225,19 +255,21 @@ impl Seat {
             ),
             Err(error) => format!("the exit of kestrike-bind is not read: {error}"),
         };
-        Err((false, reason))
+        Err((Answer::Silent, reason))
     }
 
     fn text(&self) -> String {
         format!(
             "{{\"address\": {}, \"model\": {}, \"volume\": {}, \"state_dir\": {}, \
-             \"queue_entries\": {}, \"io_queues\": {}, \"stands\": {}, \"refused\": {}}}",
+             \"queue_entries\": {}, \"io_queues\": {}, \"bind_asks\": {}, \"stands\": {}, \
+             \"refused\": {}}}",
             quoted(&self.controller.address),
             quoted(&self.controller.model),
             quoted(&self.volume),
             quoted(&self.state.0.to_string_lossy()),
             self.entries,
             self.controller.io_queues,
+            self.asks,
             quoted(if self.bound { "bound" } else { "kernel" }),
             self.refused.as_deref().map_or("null".to_owned(), quoted)
         )
@@ -327,15 +359,16 @@ impl<'c> Seats<'c> {
             }
             drives[at].let_go();
             self.seats[at].bound = true;
-            let Err((refuses, reason)) = self.seats[at].bind(self.asked) else {
+            let bound = self.seats[at].bind(self.asked, self.interrupt);
+            let Err((answer, reason)) = bound else {
                 continue;
             };
-            let stop = match refuses {
-                true => {
+            let stop = match answer {
+                Answer::Refused => {
                     self.seats[at].refused = Some(reason.clone());
                     Stop::Refused(reason)
                 }
-                false => Stop::Failed(format!(
+                Answer::InUse | Answer::Silent => Stop::Failed(format!(
                     "kestrike-bind gives no answer on the drive: {reason}"
                 )),
             };

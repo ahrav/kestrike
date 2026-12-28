@@ -15,6 +15,7 @@ pub(super) const SIZE_LEAST: u64 = 4096;
 pub(super) const DEPTH_MAX: u64 = 256;
 const CPUS_MAX: u32 = 4096;
 const RATE_MAX: u64 = 1_000_000_000;
+const SPDK_SETTLE: Duration = Duration::from_secs(10);
 const SPDK_GRACE: Duration = Duration::from_secs(60);
 const NO_IOMMU: &str = "--allow-no-iommu";
 const FLAGS: [&str; 17] = [
@@ -107,6 +108,7 @@ pub(super) struct Spdk {
     pub(super) bind: PathBuf,
     pub(super) manifest: PathBuf,
     pub(super) allow_no_iommu: bool,
+    pub(super) settle: Duration,
     pub(super) grace: Duration,
 }
 
@@ -234,6 +236,7 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
                 bind: PathBuf::from(absolute("--bind")?),
                 manifest: PathBuf::from(absolute("--wc-manifest")?),
                 allow_no_iommu,
+                settle: SPDK_SETTLE,
                 grace: SPDK_GRACE,
             })
         }
@@ -293,7 +296,9 @@ fio is not killed on this road, since a killed process on a host with no IOMMU l
 to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
 gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
 as overstayed_fio and exits 1: reboot the host ahead of the next bind. A bind or a release has 600 s.
-A bind that ends with no answer on the drive ends the command with exit 1 and no ceiling for the
+udev opens a drive for a moment behind each writer, so where kestrike-bind reads the drive as in use
+the command asks again every 200 ms for 10 s, and bind_asks counts the asks. A bind that then stays
+in use, or ends with no answer on the drive, ends the command with exit 1 and no ceiling for the
 load. kestrike-bind gives none on a host that keeps starting processes: end those and start again.
 SPDK's driver gives a queue 256 entries, or the drive's count where that is fewer, and keeps a
 quarter free; more requests wait in fio. A drive takes as many queues as the kernel holds for it.

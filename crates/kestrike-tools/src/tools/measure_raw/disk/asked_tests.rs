@@ -188,6 +188,7 @@ fn the_road_through_spdk_reads_its_options_and_gives_each_wait_a_minute() {
         bind: PathBuf::from("/b"),
         manifest: PathBuf::from("/m"),
         allow_no_iommu: true,
+        settle: Duration::from_secs(10),
         grace: Duration::from_secs(60),
     };
     assert_eq!(both.spdk, Some(expected));

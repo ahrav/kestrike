@@ -112,6 +112,7 @@ fn asked(cell: &Cell, word: Word, road: &str, line: &str) -> Asked {
     let mut asked = asked::read(word, &args).expect("the line reads");
     let spdk = asked.spdk.as_mut().expect("the road through SPDK");
     spdk.grace = Duration::from_millis(500);
+    spdk.settle = Duration::from_secs(1);
     asked
 }
 
@@ -287,6 +288,7 @@ fn a_binder_with_no_answer_ends_the_sweep_and_leaves_no_ceiling() {
     for (said, status) in [
         ("identity: unverifiable what=rings-moving", 1),
         ("Lock(Kind(WouldBlock))", 75),
+        ("identity: in-use device=drive0", 1),
     ] {
         let cell = seated("measure-raw-no-answer");
         let busy = format!("echo 'kestrike-bind: {said}' >&2; exit {status}\n");
@@ -303,7 +305,36 @@ fn a_binder_with_no_answer_ends_the_sweep_and_leaves_no_ceiling() {
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
         assert_eq!(*of(&record, "climbs.0.bound"), text("drive"));
         assert_eq!(*of(&record, "ceilings.0.ceiling"), Value::Null);
+        let asks = lines(&cell, "binds").len();
+        assert_eq!(asks > 1, said.contains("in-use"), "{said}: {asks} asks");
+        assert!(asks <= 6, "{asks} asks in one second");
         assert_eq!(state_dirs(&cell), 0);
+    }
+}
+
+#[test]
+fn a_drive_that_another_program_opens_for_a_moment_is_bound_behind_it() {
+    for said in [
+        "identity: in-use device=drive0",
+        "Identity(OpenFile(\"drive0\"))",
+    ] {
+        let cell = seated("measure-raw-moment");
+        let moment = format!(
+            "[ $(wc -l < \"$dir/binds\") -lt 3 ] && {{ echo 'kestrike-bind: {said}' >&2; exit 1; }}\n"
+        );
+        cell.write("binder-behavior", &moment);
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        ran(&cell, Word::Point, "spdk", &line).expect(said);
+        let order = lines(&cell, "order");
+        let bind = "bind wc-manifest";
+        assert_eq!(
+            order,
+            [bind, bind, bind, "fio spdk", "bind release"],
+            "{said}"
+        );
+        let record = cell.record();
+        assert_eq!(*of(&record, "exit"), Value::Integer(0));
+        assert_eq!(*of(&record, "drives.0.spdk.bind_asks"), Value::Integer(3));
     }
 }
 
