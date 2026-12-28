@@ -9,7 +9,7 @@ use crate::hardware_host::{self, BOOT_ID, Clocks, System};
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::PHASES;
 use crate::measure::tape::quoted;
-use crate::measure::workload::Shape;
+use crate::measure::workload::{CONCURRENCY_MAX, Shape};
 use crate::measure::{input, sha256};
 use crate::text::Text;
 use crate::tools::measure_pair::object;
@@ -365,8 +365,10 @@ impl Unit {
             record.text("clock", "text of a clock", |word| word != "unstated")?;
         }
         if record.member("fills_in_flight").is_ok() {
-            let fills = record.number("fills_in_flight")? > 0;
-            record.known("fills_in_flight", "count above 0", fills)?;
+            let fills = record.number("fills_in_flight")?;
+            record.known("fills_in_flight", "count above 0", fills > 0)?;
+            let bounded = fills <= CONCURRENCY_MAX;
+            record.known("fills_in_flight", "count of 1024 or less", bounded)?;
         }
         let pool = record.member("pool_bytes").unwrap_or(&Value::Null);
         let pool = matches!(pool, Value::Null | Value::Integer(_));

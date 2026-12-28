@@ -707,6 +707,7 @@ missing | cell-record | journal | ["closed"] | no word of its class as the membe
 missing | cell-record | journal | "half" | no word of its class as the member journal
 missing | cell-record | clock | 7 | no text of a clock as the member clock
 missing | cell-record | fills_in_flight | 0 | no count above 0 as the member fills_in_flight
+missing | cell-record | fills_in_flight | 1025 | no count of 1024 or less as the member fills_in_flight
 missing | cell-record | fills_in_flight | null | no whole number as the member fills_in_flight
 missing | cell-record | pool_bytes | 1.5 | no whole number or null as the member pool_bytes
 unlike | cell-record | concurrency | 3 | cell-record reads concurrency 3 and not 2
@@ -1284,7 +1285,11 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
         let late = generator("6303744", "6305472", "1000001", "249999");
         set(&mut case.units[0].record, "generator", &late);
         let end = "\"saturation\",\"end_us\":9100000";
-        case.units[0].samples = changed(&case.units[0].samples, end, &end.replace("0000", "0001"));
+        case.units[0].samples = changed(
+            &case.units[0].samples,
+            end,
+            &end.replace("9100000", "9100001"),
+        );
     });
 }
 
