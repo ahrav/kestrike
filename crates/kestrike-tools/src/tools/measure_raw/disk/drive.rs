@@ -17,8 +17,8 @@ use crate::tools::measure_judge::{self, DeviceHold};
 const TEXT_MAX_BYTES: u64 = 1 << 16;
 const LOCKED_WITHIN: Duration = Duration::from_secs(10);
 
-/// `root` is the parent of `sys` and `proc`. Tests supply the tree, the device numbers and the open
-/// that claims the device.
+/// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
+/// command's reaped children.
 pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) number: fn(&Path) -> Result<u64, String>,
