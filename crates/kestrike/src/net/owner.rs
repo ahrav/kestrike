@@ -4906,6 +4906,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input after a turn in which a remote PUT below its peer's share recorded a wait for a write command or for room in the turn: each run a local fill opens reserves a command of the next turn's allowance, so the waiting PUT takes that turn's command first. A remote PUT's wait for a receive-write buffer refuses no call. Otherwise, it follows [`WritableFill::receive`].
+    /// `receive_fill` returns `ReceiveError::Closed` before consuming input during [`DrainStage::Mutations`]. The caller can retry the same input after [`Owner::resume`].
     pub fn receive_fill(
         &mut self,
         fill: &mut WritableFill<'s, 'a, P>,
@@ -5927,6 +5928,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// drain that installs a stage or meets the owner draining records `draining` on the exit that
     /// [`Owner::exit_received`] recorded, so an operation that replaced the tracked one during the drain reads
     /// `draining` after the next request.
+    /// `DrainStage::Mutations` refuses each payload run that waits for a flush.
     /// An unwind during the drain's volume-loss check poisons the owner.
     pub fn drain(&mut self, stage: DrainStage, now_us: u64) {
         self.observe_unwind();
@@ -5964,6 +5966,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if stage == DrainStage::Mutations {
             self.drop_held();
+            self.volume.refuse_open_runs();
         }
         if let Some(exit) = self.exit.as_mut() {
             exit.draining();

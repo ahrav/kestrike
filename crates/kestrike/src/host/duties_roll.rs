@@ -874,10 +874,14 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 Step::StopFills if transfers(&planned) && !roll.standby_enrolled => {
                     Step::Resume(Resume::Standby)
                 }
-                Step::StopFills => match planned.step(Input::Writes(owner.tenure_writes())) {
-                    Step::Wait => Step::StopFills,
-                    strayed => strayed,
-                },
+                Step::StopFills => {
+                    let writes = owner.tenure_writes();
+                    self.roll_due |= writes == Writes::Strayed && transfers(&planned);
+                    match planned.step(Input::Writes(writes)) {
+                        Step::Wait => Step::StopFills,
+                        strayed => strayed,
+                    }
+                }
                 step => step,
             };
             // A restart can stop fills when the open stands at `Opened`, the capture pass is idle and the duties'
@@ -1029,6 +1033,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 5 => roll.published.take().map(Input::Published),
                 6 => {
                     writes = owner.tenure_writes();
+                    self.roll_due |=
+                        writes == Writes::Strayed && roll.planned.as_ref().is_some_and(transfers);
                     Some(Input::Writes(writes))
                 }
                 // A transfer whose latest view shows its target unenrolled resumes before the acknowledged certify can

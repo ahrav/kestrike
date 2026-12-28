@@ -1150,6 +1150,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    pub(crate) fn refuse_open_runs(&mut self) {
+        while let Some(index) = self.open_runs.pop_front() {
+            self.refuse_members(index, Refusal::Closed);
+            self.end_run(index, Ending::Refused);
+        }
+    }
+
     /// Applies a joined command's terminal to every member of run `index`, and counts the command done when every member completed its units and failed otherwise.
     /// A `Written` terminal completes units only on a device the driver reads live behind the deadline sample: on a lost device every member ends as a device failure, whatever its token reads.
     /// The run stands charged as a submit whose driver call unwound while the driver answers, so a loss query that unwinds leaves the run for the proven stop to end.

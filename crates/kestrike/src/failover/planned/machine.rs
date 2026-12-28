@@ -446,7 +446,10 @@ impl Planned {
     }
 
     fn draining(&mut self, input: Input) -> Step {
-        if self.now_us >= self.deadline_at_us {
+        let passed = self.now_us >= self.deadline_at_us;
+        #[cfg(test)]
+        let passed = passed && !tests::planted(tests::Plant::DeadlineIgnored);
+        if passed {
             return self.resume(Resume::Deadline);
         }
         if let Input::Clock(_) = input {

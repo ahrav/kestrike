@@ -20,6 +20,7 @@ pub(crate) enum Plant {
     OwnSuffixRequired,
     TransferStandbyIgnored,
     OpenWriteIgnored,
+    DeadlineIgnored,
 }
 
 thread_local! {
@@ -2824,21 +2825,43 @@ fn a_requested_exit_over_a_publication_of_its_session_captures_nothing_and_withd
     }
 }
 
-fn orders(kind: ExitKind) -> (u32, Vec<Trace>) {
+#[derive(Default)]
+struct Orders {
+    withdrew: u32,
+    held_to_the_deadline: u32,
+    broken: Vec<Trace>,
+    unended: Vec<Trace>,
+}
+
+fn left_at(trace: &[(Input, Step)]) -> Option<usize> {
+    let leaves = |step: &Step| matches!(step, Step::Withdraw(_) | Step::Resume(_));
+    trace.iter().position(|(_, step)| leaves(step))
+}
+
+fn ends_by_the_deadline(trace: &[(Input, Step)]) -> bool {
+    let late = |(input, _): &(Input, Step)| *input == Input::Clock(DEADLINE);
+    let late = trace.iter().position(late).expect("the order's last input");
+    left_at(trace).is_some_and(|at| {
+        at < late || (at == late && trace[at].1 == Step::Resume(Resume::Deadline))
+    })
+}
+
+fn orders(kind: ExitKind) -> Orders {
     let c = columns();
     let certify = acknowledged(cut_record(kind, END));
     let [tick, record, clear, open, ended] =
         [TICK, RECORD, CLEAR, OPEN, WRITTEN].map(|column| c[column]);
     let [writing, strayed, settled] = [WRITING, STRAYED, SETTLED].map(|column| c[column]);
+    let late = c[LATE];
     let drawn = [
-        tick, record, clear, open, ended, writing, strayed, settled, certify,
+        tick, late, record, clear, open, ended, writing, strayed, settled, certify,
     ];
     let mut sealed = machine(kind);
     let mut prefix = Trace::new();
     for input in [&to_sealed(kind)[..], &[settled]].concat() {
         prefix.push((input, sealed.step(input)));
     }
-    let (mut withdrew, mut broken) = (0, Vec::new());
+    let mut seen = Orders::default();
     for order in 0..drawn.len().pow(ORDERED) {
         let (mut planned, mut trace, mut rest) = (sealed.clone(), prefix.clone(), order);
         for _ in 0..ORDERED {
@@ -2846,12 +2869,21 @@ fn orders(kind: ExitKind) -> (u32, Vec<Trace>) {
             rest /= drawn.len();
             trace.push((input, planned.step(input)));
         }
-        withdrew += u32::from((trace.iter()).any(|(_, step)| matches!(step, Step::Withdraw(_))));
+        trace.push((late, planned.step(late)));
+        let left = left_at(&trace);
+        let step = left.map(|at| trace[at].1);
+        seen.withdrew += u32::from(matches!(step, Some(Step::Withdraw(_))));
+        let held = left.is_some_and(|at| {
+            trace[at - 1].0 == writing && trace[at] == (late, Step::Resume(Resume::Deadline))
+        });
+        seen.held_to_the_deadline += u32::from(held);
         if !withdrawal_follows_the_cut(kind, &trace) {
-            broken.push(trace);
+            seen.broken.push(trace);
+        } else if !ends_by_the_deadline(&trace) {
+            seen.unended.push(trace);
         }
     }
-    (withdrew, broken)
+    seen
 }
 
 const ORDERED: u32 = 5;
@@ -2859,16 +2891,36 @@ const ORDERED: u32 = 5;
 #[test]
 fn every_order_of_inputs_behind_the_certify_withdraws_a_transfer_with_its_writes_ended_alone() {
     for kind in kinds() {
-        let (withdrew, broken) = orders(kind);
-        assert!(withdrew > 0, "{kind:?}: an order withdraws");
-        assert_eq!(broken.first(), None, "{kind:?}");
+        let seen = orders(kind);
+        assert!(seen.withdrew > 0, "{kind:?}: an order withdraws");
+        assert!(
+            seen.held_to_the_deadline > 0,
+            "{kind:?}: an open write is the last reading ahead of a resume at the deadline"
+        );
+        assert_eq!(seen.broken.first(), None, "{kind:?}");
+        assert_eq!(seen.unended.first(), None, "{kind:?}: an order ends");
+    }
+}
+
+#[test]
+fn control_a_deadline_ignored_leaves_an_order_with_a_write_open_that_never_ends() {
+    for kind in kinds() {
+        let seen = with_plant(Plant::DeadlineIgnored, || orders(kind));
+        let open = |trace: &Trace| {
+            left_at(trace).is_none() && trace[trace.len() - 2].0 == Input::Writes(Writes::Open)
+        };
+        assert!(
+            seen.unended.iter().any(open),
+            "W6: {kind:?} waits past the deadline"
+        );
+        assert_eq!(seen.held_to_the_deadline, 0, "W6: {kind:?}");
     }
 }
 
 #[test]
 fn control_a_withdrawal_beside_an_open_write_fails_the_transfer_alone() {
     for kind in kinds() {
-        let (_, broken) = with_plant(Plant::OpenWriteIgnored, || orders(kind));
+        let Orders { broken, .. } = with_plant(Plant::OpenWriteIgnored, || orders(kind));
         let open = broken.iter().any(|trace| {
             let at = (trace.iter()).position(|(_, step)| matches!(step, Step::Withdraw(_)));
             at.is_some_and(|at| trace[at - 1].0 == Input::Writes(Writes::Open))
