@@ -593,21 +593,31 @@ fills alone those are the fills a block.
 Optional: KESTRIKE_CELL_BODIES, the form in which a fill's body reaches the owner: whole or fragments, and whole
 where the variable is unset. Another word, an empty one included, is refused at the input check. RECORD states
 the word under bodies. Under whole a fill hands the storage its body when it starts, as the lines above state.
-Under fragments the body stands ready as the wire brings it, in fragments of 8192 bytes and then the rest. The
-command lays the fragments once, behind the draw of the pool: each lies in a buffer of the shape's buffer_bytes
-behind 192 bytes, where a receive buffer holds a datagram's body, with the crc32c of its bytes in the buffer's
-head, in memory outside the host's shared cache; RECORD states the buffer's length and the arena's bytes.
+Under fragments the body stands ready in the fragments the storage lends: the first holds the payload bytes of
+the record's first chunk of 8192 bytes, behind the record's header, each later one 8192 bytes, and the last the
+rest. The command lays the fragments once, at the first phase's begin, in buffers of 16384 bytes of the
+volume's arena, its packet-receive pool, which holds the run of the pool and the buffers named below and no
+other buffer. A fragment lies at byte 4096 of its buffer, with the crc32c of its bytes in the four bytes ahead
+of that byte. A first fragment lies behind its record's header bytes from byte 4096, in a buffer of its own
+class, one of 1024 that the key draws; a last fragment shorter than 8192 bytes lies in such a buffer as well.
+For a run of 2048 MiB and four classes these are 270,366 buffers, 2,113 pages of 2 MiB, beside the pools the
+shape states. RECORD states the buffer's length, the arena's bytes, where the arena lies (lies) and the
+fragment's byte (fragment_at).
 A fill begins at the instant at which the load offers the whole object with every fragment of it ready in
 memory: its row starts at the loop's reading ahead of that offer, and the storage has no part in the fill ahead
 of it. A turn of this run has this order, which one function of the owner gives: the storage's poll, which takes
-the drive's ends; the checks of the fragments that are ready; the hand-over of each checked fill's fragments to
+the drive's ends; the checks of the fragments that are ready; the offer of each checked fill's fragments to
 the storage, with their commands; and the end of each fill whose writes the drive has acknowledged.
 In a check the owner's thread folds a fragment's crc32c by the product's function, where the fragment lies, and
 holds it to the laid one; a fill's fragments stand ahead of a later offer's, and a turn takes at most as many
 fragments as the host's plan receives datagrams (turn_fragments). A fragment whose checksum differs ends its
 fill mismatched with no part in the storage, which cuts the run. A fill whose last fragment passed begins in
-the storage in that turn, and the storage takes its fragments in order, each whole one with the checksum the
-turn folded, within the bytes a turn of the host's plan copies (turn_copy_bytes); it is acknowledged as a whole
+the storage in that turn: the owner offers its fragments in order by the storage's lend_offer, each with the
+checksum the turn folded, and states each one the storage took as checked. The storage sends a fragment to the
+drive from the buffer it lies in, in a list of one write command, and copies one where its own rule says so:
+the one fragment of a record of one chunk, and a first or a last fragment whose buffer another fill in flight
+holds. A fill that lends nothing, as an object of several extents does, takes its fragments by the storage's
+copy, within the bytes a turn of the host's plan copies (turn_copy_bytes). A fill is acknowledged as a whole
 body's fill is. No fill of such a run hands the storage a body in one piece: one with no checked fragments ends
 in error.
 RECORD states under bodies, beside the word: begins, the words at the offer, every fragment ready, stated only
@@ -615,7 +625,9 @@ where no fill's first check ran at a reading below its start, and null otherwise
 turn; pace_us and gap_ns, both 0; and the turn's two bounds. RECORD states under fragments, for each phase whose
 loop ran, the bodies that passed their checks, the fragments checked, the fills that ended mismatched, the fills
 whose first check ran below their start (ahead, which reads 0), and the sum and the longest of the times from a
-fill's start to the turn of its last check, which the fill's latency holds.
+fill's start to the turn of its last check, which the fill's latency holds; then lists, the write commands
+that went to the drive as a list; copied, the bodies of which the drive refused a list, which the storage then
+copies, or whose fill lends nothing; and unlisted, the other bodies that went in no list.
 KESTRIKE_CELL_ARRIVAL_US, a whole number from 0 to 1000000 and 0 where unset, paces the fragments for a
 diagnostic run. Above 0, a fill's first fragment lands one gap behind its offer and each later one a gap behind
 the one before it, the gap being the stated microseconds over the fragment count of the workload's longest

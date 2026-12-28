@@ -187,6 +187,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         write_buffers: None,
         fills: None,
         gets: None,
+        packets: None,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
