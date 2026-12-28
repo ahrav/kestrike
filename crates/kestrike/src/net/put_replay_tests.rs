@@ -6,7 +6,8 @@
 //! frame of peer 1, a DATA frame whose body differs from the credited one, an
 //! invalidation of the key, the terminal of one of the upload's two write
 //! commands, or a successor upload of the same key from peer 0 and its one
-//! write's terminal. The replay holds every write command at its submission
+//! write's terminal. The model's `lend` runs the fragment's DATA frame, and a
+//! true `check` is a model-only step. The replay holds every write command at its submission
 //! and ends it only at the model's terminal step, as written or as a device
 //! error. Each trace starts on a fresh scene, which stands for state 0: the
 //! result `reached` labels state 0 `init`, and the checks start at state 1.
@@ -61,7 +62,7 @@ const STAGES: [&str; 5] = ["idle", "authority", "ready", "draining", "ended"];
 /// The values of the model's `succ`.
 const SUCCESSORS: [&str; 4] = ["none", "writing", "published", "failed"];
 
-const FIXTURES: [(&str, &str); 17] = fixtures!["put_replay_fixtures";
+const FIXTURES: [(&str, &str); 23] = fixtures!["put_replay_fixtures";
     "published",
     "out_of_order",
     "successor",
@@ -76,6 +77,12 @@ const FIXTURES: [(&str, &str); 17] = fixtures!["put_replay_fixtures";
     "revoked_at_completion",
     "revoked_behind_base",
     "revoked_behind_base_failed",
+    "lent_checked_ahead",
+    "lent_published",
+    "lent_refuted_draining",
+    "lent_refuted_behind_written",
+    "lent_refuted_ended",
+    "lent_failed_payload",
     "step_a",
     "step_b",
     "step_c",
@@ -92,6 +99,12 @@ enum Driver {
     InvalidateDropped,
     /// Write commands stay unheld, so the disk ends them at its next tick.
     HoldDropped,
+    /// The terminal of range 1 ends the header's command and the terminal of range 0 ends range 1's command.
+    HeaderForPayload,
+    /// A true check sends the fragment's DATA frame.
+    CheckResends,
+    /// The replay runs a trace that records a false check or a payload range submitted beside an owed check.
+    Unrefused,
 }
 
 /// The model's `ws`: the state of ranges 0 and 1.
@@ -152,6 +165,28 @@ fn published_of(model: &Value) -> Result<u64, String> {
 }
 
 const TURN: &str = "putCase::put::turn";
+const OWNER_ORDER: &str = "the owner checks a body ahead of its credit";
+const LENT_AHEAD: [(&str, &str); 5] = [
+    ("lent_published", "owed check at 4"),
+    ("lent_refuted_draining", "false check at 5"),
+    ("lent_refuted_behind_written", "false check at 7"),
+    ("lent_refuted_ended", "false check at 4"),
+    ("lent_failed_payload", "owed check at 4"),
+];
+
+fn owing(model: &Value) -> Result<bool, String> {
+    let bit = |value: &Value| value.as_u64().filter(|bit| *bit < 2);
+    let rows = model["owed"]["#map"].as_array();
+    let pairs: Option<Vec<(u64, u64)>> = rows.and_then(|rows| {
+        rows.iter()
+            .map(|row| Some((bit(&row[0])?, bit(&row[1])?)))
+            .collect()
+    });
+    match pairs.as_deref() {
+        Some([(first, one), (second, other)]) if first != second => Ok(one + other > 0),
+        _ => Err(format!("owed {}", model["owed"])),
+    }
+}
 /// The ITF writer adds these state members alongside the model variables.
 const ENVELOPE: [&str; 3] = ["#meta", "mbt::actionTaken", "mbt::nondetPicks"];
 
@@ -186,6 +221,8 @@ fn first(state: &Value) -> Result<(), String> {
         ("sterm", false.into()),
         ("repeated", false.into()),
         ("cancelled", "".into()),
+        ("owed", zeros()),
+        ("refuted", false.into()),
         (
             "ev",
             serde_json::json!({ "act": "init", "arg": 0, "ok": true, "reply": "", "base": 0 }),
@@ -325,7 +362,8 @@ fn device_start(scene: &Scene<'_, '_>, token: CommandToken) -> u64 {
 fn recorded(act: &str, ev: &Value, arg: u64) -> String {
     let ok = ev["ok"] == true;
     match act {
-        "data" | "differ" => format!("{act}({arg})"),
+        "data" | "lend" | "differ" => format!("{act}({arg})"),
+        "check" => format!("check({arg}, {ok})"),
         "terminal" => format!("terminal({arg}, {ok})"),
         "sterminal" => format!("sterminal({ok})"),
         _ => act.to_owned(),
@@ -432,11 +470,14 @@ impl Replay {
                 );
                 Self::deliver(scene, 1, &header, &[]);
             }
-            act @ ("data" | "differ") => {
+            act @ ("data" | "lend" | "differ" | "check") => {
                 let index = u32::try_from(arg)
                     .ok()
                     .filter(|index| *index < 2)
                     .ok_or("no fragment of that number")?;
+                if act == "check" && self.driver != Driver::CheckResends {
+                    return Ok([sent(scene, 1), sent(scene, 0)]);
+                }
                 let object = self.object.clone();
                 let (header, mut body) = fragment(scene, 1, self.at, self.serial, &object, index);
                 if act == "differ" {
@@ -473,10 +514,12 @@ impl Replay {
                 }
             }
             "terminal" => {
-                let slot = usize::try_from(arg)
-                    .ok()
-                    .and_then(|range| self.writes.get(range))
-                    .ok_or("no range of that number")?;
+                let range = usize::try_from(arg).map_err(|_| "no range of that number")?;
+                let range = match (self.driver, range) {
+                    (Driver::HeaderForPayload, 0 | 1) => 1 - range,
+                    _ => range,
+                };
+                let slot = self.writes.get(range).ok_or("no range of that number")?;
                 let token = slot.ok_or("no write command of that range")?;
                 if ended(scene, token).is_some() {
                     return Err("the range's write command has already completed".into());
@@ -596,6 +639,15 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         return Err("fixture recipe length".into());
     }
     first(&states[0])?;
+    let refuted = |state: &Value| {
+        let ev = &state[STATE]["ev"];
+        ev["act"] == "check" && ev["ok"] == false
+    };
+    if let Some(i) = states.iter().position(refuted)
+        && driver != Driver::Unrefused
+    {
+        return Err(format!("false check at {i}: {OWNER_ORDER}"));
+    }
     let result = RefCell::new(None);
     scene(&PRINCIPALS, |mut scene| {
         let mut replay = Replay {
@@ -627,6 +679,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                     return Err(format!("action {i}: recipe"));
                 }
                 let ws = ranges(model).map_err(at)?;
+                let lent_ahead = owing(model).map_err(at)? && ws[1] != "none";
+                if lent_ahead && driver != Driver::Unrefused {
+                    return Err(format!("owed check at {i}: {OWNER_ORDER}"));
+                }
                 let submits = previous == ["none"; 2] && ws == ["submitted"; 2];
                 previous = ws;
                 let frames = replay
@@ -696,6 +752,9 @@ fn fixture(name: &str) -> &'static str {
 fn committed_put_traces_replay_and_reach_every_step_choice() {
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
+        if LENT_AHEAD.iter().any(|(lent, _)| *lent == name) {
+            continue;
+        }
         reached.extend(
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}")),
         );
@@ -703,7 +762,7 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
     // `init` and every choice of the model's `step`.
     assert!(
         std::str::from_utf8(MODEL).unwrap().contains(
-            "    any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}\n"
+            "    any {begin, prepare, data(i), lend(i), check(i, ok), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}\n"
         ),
         "the model's step chooses among other actions than the replay drives"
     );
@@ -713,10 +772,12 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
         BTreeSet::from([
             "begin",
             "cancel",
+            "check",
             "data",
             "differ",
             "init",
             "invalidate",
+            "lend",
             "prepare",
             "sbegin",
             "sterminal",
@@ -729,6 +790,8 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
         ("terminal", "DeviceError"),
         ("terminal", ""),
         ("data", "Contended"),
+        ("lend", "ACK"),
+        ("check", ""),
         ("differ", "ConflictingData"),
         ("cancel", "Cancelled"),
         ("sterminal", "RESULT"),
@@ -764,6 +827,89 @@ fn negative_control_a_driver_that_drops_a_fault_an_invalidation_or_a_hold_fails_
     assert_eq!(
         replay(fixture("published"), Driver::HoldDropped).unwrap_err(),
         r#"terminal at 6: frames [["RESULT"], []]"#
+    );
+}
+
+#[test]
+fn a_trace_with_a_false_check_or_a_write_beside_an_owed_check_is_not_replayed_over_the_owner() {
+    for (name, refusal) in LENT_AHEAD {
+        assert_eq!(
+            replay(fixture(name), Driver::Faithful),
+            Err(format!("{refusal}: {OWNER_ORDER}")),
+            "{name}"
+        );
+    }
+    let events = |name: &str| -> Vec<(String, bool)> {
+        let trace: Value = serde_json::from_str(fixture(name)).unwrap();
+        let states = trace["states"].as_array().unwrap();
+        let event = |state: &Value| {
+            let ev = &state[STATE]["ev"];
+            (ev["act"].as_str().unwrap().to_owned(), ev["ok"] == true)
+        };
+        states.iter().map(event).collect()
+    };
+    let check = |ok: bool| ("check".to_owned(), ok);
+    for (name, refusal) in LENT_AHEAD {
+        let events = events(name);
+        let at = events.iter().position(|event| *event == check(false));
+        assert_eq!(
+            at.is_some(),
+            refusal.starts_with("false check"),
+            "{name}: a trace that records a false check is refused as one"
+        );
+        if let Some(at) = at {
+            assert_eq!(refusal, format!("false check at {at}"), "{name}");
+        }
+    }
+    for (name, _) in FIXTURES {
+        let lent = LENT_AHEAD.iter().any(|(lent, _)| *lent == name);
+        assert!(
+            lent || !events(name).contains(&check(false)),
+            "{name}: a trace the owner replays records a false check"
+        );
+    }
+    assert!(
+        events("lent_checked_ahead").contains(&check(true)),
+        "the owner replays no trace with a true check"
+    );
+    assert_eq!(
+        replay(fixture("lent_refuted_ended"), Driver::Unrefused),
+        Err("check at 4: frames [[], []]".into()),
+        "the owner sends no reply and ends no upload at a false check"
+    );
+    assert_eq!(
+        replay(fixture("lent_published"), Driver::Unrefused),
+        Err("lend at 4: 2 write commands accepted".into()),
+        "the owner submits the header's command with the payload's"
+    );
+}
+
+#[test]
+fn negative_control_a_driver_that_ends_the_header_s_command_for_the_payload_s_or_sends_a_frame_at_a_check_fails_the_replay()
+ {
+    let trace: Value = serde_json::from_str(fixture("published")).unwrap();
+    let ev = &trace["states"][6][STATE]["ev"];
+    assert_eq!(
+        (&ev["act"], &ev["arg"], &ev["ok"]),
+        (
+            &"terminal".into(),
+            &serde_json::json!({ "#bigint": "1" }),
+            &true.into()
+        )
+    );
+    assert_eq!(
+        replay(fixture("published"), Driver::HeaderForPayload).unwrap_err(),
+        "range 0 at 6: written, recorded submitted"
+    );
+    let trace: Value = serde_json::from_str(fixture("lent_checked_ahead")).unwrap();
+    let ev = &trace["states"][4][STATE]["ev"];
+    assert_eq!(
+        (&ev["act"], &ev["ok"], &ev["reply"]),
+        (&"check".into(), &true.into(), &"".into())
+    );
+    assert_eq!(
+        replay(fixture("lent_checked_ahead"), Driver::CheckResends).unwrap_err(),
+        r#"check at 4: frames [["ACK 1"], []]"#
     );
 }
 
@@ -1146,6 +1292,8 @@ fn negative_control_a_first_state_other_than_init_fails_at_its_field() {
         "sterm",
         "repeated",
         "cancelled",
+        "owed",
+        "refuted",
         "ev",
     ];
     for field in fields {

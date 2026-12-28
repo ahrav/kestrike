@@ -5501,20 +5501,24 @@ owner. Four of its five invariants are Lifecycle's `PublishedComplete`,
 `PublishedClientBytes`, `WriteCustody` and `SuccessorIsolated` as written
 there, with one clause of `PublishedComplete` left out: Lifecycle also needs a
 volume that is not lost, and this model has no volume loss, so TLC's
-`put-loss-and-stop` and `publish-lost` alone check that clause. The obligation record
+`put-loss-and-stop` and `publish-lost` alone check that clause. `PublishedComplete`
+also holds two conjuncts of this model's own: no check owed and no false
+check, for the steps `lend` and `check`, which Lifecycle has no action for. The obligation record
 `remote-put-publishes-only-complete-current-bytes` cites the first two and
 `reads-end-once-and-custody-drains-held` the other two. The fifth,
 `HeaderLast`, is Lifecycle's invariant of that name, part of the `Safety`
-both records' cases check, with one added conjunct: Lifecycle's ranges
+both records' cases check, with added conjuncts: Lifecycle's ranges
 submit in separate steps, so its state formula orders them, while this
-model submits both in one step and records their order, which the added
-conjunct reads. The client's outcome rules,
+model records the order of its submissions, which one added
+conjunct reads, and two more require no check owed and no false check once
+range 0 is submitted. The client's outcome rules,
 source custody, the read, expiry of the retained terminal row, device stops,
 volume loss, deadlines and liveness stay with Lifecycle.
 
 The finite instance is one upload of two fragments whose record takes two
-write commands, range 0 carrying the record's header and range 1 the rest
-of the payload, and at most one successor upload of the same key, of one
+write commands, range 0 the write of the record's first segment, which
+carries the header, and range 1 the other payload write, and at most one
+successor upload of the same key, of one
 fragment and one write command. `begin` and `prepare` answer AUTHORITY and
 READY. `data(i)` credits fragment `i` once and answers the cumulative base;
 a credited fragment's repeat credits nothing and answers the current base; the fragment that
@@ -5522,7 +5526,16 @@ completes the object submits range 1 and then range 0. A new fragment of a
 revoked upload ends it `Contended` when the fragment extends the cumulative
 base, which is when the owner hands payload to the fill; a new fragment
 behind a missing one is credited and acknowledged like any other, and
-`witnessRevokedBehindBase` reaches that branch. `differ(i)` is a copy of a credited
+`witnessRevokedBehindBase` reaches that branch. `lend(i)` is a first DATA
+of fragment `i` that an unrevoked upload credits with its check owed, as
+the fill takes a piece through `WritableFill::lend`: it answers the
+cumulative base, and the DATA that completes the object, a `lend` or a
+`data` with a check owed, submits range 1 alone. `check(i, ok)`
+is the check of lent fragment `i`, which runs beside the write of range 1. A
+true check counts the fragment, and the one that leaves a whole upload no
+check owed submits range 0, or ends a revoked upload `Contended`. A false
+check ends the upload `Refuted`, the fill's refusal of that name, with
+range 0 never submitted. `differ(i)` is a copy of a credited
 fragment with other bytes and ends the upload `ConflictingData`. `cancel`
 ends it `Cancelled`. `invalidate` revokes the upload. `terminal(w, ok)` is
 the device terminal of range `w`: a failed write ends the upload
@@ -5542,7 +5555,18 @@ Abstractions:
   the cumulative base or at its last write's terminal, where Lifecycle lets
   `OFail` report it at any step after `OInvalidate`.
 - Both ranges submit when the object is whole, in the order range 1, range
-  0. Lifecycle submits a payload range once its own fragments arrived.
+  0, and range 0 waits for the last check where one is owed. Lifecycle
+  submits a payload range once its own fragments arrived.
+- A DATA is checked ahead of its credit (`data`), as the owner of
+  `net/put.rs` checks each frame's body, or credited with its check owed
+  (`lend`), as a fill on a volume that lends ahead takes a piece. The
+  owner sends no reply for a false check, since it lends no fragment; the
+  model records the fill's `Refuted`. A repeat of a lent fragment is a
+  `data`. The model credits a checked DATA of a new fragment while another
+  fragment's check is owed; the fill refuses a `receive` with a piece owed
+  (`Owed`), so no committed trace holds that step and neither replay runs
+  it. A lend under a revocation and a frame whose body fails its check
+  ahead of the credit are outside the model.
 - A differing copy arrives only for a credited fragment, as in Lifecycle's
   `NConflict`. The successor is one step from BEGIN to its submitted write.
 - Frames to an upload that ended, an invalidation outside the ready stage
@@ -5558,17 +5582,18 @@ client action (`CBegin` to `CClose`, `CSupply`, `CSend`, `CNicReturn`),
 `OTimeout`, `OExpire`, `OLose`, `DStop` and the read actions `RAdmit`,
 `RIssue`, `RTerminal`, `RChunk` and `RDone`; the frames those client
 actions send are the inputs of `begin`, `prepare`, `data` and `cancel`.
+`lend` and `check` restate no Lifecycle action.
 
 | Property | Guarantee |
 |---|---|
-| `PublishedComplete` | The upload publishes only with every fragment credited once, both ranges written, no differing copy and no revocation. |
+| `PublishedComplete` | The upload publishes only with every fragment credited once, both ranges written, no differing copy, no revocation, no check owed and no false check. |
 | `PublishedClientBytes` | The upload publishes the bytes its fragments were credited with. |
-| `HeaderLast` | The header range submits after the payload range. |
+| `HeaderLast` | The header range submits after the payload range, with no check owed and no false check. |
 | `WriteCustody` | An ended upload has no write outstanding. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
 
 [The put family](../crates/kestrike-tools/src/quint_check/put.rs) checks `safety`, the conjunction of the five,
-with the free scheduler at `BOUND = 10` steps. Sixteen reachability
+with the free scheduler at `BOUND = 10` steps. Twenty reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 publication, an out-of-order first fragment, a repeated fragment answered
 while writes are outstanding, a differing copy that ends the upload at once
@@ -5578,7 +5603,9 @@ error with and without another write outstanding, a revocation learned at a
 new fragment and at the last terminal, a fragment credited under a
 revocation while the base stays at zero, a successor published beside the old
 upload's outstanding write, the old upload's late terminal after that
-publication, and a failed successor.
+publication, a failed successor, the header's terminal ahead of range
+1's, a true check that submits the header's range, a false check that
+leaves the upload draining, and a false check behind a written range 1.
 
 Two of the witnesses name a path that the event and the stage alone do not
 tell from another, and each reads a fact its action records in the state:
@@ -5598,25 +5625,29 @@ Three directed runs are checked with
 `put-run-published`, `put-run-late-write-beside-successor`, which passes
 through the state of Lifecycle's witness of a late write of the revoked
 serial beside its successor and runs on to the old upload's end, and
-`put-run-failed-header`. Seven mutations each break the
+`put-run-failed-header`. Eleven mutations each break the
 property their case names: publication with the payload range unwritten,
-under a revocation, and with a repeated fragment credited twice
+under a revocation, with a repeated fragment credited twice, with a check
+owed, and behind a false check that the upload counts as a true one
 (`PublishedComplete`); a differing copy that replaces the credited bytes
-(`PublishedClientBytes`); the header range submitted first (`HeaderLast`); a
-cancel that ends the upload with writes outstanding (`WriteCustody`); and a
+(`PublishedClientBytes`); the header range submitted first, and submitted
+while a check is owed (`HeaderLast`); a
+cancel and a false check that each end the upload with writes outstanding
+(`WriteCustody`); and a
 successor published at its submission (`SuccessorIsolated`). These are
-finite checks at the stated bounds. The 33 cases took 179 seconds at eight
-workers, one case at a time, on a shared 128-core development host.
+finite checks at the stated bounds. The 41 cases took 195 seconds at eight
+workers, one case at a time, on a shared 32-vCPU aarch64 development host
+under Quint 0.33.0 and Apalache 0.62.1.
 
 ### Replay of the PUT owner model
 
 `bash scripts/tool.sh put_fixtures --quint QUINT --output DIR` writes
-seventeen traces with `quint run --mbt`, with `DIR` and `QUINT` as
-[Writing replay traces](#writing-replay-traces) states. Fourteen traces
+twenty-three traces with `quint run --mbt`, with `DIR` and `QUINT` as
+[Writing replay traces](#writing-replay-traces) states. Twenty traces
 follow directed recipes, each run
 with `BOUND` set to its length. Three run the model's own `step` under
 pinned seeds at `BOUND = 10` and take five, seven and four steps, each
-ending in a state where `step` enables no action. All seventeen are
+ending in a state where `step` enables no action. All twenty-three are
 committed under `crates/kestrike/src/net/put_replay_fixtures`, each naming
 the model's sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
@@ -5629,10 +5660,26 @@ to carry the names, recipes, seeds and step counts of the put declaration in
 `quint/put.qnt` and a `states` value one longer than the declared steps.
 The case `the_recording_names_the_blob_of_each_trace_model_and_loaded_module`
 of the same file requires the Git blob of `quint/put.qnt` and of each of
-the seventeen traces to equal the one that file records: a byte-identical
+the twenty-three traces to equal the one that file records: a byte-identical
 regeneration passes it, and a change of those bytes fails it.
-`net::put_replay_tests` replays them against the owner of `net/put.rs`, its
-storage and the simulated disk and links, on one thread. The replay starts
+`net::put_replay_tests` replays eighteen of them against the owner of `net/put.rs`, its
+storage and the simulated disk and links, on one thread. The owner checks each DATA frame's body ahead
+of its credit and lends no fragment, so the replay runs the model's
+`lend(i)` as the fragment's DATA frame and a true `check` as a step with no
+input, behind which it requires the replies, the live count, the device's
+commands, each range's state and the visibility that the model's state
+gives, as behind every step. `lent_checked_ahead` is the one committed
+trace with those steps that the owner follows: its check comes ahead of
+the DATA that completes the object. The replay refuses the five other
+`lent_` traces by name, and
+`a_trace_with_a_false_check_or_a_write_beside_an_owed_check_is_not_replayed_over_the_owner`
+holds each refusal: `false check at <state>`, before any state replays,
+for a trace that records a false check, and `owed check at <state>` at the
+first state that records range 1 submitted beside an owed check,
+where the model holds range 0 and the owner has submitted it. Those five
+traces and `lent_checked_ahead` are replayed over the fill, as
+[Replay of the lent PUT traces over the fill](#replay-of-the-lent-put-traces-over-the-fill)
+states. The replay starts
 each trace on a fresh scene, which it takes as the trace's first state, and
 counts `init` itself. Of the first state it requires each field of `st` to
 hold the value that `init` assigns, a `#map` field in any order of its rows,
@@ -5669,10 +5716,11 @@ records the ACK 1. At the end of a trace whose model
 published an upload, the replay reads the key back and requires that
 upload's bytes. The model's `stage` and `succ` show through the live and
 outstanding counts, and from the second state on its `credit`, `data`,
-`conflict`, `revoked`, `bytes`, `sterm`, `repeated` and `cancelled` stay
-inside the model.
+`conflict`, `revoked`, `bytes`, `sterm`, `repeated`, `cancelled` and
+`refuted` stay inside the model; its `owed` is read for the refusal above.
 Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
+an acknowledged `lend`, a true check,
 `ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
 successor's `RESULT` and `DeviceError`; the test asserts that set. The
 replay refuses a trace in which an object names a member twice, a trace
@@ -5700,7 +5748,10 @@ trace with an empty recipe as a seeded one; the cases
 `each_committed_trace_is_written_byte_for_byte` and
 `a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
 trace's recipe to its declaration. Controls: drivers that drop a device
-fault, an invalidation or a write hold and a trace whose two ranges
+fault, an invalidation or a write hold, a
+driver that ends the header's command where the model ends range 1's,
+which fails at the header's range, a driver that sends the fragment's DATA
+at a true check, which fails at the check's replies, and a trace whose two ranges
 exchange their recorded states each fail the replay; a driver that drops
 the device fault of a draining upload, whose terminal the owner answers
 with no reply, fails at the failed range's state; a range recorded as
@@ -5728,6 +5779,47 @@ missing, so the owner compares the differing body with the fragment it
 holds in its receive window; in the committed traces every differing DATA
 names a fragment the owner has consumed. The replay is
 evidence for exactly the schedules these traces and that case record.
+
+### Replay of the lent PUT traces over the fill
+
+`storage::put_lent_replay_tests` replays the six `lent_` traces of
+`crates/kestrike/src/net/put_replay_fixtures` against `WritableFill` over a
+volume that lends ahead and a simulated disk, on one thread. The object is
+22,384 bytes, three lent pieces of 8,060, 8,192 and 6,132 bytes, and its
+record takes two write commands: range 0, the extent's first 16,384 device
+bytes, which hold the header's 132 bytes and the first two pieces, and
+range 1, the next 8,192 bytes, which hold the third piece. The model's
+fragment 0 is the first piece and its fragment 1 the other two, so the lend
+that completes the object fills and submits range 1 while every check is
+owed, and range 0 waits for the checks.
+
+| Model step | Calls |
+|---|---|
+| `begin`, `prepare` | the fill's reservation, and `lends`, which must give the first piece's length |
+| `lend(i)` | `lend` of each piece of the fragment under its checksum, in the object's order |
+| `data(i)` | `receive` of the fragment's bytes |
+| `check(i, true)` | `verified` of each piece of the fragment, which must count it, and an empty `receive`, which must take nothing |
+| `check(i, false)` | `verified` of the oldest owed piece under another checksum, which must refuse it, or `refuted` where an earlier piece is owed; the empty `receive` must then refuse `Refuted`, and the driver aborts the fill |
+| `terminal(w, ok)` | the release of the range's held command, as written or as a device error; the driver then fails a fill whose terminal failed and publishes one that reads ready |
+| `cancel` | `abort` |
+
+The driver holds each write command at its submission. After every step it
+requires as many new write commands as the model's `order` gained ranges,
+each of its range's length and range 1's command starting where range 0's
+ends, the device's outstanding commands to number the ranges the model
+records as submitted, each range's state as the device's capture gives it,
+a live fill exactly in the stages `authority` and `ready`, a live fill to
+read unready, the key to be visible exactly when the model published, and,
+while nothing is published, the extent's slot to count one right exactly
+while a command is outstanding. At a trace's end the key reads the
+published bytes or is missing. A step outside the table, a lend out of the
+object's order and a true check ahead of an earlier fragment's fail by
+name. Controls: a driver that counts a false check fails at the header's
+command the fill then sends, a driver that drops a device error fails at
+the failed range, and a trace altered in an action, a range, a stage or its
+publication fails at that state. The replay is evidence for the six traces
+alone: none of them invalidates the key, and none counts a true check ahead
+of an earlier fragment's.
 
 ## Request identity model
 

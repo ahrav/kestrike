@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::super::case_tests::{fields as recorded_fields, object, pairs, text, texts};
-use super::super::{Case, CaseFields, Command, DISPATCH, Depth, forms, recorded_tests};
+use super::super::{
+    Case, CaseFields, Command, DISPATCH, Depth, forms, names_tests, recorded_tests,
+};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -58,9 +60,10 @@ fn each_family_s_cases_follow_the_recorded_rows_in_order_with_their_texts_and_ar
     let rows = rows("cases");
     let mut generated = Vec::new();
     for (family, count) in [("fill", 24), ("put", 33)] {
-        let cases = DISPATCH
+        let mut cases = DISPATCH
             .family_cases(&forms::typecheck(family).unwrap(), None)
             .unwrap();
+        cases.retain(|case| !names_tests::added(&case.fields().name));
         assert_eq!(cases.len(), count, "{family}");
         generated.extend(cases);
     }
@@ -101,6 +104,88 @@ fn each_family_s_cases_follow_the_recorded_rows_in_order_with_their_texts_and_ar
             .unwrap();
         let expected: Vec<OsString> = texts(get("argv")).into_iter().map(Into::into).collect();
         assert_eq!(argv, expected, "{name}");
+    }
+}
+
+/// One row for each put case of `added_cases.json`, in that document's order: the case, a recorded case
+/// with the same argv, and SHA-256 digests for `put.qnt`, `case.qnt` and the case's mutations (hashed as
+/// concatenated `old\0new\0` pairs).
+#[rustfmt::skip]
+const ADDED: [[&str; 5]; 8] = [
+    ["put-reach-witnessHeaderTerminalFirst", "put-reach-witnessPublished",
+     "914f26014796d23de1c2ffbf3f442ea2ff07ec9abaa5cd98078c50ae38b71590",
+     "c8fd6aec4fd3b5234917c2c71a36b60512f58d6488b3f4226ef4aee3c38ac4fb",
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    ["put-reach-witnessHeaderAtCheck", "put-reach-witnessPublished",
+     "914f26014796d23de1c2ffbf3f442ea2ff07ec9abaa5cd98078c50ae38b71590",
+     "a19111b3c33b148a97dcb9e196f42aef2639a69093fc6d35bb7d42e490560e76",
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    ["put-reach-witnessRefutedDraining", "put-reach-witnessPublished",
+     "914f26014796d23de1c2ffbf3f442ea2ff07ec9abaa5cd98078c50ae38b71590",
+     "d1ace5096be0b2fe6a5d52c478fc45e6ed1481e38d51eba5518bd88bc71c9aa9",
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    ["put-reach-witnessRefutedBehindWritten", "put-reach-witnessPublished",
+     "914f26014796d23de1c2ffbf3f442ea2ff07ec9abaa5cd98078c50ae38b71590",
+     "d9b9550de09f87e8ea490ebfdc9a45bacf4acdf660b0939e432382854d9665f0",
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    ["put-mutant-HeaderLast-check-owed", "put-mutant-HeaderLast",
+     "b9e47a05b37b081f42808c788cdb3a8dd43ffa226409de51ac57a950b05dbbd5",
+     "f05ae022ddde76f3254789b03687a5c8a718e59bde1341e7e47a539f4a7a7040",
+     "953c39ba25e11eec17e1308ec972fe28d078562c4dc17b9511b69d052f5beab0"],
+    ["put-mutant-PublishedComplete-check-owed", "put-mutant-PublishedComplete-missing-range",
+     "b9e47a05b37b081f42808c788cdb3a8dd43ffa226409de51ac57a950b05dbbd5",
+     "f47e4784f050aae2066ace02b18344c8e8f306573ddd0bca870282d51456e4b8",
+     "953c39ba25e11eec17e1308ec972fe28d078562c4dc17b9511b69d052f5beab0"],
+    ["put-mutant-PublishedComplete-refuted", "put-mutant-PublishedComplete-missing-range",
+     "11591d17b1dd865ae2f0cb31f55ef9c73431d8ee61884a0513a0af0cdd92b8da",
+     "cc6b227d86638605fe31b349693284187ca4734e74cdf5bbce3c74333e7b973d",
+     "054e889e6788e74c0a2da829b0c3f1818b64650bb395a127e476fc725a0c8c5d"],
+    ["put-mutant-WriteCustody-refuted", "put-mutant-WriteCustody",
+     "dc9d7eb95fcdd9871f94ffdd6f3f7a307427ed2ad6dc2624547c027f375f336c",
+     "fd293c52196fa823d99df3f9227247cd6b263ce6fbc2bdeb0c248a5ee94046ca",
+     "9be02f8aa819c2eba968a97130d77cec5c660797136b4fb9e4349c9652f06383"],
+];
+
+#[test]
+fn each_added_put_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
+    let listed = names_tests::ADDED.iter();
+    let listed: Vec<&str> = listed
+        .filter(|case| case.family == "put")
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(listed, ADDED.map(|row| row[0]));
+    let rows = rows("cases");
+    let cases = DISPATCH
+        .family_cases(&forms::typecheck("put").unwrap(), None)
+        .unwrap();
+    let source = top().join("quint");
+    for [name, recorded, copy, instance, mutations] in ADDED {
+        let named =
+            |row: &&Value| recorded_fields(object(row).get("fields").unwrap()).name == recorded;
+        let row = object(rows.iter().find(named).expect(recorded));
+        let argv: Vec<OsString> = texts(row.get("argv").unwrap())
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let case = case.expect(name);
+        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+        assert_eq!(
+            DISPATCH.command(case, quint, directory, Some(9999), None),
+            Ok(argv),
+            "{name}"
+        );
+        let pairs = case.fields().mutations.iter();
+        let pairs: String = pairs.map(|(old, new)| format!("{old}\0{new}\0")).collect();
+        assert_eq!(python::hexdigest(pairs.as_bytes()), mutations, "{name}");
+        let inputs = DISPATCH.inputs(case, &source).unwrap();
+        let digests: Vec<_> = inputs
+            .iter()
+            .map(|(file, text)| (file.clone(), python::hexdigest(text.as_bytes())))
+            .collect();
+        let wanted = [("put.qnt", copy), ("case.qnt", instance)]
+            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        assert_eq!(digests, wanted, "{name}");
     }
 }
 
