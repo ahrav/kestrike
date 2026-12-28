@@ -354,7 +354,10 @@ impl FormatSet {
             Family::ClockContract => {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
-            Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
+            Family::Mappings => Versions {
+                reads: crate::bind::MAPPINGS_READS,
+                writes: (crate::bind::MAPPINGS_VERSION, crate::bind::MAPPINGS_VERSION),
+            },
             Family::Link => Versions::ranged(crate::host::link::READS, crate::host::link::VERSION),
             Family::Report => Versions::ranged(report::READS, report::SCHEMA),
             Family::Request => Versions::one(version(planned::SCHEMA)),

@@ -186,12 +186,70 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
             String::from_utf8_lossy(&record.stdout),
             format!(
                 "record: unread: OtherVersion {{ record: {other}, build: {} }}\n",
-                read.reads.1
+                read.writes.1
             ),
             "the word reads the mappings record and refuses one of format {other}: {}",
             String::from_utf8_lossy(&record.stderr)
         );
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bind_record_reads_a_record_of_format_5_as_the_same_record_of_format_4_and_refuses_one_with_no_mark()
+ {
+    use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
+    let dir = scratch("format-5-record");
+    let path = dir.join("mappings");
+    let record = Mappings {
+        instance: "i-0123456789abcdef0".into(),
+        boot: "6f2a9a1c-0000-4000-8000-000000000001".into(),
+        wc: WcManifest {
+            kernel: "6.1.0-wc".into(),
+            config_sha256: "aa".repeat(32),
+            patch: "wc-1".into(),
+            modules: Vec::new(),
+        },
+        nvme: Some(NvmeBinding {
+            volume: "vol-0123456789abcdef0".into(),
+            bdf: "0000:00:1f.0".into(),
+            nsid: 1,
+            sector_size: 512,
+            capacity: 64 << 30,
+            original_driver: "nvme".into(),
+            original_override: None,
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
+        }),
+        eni: None,
+        marks: Marks::default(),
+    };
+    record.write(&path).unwrap();
+    let printed = || {
+        let read = inspect(&[
+            "bind-record".as_ref(),
+            "--state-dir".as_ref(),
+            dir.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--address".as_ref(),
+            "0000:00:1f.0".as_ref(),
+        ]);
+        String::from_utf8(read.stdout).unwrap()
+    };
+    let four = printed();
+    let named = "record: instance=i-0123456789abcdef0 boot=6f2a9a1c-0000-4000-8000-000000000001 \
+                 nvme.volume=vol-0123456789abcdef0 nvme.bdf=0000:00:1f.0 eni.id=none eni.bdf=none\n";
+    assert!(four.starts_with(named), "{four}");
+    let text = fs::read_to_string(&path).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("the writer's format line");
+    fs::write(&path, format!("format=5\n{rest}nvme.mark=4711\n")).unwrap();
+    assert_eq!(printed(), four, "the same record in format 5");
+    fs::write(&path, format!("format=5\n{rest}")).unwrap();
+    assert_eq!(printed(), "record: unread: Format(\"nvme.mark\")\n");
     let _ = fs::remove_dir_all(&dir);
 }
 

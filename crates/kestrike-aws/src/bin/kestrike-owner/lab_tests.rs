@@ -267,6 +267,7 @@ pub(crate) fn record(state: &Path, nvme: Option<&NvmeBinding>) {
         },
         nvme: nvme.cloned(),
         eni: nvme.is_none().then(interface),
+        marks: kestrike::bind::Marks::default(),
     };
     let written = mappings.write(&state.join("mappings"));
     written.expect("the mappings record");
@@ -929,6 +930,7 @@ pub(crate) fn lab_host(
         },
         nvme: Some(mapping(DeviceKind::Ebs, 0x8061)),
         eni: None,
+        marks: kestrike::bind::Marks::default(),
     };
     mappings
         .write(&kestrike::bind::mappings_path(&state))

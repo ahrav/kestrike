@@ -64,7 +64,7 @@ use super::kind::DeviceRequest;
 use super::listing;
 use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepRefusal};
-use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
+use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding};
 use super::metadata::Metadata;
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
@@ -1825,6 +1825,7 @@ impl<K: Kernel> Binder<K> {
             wc: request.wc.clone(),
             nvme,
             eni: eni.as_ref().map(|(_, checked)| checked.binding.clone()),
+            marks: Marks::default(),
         };
         let unkept = |error| BindError::Step {
             step: "mappings",

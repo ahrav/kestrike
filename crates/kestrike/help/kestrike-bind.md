@@ -982,10 +982,10 @@ another user than root or writable by others; `Wc(Kernel)`,
 than 65535 peers; `AlreadyBound`; `OtherOwner`; an absent record or
 `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
-no directory (`Mappings(Format("state directory"))`); a record of another
-format than this build writes (`Mappings(Version)`, and
+no directory (`Mappings(Format("state directory"))`); a record of a
+format this build does not read (`Mappings(Version)`, and
 `Mappings(OtherVersion { record: <n>, build: <m> })` where the record's
-one `format` line names the format `<n>` and this build reads and writes
+one `format` line names the format `<n>` and this build writes
 the format `<m>`), at a release, at a
 bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
 at every bind; a record of
@@ -1427,13 +1427,14 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
   no device. `Instance`: a record of another instance. `Version`: a
-  record that holds no `format` line of this build's format and names no
-  one other format; its remedy names no release.
+  record that holds no `format` line of a format this build reads and
+  names no one other format; its remedy names no release.
   `OtherVersion { record: <n>, build: <m> }`: a record that holds no
-  `format` line of this build's format and one `format` line whose value
-  is the number `<n>`, from 1 to 4294967295 in digits alone with a nonzero
-  first digit, where this build reads and writes the format `<m>`; its
-  cause names both formats, and its remedy clears no release and no bind
+  `format` line of a format this build reads and one `format` line whose
+  value is the number `<n>`, from 1 to 4294967295 in digits alone with a
+  nonzero first digit, where this build writes the format `<m>`; its
+  cause names the record's format and the formats this build reads and
+  writes, and its remedy clears no release and no bind
   and names step 9 of RB-wave, in which the build that wrote the record
   releases it; at a bind with no `--earlier-boot`, where the record is
   another owner's, the remedy withholds the host and escalates, since
@@ -1784,9 +1785,11 @@ with `Wc` before any driver write, keeping the mappings file. A release
 that clears the record of an earlier boot writes no driver file and runs
 none of those checks, so it clears under another kernel or other VFIO
 modules than the record's manifest names.
-The tool refuses a mappings file whose `format` differs from the one
-this build writes. Where the file's one `format` line names another
-format, the refusal names both formats, and within step 9 of RB-wave the
+The tool writes mappings format 4 and reads formats 4 and 5; format 5
+is format 4 with a mark of each recorded device's instance. It refuses a
+mappings file of any other `format`. Where the file's one `format` line
+names another format, the refusal names that format and this build's, and
+within step 9 of RB-wave the
 build that wrote the file releases its binding. It can also refuse a file of its own `format` whose
 values break a rule its read holds, though an earlier build of that
 format admitted the file; the refusal names the field.

@@ -907,9 +907,7 @@ pub(crate) const STATUS_BYTES: u64 = 1 << 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceMark(u64);
 
-#[cfg(test)]
 impl InstanceMark {
-    /// The mark a case gives its entry and its host.
     pub(crate) const fn of(mark: u64) -> Self {
         Self(mark)
     }
@@ -1264,12 +1262,21 @@ impl Host {
         Some((hex("vendor")?, hex("device")?))
     }
 
-    /// The mark of the kernel's device object that stands at `bdf`, for an attach that must hold the function to
-    /// the instance its bind bound, read with no access to the function. No host reads one: the mark's source is
-    /// the bind's unit, which settles what a mark is and what proves it across a hot replacement of the function.
+    /// Attach compares the sysfs directory's inode number with the mark recorded at bind time to check that
+    /// `bdf` still identifies the bound device instance.
     #[cfg(not(test))]
-    pub fn instance_mark(&self, _bdf: &str) -> Option<InstanceMark> {
-        None
+    pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
+        self.function_inode(bdf).map(InstanceMark)
+    }
+
+    /// `function_inode` returns the inode number of the directory that `bus/pci/devices/<bdf>` leads to, and
+    /// `None` when a mount [covers](Self::kernel) the entry, when its metadata cannot be read, or when it leads
+    /// to something other than a directory.
+    pub(crate) fn function_inode(&self, bdf: &str) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        let entry = self.pci(bdf);
+        let function = fs::metadata(self.kernel(&entry).ok()?).ok()?;
+        function.is_dir().then(|| function.ino())
     }
 
     /// The mark of the function at `bdf` as a test's host shows it: the number its fixture wrote into the file

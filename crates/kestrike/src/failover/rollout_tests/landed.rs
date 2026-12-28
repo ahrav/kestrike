@@ -22,7 +22,7 @@ type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
-    ("VolumeRecord", (2, 4), (2, 4)),
+    ("VolumeRecord", (2, 5), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
@@ -45,10 +45,11 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
+    ("SuffixRun", (0, 1), (0, 0)),
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[("SuffixRun", (0, 1), (0, 0))];
+const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -66,7 +67,7 @@ const TABLE: &[Row] = &[
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
-    ("Mappings", (4, 4), (4, 4)),
+    ("Mappings", (4, 5), (4, 4)),
     ("Link", (10, 12), (12, 12)),
     ("Report", (9, 11), (11, 11)),
     ("Request", (1, 1), (1, 1)),
@@ -157,13 +158,18 @@ target's build or a later one, by step 1 of RB-wave: the gate of a reconciler th
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release; \
 no landed build that keeps wave grade 1 has the generation wait's row, so this step's road serves no wave";
 
+const MAPPINGS_READER: Versions = Versions {
+    reads: (4, 5),
+    writes: (4, 4),
+};
+
 const BREAKS: [Break; 32] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
         migration: Migration::Crossing {
             before: Versions::one(3),
-            after: Versions::one(4),
+            after: MAPPINGS_READER,
             road: MAPPINGS_ROAD,
         },
     },
@@ -747,7 +753,7 @@ fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
 
 #[test]
 fn a_crossing_break_excuses_a_refusal_between_its_two_rows_alone() {
-    let (three, four) = (Versions::one(3), Versions::one(4));
+    let (three, four) = (Versions::one(3), MAPPINGS_READER);
     let crossing = (BREAKS.iter()).any(|each| {
         each.family == "Mappings"
             && matches!(each.migration, Migration::Crossing { before, after, .. } if (before, after) == (three, four))
@@ -1018,6 +1024,40 @@ fn a_build_that_writes_runs_stands_beside_this_build_and_is_refused_beside_one_t
             compatible(&single, &writer, rollback),
             Err(FormatRefusal::PresentReads(run)),
             "a start or a rollback over a reader of single blocks"
+        );
+    }
+}
+
+#[test]
+fn a_build_that_writes_mappings_format_5_stands_beside_this_build_and_is_refused_beside_format_4_alone()
+ {
+    let current = FormatSet::current();
+    let mappings = Family::Mappings;
+    assert_eq!(current.versions(mappings), MAPPINGS_READER);
+    let with = |row: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[mappings.position()] = row;
+        FormatSet::new(rows).expect("a set that reads what it writes")
+    };
+    let writer = with(Versions {
+        reads: (4, 5),
+        writes: (5, 5),
+    });
+    let four = with(Versions::one(4));
+    for rollback in [false, true] {
+        assert_eq!(compatible(&current, &writer, rollback), Ok(()));
+        assert_eq!(compatible(&writer, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &four, rollback), Ok(()));
+        assert_eq!(compatible(&four, &current, rollback), Ok(()));
+        assert_eq!(
+            compatible(&writer, &four, rollback),
+            Err(FormatRefusal::TargetReads(mappings)),
+            "a rollback or a start from a writer of format 5 to a build of format 4 alone"
+        );
+        assert_eq!(
+            compatible(&four, &writer, rollback),
+            Err(FormatRefusal::PresentReads(mappings)),
+            "a start or a rollback over a build of format 4 alone"
         );
     }
 }
