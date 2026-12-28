@@ -157,6 +157,12 @@ fn each_variable_is_read_once() {
         "KESTRIKE_CELL_ADMITTED_SERIAL".to_owned(),
         "vol0a".to_owned(),
     );
+    for (name, rate) in [
+        ("VOLUME_IOPS", "256000"),
+        ("VOLUME_BYTES_PER_SEC", "4194304000"),
+    ] {
+        whole.insert(format!("KESTRIKE_CELL_{name}"), rate.to_owned());
+    }
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -168,6 +174,7 @@ fn each_variable_is_read_once() {
     assert_eq!(read.shape, Some("/s.json".into()));
     assert_eq!((read.step, read.hugepages), (Some((3, 4)), Some(9)));
     assert_eq!(read.admitted_serial.as_deref(), Some("vol0a"));
+    assert_eq!(read.volume_rates, Some((256_000, 4_194_304_000)));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -1581,9 +1588,48 @@ fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
     assert!(!scratch.path().join("state").exists());
 }
 
+/// Each of the two rates is read by the rule of a count above 0, and one that is set without the other is refused by a line that names both. With neither set the reader holds no rate. Every refusal comes ahead of the state directory.
+#[test]
+fn a_rate_of_another_form_or_one_without_the_other_is_refused_by_name_and_neither_reads_as_no_rate()
+{
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let names = ["VOLUME_IOPS", "VOLUME_BYTES_PER_SEC"];
+    for (name, other) in [(names[0], names[1]), (names[1], names[0])] {
+        for rate in [
+            "",
+            "0",
+            "x",
+            "-1",
+            "+1",
+            " 1",
+            "1.5",
+            "18446744073709551616",
+        ] {
+            let rule = "a whole number of digits alone, 1 to 18446744073709551615";
+            let named = Some(format!("KESTRIKE_CELL_{name}: {rate}: {rule}"));
+            let refused = refusal(&whole, &[(name, rate), (other, "4096")]);
+            assert_eq!(refused, named, "{name} {rate:?}");
+        }
+        let lone = format!(
+            "KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are set together or not at all, and KESTRIKE_CELL_{name} alone is set: they are the two rates a volume is provisioned for"
+        );
+        assert_eq!(refusal(&whole, &[(name, "4096")]), Some(lone), "{name}");
+    }
+    let read = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        Inputs::read(&|name| changed.get(name).cloned().map(Into::into)).unwrap()
+    };
+    assert_eq!(read(&[]).volume_rates, None);
+    let both = [(names[0], "256000"), (names[1], "4194304000")];
+    assert_eq!(read(&both).volume_rates, Some((256_000, 4_194_304_000)));
+    assert!(!scratch.path().join("state").exists());
+}
+
 const NUMBER: Option<&str> = Some("a whole number of digits alone, at most 18446744073709551615");
 const ABSOLUTE: Option<&str> = Some("an absolute path");
-pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
+const COUNT: Option<&str> = Some("a whole number of digits alone, 1 to 18446744073709551615");
+pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
     ("RUN", Some("1 to 64 of A-Z a-z 0-9 . _ -")),
     ("CYCLE", NUMBER),
     (
@@ -1616,14 +1662,13 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
             "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero",
         ),
     ),
-    (
-        "HUGEPAGES",
-        Some("a whole number of digits alone, 1 to 18446744073709551615"),
-    ),
+    ("HUGEPAGES", COUNT),
     (
         "ADMITTED_SERIAL",
         Some("1 to 20 printable ASCII characters with no space and no ="),
     ),
+    ("VOLUME_IOPS", COUNT),
+    ("VOLUME_BYTES_PER_SEC", COUNT),
 ];
 
 const BEHIND: [(&str, &str); 3] = [

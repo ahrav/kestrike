@@ -308,7 +308,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
             })
             .map(|mut volume| {
                 if bounded {
-                    super::binding::bounded(&mut volume);
+                    super::binding::bounded(&mut volume, None);
                 }
                 volume
             })

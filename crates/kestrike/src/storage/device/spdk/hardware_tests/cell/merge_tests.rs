@@ -2862,7 +2862,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 51] = [
+const RECORD_KEYS: [&str; 52] = [
     "form",
     "run",
     "cycle",
@@ -2909,6 +2909,7 @@ const RECORD_KEYS: [&str; 51] = [
     "shape_selected",
     "shape_run",
     "shape_product",
+    "volume_rates",
     "compare",
     "pool_bytes",
     "concurrency",
@@ -4286,7 +4287,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 22);
+    assert_eq!(keys_of(&unitless).len(), 23);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -4406,13 +4407,14 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         let stated = match *key {
             "shape" => shape("a", 0),
             "pool_bytes" => json!(1_u64 << 31),
+            "volume_rates" => json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64}),
             _ => stated.clone(),
         };
         assert!(!stated.is_null(), "{key}");
         let mut record = unitless.clone();
         record[*key] = stated;
         changed.push((format!("no unit beside a stated {key}"), record));
-        if !["shape", "pool_bytes"].contains(key) {
+        if !["shape", "pool_bytes", "volume_rates"].contains(key) {
             let mut record = merged.clone();
             record[*key] = Value::Null;
             changed.push((format!("units beside a null {key}"), record));
@@ -7173,6 +7175,53 @@ fn a_generator_of_no_hit_beside_compared_bytes_is_the_edges_compare_s_alone() {
     for whole in [false, true] {
         assert_eq!(generated(0, 0).admitted(250_000, whole), Ok(()));
         assert_eq!(generated(4_096, 4_160).admitted(250_000, whole), Ok(()));
+    }
+}
+
+/// Two units whose runs state other rates of their volumes are refused by the member's name, one rated and one not as well as two of other rates, and two units of one pair of rates merge into a record that holds the pair. A rate of 0 and a member of another form are no record of the measure command. A merge that left the member out of its comparison would sum a host's units over two kinds of volume.
+#[test]
+fn units_that_state_other_rates_of_their_volumes_are_refused_by_volume_rates_and_merge_where_both_state_one()
+ {
+    let rates =
+        |operations: u64, bytes: u64| json!({"operations": operations, "bytes_per_s": bytes});
+    let named = "differs from unit 1 in volume_rates";
+    let mut pair = Pair::golden();
+    let stated = (
+        &pair.records[0]["volume_rates"],
+        &pair.records[1]["volume_rates"],
+    );
+    assert_eq!(
+        stated,
+        (&Value::Null, &Value::Null),
+        "the golden units state no rate"
+    );
+    set(&mut pair, 1, "volume_rates", rates(256_000, 4_194_304_000));
+    let refusal = refused(&pair, None);
+    let by_name = |refusal: &str| refusal.starts_with("unit 2 ") && refusal.ends_with(named);
+    assert!(
+        by_name(&refusal),
+        "a rated unit beside one of no rate: {refusal}"
+    );
+    set(&mut pair, 0, "volume_rates", rates(16_000, 4_194_304_000));
+    let refusal = refused(&pair, None);
+    assert!(by_name(&refusal), "two kinds of volume: {refusal}");
+    set(&mut pair, 0, "volume_rates", rates(256_000, 4_194_304_000));
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["volume_rates"], rates(256_000, 4_194_304_000));
+    drop(pair);
+    let other = "cell-record is not of the form the measure command writes";
+    let malformed = [
+        rates(0, 4_194_304_000),
+        rates(256_000, 0),
+        json!({"operations": 256_000}),
+        json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64, "iops": 1}),
+        json!([256_000, 4_194_304_000_u64]),
+        json!("256000"),
+    ];
+    for value in malformed {
+        let refusal = form_refused("volume_rates", value.clone());
+        assert!(refusal.ends_with(other), "{value}: {refusal}");
     }
 }
 

@@ -4018,7 +4018,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_product":null,"shape_run":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_product":null,"shape_run":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","volume_rates":null,"warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4283,11 +4283,14 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_6130_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_6216_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
+    let inputs = Inputs {
+        volume_rates: Some((u64::MAX, u64::MAX)),
+        ..inputs(scratch.path())
+    };
     let mut ran = whole(&scratch);
     let most = super::ops::Drained {
         hit: u64::MAX,
@@ -4390,6 +4393,10 @@ fn the_record_line_stays_within_6130_bytes_with_every_count_and_both_patch_sets_
             r#""serving":{"answer_us":{"max":18446744073709551615,"p99":18446744073709551615},"clock":"boottime","deadline_us":18446744073709551615,"period_us":18446744073709551615,"reports":{"ended":18446744073709551615,"given_up":18446744073709551615,"sent":18446744073709551615},"start_gap_us_max":18446744073709551615}"#,
             1,
         ),
+        (
+            r#""volume_rates":{"bytes_per_s":18446744073709551615,"operations":18446744073709551615}"#,
+            1,
+        ),
     ];
     let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
     assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
@@ -4401,13 +4408,38 @@ fn the_record_line_stays_within_6130_bytes_with_every_count_and_both_patch_sets_
         + caused.len()
         + objects.len()
         + 2;
-    assert!((1904..=1906).contains(&added), "{added}");
+    assert!((1990..=1992).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
     let bound = 4096 + 2 * PATCH_SET.len() + added;
     assert!(line.len() <= bound, "{}", line.len());
+}
+
+/// A record states the two rates of its run's inputs under `volume_rates`, as `operations` and `bytes_per_s`, and null where the run states none. A writer that assumed a rate would state one for the second record.
+#[test]
+fn a_record_states_its_run_s_two_rates_under_volume_rates_and_null_where_the_run_states_none() {
+    let scratch = Scratch::new();
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let rated = Inputs {
+        volume_rates: Some((256_000, 4_194_304_000)),
+        ..inputs(scratch.path())
+    };
+    let end = ended((&rated, "made"), Ok(&ran), released(), judge, provenance());
+    let stated = serde_json::json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64});
+    assert_eq!(end.record["volume_rates"], stated);
+    let unrated = inputs(scratch.path());
+    let end = ended(
+        (&unrated, "made"),
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+    );
+    assert_eq!(end.record["volume_rates"], serde_json::Value::Null);
+    assert!(end.record.as_object().unwrap().contains_key("volume_rates"));
 }
 
 #[test]

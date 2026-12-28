@@ -2168,8 +2168,62 @@ pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Val
     })
 }
 
-/// The host's plan of a start over a device of `kind`.
-fn plan_of(kind: DeviceKind) -> crate::host::plan::Plan {
+/// The grant of the host's plan for the rates stated of a run's volume, beside the reservation limits the run's owner serves under. A rated run derives each of its bounds from the two; a run that states no rate derives them from the plan of no rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rated {
+    pub(crate) host: crate::storage::HostGrant,
+    pub(crate) limits: ReservationLimits,
+}
+
+/// The two variables a refusal of the volume's rates names.
+pub(crate) const RATES: &str = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC";
+
+/// The grant of the plan of an owner's start on the kind `kind` whose volume states `rates`, the operations and the bytes of a second, under `limits`. `None` where no rate is stated. [`Plan::starting`](crate::host::plan::Plan::starting) decides: a rate that an owner's start refuses is refused here in the plan's words, and a rate it plans is taken.
+///
+/// # Errors
+///
+/// Each error starts with [`RATES`]: a kind the product plans no start for, then the plan's refusal.
+pub(crate) fn granted(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: ReservationLimits,
+) -> Result<Option<Rated>, String> {
+    let Some((operations, bytes)) = rates else {
+        return Ok(None);
+    };
+    let refused = |why: String| format!("{RATES}: {why}");
+    let kind = DeviceKind::parse(kind)
+        .ok_or_else(|| refused(format!("the product plans no start for the kind {kind}")))?;
+    let rates = (Some(operations), Some(bytes));
+    let plan = plan_of(kind, rates, Some(limits), crate::host::plan::Plan::starting);
+    let host = plan.map_err(|plan| refused(plan.to_string()))?.grant();
+    Ok(Some(Rated { host, limits }))
+}
+
+/// The plan a run over a device of `kind` derives its bounds from: the plan of the rates `rated` holds, under its limits, or the plan of no rate. [`Plan::of`](crate::host::plan::Plan::of) makes it, which plans the table of a rate that [`granted`] admitted.
+///
+/// # Errors
+///
+/// The plan's refusal, in its words.
+fn planned(kind: DeviceKind, rated: Option<&Rated>) -> Result<crate::host::plan::Plan, String> {
+    let (rates, limits) = match rated {
+        Some(rated) => (
+            (rated.host.operations, rated.host.bytes),
+            Some(rated.limits),
+        ),
+        None => ((None, None), None),
+    };
+    let plan = plan_of(kind, rates, limits, crate::host::plan::Plan::of);
+    plan.map_err(|refused| refused.to_string())
+}
+
+/// The plan that `plan` makes of a start over a device of `kind` whose volume states `rates`, under `limits` where they are given and under the plan's own where they are not.
+fn plan_of(
+    kind: DeviceKind,
+    rates: (Option<u64>, Option<u64>),
+    limits: Option<ReservationLimits>,
+    plan: crate::host::plan::sizing::Planner,
+) -> Result<crate::host::plan::Plan, crate::host::plan::Refused> {
     let row = bind::identities().find(|&(listed, _, _)| listed == kind);
     let mapped = NvmeBinding {
         volume: String::new(),
@@ -2183,27 +2237,58 @@ fn plan_of(kind: DeviceKind) -> crate::host::plan::Plan {
         serial: String::new(),
         pci: row.map_or((0, 0), |(_, _, pci)| pci),
     };
-    crate::host::plan::sizing::unrated(&mapped).expect("each kind plans with no rate stated")
+    crate::host::plan::sizing::rated(&mapped, rates, limits, plan)
 }
 
-pub(crate) fn shape_of(kind: DeviceKind) -> crate::storage::AttachShape {
-    plan_of(kind).shaped().shape
+/// # Errors
+///
+/// The refusal of [`planned`]. A kind plans with no rate stated.
+pub(crate) fn shape_of(
+    kind: DeviceKind,
+    rated: Option<&Rated>,
+) -> Result<crate::storage::AttachShape, String> {
+    Ok(planned(kind, rated)?.shaped().shape)
 }
 
 /// The storage poll of the host's plan for a volume of `kind`.
-pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
-    let plan = |kind| plan_of(kind).tick();
-    DeviceKind::parse(kind).map_or(super::super::TICK, plan)
+///
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn tick(
+    kind: &str,
+    rated: Option<&Rated>,
+) -> Result<crate::storage::TickConfig, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(super::super::TICK);
+    };
+    Ok(planned(kind, rated)?.tick())
 }
 
 /// The read and write buffers of the host's plan for a volume of `kind`.
-pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
-    let shaped = DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped());
-    shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
+///
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    let shaped = planned(kind, rated)?.shaped();
+    Ok(Some((shaped.read_buffers, shaped.write_buffers)))
 }
 
-pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
-    DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn selected(
+    kind: &str,
+    rated: Option<&Rated>,
+) -> Result<Option<serde_json::Value>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(members_of(&shape_of(kind, rated)?)))
 }
 
 /// The events one poll of the owner over `volume` may push.
@@ -2267,16 +2352,17 @@ pub(crate) fn ran<D: crate::storage::Disk>(
     }
 }
 
-/// `None` for a driver that states no kind and for one the plan's shape cannot lower to.
+/// `None` for a driver that states no kind, for one the plan's shape cannot lower to and for a kind whose plan under `rated` is refused.
 pub(crate) fn product<D: crate::storage::Disk>(
     volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    rated: Option<&Rated>,
 ) -> Option<Bounds> {
     use crate::storage::{AttachShape, DriverGrant, ReadShape};
     let reads = volume.read_shape();
     let table = volume.table_mut();
     let kind = table.attach_facts()?.kind;
     let limits = table.reservation_limits();
-    let plan = plan_of(kind);
+    let plan = planned(kind, rated).ok()?;
     let driver = DriverGrant::of(table.geometry(), limits);
     let asked = DriverGrant {
         queue: DriverGrant::expected(kind, None).queue,
@@ -2321,8 +2407,9 @@ pub(crate) fn product<D: crate::storage::Disk>(
 /// Holds `volume` to the open writes of the host's plan, as the serving start does behind its attach.
 pub(crate) fn bounded<D: crate::storage::Disk>(
     volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    rated: Option<&Rated>,
 ) {
-    if let Some(product) = product(volume) {
+    if let Some(product) = product(volume, rated) {
         volume.bound_open_writes(product.open_writes);
     }
 }
@@ -2331,8 +2418,9 @@ pub(crate) fn bounded<D: crate::storage::Disk>(
 pub(crate) fn compared<D: crate::storage::Disk>(
     volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
     arena: &crate::storage::BufferArena<TestPlatform>,
+    rated: Option<&Rated>,
 ) -> Option<(serde_json::Value, serde_json::Value)> {
-    let (ran, product) = (ran(volume, arena), product(volume)?);
+    let (ran, product) = (ran(volume, arena), product(volume, rated)?);
     Some((serde_json::json!(ran), serde_json::json!(product)))
 }
 
@@ -2341,12 +2429,14 @@ pub(crate) fn shape_admitted<D: crate::storage::Disk>(
     arena: &crate::storage::BufferArena<TestPlatform>,
     disk: &D,
     depth: u16,
+    rated: Option<&Rated>,
 ) -> Option<bool> {
     use crate::storage::device::ShapeHeld;
     use crate::storage::{AttachShape, HostGrant};
     let facts = disk.attach_facts();
     let kind = facts.map(|facts| facts.kind);
-    let host = kind.map_or(HostGrant::UNSTATED, HostGrant::planned);
+    let planned = || kind.map_or(HostGrant::UNSTATED, HostGrant::planned);
+    let host = rated.map_or_else(planned, |rated| rated.host);
     let driver = (disk.geometry(), disk.reservation_limits());
     let held = ShapeHeld::of(storage, arena);
     let shaped = AttachShape::admit_derived(&held, driver, kind, depth, &host);

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
-use super::binding::session_at;
+use super::binding::{Rated, session_at};
 use super::device::{limits, requested};
 use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
@@ -225,14 +225,19 @@ impl Record {
         })
     }
 
-    /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`.
-    pub(crate) fn selected(kind: &str) -> Result<Option<Self>, String> {
-        let members = super::binding::selected(kind);
+    /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`, at the rates and under the limits of `rated` where the run states its volume's rates.
+    ///
+    /// # Errors
+    ///
+    /// The plan's refusal of that start, in the plan's words, and the errors of [`parse`](Self::parse).
+    pub(crate) fn selected(kind: &str, rated: Option<&Rated>) -> Result<Option<Self>, String> {
+        let members = super::binding::selected(kind, rated)?;
         let read = |members: Value| Self::parse(members.to_string().as_bytes());
         let record = members.map(read).transpose()?;
-        let (read_buffers, write_buffers) = super::binding::buffers(kind).unzip();
+        let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
+        let tick = super::binding::tick(kind, rated)?;
         Ok(record.map(|record| Self {
-            tick: super::binding::tick(kind),
+            tick,
             values: Values {
                 read_buffers,
                 write_buffers,

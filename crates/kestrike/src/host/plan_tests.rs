@@ -131,6 +131,20 @@ pub(crate) fn planned_shape(word: &str) -> (DeviceKind, AttachShape) {
     (kind, shape)
 }
 
+/// What an owner's start answers [`configured`] where its volume states `rates`, the operations and the bytes of
+/// a second, over the mapped device of the kind that `word` names: the refusal's text, or `None` where the
+/// start plans it.
+pub(crate) fn start_refusal(word: &str, (operations, bytes): (u64, u64)) -> Option<String> {
+    let kind = DeviceKind::parse(word).expect("a kind of the product");
+    let config = Config {
+        volume_iops: Some(operations),
+        volume_bytes_per_sec: Some(bytes),
+        ..configured()
+    };
+    let start = Plan::starting(&config, cpus(), Some(&mapped(kind)));
+    start.err().map(|refused| refused.to_string())
+}
+
 /// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
 /// warm restart's scoped workers take them where the kernel admits them.
 pub(in crate::host) fn cpus() -> CpuSet {
