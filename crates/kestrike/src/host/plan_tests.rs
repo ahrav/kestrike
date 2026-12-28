@@ -5229,7 +5229,8 @@ fn two_clients_half_a_put_apart_publish_each_put_ahead_of_the_journals_bound() {
         }
     };
     let fresh = (Role::Fresh, &volume);
-    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, true), script);
+    let close = Stepping { close: true, ..LAB };
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, (2, Some(close)), script);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(
         (published, refused),

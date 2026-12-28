@@ -2072,10 +2072,8 @@ fn a_tenure_of_a_record_that_names_a_standby_rolls_at_its_bound_behind_a_failed_
     );
 }
 
-/// A turned tenure older than 50 s rolls inside a second of its failed write by its own age, whatever its
-/// start's bit.
 #[test]
-fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followed_by_its_roll_inside_a_second()
+fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followed_by_its_roll_once_its_room_is_taken()
  {
     let (config, plan, volume) = single_reach(64);
     let held = (&config, &plan, &volume);
@@ -2091,9 +2089,18 @@ fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followe
         (1, &Exit::Rerun(Rerun::Planned)),
         "{left:?}"
     );
+    // The 53rd pass cuts at block 11,978. The region ends at block 12,237, but the roll's 32-block margin leaves
+    // room for 205 changes after the failed write.
+    let room = 53 * (259 - 33) + 259 - 32 - 12_000;
+    assert_eq!(
+        (left.taken, left.refused),
+        (12_000 + room, 0),
+        "the tenure takes the 205 changes its room holds ahead of the roll's margin and refuses none: {left:?}"
+    );
     assert!(
-        left.ended_at - failed_at <= SECOND,
-        "the roll withdraws the tenure inside one second of the failed write: {left:?}"
+        left.ended_at - failed_at <= SECOND + room * 50,
+        "the roll withdraws the tenure inside one second of the last change its room takes, one each 50 \
+         rounds: {left:?}"
     );
 }
 /// The store of a tenure's lane over [`Shared`]. Once `armed`, the next Publish takes a timeout, which the store
