@@ -519,6 +519,8 @@ mod upload_retention_tests;
 #[cfg(test)]
 mod upload_retire_nic_tests;
 #[cfg(test)]
+mod upload_retry_origin_tests;
+#[cfg(test)]
 mod upload_sent_prefix_tests;
 #[cfg(test)]
 mod upload_source_slot_tests;

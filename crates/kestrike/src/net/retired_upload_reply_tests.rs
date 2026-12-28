@@ -180,7 +180,7 @@ fn sends_fragment_zero(
 ) -> bool {
     let fragment = [0x5A; FRAGMENT_LEN as usize];
     core.supply(requests, id, 0, &fragment).is_ok()
-        && core.data(requests, 8, |_, _, _, _| true) == 1
+        && core.data(requests, 0, 8, |_, _, _, _| true) == 1
 }
 
 /// Publishes and retires a first upload, drives a successor of the same key on the same wire slot to READY,

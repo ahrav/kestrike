@@ -144,7 +144,7 @@ fn played(events: &[Event]) -> (Receipt, Vec<Seen>) {
     let (mut core, id) = ready_core(slots, &mut requests, &mut budget, OBJECT_LEN as u32);
 
     let supplied = core.supply(&mut requests, id, 0, &payload(OBJECT_LEN, 35));
-    let sent = core.data(&mut requests, 8, |_, _, _, _| true);
+    let sent = core.data(&mut requests, 30, 8, |_, _, _, _| true);
     let full = reply(id, &requests, Kind::PutAck, |reply| {
         reply.index = 1;
         reply.grant = 64;

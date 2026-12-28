@@ -51,7 +51,7 @@ impl Run<'_, '_> {
     /// Stages every due fragment through a send closure that takes each frame, and returns each one's fragment index and source slot.
     fn send(&mut self) -> Vec<(u32, u16)> {
         let mut taken = Vec::new();
-        self.core.data(self.requests, 8, |_, header, slot, _| {
+        self.core.data(self.requests, 30, 8, |_, header, slot, _| {
             taken.push((header.index, slot));
             true
         });

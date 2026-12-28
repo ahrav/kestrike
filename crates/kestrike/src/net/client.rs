@@ -1318,7 +1318,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let fetched = asked.len();
         let room = remaining - fetched - staged.len();
         let polled = staged.len();
-        upload.data(requests, room, |epoch, ask, slot, source| {
+        upload.data(requests, now_us, room, |epoch, ask, slot, source| {
             let live = of_session(sessions, *session_wires, epoch, ask.request);
             // A DATA frame whose session ended, or whose send sequence ran out, goes unsent; its upload ends with it.
             let (Some((owner_nonce, client_nonce)), Some(encoded)) =

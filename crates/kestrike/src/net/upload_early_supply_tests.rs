@@ -182,7 +182,7 @@ fn played(early: bool) -> Vec<Seen> {
             true
         });
         let mut data = Vec::new();
-        core.data(requests, 8, |_, header, _, _| {
+        core.data(requests, now_us, 8, |_, header, _, _| {
             data.push(header.index);
             true
         });

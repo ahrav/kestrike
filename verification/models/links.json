@@ -52,12 +52,12 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSend",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn data(", "digest": "45719b8f3da29d8193dcb1a1db21335f81224e504d3b7c3d39122322a45e1cbf"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "42685ecce2c41ef196c15555a118be46c24fe7a46f46abbbb2ba43d09fe02aff"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn data(", "digest": "10591837e67cce732e44bdaae7fda5ba77b67de5d96cc124c0bb06bcc2018c04"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "a3535b6b228906a18c3746ee8a9523c92f1f8778015dcadc6e14b43806497056"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn next_data(&mut self, upload: &mut Upload)", "digest": "4f2d7480690fc8b00f34ec3bf5f50982ab15d207d7140d1c59d637f56bc21b7f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "6ca7055f03d1a6a1bcbf77342841cf33c7f774ae372fca505fbec1713a325ff3"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_staged<'a, D: Datagrams<'a>>(", "digest": "ef4786bb466b1bfae2c24728e21a2cedda0e58f24387c7af5f73ff6ff26d3492"},
-        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_batch(&mut self, now_us: u64, report: &mut PollReport) -> Option<u64>", "digest": "5dc25e092af11d4637ae14796b870038828300eb94d56e7af2ded7ba7041152d"},
+        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_batch(&mut self, now_us: u64, report: &mut PollReport) -> Option<u64>", "digest": "54c9edb1224b031ca723c6fe7653257b044824cdf3b4db8eb5c2445ad065d493"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_one<'a, D: Datagrams<'a>>(", "digest": "b2d05fef6b7bca82a65f27e0d901391d56b42da2ec12aec697e25c1fa47e29e4"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn unsent(&mut self, requests: &mut ClientRequests<'_>, slot: u16)", "digest": "0f7a0df9b08e51d27eb9261977ccac500d1704f09c5012b9043a798d978dd7ae"}
       ],
@@ -113,7 +113,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CExpire",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "219a08dcb23adb74734ab3df10a07775ce68a5f4517025a6ba925a2ad9f67814"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "42685ecce2c41ef196c15555a118be46c24fe7a46f46abbbb2ba43d09fe02aff"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "a3535b6b228906a18c3746ee8a9523c92f1f8778015dcadc6e14b43806497056"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn end(&mut self, slot: u16, upload: &mut Upload)", "digest": "2008b9f1c4bb868eda42adb22b532ddc3b2c03e76887fd360209673d3ebd86a4"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],

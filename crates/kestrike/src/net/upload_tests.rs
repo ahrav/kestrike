@@ -1440,7 +1440,7 @@ fn a_refused_data_send_keeps_the_staged_prefix_held() {
     assert_eq!(core.supply(&mut requests, id, 0, &object[..8192]), Ok(8192));
     assert_eq!(core.supply(&mut requests, id, 1, &object[8192..]), Ok(8192));
     let mut staged = Vec::new();
-    let sent = core.data(&mut requests, 2, |_, header, slot, _| {
+    let sent = core.data(&mut requests, 30, 2, |_, header, slot, _| {
         staged.push((header.index, slot));
         staged.len() == 1
     });
@@ -1786,7 +1786,7 @@ fn source_slots_keep_every_live_fragment_under_random_schedules() {
                     }
                     if got.is_ok() {
                         assert_eq!(
-                            core.data(&mut requests, 1, |_, _, _, _| true),
+                            core.data(&mut requests, step, 1, |_, _, _, _| true),
                             1,
                             "a send takes the supplied fragment, seed {seed} step {step}"
                         );
@@ -3675,7 +3675,7 @@ fn staged(
     budget: usize,
 ) -> Vec<(u64, u32)> {
     let mut frames = Vec::new();
-    core.data(requests, budget, |_, header, _, _| {
+    core.data(requests, 30, budget, |_, header, _, _| {
         frames.push((header.request, header.index));
         true
     });
@@ -4153,21 +4153,26 @@ fn sealed_data_frames_authenticate_with_their_slot_bytes() {
     .unwrap();
     let mut frames = vec![[0u8; HEADER_LEN]; COUNT as usize];
     let mut staged: Vec<Staged> = Vec::new();
-    core.data(&mut requests, COUNT as usize, |epoch, ask, slot, source| {
-        let header = Header {
-            principal: PRINCIPALS[0],
-            key_epoch: 1,
-            owner_nonce: [3; 16],
-            client_nonce: [4; 16],
-            sequence: staged.len() as u64 + 1,
-            epoch,
-            ..ask
-        };
-        let out = &mut frames[staged.len()];
-        encode_with_body_crc(crc, &header, [source.bytes(), &[]], source.crc(), out).unwrap();
-        staged.push((PeerId(0), ask.request, Some(slot)));
-        true
-    });
+    core.data(
+        &mut requests,
+        0,
+        COUNT as usize,
+        |epoch, ask, slot, source| {
+            let header = Header {
+                principal: PRINCIPALS[0],
+                key_epoch: 1,
+                owner_nonce: [3; 16],
+                client_nonce: [4; 16],
+                sequence: staged.len() as u64 + 1,
+                epoch,
+                ..ask
+            };
+            let out = &mut frames[staged.len()];
+            encode_with_body_crc(crc, &header, [source.bytes(), &[]], source.crc(), out).unwrap();
+            staged.push((PeerId(0), ask.request, Some(slot)));
+            true
+        },
+    );
     assert_eq!(staged.len(), COUNT as usize);
     let encoded = frames.clone();
     let endpoint = 0x00E1_0001;
@@ -4368,7 +4373,7 @@ fn random_turns_keep_slot_custody_with_the_model() {
                 2 => {
                     let budget = rng.below(4) as usize + 1;
                     let mut staged = Vec::new();
-                    core.data(&mut requests, budget, |_, header, slot, _| {
+                    core.data(&mut requests, turn, budget, |_, header, slot, _| {
                         let upload = usize::from(header.request != ids[0].1);
                         assert_eq!(
                             Some(header.index),
@@ -4476,7 +4481,7 @@ fn random_turns_keep_slot_custody_with_the_model() {
                     held[upload].insert(index);
                 }
             }
-            core.data(&mut requests, SLOTS as usize, |_, header, _, _| {
+            core.data(&mut requests, 1_000, SLOTS as usize, |_, header, _, _| {
                 counted[usize::from(header.request != ids[0].1)].insert(header.index);
                 true
             });
@@ -6411,10 +6416,15 @@ fn every_staged_frame_names_its_fragments_slot_at_the_largest_source_count() {
         assert_eq!(core.supply(&mut requests, id, index, &piece), Ok(8192));
     }
     let mut named = Vec::new();
-    let staged = core.data(&mut requests, count as usize, |_, header, slot, source| {
-        named.push((header.index, slot, source.crc()));
-        true
-    });
+    let staged = core.data(
+        &mut requests,
+        0,
+        count as usize,
+        |_, header, slot, source| {
+            named.push((header.index, slot, source.crc()));
+            true
+        },
+    );
     assert_eq!(staged, count as usize, "premise: every fragment staged");
     let misnamed: Vec<(u32, u16)> = named
         .into_iter()

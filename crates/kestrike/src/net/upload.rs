@@ -91,7 +91,7 @@ const ARMED: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
-    /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
+    /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, the last ACK that advanced the receipt base, or the first send of the fragment at the upload's count of sent fragments while the receipt base stands at that count, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
     pub retry_us: u64,
     /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before a silent owner ends the upload `Unknown`, or `NotStarted` when no send call reached any of its frames; a READY or ACK resets the count.
     pub attempts: u32,
@@ -948,6 +948,7 @@ impl<'a> UploadCore<'a> {
     pub fn data(
         &mut self,
         requests: &mut ClientRequests<'_>,
+        now_us: u64,
         budget: usize,
         mut send: impl FnMut(u64, Header, u16, &SourceSlot<'a>) -> bool,
     ) -> usize {
@@ -978,7 +979,7 @@ impl<'a> UploadCore<'a> {
             from = if at + 1 < slots { at + 1 } else { 0 };
             self.data_cursor = from;
             let slot = at as u16;
-            if self.stage(requests, slot, &mut send) {
+            if self.stage(requests, slot, now_us, &mut send) {
                 staged += 1;
                 self.runnable[runnable] = slot;
                 runnable += 1;
@@ -993,7 +994,7 @@ impl<'a> UploadCore<'a> {
                     break;
                 }
                 let slot = self.runnable[read];
-                if self.stage(requests, slot, &mut send) {
+                if self.stage(requests, slot, now_us, &mut send) {
                     staged += 1;
                     self.runnable[kept] = slot;
                     kept += 1;
@@ -1012,6 +1013,7 @@ impl<'a> UploadCore<'a> {
         &mut self,
         requests: &mut ClientRequests<'_>,
         slot: u16,
+        now_us: u64,
         send: &mut impl FnMut(u64, Header, u16, &SourceSlot<'a>) -> bool,
     ) -> bool {
         let Some((_, upload)) = requests
@@ -1050,6 +1052,10 @@ impl<'a> UploadCore<'a> {
         } else {
             Sent::Stood
         };
+        // When `base == sent_prefix`, receipts cover the entire contiguous sent prefix. Staging the fragment at `sent_prefix` then opens a receipt wait.
+        if index == upload.sent_prefix && upload.sent_prefix == upload.base {
+            self.open_wait(slot, upload, now_us);
+        }
         // The count passes this fragment where it is the next one, and behind it each sent fragment that follows with no gap.
         let mut next = Some(at);
         while let Some(here) = next {
@@ -1062,6 +1068,15 @@ impl<'a> UploadCore<'a> {
         }
         upload.cursor = first_due(&self.slots, self.slots[at as usize].next);
         true
+    }
+
+    /// `now_us` is the poll time that staged the fragment. Opening the receipt wait preserves any retry deadline later than `now_us.saturating_add(self.config.retry_us)`.
+    #[inline]
+    fn open_wait(&mut self, slot: u16, upload: &mut Upload, now_us: u64) {
+        upload.retry_us = upload
+            .retry_us
+            .max(now_us.saturating_add(self.config.retry_us));
+        self.timers.set(usize::from(slot), upload.timer());
     }
 
     /// Returns a staged DATA frame the transport left unsent to due, from source slot `slot`. Where that send was the fragment's first, the fragment's count as sent is taken back and the upload's count falls to the fragment's index where it stood above it; a resend left unsent keeps the count of the send that stood. The caller reports within the send batch that staged the frame: a report made later would take back the count of a first send that stood, and the owner's receipt of that fragment would be dropped until the fragment goes out again.

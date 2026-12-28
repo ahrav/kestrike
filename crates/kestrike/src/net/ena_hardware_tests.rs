@@ -1693,7 +1693,7 @@ fn send_data<'a: 'b, 'b, P: Port>(
     let crc = Crc32c::detect();
     let mut frames = vec![[0u8; HEADER_LEN]; BATCH];
     let mut staged = Vec::new();
-    core.data(requests, BATCH, |epoch, ask, slot, source| {
+    core.data(requests, 30, BATCH, |epoch, ask, slot, source| {
         // The session fields a live client fills; the owner's part of the handshake is given.
         let header = Header {
             principal: 1,
