@@ -1875,4 +1875,8 @@ fn a_receipt_of_the_exit_follows_the_replaced_generation_s_receipt_one_run_above
         ..first_made.clone()
     };
     assert_eq!(marked.succeeds(&first_made), state);
+    assert_eq!(held(&loss_at(1)).succeeds(&first), Ok(()));
+    assert_eq!(release(&loss_at(1)).succeeds(&first), state);
+    assert_eq!(loss_at(1).succeeds(&held(&first)), state);
+    assert_eq!(first.succeeds(&loss_at(1)), state);
 }
