@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use super::NAME;
 use super::bounded::{Unfinished, Watch, unfinished, until, within};
 use super::children::{self, Output, Patience, Starts, Step};
+use super::disk;
 use super::image::{Image, Taken};
 use super::inputs::Inputs;
 use super::record::{self, Collected, Facts, Held, Opened, Outcome};
@@ -610,7 +611,7 @@ fn standard_error() -> io::Result<OwnedFd> {
     io::stderr().as_fd().try_clone_to_owned()
 }
 
-fn said(line: String, end: Option<Instant>) {
+pub(super) fn said(line: String, end: Option<Instant>) {
     said_to(standard_error(), line, end);
 }
 
@@ -1508,6 +1509,17 @@ impl Run {
     }
 }
 
+pub(super) fn helped(usage: &str) -> u8 {
+    match writeln!(io::stdout(), "{usage}") {
+        Ok(()) => 0,
+        Err(error) => {
+            let reason = format!("the usage text is not written whole: {error}");
+            said(format!("{NAME}: {reason}\n"), None);
+            1
+        }
+    }
+}
+
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let begun = Instant::now();
     children::owner_unmasked();
@@ -1516,18 +1528,18 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         said(format!("{NAME}: SIGXFSZ is not caught: {error}\n"), None);
         return 1;
     }
+    if let Some((first, rest)) = args.split_first()
+        && let Some(word) = disk::Word::ALL
+            .into_iter()
+            .find(|word| first == word.name())
+    {
+        return disk::run(word, rest, begun);
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let inputs = match input::admit(os, arch, args, read) {
         Ok(inputs) => Arc::new(inputs),
         Err(_) if input::helps(os, arch, args) => {
-            return match writeln!(io::stdout(), "{USAGE}") {
-                Ok(()) => 0,
-                Err(error) => {
-                    let reason = format!("the usage text is not written whole: {error}");
-                    said(format!("{NAME}: {reason}\n"), None);
-                    1
-                }
-            };
+            return helped(USAGE);
         }
         Err(reason) => {
             said(input::fault(NAME, USAGE, args, &reason), None);

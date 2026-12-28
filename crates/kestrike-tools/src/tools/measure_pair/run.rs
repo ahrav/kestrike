@@ -344,7 +344,7 @@ pub(super) fn turned(ends: &mut BTreeSet<u64>, due: &Range<u64>) -> bool {
 }
 
 /// The JSON object of `members`, each a name and its value's JSON text, in the order given.
-pub(super) fn object(members: impl IntoIterator<Item = (String, String)>) -> String {
+pub(crate) fn object(members: impl IntoIterator<Item = (String, String)>) -> String {
     let members: Vec<String> = members
         .into_iter()
         .map(|(name, value)| format!("{}: {value}", quoted(&name)))
