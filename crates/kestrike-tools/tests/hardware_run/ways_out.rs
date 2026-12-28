@@ -1,6 +1,6 @@
 use std::fs;
 
-use kestrike_tools::json::Value;
+use kestrike_tools::json::{Object, Value};
 
 use super::fixture::{ROW, State, at, text};
 use super::{first_case, member, reset_role};
@@ -336,10 +336,7 @@ pub(super) fn release_ending(steps: &str, behind: &str) -> State {
 #[test]
 fn a_release_case_credits_only_with_the_two_events_of_the_record_the_lane_read() {
     let credited = format!("{RELEASE}: credited on platform row {ROW}\n");
-    let refused = format!(
-        "{RELEASE}: not credited: role owner uncredited by its evidence: {RELEASE_CASE} names a \
-         mappings file that has another digest at the case's end than before it, or none\n"
-    );
+    let refused = no_end_digest();
     let lines = |selected: &'static str, released: &'static str| {
         vec![
             ("mappings-selected", selected),
@@ -430,6 +427,31 @@ fn no_end_digest() -> String {
     )
 }
 
+/// `released_on_the_record` asserts what a release's verdict rests on in `case`, a recorded case
+/// of the release role as the judge then reads it: the digest of the record the lane read ahead
+/// of the case, which is the literal [`RECORD_SHA256`], and the release's two events alone, one
+/// of each name, each of the case and of that digest. A stand-in that printed no line, or another
+/// record's digest, leaves an entry the judge refuses for that and not for its end digest.
+fn released_on_the_record(case: &Object) {
+    let Value::Object(mappings) = member(case, "mappings") else {
+        panic!("the case records its mappings file: {case:?}")
+    };
+    assert_eq!(member(&mappings, "sha256"), text(RECORD_SHA256));
+    let Value::Array(observed) = member(case, "observed") else {
+        panic!("the case records its events: {case:?}")
+    };
+    let relayed: Vec<[Value; 3]> = observed
+        .iter()
+        .map(|event| match event {
+            Value::Object(event) => ["name", "case", "detail"].map(|key| member(event, key)),
+            other => panic!("an event is an object, not {other:?}"),
+        })
+        .collect();
+    let printed = ["mappings-selected", "mappings-released"]
+        .map(|name| [text(name), text(RELEASE_CASE), text(RECORD_SHA256)]);
+    assert_eq!(relayed, printed, "the release's two events of the record");
+}
+
 /// `summary_rewritten` is the receipt text `recorded` with the value of its one `credited` line
 /// set to `true` and of its one `first_failure` line set to null, as [`lines_rewritten`] sets a
 /// line's value.
@@ -479,6 +501,10 @@ fn a_release_the_lane_turned_down_behind_its_second_read_stays_refused_with_its_
     let ran = control.lane(RELEASE, &["--observer", &observer]);
     assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
     let receipt = ran.receipt_path();
+    let case = first_case(&ran.section());
+    released_on_the_record(&case);
+    assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    assert_eq!(member(&case, "mappings_unread"), text("absent"));
     assert_eq!(
         control.judge(RELEASE, &[&receipt]),
         (0, credited),
@@ -510,6 +536,7 @@ fn a_release_the_lane_turned_down_behind_its_second_read_stays_refused_with_its_
     let section = ran.section();
     assert_eq!(member(&section, "credited"), Value::Bool(true));
     assert_eq!(member(&section, "first_failure"), Value::Null);
+    released_on_the_record(&first_case(&section));
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
         (1, no_end_digest()),
@@ -543,6 +570,7 @@ fn a_release_whose_path_holds_a_directory_behind_the_case_earns_no_credit() {
         "a directory stands at the record's path"
     );
     let receipt = ran.receipt_path();
+    released_on_the_record(&first_case(&ran.section()));
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
         (1, no_end_digest()),
@@ -595,6 +623,7 @@ fn a_release_s_end_digest_set_to_the_recorded_one_beside_the_lane_s_word_earns_n
         assert_eq!(member(&section, "credited"), Value::Bool(true));
         assert_eq!(member(&section, "first_failure"), Value::Null);
         let case = first_case(&section);
+        released_on_the_record(&case);
         assert_eq!(member(&case, "mappings_after"), text(RECORD_SHA256));
         assert_eq!(member(&case, "mappings_unread"), text(word));
         (word, state.judge(RELEASE, &[&receipt]))
