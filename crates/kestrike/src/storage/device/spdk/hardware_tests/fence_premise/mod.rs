@@ -260,7 +260,7 @@ pub(super) mod tap;
 mod tests;
 mod writer;
 
-pub(super) use cases::{recorded_pair, start_behind};
+pub(super) use cases::{depth_of, recorded_pair, start_behind};
 pub(super) use record::LINE_BOUND;
 
 /// The other keys' form's writer.
