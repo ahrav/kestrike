@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::super::case_tests::{array, object, text};
+use super::super::case_tests::{array, fields, object, text};
 use super::super::recorded_tests::{self, control};
 use super::super::{DISPATCH, names_tests};
 use super::*;
@@ -15,26 +15,26 @@ const DOCUMENT: &str = include_str!("watermark_recorded.json");
 /// One row for each watermark case of `added_cases.json`, in that document's order: the case, a
 /// recorded case with the same argv, and SHA-256 digests for `watermark.qnt`, `case.qnt` and the
 /// case's mutations (hashed as concatenated `old\0new\0` pairs).
-const ADDED: [[&str; 5]; 17] = [
+const ADDED: [[&str; 5]; 18] = [
     [
         "watermark-run-refused-drop-keeps-the-adopted-floor",
         "watermark-run-drop-refused-behind-another-writers-fifth-version",
         "cb9f15718b785e16de856c764d73e2d0c5c9c183bd96dbee48fdd985c8643f9e",
-        "2664c130fb3c0d430dfa1c4c30e7529799ce843675bbfc024e840b0489bf1029",
+        "4eb1ff0a22636ffb31377f8157b24414c097c16829d7e25907789d72520ec5ff",
         "8d89db79ed419fdc8815c9aead579345d1bf728f1dc6c4c3e693f06b632e1899",
     ],
     [
         "watermark-run-refused-drop-keeps-the-adopted-floor-reached",
         "watermark-run-drop-refused-behind-another-writers-fifth-version-reached",
         "cb9f15718b785e16de856c764d73e2d0c5c9c183bd96dbee48fdd985c8643f9e",
-        "3cd050aeae0513ddef1a04624ddd27ba4d0660036bb51244345a459f9f8711fc",
+        "55690af5830cf180ab0a5b40a6bab0cb5555b02613219d785db0984a9008df38",
         "8d89db79ed419fdc8815c9aead579345d1bf728f1dc6c4c3e693f06b632e1899",
     ],
     [
         "watermark-mutant-refused-drop-loses-the-floor",
         "watermark-mutant-floor-ignores-activation",
         "313a20cfd0e98b5de09610ad0e92badf11b650f47f3d9dce70f2d2d076f3743a",
-        "2664c130fb3c0d430dfa1c4c30e7529799ce843675bbfc024e840b0489bf1029",
+        "4eb1ff0a22636ffb31377f8157b24414c097c16829d7e25907789d72520ec5ff",
         "a4a502cd20597c61e830fdd6f925bcf550aff9cc898e68b87b5c7e0e7bbb702c",
     ],
     [
@@ -55,14 +55,14 @@ const ADDED: [[&str; 5]; 17] = [
         "watermark-run-drop-timeout-behind-another-writers-fifth-version",
         "watermark-run-drop-refused-behind-another-writers-fifth-version",
         "cb9f15718b785e16de856c764d73e2d0c5c9c183bd96dbee48fdd985c8643f9e",
-        "5dce3ca84b619a0a97cc55bd5e69a3c0291efa8452f9cd17325a87718f6736ea",
+        "fb8b6e73dc1d92e08fd679f68b3b7aa679109caade997712dac84fefda091c1b",
         "8d89db79ed419fdc8815c9aead579345d1bf728f1dc6c4c3e693f06b632e1899",
     ],
     [
         "watermark-run-drop-timeout-behind-another-writers-fifth-version-reached",
         "watermark-run-drop-refused-behind-another-writers-fifth-version-reached",
         "cb9f15718b785e16de856c764d73e2d0c5c9c183bd96dbee48fdd985c8643f9e",
-        "b82865b4642377bce202aa70c321f3cce578196ade38bfb28a6915db05e2f020",
+        "3ebc0098c96f50b557b904a9ae629b5bddd4d88a487067b7a1bf5254f7e5d53b",
         "8d89db79ed419fdc8815c9aead579345d1bf728f1dc6c4c3e693f06b632e1899",
     ],
     [
@@ -132,8 +132,15 @@ const ADDED: [[&str; 5]; 17] = [
         "watermark-mutant-drop-timeout-commits-at-any-version",
         "watermark-mutant-floor-ignores-activation",
         "ca41279016f1a31963f1d8eb77714971e04e9e5c9acd78b68dec16cd5fa57ffc",
-        "5dce3ca84b619a0a97cc55bd5e69a3c0291efa8452f9cd17325a87718f6736ea",
+        "fb8b6e73dc1d92e08fd679f68b3b7aa679109caade997712dac84fefda091c1b",
         "71b5ff6b3c0a98cc996082bbe3dfb7e5b170f7e3341a1861383478b9ee62b611",
+    ],
+    [
+        "watermark-mutant-floor-binds-every-generation-behind-a-restart",
+        "watermark-mutant-floor-refuses-the-clear",
+        "53d173ee3a60a5c79800f628c2a953b68d77b9ee06b5e31cd4b6923e28c4c8e7",
+        "1e13b2bdebccbbd6b1d5d6e2b9ecb8f5a5a9e4427d5be1b4a76cf70479630c31",
+        "15075fda7167b5ee8635b1a65ca6595258e1ff788d8421069576c07f01b64364",
     ],
 ];
 
@@ -146,7 +153,7 @@ fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_an
 /// The test compares the `watermark.qnt` content digest when the model blob matches the recorded
 /// blob. The test always checks the shared argv, the `case.qnt` digest, and the mutation digest.
 #[test]
-fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
+fn each_added_case_shares_a_recorded_argv_and_fields_and_renders_the_input_texts_of_its_row() {
     let listed: Vec<&str> = names_tests::ADDED
         .iter()
         .filter(|case| case.family == FAMILY_NAME)
@@ -159,6 +166,7 @@ fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row
     let (_, blob) = blobs.iter().find(|(path, _)| path == model).unwrap();
     let same = recorded_tests::other_blob(&source.join("watermark.qnt"), blob).is_none();
     let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
+    let declared = recorded_tests::rows(DOCUMENT, "cases").unwrap();
     let cases = cases(None).unwrap();
     for [name, recorded, model, instance, mutations] in ADDED {
         let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
@@ -180,8 +188,15 @@ fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row
         let pairs: String = pairs.map(|(old, new)| format!("{old}\0{new}\0")).collect();
         assert_eq!(hexdigest(pairs.as_bytes()), mutations, "{name}");
         let whole = Integer::from(f.recipe.len() + 1);
-        let violates = f.expected == Expected::Violation;
-        assert_eq!(f.trace, violates.then_some(whole), "{name}");
+        let mut wanted = fields(declared.iter().find(named).expect(recorded));
+        wanted.name = name.into();
+        wanted.mutations.clone_from(&f.mutations);
+        wanted.extra.clone_from(&f.extra);
+        wanted.recipe.clone_from(&f.recipe);
+        let bound = f.recipe.len().to_string();
+        wanted.settings.insert("BOUND".into(), bound);
+        wanted.trace = (wanted.expected == Expected::Violation).then_some(whole);
+        assert_eq!(f, &wanted, "{name}");
         let texts = [("watermark.qnt", model), ("case.qnt", instance)]
             .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
         let got = DISPATCH.inputs(case, &source).expect(name);

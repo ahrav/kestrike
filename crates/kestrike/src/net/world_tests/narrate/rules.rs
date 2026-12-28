@@ -1,12 +1,12 @@
-//! The rule texts a run can record as a violation, so a narrative names a
-//! violation's full rule from the SHA-256 its identity holds; a violation
-//! record keeps at most 41 bytes of it. This file copies each text written
-//! beside the check that raises it, by producer, and its test scans the
-//! crate's sources so a rule raised without its copy here, or through an
-//! expression the scan cannot resolve, fails. Unsuccessful and
-//! inconclusive checks record no identity, so their texts are not here.
+//! The catalog groups violation rule texts by producer.
+//! The violation record keeps at most 41 bytes of rule text, and a narrative
+//! resolves the full text from the SHA-256 in the violation's identity.
+//! The catalog holds the texts of the checks that record a violation's
+//! identity.
 
 use sha2::{Digest, Sha256};
+
+use crate::oracle::RuleText;
 
 /// The rule of a complete read with wrong bytes. The world's read check
 /// raises it for a complete read whose bytes are the body of no registered
@@ -199,6 +199,7 @@ const MIXED: &[&str] = &[
     "a GET under an exhausted read pool ended without its typed pressure",
     "a PUT frame naming a GET changed more than its counter",
     "a cancel released custody before the read's terminal",
+    "a cancelled GET's read end sent a frame or changed its successor",
     "a cancelled upload whose DATA was accepted claimed no effect",
     "a checkpoint with a torn unit was named",
     "a close released DATA the device still held",
@@ -433,12 +434,21 @@ pub(crate) fn listing() -> String {
     out
 }
 
+/// `rule!` and [`cataloged`] search these lists.
+pub(crate) const LISTS: [&[&str]; 5] = [OBSERVER, ORACLE, MIXED, CLUSTER, FLEET];
+
 /// Every cataloged rule.
 pub(crate) fn texts() -> impl Iterator<Item = &'static str> {
-    [OBSERVER, ORACLE, MIXED, CLUSTER, FLEET]
-        .into_iter()
-        .flatten()
-        .copied()
+    LISTS.into_iter().flatten().copied()
+}
+
+/// A declared ending or another check's verdict supplies `text` at run time.
+///
+/// # Panics
+///
+/// Panics if `text` is outside [`LISTS`].
+pub(crate) fn cataloged(text: &'static str) -> RuleText {
+    RuleText::listed(text, &LISTS)
 }
 
 /// The cataloged rule whose SHA-256 is `hash`: a text is selected by its

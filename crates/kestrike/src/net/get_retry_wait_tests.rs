@@ -70,7 +70,7 @@ struct OwnerRun {
 }
 
 /// The frames the owner sends when polled at `now_us`, as kind and fragment index.
-fn owner_poll(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u32)> {
+pub(super) fn owner_poll(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u32)> {
     let mut sent = Vec::new();
     core.poll(now_us, 64, |frames| {
         frames

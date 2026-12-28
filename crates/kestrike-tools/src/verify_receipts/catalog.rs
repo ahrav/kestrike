@@ -10,13 +10,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::checker::{Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
+use super::checker::{CHECKERS, Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::lane::{Arch, Build, Mode};
 use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
-use super::records::{keyed, malformed, records_of};
+use super::records::{absent, keyed, malformed, records_of};
 use super::report::Refusal;
 use super::rooting::{Kind, Rooting, rooting_and_harness};
 use super::shared::{nonblank, read_json, spelled};
@@ -236,6 +236,54 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
         Some(Value::String(text)) => Some(text),
         _ => None,
     }
+}
+
+/// `checker_files` names each file of a checker job's declaration that the judgment of
+/// `catalog` under the workflow's `jobs` reads by its path in the checkout, each once and in the order of
+/// [`CHECKERS`]: the files of [`Checker::admission_files`] for a job that a record of the
+/// catalog names, whose tests and modules the judgment holds to the job's declaration, and for
+/// a profiled job whose workflow job starts the credit command, under any condition of the
+/// step, whose profiles the judgment holds to the records.
+/// A record that the judgment passes over, a malformed one among them, names its job here as
+/// well, so the list holds each such file the judgment opens and may hold one it does not.
+/// It holds no model under `quint/`: the listing of the Quint runner's cases, which the
+/// judgment starts for a control of a Quint record, reads the lane's models by their paths
+/// in the checkout as well.
+///
+/// # Errors
+///
+/// `checker_files` returns the fault of [`records_of`].
+pub(super) fn checker_files(
+    catalog: &Value,
+    jobs: &[(Text, WorkflowJob)],
+) -> Result<Vec<&'static str>, Fault> {
+    let records = records_of(catalog)?;
+    let recorded = |job: &str| {
+        records.iter().any(|record| match record {
+            Value::Object(fields) => {
+                text_of(fields.get("job")).is_some_and(|named| named.to_str() == Some(job))
+            }
+            _ => false,
+        })
+    };
+    let credited = |job: &str| {
+        let named = |(name, workflow): &(Text, WorkflowJob)| {
+            workflow.starts_credit && name.to_str() == Some(job)
+        };
+        jobs.iter().any(named)
+    };
+    let mut files = Vec::new();
+    for checker in &CHECKERS {
+        let job = checker.job();
+        if recorded(job) || checker.profiled() && credited(job) {
+            for file in checker.admission_files() {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
@@ -1019,6 +1067,7 @@ impl Catalog<'_> {
         let required = Required::read(inventory, catalog, self.fuzz, self.library)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
+        refusals.extend(absent(catalog)?);
         refusals.extend(keyed(catalog, self.fuzz));
         for (index, record) in records.iter().enumerate() {
             if let Some(refused) = malformed(index, record, self.fuzz) {

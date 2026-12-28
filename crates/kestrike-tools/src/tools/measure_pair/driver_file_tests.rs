@@ -85,7 +85,7 @@ impl Client for Counting {
     }
 
     fn members(&self) -> BTreeMap<String, u64> {
-        let mut members = self.inner.members();
+        let mut members = BTreeMap::new();
         if !self.member.is_empty() {
             members.insert(self.member.clone(), 7);
         }
@@ -151,8 +151,8 @@ fn retries_noted(ended: &Ended, rise: &str) {
 
 /// The driver runs the workload's tape on its stand-in, stated as a build without debug
 /// assertions that linked no native install, and the command takes the file it wrote: exit 0,
-/// with both throughput lines, each line with the mark of a writer that linked no install as
-/// the one member of its `members`.
+/// with both throughput lines. Each line appends `"no_install": 1` after the record's
+/// `"stand_in": 1` in `members`.
 /// The stand-in admits every request and decides it at its next turn, so each closed loop holds
 /// the workload's 4 requests in flight through its whole span, and the record states a mean of
 /// 4 for both. The record states the caller's form that the driver's header states, `polling`.
@@ -192,12 +192,13 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         let target = format!("\"io2-served.{row}\"");
         assert!(ended.out.contains(&target), "{row}: {:?}", ended.err);
     }
-    let mark = ", \"members\": {\"no_install\": 1}}";
+    let mark = ", \"members\": {\"stand_in\": 1, \"no_install\": 1}}";
     assert!(
         ended.out.lines().all(|line| line.ends_with(mark)),
         "{}",
         ended.out
     );
+    assert_eq!(held(&record, &["members"]), "{\"stand_in\": 1}");
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
     assert_eq!(held(&record, &["debug_assertions"]), "false");
@@ -225,8 +226,9 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
 
     let digest = "c4".repeat(32);
     let pair = Pair::new(Some(&digest), &digest).expect("a pair of one digest");
-    let unstated = ", \"members\": {\"owner_unstated\": 1}}";
-    for (owner, mark) in [(Some(pair.clone()), None), (None, Some(unstated))] {
+    let unstated = ", \"members\": {\"stand_in\": 1, \"owner_unstated\": 1}}";
+    let named = ", \"members\": {\"stand_in\": 1}}";
+    for (owner, mark) in [(Some(pair.clone()), named), (None, unstated)] {
         let patches = Patches {
             client: pair.clone(),
             owner,
@@ -244,10 +246,7 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         let marked = desk.file(&stated, &[]);
         assert_eq!(marked.code, 0, "{:?}", marked.err);
         assert_eq!(marked.out.lines().count(), ended.out.lines().count());
-        let carried = |line: &str| match mark {
-            Some(mark) => line.ends_with(mark),
-            None => !line.contains("members"),
-        };
+        let carried = |line: &str| line.ends_with(mark);
         assert!(marked.out.lines().all(carried), "{}", marked.out);
     }
 }

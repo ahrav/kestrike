@@ -32,11 +32,12 @@ struct Offer {
 fn offered(
     under: SuffixBounds,
     probes: usize,
-    on_every_idle_turn: bool,
+    (on_every_idle_turn, periodic): (bool, bool),
 ) -> (Vec<Offer>, (Option<bool>, bool)) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties(&stage, None);
         duties.bounds = under;
+        duties.period_only = periodic;
         let storage = stage.storage;
         let ended = Cell::new(false);
         let (mut offers, mut steps_run) = (Vec::new(), 0);
@@ -100,7 +101,7 @@ fn at_a_margin_of_the_widest_span_an_adopted_step_samples_the_handoff_due_ahead_
  {
     assert_eq!(wide().admitted(), Ok(()));
     assert_eq!(wide().margin, 5);
-    let (offers, due) = offered(wide(), PROBES_PAST_THE_FIFTH_BLOCK, false);
+    let (offers, due) = offered(wide(), PROBES_PAST_THE_FIFTH_BLOCK, (false, false));
     let offers: Vec<_> = offers
         .iter()
         .map(|offer| (offer.head, offer.refusal, offer.handoff_sampled))
@@ -126,7 +127,7 @@ fn at_a_step_one_block_past_the_widest_span_one_adopted_step_admits_each_record_
         ..wide()
     };
     assert_eq!(under.admitted(), Ok(()));
-    let (part_full, _) = offered(under, PROBES_PAST_THE_FIFTH_BLOCK, false);
+    let (part_full, _) = offered(under, PROBES_PAST_THE_FIFTH_BLOCK, (false, false));
     let part_full: Vec<_> = part_full
         .iter()
         .map(|offer| (offer.head, offer.reserved_end, offer.refusal))
@@ -141,7 +142,7 @@ fn at_a_step_one_block_past_the_widest_span_one_adopted_step_admits_each_record_
         ],
         "behind a part-full open block: each offer's head, the reserved end and its refusal"
     );
-    let (offers, _) = offered(under, 0, true);
+    let (offers, _) = offered(under, 0, (true, true));
     let (last, earlier) = offers.split_last().expect("the tenure took an offer");
     assert_eq!(
         (last.head, last.refusal),
@@ -170,6 +171,18 @@ fn at_a_step_one_block_past_the_widest_span_one_adopted_step_admits_each_record_
             "{offer:?} landed behind more than one step: {admitted:?}"
         );
     }
+    let (by_need, _) = offered(under, 0, (true, false));
+    let (last, earlier) = by_need.split_last().expect("the tenure took an offer");
+    assert_eq!(last.refusal, Some(SuffixRefusal::Exhausted), "{last:?}");
+    let refused: Vec<_> = earlier
+        .iter()
+        .filter(|offer| offer.refusal.is_some())
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "an offer was refused under duties that step by need: {refused:?}"
+    );
+    assert!(earlier.len() >= 4, "{earlier:?}");
 }
 
 #[test]

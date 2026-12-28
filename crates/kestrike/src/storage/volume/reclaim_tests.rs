@@ -39,6 +39,7 @@ fn with_ended(ended: &[u32]) -> VolumeRecord {
         host: holder.host,
         pair: own(),
         attach: 0,
+        limits: None,
     }];
     for &seq in ended {
         let host = Host::new(holder.host.get() + 100 + u64::from(seq)).unwrap();
@@ -53,6 +54,7 @@ fn with_ended(ended: &[u32]) -> VolumeRecord {
             host,
             pair: ended_pair(seq),
             attach: seq,
+            limits: None,
         });
         record.next = seq + 1;
     }
@@ -610,7 +612,14 @@ fn a_poll_that_does_not_continue_preempts_and_drops_nothing() {
             .iter()
             .any(|entry| entry.pair == ended_pair(1))
     );
-    let retire = Retirement::new(holder.volume, Role::Active, target, Trigger::Events).unwrap();
+    let retire = Retirement::new(
+        serving().shard,
+        holder.volume,
+        Role::Active,
+        target,
+        Trigger::Events,
+    )
+    .unwrap();
     let gate = StandbyGate::qualified();
     let before = registry.borrow().log.len();
     for verdict in [
@@ -720,6 +729,48 @@ fn a_first_sighting_at_a_backward_reading_is_not_recorded() {
         "control: a later Report drops the pair"
     );
     assert_eq!(commands_since(&registry, before), ["report"]);
+}
+
+#[test]
+fn a_first_sighting_below_a_check_s_reading_is_not_recorded() {
+    use crate::failover::serving::MetadataKind;
+    let (storage, arena) = (super::gate_fixture::storage(), arena());
+    let record = with_ended(&[1]);
+    let (mut dev, control, registry, time) = serving_owner(&storage, &arena, &[]);
+    time.set(1_100);
+    ticks(&mut dev, &control, 4);
+    let holder = owner();
+    let polled = dev.poll_report().unwrap();
+    let report = polled.report();
+    assert_eq!(report.submitted_at, 1_100);
+    let gate = StandbyGate::qualified();
+    let before = registry.borrow().log.len();
+    time.set(1_200);
+    assert!(
+        dev.metadata_authorized(MetadataKind::CheckpointRoot),
+        "premise: a check reads 1,200"
+    );
+    time.set(1_150);
+    assert_eq!(
+        dev.owner_reclaim(&gate, &holder, &Verdict::Continue, Ok(&report), &record),
+        Vec::new(),
+        "a reading above the sample of 1,100 and below the check's 1,200"
+    );
+    time.set(1_200);
+    ticks(&mut dev, &control, 4);
+    assert_eq!(
+        poll_and_reclaim(&mut dev, &record),
+        (Verdict::Continue, Vec::new()),
+        "the first recorded sighting is at 1,200, the Report's own submission"
+    );
+    time.set(1_300);
+    ticks(&mut dev, &control, 4);
+    assert_eq!(
+        poll_and_reclaim(&mut dev, &record),
+        (Verdict::Continue, vec![ended_pair(1)]),
+        "control: a later Report drops the pair"
+    );
+    assert_eq!(commands_since(&registry, before), ["report", "report"]);
 }
 
 #[test]

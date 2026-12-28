@@ -1,0 +1,35 @@
+[Unit]
+Description=Kestrike owner supervisor of one volume (lab build)
+Wants=network-online.target
+After=network-online.target local-fs.target
+# The supervisor restarts by its own policy and the unit restarts the supervisor: no count of starts ends either.
+StartLimitIntervalSec=0
+
+[Service]
+# One instance a volume: the instance names the volume's configuration file. A default build of the binary holds
+# no supervisor and refuses with status 2.
+Type=exec
+ExecStart=/usr/local/bin/kestrike-owner supervise --config /etc/kestrike-owner/%i.conf
+Restart=always
+RestartSec=1
+# 2: a refused command line or configuration, of the supervisor's own or of the owner it started, or a build that
+# holds no supervisor. 9: the owner's store cycle ended, and the next start follows a reset. Both wait for an
+# operator.
+RestartPreventExitStatus=2 9
+# A stop reaches the supervisor and the owner it started; the supervisor forwards it, reaps the owner and exits 0.
+# The supervisor sends no SIGKILL: an owner that outlasts the stop timeout is ended by it. The timeout stands above
+# the 30 s drain of the owner's teardown, and with one status period of 1 s inside the 42 s the
+# supervisor's policy states for an incarnation's run behind its last status.
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=40
+# The owner locks its hugepage arena.
+LimitMEMLOCK=infinity
+# A dump of an owner holds the wire key ring, the store client's credentials and cached object bytes. The limit is
+# 1 byte, soft and hard, and the owner inherits it: a limit of zero is ignored where the host's core pattern pipes
+# to a collector (core(5)). Whether a dump is written or collected under this limit is read on a host of the kind.
+LimitCORE=1
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

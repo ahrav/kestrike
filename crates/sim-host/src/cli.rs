@@ -1,6 +1,7 @@
 //! The `sim-host` command line: one subcommand and its flags, parsed into
 //! a [`Command`] whose values are already range-checked. A refused command
-//! line exits [`EXIT_USAGE`].
+//! line exits [`EXIT_USAGE`] behind its cause and [`HELP`], and `--help` or
+//! `-h` as the only word asks for [`USAGE`].
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,10 +13,12 @@ usage: sim-host run --state DIR --bucket NAME [HOST OPTIONS] [--disk-reserve BYT
        sim-host status --state DIR
        sim-host retire --state DIR --build ID
        sim-host retire --state DIR --build ID --root CAMPAIGN --finding FINDING
+           --dispositions COUNT
        sim-host publish --checkout DIR --state DIR --bucket NAME [--interval SECONDS]
        sim-host report --bucket NAME [--build ID]
        sim-host watch --bucket NAME --state DIR [--interval SECONDS]
            [--cache-reserve BYTES]
+       sim-host --help
 
 HOST OPTIONS:
   --cgroup DIR            the unit's delegated cgroup, an absolute path
@@ -51,8 +54,10 @@ instance id, the state, the cgroup layout or the signal handlers fail. It
 exits 1 when a stint ends with an error, such as a failed write of its
 state; a new root that cannot be recorded pauses the runner in phase
 blocked instead. check reads assignment.json from the bucket, prints the
-partition and exits 0, or 2 when it refuses it. status prints the health
-record and exits 0, 1 for a warning, or 2 for a critical condition.
+partition and exits 0, or 2 when it refuses it or standard output refuses
+the partition. status prints the health
+record and exits 0, 1 for a warning, 2 for a critical condition, or 3
+when standard output refuses a record whose verdict alone exits 0.
 publish stores each new head of main once, until SIGTERM or SIGINT, and
 keeps its record at publisher.json: running with the pass's step while a
 pass runs, and how the last pass ended otherwise.
@@ -99,24 +104,37 @@ publisher. A usage error exits 64.
 retire lists or resolves the findings of the roots of build ID that
 this instance created, other than the current root and a root marked
 deleting, while the runner keeps running. Both forms take no lock of
-the state directory. They check that the state directory, and each of its
-builds, builds/ID, assignments and roots that stands, is private to
-this user, read the instance id, check the build's record, archive and
-binary, and read state.json and the stored copy of the assignment that
-state.json names; they exit 2, with one line on
+the state directory. They read the instance id, check that the state
+directory, and each of its builds, builds/ID, builds/ID/archive,
+assignments and roots that
+stands, is private to this user, check the build's record, archive and
+binary, which another user must not be able to change, and read
+state.json, under the same rule, and the stored copy of the assignment
+that state.json names; they exit 2, with one line on
 standard error and no disposition written, when one of these fails, when
-state.json names no copy, or when the copy names build ID, so the host
-has not moved to another build. Without --root, retire prints those
+state.json names no copy, when the copy names build ID, so the host
+has not moved to another build, or, with --root, when confirm/state of
+that root is no private directory or retire had seen a stop request at
+its last look ahead of the listing or of dispose. Without --root, retire prints those
 roots, each with its confirmation, its pending flag and the listing
 its build's `campaign findings` printed, and writes nothing; it exits
 0, 1 when the listing of a root failed, which names that root with
 the error, or 2 when the document could not be written to standard
-output. With --root CAMPAIGN --finding FINDING, retire exits 2
-unless CAMPAIGN is one of those roots; it then runs the build's
+output. With --root CAMPAIGN --finding FINDING --dispositions COUNT,
+retire exits 2 unless CAMPAIGN is one of those roots. COUNT is the
+number of entries under dispositions of FINDING's row in the listing
+the decision was made on. retire runs the build's `campaign findings`
+on that root's confirm/state once more, exits 2 where that listing
+fails or holds no one row of FINDING with its dispositions, and exits
+15, with one line on standard error and no disposition written, where
+the row holds another number of dispositions than COUNT. It then runs
+the build's
 `campaign dispose` once on that root's confirm/state, with the
 disposition resolved and the evidence `the assignment moved to build`
 followed by the build the copy names, and passes on both output
-streams of a dispose that exited by itself. It exits 0 when dispose
+streams of a dispose that exited by itself; where one of its own
+streams cannot be written, it says so on standard error and keeps the
+exit. It exits 0 when dispose
 exited 0, 12 when dispose refused the
 call (its exit 2), 13 when another process holds the lock of
 confirm/state (3), 14 when dispose holds (4), ahead of its write or
@@ -128,7 +146,21 @@ error of retire exits 64.
 
 SIM_HOST_METADATA=HOST:PORT names the instance metadata service; unset, it
 is 169.254.169.254:80. A simulation host leaves it unset.
+
+--help or -h, as the only word, prints this text on standard output and
+exits 0, or 2 where it is not written whole. A refused command line
+prints its cause and, behind it, the line that names --help, on standard
+error, and exits 64. A flag's value is the next word, of at least one
+byte and none of the command's own flags: an empty value and a flag in a
+value's place are refused, and a relative path of a flag's name is given
+behind ./, as --state ./--bucket.
 ";
+
+/// The line a refused command line prints behind its cause. The refusal
+/// prints no line of [`USAGE`]: the cause stands two lines above the
+/// reader's prompt, and a unit that restarts a refused command line logs
+/// the cause and this line for each start.
+pub const HELP: &str = "sim-host --help prints the commands and their options";
 
 pub const EXIT_USAGE: u8 = 64;
 pub const DEFAULT_CONFIRM_SLOTS: u64 = 8;
@@ -184,11 +216,14 @@ pub struct Watch {
     pub cache_reserve: u64,
 }
 
-/// `retire` resolves `finding` under `root` with one `campaign dispose`.
+/// `retire` resolves `finding` under `root` with one `campaign dispose`,
+/// provided the preceding `campaign findings` listing contains exactly
+/// one row for `finding` with `dispositions` disposition entries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Disposal {
     pub root: String,
     pub finding: String,
+    pub dispositions: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +236,8 @@ pub struct Retire {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// `--help` or `-h` as the only word: the binary prints [`USAGE`].
+    Help,
     Run(Run),
     Check(Check),
     Status {
@@ -228,6 +265,15 @@ enum Kind {
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let (command, rest) = args.split_first().ok_or("no command")?;
+    if matches!(command.as_str(), "--help" | "-h") {
+        // `--help` with further words is refused for those words: read as
+        // an unknown command, it would be sent to `--help` by the
+        // refusal's second line.
+        return match rest.first() {
+            None => Ok(Command::Help),
+            Some(next) => Err(format!("{command} stands alone, and {next:?} follows it")),
+        };
+    }
     let (kind, allowed): (Kind, &[&str]) = match command.as_str() {
         "run" => (
             Kind::Run,
@@ -252,7 +298,16 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             ],
         ),
         "status" => (Kind::Status, &["--state"]),
-        "retire" => (Kind::Retire, &["--state", "--build", "--root", "--finding"]),
+        "retire" => (
+            Kind::Retire,
+            &[
+                "--state",
+                "--build",
+                "--root",
+                "--finding",
+                "--dispositions",
+            ],
+        ),
         "publish" => (
             Kind::Publish,
             &["--checkout", "--state", "--bucket", "--interval"],
@@ -268,9 +323,30 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut rest = rest.iter();
     while let Some(flag) = rest.next() {
         if !allowed.contains(&flag.as_str()) {
+            // `--state=DIR` names a flag of the command, so the refusal says
+            // how the flag takes its value.
+            if let Some((name, _)) = flag.split_once('=')
+                && allowed.contains(&name)
+            {
+                return Err(format!(
+                    "{command} takes {name} and its value as two words, and {flag:?} is one"
+                ));
+            }
             return Err(format!("{command} takes no {flag:?}"));
         }
         let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        // A word that is one of the command's own flags is no value: taken
+        // as one, it would leave the refusal to name a later word, or pass
+        // as a bucket's name.
+        if allowed.contains(&value.as_str()) {
+            return Err(format!("{flag} needs a value, and {value} follows it"));
+        }
+        // A value of no bytes, as an unset variable in quotes gives, would
+        // name the current directory as the state directory of `status`
+        // and of `retire`.
+        if value.is_empty() {
+            return Err(format!("{flag} needs a value, and the one given is empty"));
+        }
         if values.insert(flag.as_str(), value.as_str()).is_some() {
             return Err(format!("{flag} is given twice"));
         }
@@ -320,6 +396,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         Ok(host)
     };
+    // The refusal quotes the value and states the form, so a digest in
+    // capitals, cut short or behind `sha256:` is told from a wrong name.
+    let digest = |build: &str| match crate::file::is_sha256(build) {
+        true => Ok(()),
+        false => Err(format!(
+            "--build {build:?} is not a build's SHA-256, 64 lowercase hexadecimal digits"
+        )),
+    };
     let interval = |default: u64| {
         let interval = number("--interval", default)?;
         if (1..=crate::assignment::SECONDS_MAX).contains(&interval) {
@@ -356,16 +440,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }),
         Kind::Retire => {
             let build = text("--build")?;
-            if !crate::file::is_sha256(&build) {
-                return Err("--build takes a build's SHA-256".into());
-            }
-            let disposal = match (values.get("--root"), values.get("--finding")) {
-                (Some(root), Some(finding)) => Some(Disposal {
+            digest(&build)?;
+            let disposal = match (
+                values.get("--root"),
+                values.get("--finding"),
+                values.get("--dispositions"),
+            ) {
+                (Some(root), Some(finding), Some(_)) => Some(Disposal {
                     root: (*root).to_owned(),
                     finding: (*finding).to_owned(),
+                    dispositions: number("--dispositions", 0)?,
                 }),
-                (None, None) => None,
-                _ => return Err("retire takes --root and --finding together".into()),
+                (None, None, None) => None,
+                _ => {
+                    return Err("retire takes --root, --finding and --dispositions together".into());
+                }
             };
             Ok(Command::Retire(Retire {
                 state: path("--state")?,
@@ -387,12 +476,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         })),
         Kind::Report => {
             let build = values.get("--build").map(|build| (*build).to_owned());
-            if build
-                .as_deref()
-                .is_some_and(|build| !crate::file::is_sha256(build))
-            {
-                return Err("--build takes a build's SHA-256".into());
-            }
+            build.as_deref().map_or(Ok(()), digest)?;
             Ok(Command::Report {
                 bucket: bucket()?,
                 build,
@@ -454,6 +538,18 @@ mod tests {
         assert_eq!(run.host.system_cores, DEFAULT_SYSTEM_CORES);
         assert_eq!(run.disk_reserve, 10);
         assert!(parse(&args("status --state /s")).is_ok());
+        for help in ["--help", "-h"] {
+            assert_eq!(parse(&args(help)), Ok(Command::Help), "{help}");
+        }
+        for (line, cause) in [
+            (
+                "--help status",
+                "--help stands alone, and \"status\" follows it",
+            ),
+            ("-h -h", "-h stands alone, and \"-h\" follows it"),
+        ] {
+            assert_eq!(parse(&args(line)), Err(cause.to_owned()), "{line}");
+        }
         let Ok(Command::Check(check)) =
             parse(&args("check --bucket sims --cgroup /g --system-memory 5"))
         else {
@@ -475,7 +571,8 @@ mod tests {
         );
         assert_eq!(
             parse(&args(&format!(
-                "retire --finding f1 --root sim.i-0123abcd.00 --build {retired} --state s"
+                "retire --finding f1 --dispositions 2 --root sim.i-0123abcd.00 --build {retired} \
+                 --state s"
             ))),
             Ok(Command::Retire(Retire {
                 state: "s".into(),
@@ -483,9 +580,10 @@ mod tests {
                 disposal: Some(Disposal {
                     root: "sim.i-0123abcd.00".into(),
                     finding: "f1".into(),
+                    dispositions: 2,
                 }),
             })),
-            "retire with --root and --finding names both, in either order"
+            "retire with --root, --finding and --dispositions names the three, in any order"
         );
         assert_eq!(
             parse(&args("watch --bucket sims --state /w")),
@@ -535,6 +633,8 @@ mod tests {
         );
         for refused in [
             "",
+            "help",
+            "status --help",
             "sweep --state /s",
             "status --state /s --state /t",
             "status --bucket sims",
@@ -566,10 +666,155 @@ mod tests {
             "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r",
             "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --finding f1",
             "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --finding",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --finding f1",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --dispositions 0",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --finding f1 --dispositions -1",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --finding f1 --dispositions one",
             "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --bucket sims",
-            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --root q --finding f1",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --root q --finding f1 --dispositions 0",
         ] {
             assert!(parse(&args(refused)).is_err(), "{refused:?} is refused");
         }
+    }
+
+    /// A value of no bytes is refused for every flag, a path's, a name's
+    /// and a number's alike. As a path it would name the current
+    /// directory: `status --state "$STATE"` with the variable unset would
+    /// judge the record of the directory the shell stands in.
+    #[test]
+    fn a_value_of_no_bytes_is_refused_as_a_missing_value() {
+        let build = "b".repeat(64);
+        let lines: [(&[&str], &str); 7] = [
+            (&["status", "--state", ""], "--state"),
+            (&["retire", "--state", "", "--build", &build], "--state"),
+            (
+                &[
+                    "retire",
+                    "--state",
+                    "/s",
+                    "--build",
+                    &build,
+                    "--root",
+                    "",
+                    "--finding",
+                    "f1",
+                    "--dispositions",
+                    "0",
+                ],
+                "--root",
+            ),
+            (&["report", "--bucket", ""], "--bucket"),
+            (
+                &["check", "--bucket", "sims", "--system-cores", ""],
+                "--system-cores",
+            ),
+            (
+                &[
+                    "publish",
+                    "--checkout",
+                    "",
+                    "--state",
+                    "/s",
+                    "--bucket",
+                    "sims",
+                ],
+                "--checkout",
+            ),
+            (&["watch", "--bucket", "sims", "--state", ""], "--state"),
+        ];
+        for (words, flag) in lines {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            assert_eq!(
+                parse(&words),
+                Err(format!("{flag} needs a value, and the one given is empty")),
+                "{words:?}"
+            );
+        }
+    }
+
+    /// A flag joined to its value by `=` is refused with the form the flag
+    /// takes, where the word ahead of the `=` is a flag of the command;
+    /// any other word is refused as one the command does not take.
+    #[test]
+    fn a_flag_joined_to_its_value_is_told_to_stand_as_two_words() {
+        for (line, cause) in [
+            (
+                "status --state=/data/sim-host",
+                "status takes --state and its value as two words, and \
+                 \"--state=/data/sim-host\" is one",
+            ),
+            (
+                "report --bucket=sims",
+                "report takes --bucket and its value as two words, and \"--bucket=sims\" is one",
+            ),
+            (
+                "report --state=/data/sim-host",
+                "report takes no \"--state=/data/sim-host\"",
+            ),
+        ] {
+            assert_eq!(parse(&args(line)), Err(cause.to_owned()), "{line}");
+        }
+    }
+
+    /// The refusal of a `--build` quotes what it read and states the form,
+    /// so a digest in capitals, a digit short or behind `sha256:`, which
+    /// reads as a SHA-256 to the eye, shows what it lacks.
+    #[test]
+    fn a_refused_build_is_quoted_with_the_form_it_lacks() {
+        let capitals = "B".repeat(64);
+        let short = "b".repeat(63);
+        let prefixed = format!("sha256:{}", "b".repeat(64));
+        for (line, build) in [
+            ("retire --state /s --build latest".to_owned(), "latest"),
+            ("report --bucket sims --build latest".to_owned(), "latest"),
+            (format!("retire --state /s --build {capitals}"), &*capitals),
+            (format!("report --bucket sims --build {short}"), &*short),
+            (format!("retire --state /s --build {prefixed}"), &*prefixed),
+        ] {
+            assert_eq!(
+                parse(&args(&line)),
+                Err(format!(
+                    "--build \"{build}\" is not a build's SHA-256, 64 lowercase hexadecimal digits"
+                )),
+                "{line}"
+            );
+        }
+    }
+
+    /// A flag that one of the command's flags follows lacks its value, and
+    /// the refusal names that flag. Read as the value, the second flag
+    /// would pass as a bucket's name, or leave the refusal to the word
+    /// behind it: the unit's line with an empty bucket would be refused
+    /// for its `1`.
+    #[test]
+    fn a_flag_that_another_flag_follows_is_named_as_lacking_its_value() {
+        for (line, cause) in [
+            (
+                "run --state --bucket sims",
+                "--state needs a value, and --bucket follows it",
+            ),
+            (
+                "run --state /data/sim-host --bucket --confirm-slots 1 --system-cores 0 \
+                 --disk-reserve 17179869184",
+                "--bucket needs a value, and --confirm-slots follows it",
+            ),
+            (
+                "check --bucket --system-cores",
+                "--bucket needs a value, and --system-cores follows it",
+            ),
+            (
+                "report --bucket --build",
+                "--bucket needs a value, and --build follows it",
+            ),
+        ] {
+            assert_eq!(parse(&args(line)), Err(cause.to_owned()), "{line}");
+        }
+        assert_eq!(
+            parse(&args("status --state --bucket")),
+            Ok(Command::Status {
+                state: "--bucket".into()
+            }),
+            "a word that is no flag of the command is a value"
+        );
     }
 }

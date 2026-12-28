@@ -52,6 +52,7 @@ pub enum FillPublishError {
     /// The platform gave no sample inside the bracket.
     ClockUnavailable,
     /// The attempt was revoked, its record, pool or shard no longer describes it, or the candidate's count was not idle.
+    /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
     /// The shard is terminal or about to exhaust its sequence; the reservation's place is refunded.
     IndexFull,
@@ -391,6 +392,9 @@ fn install<'s, P: Platform>(
     // An early refusal only: the cutoff that decides is the `SeqCst` read under the gate and the one inside the bracket. `closed` never clears, so a `true` here is final and a stale `false` leaves the decision to those reads. On AArch64 a `Relaxed` load does not wait for the completion's pool gate release to drain.
     if storage.closed().load(Ordering::Relaxed) {
         return Err(refuse(FillPublishError::Closed));
+    }
+    if index.hasher.installed() != record.installed {
+        return Err(refuse(FillPublishError::Superseded));
     }
     let route = index
         .hasher

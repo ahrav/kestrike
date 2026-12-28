@@ -4,9 +4,11 @@
 //! findings of every entry into the tree's faults: one for each path whose name is a Python
 //! file's, one for each first line that names a Python interpreter, one for each line of a Rust
 //! source that names one as a program to start, and one for each difference
-//! between the lines that start one and the port list. A tree passes where [`faults`] returns an
-//! empty list, and has no verdict where it returns a cause. The rule reads the tree alone: no
-//! commit before it, no file of the tree that lists paths, no count.
+//! between the lines that start one and the port list. A line starts one by [`starts`] in a file
+//! [`scanned`] takes that is no Rust source, and by [`invokes`] in a Rust source outside the
+//! rule's own two directories. A tree passes where [`faults`] returns an empty list, and has no
+//! verdict where it returns a cause. The rule reads the tree alone: no commit before it, no file
+//! of the tree that lists paths, no count.
 
 use std::borrow::Cow;
 use std::io::BufRead;
@@ -23,8 +25,12 @@ pub enum Finding {
     /// The entry is a regular file whose first line is a script's and holds `python` in any
     /// ASCII case.
     Interpreter(Vec<u8>),
-    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes: the path and the
-    /// line without its line feed.
+    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes and that [`source`]
+    /// does not take or [`shell`] takes by its first line, a shell text, which both readings
+    /// of a Rust source read as well, where a comment line of the shell that holds a form of
+    /// theirs is a finding and a line that [`starts`] takes is this one, or a line that
+    /// [`invokes`] takes and [`launches`] does not, in a Rust source outside the rule's own two
+    /// directories: the path and the line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
     /// A line that [`launches`] takes, in a regular file that [`source`] takes: the path and the
     /// line without its line feed. No row of the port list passes it.
@@ -42,6 +48,18 @@ fn script(first: &[u8]) -> bool {
     })
 }
 
+/// `lettered` tells whether `text` holds `python` in any ASCII case.
+fn lettered(text: &[u8]) -> bool {
+    let letters = |piece: &[u8]| piece.eq_ignore_ascii_case(b"python");
+    text.windows(6).any(letters)
+}
+
+/// `names` tells whether `first`, the first line of a file or of a string literal's text, is a
+/// script's and holds `python` in any ASCII case.
+fn names(first: &[u8]) -> bool {
+    script(first) && lettered(first)
+}
+
 /// `shell` returns `true` if `path` ends in `.sh` or `first` starts with `#!` and a token after
 /// `#!` ends in `sh`. `shell` splits tokens at whitespace, `/`, `=`, and quote marks. Either
 /// shebang token (`wish` or `--flush`) satisfies the suffix test.
@@ -52,9 +70,14 @@ pub fn shell(path: &[u8], first: &[u8]) -> bool {
 }
 
 /// `scanned` tells whether the rule reads the lines of the file at `path` whose first line is
-/// `first`: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
+/// `first` by [`starts`]: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
 /// `.github/`, a file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`,
-/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`.
+/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A Rust source
+/// that [`source`] takes is read by [`launches`] and [`invokes`] alone, whatever this function
+/// says of it, but for one whose first line is a shell's by [`shell`]: that file is a shell
+/// text, which the rule reads line by line as well, as this function says, ahead of the two,
+/// which read it as a Rust source and so take a comment line of the shell that holds a form
+/// of theirs.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
     let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
     let ends = |ending: &[u8]| name.ends_with(ending);
@@ -171,16 +194,38 @@ fn blank(rest: &[u8]) -> usize {
     }
 }
 
+/// `quoted` returns how many bytes the body of a raw literal holds, the bytes between its
+/// quotes: the offset of the first quote that `marks` marks `#` follow directly, in the
+/// `length` bytes behind the literal's opening quote, and `length` where no quote closes the
+/// literal. `byte` gives the byte at an offset of those bytes. It is asked once for each
+/// offset up to the end and, behind a quote, for the marks that follow it and for the first
+/// byte that is none, where the count of the marks stops: twice for one byte at the most.
+pub fn quoted(length: usize, marks: usize, mut byte: impl FnMut(usize) -> u8) -> usize {
+    let closes = |quote: &usize| {
+        let behind = (quote + 1..length).take(marks);
+        byte(*quote) == b'"' && behind.take_while(|&at| byte(at) == b'#').count() == marks
+    };
+    (0..length).find(closes).unwrap_or(length)
+}
+
+/// The two lists that [`pieces`] gives: the pieces of a source, each with the offset of its
+/// first byte, and the counts of the pieces up to its char literals.
+type Cut<'a> = (Vec<(usize, Piece<'a>)>, Vec<usize>);
+
 /// `pieces` cuts Rust source into its pieces, each with the offset of its first byte. A line
 /// comment, a block comment with the comments nested in it and a char literal hold no piece. A
 /// string literal is one piece, its prefix `b` or `c` and, where it is raw, its `r` and `#` marks
 /// aside. A comment or a string literal that never closes runs to the end of the source, and a
 /// quote that opens no char literal stays a mark. A byte order mark ahead of the first piece is
 /// no piece, and neither is white space, Rust's white space outside ASCII and a vertical tab
-/// among it. A raw identifier is the word behind its `r#`. The pieces take `most` bytes at the
-/// most: the room for them is charged and reserved ahead of each turn, and a spent limit or a
+/// among it. A raw identifier is the word behind its `r#`. Beside the pieces `pieces` gives,
+/// for each piece that a char literal stands behind with no piece between, the count of the
+/// pieces up to that literal, each once and in the source's order: a comment and white space
+/// between the two are no piece. The pieces take `most` bytes at the
+/// most, and so do those counts, of which there is one a piece at the most: the room for
+/// each list is charged and reserved ahead of what it takes, and a spent limit or a
 /// refused reserve gives `None`.
-fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
+fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
     // The length of the word that opens `text`, which ends at white space outside ASCII as well.
     let run = |text: &[u8]| {
@@ -198,6 +243,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
         }
     };
     let mut found: Vec<(usize, Piece<'_>)> = Vec::new();
+    let (mut literals, mut left) = (Vec::new(), most);
     let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
     while let Some(&byte) = held.get(at) {
         // A turn adds two pieces at the most.
@@ -229,7 +275,11 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
             found.push((at, Piece::Text(&rest[1..end], true)));
             at += end + 1;
         } else if byte == b'\'' {
-            at += character(rest).unwrap_or_else(|| {
+            let literal = character(rest);
+            if literal.is_some() && literals.last() != Some(&found.len()) {
+                kept(&mut literals, found.len(), &mut left)?;
+            }
+            at += literal.unwrap_or_else(|| {
                 // A lifetime or a label: its name is a word, and no prefix of a literal behind it.
                 found.push((at, Piece::Mark(byte)));
                 let name = run(&rest[1..]);
@@ -251,11 +301,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
             } else if matches!(name, b"r" | b"br" | b"cr") && behind.get(marks) == Some(&b'"') {
                 // A raw literal ends at the first quote that as many `#` marks follow as open it.
                 let body = &behind[marks + 1..];
-                let closes = |quote: &usize| {
-                    let behind = body[quote + 1..].iter().take(marks);
-                    body[*quote] == b'"' && behind.filter(|&&byte| byte == b'#').count() == marks
-                };
-                let end = (0..body.len()).find(closes).unwrap_or(body.len());
+                let end = quoted(body.len(), marks, |at| body[at]);
                 found.push((at, Piece::Text(&body[..end], false)));
                 at += length + 2 * marks + end + 2;
             } else if name == b"r" && marks == 1 && run(&behind[1..]) > 0 {
@@ -273,10 +319,10 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
             at += 1;
         }
     }
-    Some(found)
+    Some((found, literals))
 }
 
-/// `kept` puts `item` behind the items of `list`, one of the lists that [`launches`] makes of
+/// `kept` puts `item` behind the items of `list`, one of the lists that a reading makes of
 /// a source's pieces or one made of a port list's rows. Where the list is full it asks for as
 /// many slots more as the list holds,
 /// 32 at the least, charges their bytes to `room` and reserves them ahead of the item, as
@@ -291,6 +337,11 @@ pub fn kept<T>(list: &mut Vec<T>, item: T, room: &mut usize) -> Option<()> {
     Some(())
 }
 
+/// What [`launches`] holds for an open repetition of a `use`: the `set` and the `shared` that
+/// its `)` restores, where the repetition may stand no time, and the name behind an `as` that
+/// opens it.
+type Entered<'a> = (Option<(usize, Option<usize>)>, Option<&'a [u8]>);
+
 /// `cleared` leaves no word among the words that may end the path of a `use`, which
 /// [`launches`] holds in `ends` from `set` on. Where an open repetition that may stand no time
 /// keeps the words it was entered with, `shared` holds where those end: they stay, and `set`
@@ -302,8 +353,10 @@ fn cleared(ends: &mut Vec<&[u8]>, set: &mut usize, shared: &mut Option<usize>) {
     ends.truncate(*set);
 }
 
-/// `matched` matches the brackets of `count` pieces of Rust source once, for every start that
-/// asks where a group ends. `mark` gives the byte of the piece at an index where that piece is
+/// `matched` matches the brackets of `count` pieces of Rust source once, for every start,
+/// every `$(` of a `use` and every declaration that asks where a group ends. `mark` gives
+/// the byte of the piece at
+/// an index where that piece is
 /// a mark, and 0 for a word and for a literal. The list holds two indexes for each piece, each
 /// the index behind the group that the piece opens, and 0 where the piece opens none or its
 /// group never closes:
@@ -371,6 +424,136 @@ pub fn matched(
     Some(ends)
 }
 
+/// `valued` records, for each of `count` pieces of Rust source, where the search for a
+/// constant's value ends that begins at the piece: the index of the first `=`, `;` or `{`
+/// outside square brackets, and `count` where it meets none. `kind` gives the byte of the
+/// piece at an index where that piece is a mark, `a` for a word and 0 for a literal. A `[`
+/// opens a group that ends at the `]` which brings the count of `[` and `]` behind it to
+/// nothing: the search goes on behind that group, finds nothing where the group never
+/// closes, and passes a `]` that closes none. A `{` directly behind a word and a `!` opens
+/// the group of a macro's call and ends no search: it is passed as a `[` is, to the `}`
+/// that brings the count of `{` and `}` behind it to nothing. A `(` directly behind a word
+/// and a `!` opens such a group as well and is passed to the `)` that brings the count of
+/// `(` and `)` behind it to nothing, unless the search inside the group ends there at a
+/// value that names the interpreter, a `=`, a literal for which `named` holds and a `;`:
+/// that reading stands, so that no constant passes which it refused, and the entry of
+/// that `;` is the end of the search behind the innermost such group, where a reader finds
+/// the value that a compiler takes. The entry of that literal is the `(` of that group: a
+/// declaration whose name stands ahead of it holds the call in its type, and one behind it
+/// stands inside the call. Where no `)` closes
+/// the group, and behind every other `(`, the search goes on with the next piece, since a
+/// `(` is no mark of the search.
+///
+/// The pieces are read once, from the last to the first, and a piece that opens a group
+/// takes the entry of the piece behind its group, so no group is walked for a second
+/// constant. A `=` read while a `)` waits for the `(` of its group is kept where the piece
+/// behind it is a literal for which `named` holds and a `;` follows that, both ahead of
+/// the nearest such `)`, and the `(` of
+/// a call finds the end of the search inside its group among the `=` kept. So `named` is
+/// called once at the most for a piece, whatever groups stand around a value or between
+/// it and the `(` of a call, and `named` and `kind` are asked about no piece behind such a
+/// `)` or behind the last piece. `kind` is called once for each piece and, for a `{` and for
+/// a `(` that a `)` closes, for up to two pieces ahead of it as well, and for the second
+/// piece behind a `=` whose literal `named` holds for: three times the count of the
+/// pieces at the most.
+/// The list, the `=` kept
+/// and the `]`, `}` and `)` marks that wait for the piece that opens their group are
+/// charged to `room` through [`kept`]: a spent room or a refused reserve gives `None`.
+pub fn valued(
+    count: usize,
+    mut kind: impl FnMut(usize) -> u8,
+    mut named: impl FnMut(usize) -> bool,
+    room: &mut usize,
+) -> Option<Vec<usize>> {
+    let mut stops = Vec::new();
+    for _ in 0..count {
+        kept(&mut stops, count, room)?;
+    }
+    let (mut squares, mut braces, mut rounds) = (Vec::new(), Vec::new(), Vec::new());
+    // The `=` that stand ahead of a literal which names the interpreter and of a `;`, among
+    // those read while a `)` waited for its `(`. The indexes descend, as the pieces are read.
+    let mut values = Vec::new();
+    // `next` holds the entry of the piece behind `index`, which every piece but a mark of
+    // the search takes. The loop counts down by hand and reads the list only where a group
+    // ends: the build script compiles this file with no optimization, and every build runs
+    // the loop over each piece of a source it reads that declares a constant.
+    let (mut index, mut next) = (count, count);
+    while index > 0 {
+        index -= 1;
+        let behind = |stops: &[usize], close: usize| match close + 1 < count {
+            true => stops[close + 1],
+            false => count,
+        };
+        let piece = kind(index);
+        // Whether the bracket at `index` stands directly behind a word and a `!`, as the one
+        // that opens the group of a macro's call does.
+        let mut called = || index >= 2 && kind(index - 1) == b'!' && kind(index - 2) == b'a';
+        next = match piece {
+            // The literal and the `;` asked about stand ahead of the nearest `)` that waits,
+            // and so among the pieces: a `=` with fewer than two pieces ahead of that `)`
+            // asks nothing.
+            b'=' => {
+                let inside = rounds.last().is_some_and(|close| index + 2 < *close);
+                if inside && named(index + 1) && kind(index + 2) == b';' {
+                    kept(&mut values, index, room)?;
+                }
+                index
+            }
+            b';' => index,
+            b']' => {
+                kept(&mut squares, index, room)?;
+                next
+            }
+            b'[' => match squares.pop() {
+                Some(close) => behind(&stops, close),
+                None => count,
+            },
+            b'}' => {
+                kept(&mut braces, index, room)?;
+                next
+            }
+            b'{' => {
+                let close = braces.pop();
+                match (called(), close) {
+                    (false, _) => index,
+                    (true, Some(close)) => behind(&stops, close),
+                    (true, None) => count,
+                }
+            }
+            b')' => {
+                kept(&mut rounds, index, room)?;
+                next
+            }
+            // The group of a macro's call is passed, unless the search inside it ends there
+            // at a value that names the interpreter: at a `=` kept, which was read while
+            // the group's `)` waited.
+            b'(' => match rounds.pop() {
+                Some(close) if called() => {
+                    let inside =
+                        next < close && values.binary_search_by(|value| next.cmp(value)).is_ok();
+                    match inside {
+                        // For a reader that takes the value behind the group as well, the
+                        // entry of that `;` is where the search behind the group ends, and
+                        // the entry of the literal is the group's `(`. A group around this
+                        // one finds the entries set and leaves them.
+                        true => {
+                            if stops[next + 2] == next + 2 {
+                                (stops[next + 1], stops[next + 2]) = (index, behind(&stops, close));
+                            }
+                            next
+                        }
+                        false => behind(&stops, close),
+                    }
+                }
+                _ => next,
+            },
+            _ => next,
+        };
+        stops[index] = next;
+    }
+    Some(stops)
+}
+
 /// `spread` puts behind `names`, which hold names under which a start names the interpreter,
 /// each name that a rename of `renamed` brings one of them under, a name that it puts there
 /// among them. A rename holds the name that a `use` brings and the name it brings it under. A
@@ -388,9 +571,11 @@ pub fn matched(
 /// names for names and can miss a rename behind a taken one.
 ///
 /// The count returned is how many times `spread` read a rename behind the sort, to test it
-/// or to take it: one read of the first rename that brings no name spelled above 127 and of
-/// each ahead of it and, for each entry of `names`, the reads of one binary search, one read
-/// of each rename it takes and one of the rename behind them.
+/// or to take it: one read of each rename that brings a name spelled above 127 and one of
+/// the first rename behind those, where one stands there, and, for each entry of `names`,
+/// the reads of one binary search, one read of each rename it takes and one of the rename
+/// behind them, where one stands there. With no name in `names`, `spread` returns 0 and
+/// leaves `renamed` in the order given.
 pub fn spread<'a>(
     names: &mut Vec<&'a [u8]>,
     renamed: &mut [(&'a [u8], &'a [u8])],
@@ -565,22 +750,72 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
 ///   a string literal that spells the name,
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
-///   such a literal, named alone or by a path. A start by a constant is refused where any
+///   such a literal, named alone or by a path. A literal is the argument also where a method
+///   call stands directly behind it, a `.` being the piece behind the literal, as in
+///   `Command::new("python3".to_owned())`: the call is a start whatever the method is and
+///   whatever stands behind it, and a constant with a method call behind it is none. A start
+///   by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
-///   path names it: module paths do not tell two constants apart. A name that a `use` renames
+///   path names it: module paths do not tell two constants apart. A constant's value is read
+///   behind a type that a macro's call spells, a word, `!` and the group, whichever of the
+///   three kinds of bracket opens it, and a value inside such a group in round brackets
+///   that names the interpreter counts as the constant's, beside the value behind the
+///   group. A brace of
+///   another kind that
+///   stands in the type outside square brackets and outside such a group, as that of a
+///   const argument in `Name<{ N }>`, ends the
+///   search for the value, and a start by such a constant passes. Where the search ends at
+///   the `=` of a binding in the type's angle brackets, as in
+///   `<dyn Iterator<Item = &'static str> as Iterator>::Item`, the value is searched a
+///   second time with each group in angle brackets passed, from a `<` to the `>` that
+///   closes it by the reading with the brackets and the arrow, and the value behind the
+///   type is the constant's. The `=` of a binding is one directly behind a word that
+///   stands directly behind a `<` or a `,`, with no literal and `;` behind it. A binding
+///   whose name bears a generic list of its own, as `Gat<'a> = X`, is not taken for one,
+///   and a start by such a constant passes. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
 ///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
 ///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
-///   source spells the name it brings, and a macro's parameter ahead of `as` brings none.
+///   source spells the name it brings, and a macro's parameter ahead of `as` brings none
+///   behind the start of the first repetition of its `use`. Ahead of that start it brings
+///   its word, as in a `use` with no repetition. The `as` that renames is the keyword: a
+///   name `r#as` between two words of the path is a word as any other, which the keyword
+///   behind it renames, as in `use r#as as TOOL;`.
 ///   Behind a repetition's mark, and as the first piece of a repetition, `as` renames each
 ///   word that may end the path there as the source spells it. The first piece of a
 ///   repetition reads the words that may end the path ahead of the repetition; a word, `::`,
-///   a comma, a brace and a parameter leave none of them, and a repetition that may stand no
-///   time, with the mark `?` or `*`, keeps them beside what its pieces leave, through
-///   repetitions that stand one behind the other or one inside another. The reader expands
-///   no macro: it reads which spelled words may stand last.
-///   The reader ends a `use` at a `$(` of any other form, a separator of two other pieces as
-///   `=>` among them, and a rename behind it passes. Names are compared by their bytes, and
+///   a comma, a `*`, a brace and a parameter leave none of them, and a repetition that may
+///   stand no time, with the mark `?` or `*`, keeps them beside what its pieces leave,
+///   through repetitions that stand one behind the other or one inside another. A repetition
+///   that may stand more than once with no separator puts its first piece directly behind
+///   its last, so an `as` that opens one renames the words that its pieces leave as well.
+///   Where a repetition that may stand no time stands ahead of that `as` inside the
+///   repetition, as `$(::$m)?` in `$($(::$m)? $(as TOOL, $x)?, P)+`, the reader does not
+///   take the `as` for one that opens the turn, and a start by its name passes. So it is
+///   with the second of two such repetitions that each open with an `as`, as the `as` of
+///   `B` in `$($(as A, $x)? $(as B, $y)?, P)+`: a start by `B` passes, and one by `A`
+///   draws its line.
+///   The reader expands no macro: it reads which spelled words may stand last.
+///   The walk of a `use` ends at a `$(` of any other form, a separator of two other pieces
+///   as `=>` among them, and a rename behind it passes unless a word `use` that is no
+///   keyword stands between the two. A repetition's separator is passed
+///   unread, so a name that stands as one, as `G` in `$(as TOOL, P::)G+`, is brought under
+///   no name, and a start by the new name passes. The keyword `use` opens an import, and so
+///   does a parameter `$use`, which a call can fill with the keyword, under its plain
+///   spelling or as `$r#use`, unless `as` or one
+///   `:` stands directly behind it. A name `r#use` opens none, so a cast by such a name is
+///   no rename, and neither does the `use` of a precise capture bound, the word directly
+///   ahead of the `<` of its list, as in `impl Sized + use<>`: no path of an import opens
+///   with `<`, and the word is read where it stands as a name `r#use` is. Inside an import,
+///   behind its opening and ahead of the `;` that ends it, one
+///   outside every bracket opened since and no separator of a repetition, a name `r#use`
+///   and a parameter `$use` are read in one of two ways. Where the walk of the import
+///   ended ahead of the word, as at a `$(` of another form, the walk is taken up at the
+///   word as at the keyword and reads the repetitions behind it, so a rename there counts.
+///   Where the walk read the word, the pieces behind it are read a second time as a `use`
+///   with no repetition is read, up to the first piece that such a `use` does not hold,
+///   and there a parameter ahead of `as` brings its word and a name `r#as` is a word. Names
+///   are compared by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
 ///   counts as any name. The path may open with `::`, with a type in angle brackets, as
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
@@ -590,9 +825,14 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   macro's repetition whose separator is `>`, `<` or `=>`, as in a list of `$t` whose
 ///   repetition is separated by `>`, is not read as one, in the list behind `new` or in a
 ///   generic list of the argument's path: the reader does not find where such a list ends,
-///   and the start passes. A repetition in the start itself is not read either, in its
-///   receiver, around the list behind `new` or in its argument's path, as in
-///   `Command::new($($module::PROGRAM)::+)`, and such a start passes;
+///   and the list can hide a start. A repetition in the start itself is not read either,
+///   around the list behind `new` or in its argument's path, and can hide one
+///   as well, as in `Command::new($($module::PROGRAM)::+)`. A receiver in angle brackets
+///   that holds a repetition ahead of `Command`, as `<$($module::)+Command>`, counts as a
+///   path to it. A receiver that a repetition spells in no angle brackets, as in
+///   `$($module::Command)::+::new("python3")`, still hides its start. Not each such form hides its
+///   start: `Command::new::<($($t)>+)>("python3")` and
+///   `$($module::)*Command::new("python3")` draw their lines;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
@@ -605,30 +845,68 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
 /// program that a function looks up on the `PATH`, a start behind another program or through a
-/// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
-/// a script's text with no `#!` line, a line of a script's text that the shell itself joins
+/// function other than `Command::new`, a line of a script's text that the shell itself joins
 /// with the next, a literal in parentheses, and the code of a doctest, which stands in a
-/// comment. An `exec` in a comment of a script's text is refused as one in its code is. A path
+/// comment. Two kinds of start through another function draw their lines, as cases pin: the
+/// constructor of another type with a type argument named `Command`, as in
+/// `Factory::<Command>::new("python3")`, and the `new` of a type in angle brackets that ends
+/// in the word `Command` and is no path to it, as in `<&Command>::new("python3")`. Behind
+/// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
+/// `<&Command>::new::<fn() -> u8>("python3")` passes and `<&Command>::new::<u8>("python3")`
+/// draws its line. One list is read otherwise behind the second receiver, where its
+/// brackets open with `&`, `*const`, `*mut`, `dyn`, `impl` or `fn`: where both
+/// readings end it at one `>` and it holds a `<` that the two close apart, the count alone
+/// reached that end by a miscount, and the call draws no line, as in
+/// `<fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>("python3")`, whose comparison the count
+/// alone closes at the arrow. A trait object is such a type also
+/// where its trait's path opens with `::`, as in `<dyn ::api::Command>`: the word `dyn` is
+/// read as the keyword it is from the 2018 edition on, so in a source of the 2015 edition,
+/// where a module may bear that name, a start behind `<dyn::api::Command>` passes where
+/// the `new` of a trait object does: ahead of a list that the two readings end apart, as
+/// one with an arrow, and ahead of one that the count alone ends by a miscount. An `exec`
+/// in a comment of a script's
+/// text is
+/// refused as one in its code is. A path
 /// to another module's constant of the same name, `Command::new(vcs::PROGRAM)` beside another
 /// module's `PROGRAM = "python3"`, is refused as well though it starts nothing: its writer
-/// renames one of the two constants and its uses or, where a trait fixes the name, moves one
-/// into another source. So is a call behind the `>` at which the count of `<` and `>` alone
+/// renames one of the two constants and its uses or, where a trait fixes the name, moves the
+/// constant that holds the interpreter's name, or the other one with each start that names
+/// it, into another source. So is a call behind the `>` at which the count of `<` and `>` alone
 /// ends a generic list behind `new`, as `Command::new::<{ a > ("python3") }>(x)` holds one
 /// inside the list's braces. A start inside a macro's call is read as the pieces the source
-/// holds, and the reader expands no macro.
+/// holds, and the reader expands no macro. A call of a macro that rewrites its input, or a
+/// macro's text whose parameter gives a bracket, can make a start out of pieces that are
+/// each harmless, and the reader draws no line for it.
+/// An `exec` of the bare name in a script's text, which
+/// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function
+/// either, and the second form of [`invokes`] takes both.
 ///
-/// The pieces of the source and the lists the reader makes of them, its constants, its renamed
+/// The pieces of the source and the lists the reader makes of them, its constants, where the
+/// search for a constant's value ends from each piece, which [`valued`] records for a source
+/// that declares one, with the `]`, `}` and `)` marks that wait for the piece that opens their
+/// group, and records a second time, with each group in angle brackets passed, for a source
+/// with a declaration whose first search ends at the `=` of a binding, its renamed
 /// names, the names that hold the interpreter's, the words that may end the path of a `use`
-/// with a repetition, the matching of its brackets, which
-/// [`matched`] makes for a source with a start that asks where a group ends, the piece that
-/// opens each group, for a source with a start that asks which `<` the `>` behind its
-/// receiver closes, the places of its
+/// with a repetition and the stack of its open repetitions, the matching of its brackets,
+/// which [`matched`] makes for a source with a start, with a `$(` in a `use` that asks
+/// where a group ends or with such a declaration, the piece that
+/// opens each group, for a source with such a declaration or with a start that asks which
+/// `<` the `>` behind its
+/// receiver closes, the count up to each piece of the `<` that the two readings close
+/// apart, for a source with a start behind a receiver that opens with `&`, `*const`,
+/// `*mut`, `dyn`, `impl` or `fn` and is no path, ahead of a list
+/// that both readings end at one `>`, the places of its
 /// findings and its lines,
 /// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
 /// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
 /// would fit in less can pass the limit: a source whose request passes it has no list of
 /// lines, `None`, and so has one for which the memory is refused, the memory for the copy of a
-/// script's text among it.
+/// script's text among it. Successive repetitions of one `use` that may stand no time and
+/// open with `as`, as `$( as A )?$( as B )?`, record a number of renames that grows with
+/// the square of their count, since each renames the words that those ahead of it leave:
+/// behind one spelled word, `n` groups of the form `$(as NAME)?` record `n * (n + 1) / 2`. A
+/// source that passes the room that way, with 2,048 such groups under `SCRATCH` on a 64-bit
+/// host, has no verdict.
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`, in each case
@@ -640,30 +918,78 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     if !(path || alone && starts()) {
         return Some(Vec::new());
     }
-    let pieces = pieces(held, most)?;
-    // What the pieces leave of the limit is the room of the lists below.
+    let (pieces, literals) = pieces(held, most)?;
+    // What the pieces and the counts beside them leave of the limit is the room of the lists
+    // below.
     let slots = pieces
         .capacity()
         .checked_mul(size_of::<(usize, Piece<'_>)>())?;
-    let mut room = most.checked_sub(slots)?;
+    let counts = literals.capacity().checked_mul(size_of::<usize>())?;
+    let mut room = most.checked_sub(slots)?.checked_sub(counts)?;
     let at = |index: usize| pieces.get(index).map(|(_, piece)| *piece);
     let mark = |index: usize, byte: u8| at(index) == Some(Piece::Mark(byte));
     let text = |index: usize| match at(index) {
         Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
-    // Whether the piece at `index` is the keyword `use`: the word spelled plain. Behind `r#`
-    // the word is a name, and behind `$` a macro's parameter.
-    let keyword = |index: usize| {
+    // Whether the piece at `index` is the word `word` as the source spells it plain: behind
+    // `r#` the word is a name.
+    let plainly = |index: usize, word: &[u8]| {
         let plain = |(offset, piece): &(usize, Piece<'_>)| {
-            *piece == Piece::Word(b"use") && held[*offset] == b'u'
+            *piece == Piece::Word(word) && held[*offset] == word[0]
         };
-        pieces.get(index).is_some_and(plain) && !(index > 0 && mark(index - 1, b'$'))
+        pieces.get(index).is_some_and(plain)
     };
+    // Whether the piece at `index` is the keyword `use` of an import: the word spelled plain,
+    // behind no `$`, where it is a macro's parameter, and ahead of no `<`, where it opens the
+    // list of a precise capture bound.
+    let keyword = |index: usize| {
+        plainly(index, b"use") && !(index > 0 && mark(index - 1, b'$')) && !mark(index + 1, b'<')
+    };
+    // Whether the piece at `index` is a parameter `$use` that a call can fill with the
+    // keyword. Behind a `$` the word names the parameter whatever spells it, so `$r#use` is
+    // one as well. Directly ahead of the keyword `as` it is the operand of a cast, and
+    // directly ahead of one `:` a matcher names it or it stands for a name.
+    let filled = |index: usize| {
+        let named = mark(index + 1, b':') && !mark(index + 2, b':');
+        let cast = plainly(index + 1, b"as");
+        let word = at(index) == Some(Piece::Word(b"use"));
+        index > 0 && mark(index - 1, b'$') && word && !cast && !named
+    };
+    // Whether a char literal stands behind the piece at `index` with no piece between: the
+    // reader makes no piece of one, so the pieces on its two sides look as if one stood behind
+    // the other.
+    let lettered = |index: usize| literals.binary_search(&(index + 1)).is_ok();
     // The matching of the source's brackets, which `matched` makes at the first reader that
     // asks where a group ends: a source with no generic list behind a word of a start, no `<`
-    // at the head of a part of an argument's path and no `$(` in a `use` asks for none.
+    // at the head of a part of an argument's path, no `$(` in a `use` and no declaration
+    // whose first search ends at the `=` of a binding asks for none.
     let mut groups: Option<Vec<[usize; 2]>> = None;
+    // Where the search for a constant's value ends from each piece, which `valued` records
+    // at the first declaration: a source that declares no constant asks for none.
+    let mut stops: Option<Vec<usize>> = None;
+    // Where that search ends from each piece with each group in angle brackets passed, which
+    // `valued` records over a second view of the pieces at the first declaration whose
+    // first search ends at the `=` of a binding.
+    let mut passed: Option<Vec<usize>> = None;
+    // The piece that opens the group which each piece closes, by the reading with the brackets
+    // and the arrow, and the count of the pieces for a piece that closes none. `opening`
+    // makes it of the matching for the first reader that asks which `<` a `>` closes, and
+    // charges it to the room as the other lists are.
+    let mut openers: Option<Vec<usize>> = None;
+    let opening = |groups: &Option<Vec<[usize; 2]>>, room: &mut usize| {
+        let ends = groups.as_deref().unwrap_or_default();
+        let mut list = Vec::new();
+        for _ in 0..ends.len() {
+            kept(&mut list, ends.len(), room)?;
+        }
+        for (open, [_, behind]) in ends.iter().enumerate() {
+            if let Some(close) = behind.checked_sub(1) {
+                list[close] = open;
+            }
+        }
+        Some(list)
+    };
     // The index behind the group that the piece at `index` opens, a `<` by the count of `<`
     // and `>` alone or, as `whole`, a `<` or a bracket with the brackets and the arrow read:
     // `Some(None)` where the group never closes.
@@ -700,11 +1026,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     let mut named = Vec::new();
     // The index behind the last `use` that was read, so that each is read once.
     let mut read = 0;
-    // The words that may end the path of a `use` with a repetition, and what the `)` of each
-    // open repetition restores, as the arm of `use` holds them. Both serve every `use` of the
-    // source and are charged to the room as they grow.
+    // Whether a piece stands in an import, behind the keyword `use` and ahead of the `;` that
+    // ends it, how many brackets opened since that keyword are open, and the index behind the
+    // last piece that the second reading of an import has read.
+    let (mut import, mut nested, mut plain) = (false, 0_usize, 0_usize);
+    // The words that may end the path of a `use` with a repetition, and for each open
+    // repetition what its `)` restores with the name behind an `as` that opens it, as the arm
+    // of `use` holds them. Both serve every `use` of the source and are charged to the room as
+    // they grow.
     let mut ends: Vec<&[u8]> = Vec::new();
-    let mut entered: Vec<Option<(usize, Option<usize>)>> = Vec::new();
+    let mut entered: Vec<Entered<'_>> = Vec::new();
     for (index, (offset, piece)) in pieces.iter().enumerate() {
         match piece {
             // A `use` holds words, `::`, braces, commas and `*` up to its `;`, and in a macro's
@@ -713,8 +1044,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             // as well: `$(`, pieces that are read as the import's own, the `)` that closes the
             // `(`, a separator or none, and the mark, as `repeats` reads them. The reader
             // passes a repetition of that form and reads on, and ends the `use` at the `(` of
-            // any other group: it expands nothing.
-            Piece::Word(b"use") if index >= read => {
+            // any other group: it expands nothing. The keyword opens the import, and so does a
+            // parameter `$use`, which a call can fill with the keyword, unless `as` or one `:`
+            // stands directly behind it. A name `r#use` opens none, and neither does the `use`
+            // of a capture bound: outside an import an `as` behind
+            // such a word is a cast or stands in a qualified path. Inside an import whose walk
+            // ended ahead of such a word, the walk is taken up at it.
+            Piece::Word(b"use") if index >= read && (import || keyword(index) || filled(index)) => {
+                import = true;
                 read = index + 1;
                 // Whether the `use` holds a repetition, the index of the mark that ended one
                 // last, the index of the `(` that opened one last, and how many braces of the
@@ -731,31 +1068,53 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // `set` and the `shared` that its `)` restores. A repetition that stands once
                 // or more keeps what its pieces leave, and `entered` holds `None` for it. A
                 // word behind a `$` is a macro's parameter and ends the path with no name
-                // that the source spells, and `::`, a comma and a brace leave no word to end
-                // it.
+                // that the source spells, and `::`, a comma, a `*` and a brace leave no word
+                // to end it.
                 let (mut last, mut set, mut shared) = (None, 0_usize, None);
                 ends.clear();
                 entered.clear();
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
-                        // The keyword `use` opens an import of its own, which is read from
-                        // there. A name spelled `r#use` and a parameter `$use` are pieces of
-                        // this import as any other name and parameter.
+                        // Inside the walk of an import the keyword `use` alone opens an import
+                        // of its own, which is read from there. A name spelled `r#use` and a
+                        // parameter `$use` are pieces of this import as any other name and
+                        // parameter.
                         (Piece::Word(b"use"), ..) if keyword(read) => break,
-                        // In a `use` with a repetition, a parameter ahead of `as` names no
-                        // name that the source brings.
-                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
+                        // Behind the start of the first repetition of its `use`, a parameter
+                        // ahead of `as` names no name that the source brings. A name spelled
+                        // `r#as` between two words is no keyword and falls to the arm of a
+                        // word.
+                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to)))
+                            if plainly(read, b"as") =>
+                        {
                             if !(repeated && mark(read - 2, b'$')) {
                                 kept(&mut renamed, (from, to), &mut room)?;
                             }
                         }
                         // Behind the mark of a repetition, and as the first piece of one, `as`
-                        // renames each word that may end the path there.
+                        // renames each word that may end the path there. A name spelled
+                        // `r#as` is a name there and renames nothing, and so does an `as`
+                        // behind a char literal, of which the reader makes no piece: the
+                        // literal is the first piece there, and the `as` casts it.
                         (Piece::Word(b"as"), _, Some(Piece::Word(to)))
-                            if read - 1 == ended || read - 1 == opened =>
+                            if (read - 1 == ended || read - 1 == opened)
+                                && held[pieces[read].0] == b'a'
+                                && !lettered(read - 1) =>
                         {
                             for from in &ends[set..] {
                                 kept(&mut renamed, (*from, to), &mut room)?;
+                            }
+                            // Where it opens a repetition, it opens each repetition around
+                            // that one whose first piece the one inside it is, and may stand
+                            // behind a turn of any of them: their `)` reads on from here. A
+                            // char literal behind the `(` is that repetition's first piece.
+                            let mut first = read;
+                            for (_, turn) in entered.iter_mut().rev() {
+                                let opens = read == opened + 1 && mark(first - 1, b'(');
+                                if !opens || lettered(first - 1) {
+                                    break;
+                                }
+                                (*turn, first) = (Some(to), first - 2);
                             }
                         }
                         (Piece::Word(word), before, _) => {
@@ -765,7 +1124,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                                 kept(&mut ends, word, &mut room)?;
                             }
                         }
-                        (Piece::Mark(b':' | b','), ..) => {
+                        (Piece::Mark(b':' | b',' | b'*'), ..) => {
                             cleared(&mut ends, &mut set, &mut shared);
                             last = None;
                         }
@@ -775,7 +1134,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         }
                         // A `}` that the `use` did not open closes the tree around it. A
                         // `use` that holds a repetition ends there; one that holds none is
-                        // read on, as it was before a repetition was read.
+                        // read on behind it.
                         (Piece::Mark(b'}'), ..) => {
                             if repeated && braces == 0 {
                                 break;
@@ -783,7 +1142,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             cleared(&mut ends, &mut set, &mut shared);
                             (braces, last) = (braces.saturating_sub(1), None);
                         }
-                        (Piece::Mark(b'*' | b'$'), ..) => {}
+                        (Piece::Mark(b'$'), ..) => {}
                         (Piece::Mark(b'('), Some(Piece::Mark(b'$')), _) => {
                             let close = group(&mut groups, &mut room, read, true)?;
                             let close = close.map(|behind| behind - 1);
@@ -803,13 +1162,25 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             if restored.is_some() {
                                 shared = Some(ends.len());
                             }
-                            kept(&mut entered, restored, &mut room)?;
+                            kept(&mut entered, (restored, None), &mut room)?;
                             (last, repeated, opened) = (None, true, read);
                         }
                         (Piece::Mark(b')'), ..) => {
-                            let (Some(restored), Some(end)) = (entered.pop(), repeats(read)) else {
+                            let (Some((restored, turn)), Some(end)) =
+                                (entered.pop(), repeats(read))
+                            else {
                                 break;
                             };
+                            // A repetition that may stand more than once with no separator
+                            // puts its first piece directly behind its last, so an `as`
+                            // that opens it renames the words that its pieces leave here. A
+                            // char literal between the `)` and the mark is a separator.
+                            let joined = end == read + 1 && !mark(end, b'?') && !lettered(read);
+                            if let Some(to) = turn.filter(|_| joined) {
+                                for from in &ends[set..] {
+                                    kept(&mut renamed, (*from, to), &mut room)?;
+                                }
+                            }
                             if let Some(restored) = restored {
                                 (set, shared) = restored;
                             }
@@ -820,37 +1191,137 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     read += 1;
                 }
             }
-            // `'static` names a lifetime and declares nothing.
+            // The pieces behind a name `r#use` and behind a parameter `$use` inside the walk
+            // of an import are read a second time, as a `use` with no repetition is read:
+            // words, `::`, commas, braces, `*` and `$`, up to the first other piece. There a
+            // parameter ahead of `as` brings its word, inside a repetition as outside one, and
+            // a name `r#as` is a word as any other.
+            // Each second reading starts behind the one before it.
+            Piece::Word(b"use") if import && index >= plain => {
+                plain = index + 1;
+                while let Some(piece) = at(plain) {
+                    match (piece, at(plain - 1), at(plain + 1)) {
+                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to)))
+                            if plainly(plain, b"as") =>
+                        {
+                            kept(&mut renamed, (from, to), &mut room)?;
+                        }
+                        (
+                            Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*' | b'$'),
+                            ..,
+                        ) => {}
+                        _ => break,
+                    }
+                    plain += 1;
+                }
+            }
+            // An import ends at its `;`: one that stands outside every bracket opened since
+            // the import's keyword and that is no separator of a repetition, between a `)`
+            // and its mark. A `;` of the macro's text inside the import ends nothing: a call
+            // can leave the group that holds it out.
+            Piece::Mark(b'(' | b'[' | b'{') if import => nested += 1,
+            Piece::Mark(b')' | b']' | b'}') if import => nested = nested.saturating_sub(1),
+            Piece::Mark(b';') => {
+                let marks = matches!(at(index + 1), Some(Piece::Mark(b'*' | b'+' | b'?')));
+                let separates = index > 0 && mark(index - 1, b')') && marks;
+                import &= nested > 0 || separates;
+            }
+            // `'static` names a lifetime and declares nothing. The word `mut` behind `static`
+            // is the keyword where the source spells it plain: `r#mut` is the declaration's
+            // name.
             Piece::Word(b"const" | b"static") if index == 0 || !mark(index - 1, b'\'') => {
-                let name = index + 1 + usize::from(at(index + 1) == Some(Piece::Word(b"mut")));
+                let mutable =
+                    at(index + 1) == Some(Piece::Word(b"mut")) && held[pieces[index + 1].0] == b'm';
+                let name = index + 1 + usize::from(mutable);
                 let Some(Piece::Word(constant)) = at(name) else {
                     continue;
                 };
-                // A declaration has a `:` behind its name, which the `const` of a raw pointer's
-                // type has not. The value stands behind the first `=` outside a bracketed type,
-                // where no `;` and no `{` comes first.
-                let mut depth = 0_usize;
-                let ends = |(_, piece): &(usize, Piece<'_>)| {
-                    match piece {
-                        Piece::Mark(b'[') => depth += 1,
-                        Piece::Mark(b']') => depth = depth.saturating_sub(1),
-                        Piece::Mark(b'=' | b';' | b'{') => return depth == 0,
-                        _ => {}
-                    }
-                    false
-                };
-                let Some(equals) = pieces[name..].iter().position(ends) else {
+                // A declaration has one `:` behind its name, which the `const` of a raw
+                // pointer's type has not: behind the first word of a pointer to a qualified
+                // type, as `*const std::primitive::str`, stand the two colons of a path, and
+                // that word declares nothing. Three colons are a declaration's `:` and the
+                // `::` that opens its type, as in `const P: ::module::Ty`.
+                // The value stands behind the first `=` outside a bracketed type,
+                // where no `;` and no `{` comes first. A `{` or a `(` directly behind a word
+                // and a `!` opens the group of a macro's call, which spells a type as any other
+                // does: the search goes on behind the bracket that closes the group. It finds
+                // no value where no `}` closes a group in braces, and reads on inside a group
+                // that no `)` closes. A value inside a call's round group that names the
+                // interpreter stands as the constant's own: the reader expands no macro, and
+                // a constant that it refused by that reading stays refused. `valued` records
+                // where the search ends from each piece, once for every constant of the
+                // source. Where that search ends at the `=` of a binding in the type's angle
+                // brackets, the value is read from a second record, which `valued` makes
+                // over a view of the pieces in which each `<` that the matching closes, by
+                // its reading with the brackets and the arrow, and the `>` that closes it
+                // stand as `[` and `]`: that search passes a type's angle brackets as it
+                // passes square ones. The `=` of a binding stands directly behind a word
+                // that stands directly behind a `<` or a `,`, and no literal with a `;`
+                // stands behind it: a `=` with such a literal is read by the first search
+                // alone, as every other declaration is, and nearly every source asks for
+                // no second record.
+                if !mark(name + 1, b':') || (mark(name + 2, b':') && !mark(name + 3, b':')) {
                     continue;
+                }
+                let kind = |index: usize| match pieces[index].1 {
+                    Piece::Mark(byte) => byte,
+                    Piece::Word(_) => b'a',
+                    Piece::Text(..) => 0,
                 };
-                let value = name + equals + 1;
-                if !mark(name + 1, b':') || !mark(value - 1, b'=') {
+                let interpreter = |index: usize| text(index).is_some_and(program);
+                if stops.is_none() {
+                    stops = Some(valued(pieces.len(), kind, interpreter, &mut room)?);
+                }
+                let mut ends = stops.as_ref()?;
+                let first = ends[name];
+                let bound = mark(first, b'=')
+                    && matches!(at(first - 1), Some(Piece::Word(_)))
+                    && (mark(first - 2, b'<') || mark(first - 2, b','))
+                    && !(text(first + 1).is_some() && mark(first + 2, b';'));
+                if bound {
+                    if passed.is_none() {
+                        // The matching is made here where no reader has asked for it.
+                        group(&mut groups, &mut room, name, true)?;
+                        if openers.is_none() {
+                            openers = Some(opening(&groups, &mut room)?);
+                        }
+                        let (closes, opens) = (groups.as_deref()?, openers.as_deref()?);
+                        let angled = |index: usize| match kind(index) {
+                            b'<' if closes[index][1] > 0 => b'[',
+                            b'>' if opens[index] < opens.len() => b']',
+                            byte => byte,
+                        };
+                        passed = Some(valued(pieces.len(), angled, interpreter, &mut room)?);
+                    }
+                    ends = passed.as_ref()?;
+                }
+                let equals = ends[name];
+                let value = equals + 1;
+                if !mark(equals, b'=') {
                     continue;
                 }
                 let literal = text(value).filter(|_| mark(value + 1, b';'));
                 let python = literal.is_some_and(program);
                 kept(&mut declared, (constant, python), &mut room)?;
-                if python && literal.is_some_and(|path| path.starts_with(b"/")) {
-                    kept(&mut named, pieces[value].0, &mut room)?;
+                // A value that names the interpreter inside a call's round group stands ahead
+                // of the value that a compiler takes. For such a group the entry of the inner
+                // value's `;` is where the search behind the group ends, and the reader
+                // reads the value there as well, where the call stands in the declaration's
+                // own type: the entry of the inner literal is the call's `(`, behind the
+                // name. A declaration inside the call's group takes no value behind the call.
+                let crossed = python && (name + 1..value).contains(&ends[value]);
+                let outer = match crossed {
+                    true => Some(ends[value + 1] + 1).filter(|outer| mark(outer - 1, b'=')),
+                    false => None,
+                };
+                // `python` holds for the inner literal, so the outer one alone is judged here.
+                let judged =
+                    |outer: &usize| mark(outer + 1, b';') && text(*outer).is_some_and(program);
+                for value in [Some(value), outer.filter(judged)].into_iter().flatten() {
+                    let path = text(value).filter(|_| mark(value + 1, b';'));
+                    if python && path.is_some_and(|path| path.starts_with(b"/")) {
+                        kept(&mut named, pieces[value].0, &mut room)?;
+                    }
                 }
             }
             // A cooked literal may open with a backslash at a line's end, ahead of its `#!`.
@@ -922,11 +1393,67 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             piece = behind + 2;
         }
     };
-    // The piece that opens the group which each piece closes, by the reading with the brackets
-    // and the arrow, and the count of the pieces for a piece that closes none. It is made of
-    // the matching for the first start that asks which `<` the `>` behind its receiver
-    // closes, and charged to the room as the other lists are.
-    let mut openers: Option<Vec<usize>> = None;
+    // For each piece, how many `<` up to it the two readings of the matching close apart. It
+    // is made of the matching for the first start that asks whether the count of `<` and `>`
+    // alone reads a list as the other reading does, and charged to the room as the other
+    // lists are.
+    let mut apart: Option<Vec<usize>> = None;
+    // Whether the piece at `end` is the mark of a repetition `$(..)` that opens behind the
+    // `<` at `open`: its `)` stands directly ahead of the mark, or ahead of a separator
+    // that `repeats` reads. `list` holds the piece that opens each group.
+    let turns = |list: &[usize], open: usize, end: usize| {
+        (1..=3).any(|back| {
+            let Some(close) = end.checked_sub(back).filter(|close| mark(*close, b')')) else {
+                return false;
+            };
+            let opens = list[close];
+            repeats(close) == Some(end)
+                && open + 1 < opens
+                && opens < close
+                && mark(opens - 1, b'$')
+        })
+    };
+    // Whether the pieces between the `<` at `open` and the word at `index` spell a path that
+    // ends in that word: words and groups in angle brackets with `::` between them, the `$`
+    // of a parameter ahead of a word and a generic list directly behind one among them, and
+    // `::` or nothing ahead of the first. `list` holds the piece that opens each group. A
+    // reference, a pointer and a type behind `dyn` or `impl` spell no such path, also where a
+    // path that opens with `::` stands behind that word, as in `<dyn ::api::Command>`: the
+    // word `dyn` or `impl`, spelled plain and behind no `$`, is no word of a path. In a
+    // source of the 2015 edition `dyn` may name a module, and is read as the keyword all
+    // the same. Where the
+    // walk meets the mark of a repetition, the pieces count as such a path: the reader
+    // expands no macro, and a call can spell a path through the repetition.
+    let path = |list: &[usize], open: usize, index: usize| {
+        let mut part = index;
+        loop {
+            part -= usize::from(mark(part - 1, b'$'));
+            if part - 1 == open {
+                return true;
+            }
+            if !(mark(part - 1, b':') && mark(part - 2, b':')) {
+                return turns(list, open, part - 1);
+            }
+            part -= 2;
+            if part - 1 == open {
+                return true;
+            }
+            let mut ahead = part - 1;
+            if mark(ahead, b'>') {
+                ahead = list[ahead];
+                if !(open < ahead && ahead < part) {
+                    return false;
+                }
+                ahead -= usize::from(matches!(at(ahead - 1), Some(Piece::Word(_))));
+            } else if !matches!(at(ahead), Some(Piece::Word(_))) {
+                return turns(list, open, ahead);
+            } else if !mark(ahead - 1, b'$') && (plainly(ahead, b"dyn") || plainly(ahead, b"impl"))
+            {
+                return false;
+            }
+            part = ahead;
+        }
+    };
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
@@ -940,7 +1467,25 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // `Command` is the receiver: behind a `>`, the `<` that opens the group which that
         // `>` closes stands behind no `::`, whatever the path between the two holds, as in
         // `<std::process::Command>::new` and `<<Runner as Tool>::Command>::new`, where the
-        // `<` of `Factory::<Command>::new` opens the list of another type.
+        // `<` of `Factory::<Command>::new` opens the list of another type. What stands
+        // between the two is a path that ends in `Command`: a reference to it, as in
+        // `<&Command>::new`, names another type, whose `new` is not the start. The reader asks
+        // what the brackets hold wherever `Command` stands in them ahead of a list, whichever
+        // `>` the two readings end that list at. Where both end it at one `>`, behind
+        // brackets that open behind no `::` and hold no path to `Command`, the count alone
+        // stands where it reads the list as the other reading does. A list that holds a `<`
+        // which the two readings close apart reaches its own end by a miscount: in
+        // `<fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>("python3")` the count alone closes
+        // the comparison's `<` at the arrow's `>`. The call behind such a list draws no line
+        // where the brackets open with `&`, with `*` and a plain `const` or `mut`, or with a
+        // plain `dyn`, `impl` or `fn`: they hold a reference, a pointer, a trait object or a
+        // function pointer, whose `new` is another type's. Brackets in which the reader
+        // reads no path and no such opening keep the line: a macro's call can spell a path
+        // in them, as in `<$d m::Command>`, where `$d` stands for the `$` of a macro that
+        // the text defines, and as in `$($x)<* ::process::Command>`, where the `<`
+        // separates the turns of a repetition and the `*` is its mark. Behind a type
+        // argument the count alone is
+        // read in every list: `Factory::<Command>` may be an alias of its argument.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = mark(colons, b':')
             && mark(colons + 1, b':')
@@ -950,25 +1495,38 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         }
         let plain = generics(&mut groups, &mut room, colons + 3, false)?;
         let mut whole = generics(&mut groups, &mut room, colons + 3, true)?;
-        if whole != plain && colons != index + 1 {
+        let listed = whole != plain || plain != colons + 3;
+        if listed && colons != index + 1 {
             if openers.is_none() {
-                let ends = groups.as_deref().unwrap_or_default();
-                let mut list = Vec::new();
-                for _ in 0..ends.len() {
-                    kept(&mut list, ends.len(), &mut room)?;
-                }
-                for (open, [_, behind]) in ends.iter().enumerate() {
-                    if let Some(close) = behind.checked_sub(1) {
-                        list[close] = open;
-                    }
-                }
-                openers = Some(list);
+                openers = Some(opening(&groups, &mut room)?);
             }
-            let open = openers.as_deref().and_then(|list| list.get(index + 1));
-            let own = open.is_some_and(|&open| {
+            let list = openers.as_deref().unwrap_or_default();
+            let open = list.get(index + 1).copied().filter(|&open| {
                 open < pieces.len() && !(open >= 2 && mark(open - 1, b':') && mark(open - 2, b':'))
             });
-            if !own {
+            if !open.is_some_and(|open| path(list, open, index)) {
+                let other = open.is_some_and(|open| {
+                    let named = |at: usize, word: &[u8]| plainly(at, word);
+                    let pointer = named(open + 2, b"const") || named(open + 2, b"mut");
+                    let pointed = mark(open + 1, b'&') || (mark(open + 1, b'*') && pointer);
+                    let first = |word: &[u8]| named(open + 1, word);
+                    pointed || first(b"dyn") || first(b"impl") || first(b"fn")
+                });
+                if other && whole == plain {
+                    if apart.is_none() {
+                        let ends = groups.as_deref().unwrap_or_default();
+                        let (mut counts, mut count) = (Vec::new(), 0_usize);
+                        for (opener, [alone, bracketed]) in ends.iter().enumerate() {
+                            count += usize::from(mark(opener, b'<') && alone != bracketed);
+                            kept(&mut counts, count, &mut room)?;
+                        }
+                        apart = Some(counts);
+                    }
+                    let counts = apart.as_deref().unwrap_or_default();
+                    if counts[whole - 1] > counts[colons + 5] {
+                        continue;
+                    }
+                }
                 whole = plain;
             }
         }
@@ -1000,7 +1558,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // A comma may stand behind the one argument, as rustfmt writes a call it
                 // breaks.
                 let closes = given + 1 + usize::from(mark(given + 1, b','));
-                if started && mark(closes, b')') {
+                // A literal stays the argument where a method call stands directly behind it,
+                // as `.to_owned()`: the call is a start whatever the method is and whatever
+                // stands behind it.
+                let called = text(given).is_some() && mark(given + 1, b'.');
+                if started && (called || mark(closes, b')')) {
                     kept(&mut named, pieces[given].0, &mut room)?;
                 }
             }
@@ -1034,7 +1596,9 @@ pub const SCRATCH: usize = 1 << 27;
 /// Why [`bounded`] gives no findings, [`faults_within`] no lines and [`listed`] no rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spent {
-    /// The findings take more than the room given.
+    /// The findings or the fault lines take more than the room given, or the allocator refuses
+    /// the place of a finding among an entry's findings, the copy of its path or of its line,
+    /// or the place of a fault line of a range's comparison in its list.
     Room,
     /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
     /// bytes, or their memory is refused.
@@ -1042,6 +1606,451 @@ pub enum Spent {
     /// The rows of a port list and the lists made of them take more than the room given,
     /// [`LISTED`] bytes for a tree, or their memory is refused.
     Listed,
+}
+
+/// The rule's own two directories. A Rust source below one holds the texts [`invokes`] takes as
+/// the rule's words and its cases, and the rule reads none of them by that function.
+const OWN: [&[u8]; 2] = [
+    b"crates/kestrike-tools/src/tools/no_python/",
+    b"crates/kestrike-tools/tests/no_python/",
+];
+
+/// `ends` tells whether `byte` ends a word of a shell line: a space, a tab, a line feed, a
+/// carriage return, `<`, `>`, `|`, `&`, `;`, `(`, `)`, a quote mark and a backtick.
+fn ends(byte: &u8) -> bool {
+    b" \t\n\r<>|&;()\"'`".contains(byte)
+}
+
+/// `executed` returns the executable's word of a call where it names a Python interpreter by
+/// [`program`]. `behind` holds the bytes behind the call's `exec` or `env`, and `assigns` tells
+/// that the call is `env`. The word stands behind one space or tab or more and runs to the end
+/// of `behind` or to its first byte that [`ends`] takes. A word that opens with `-` is an
+/// option and none. Behind `env` a word that holds `=` is an assignment and none; behind `exec`
+/// the word is the executable whatever `=` it holds, as the path `build=debug/bin/python3` is.
+fn executed(behind: &[u8], assigns: bool) -> Option<&[u8]> {
+    let blank = |byte: &&u8| matches!(byte, b' ' | b'\t');
+    let gap = behind.iter().take_while(blank).count();
+    // With no space or tab behind the call the bytes behind it are no word of it, and a long
+    // word that holds many calls is read once and not once for each.
+    if gap == 0 {
+        return None;
+    }
+    let word = behind[gap..].split(ends).next().unwrap_or_default();
+    // An option opens with `-`, and an operand of `env` that holds `=` is an assignment:
+    // neither is the executable.
+    let assigned = assigns && word.contains(&b'=');
+    (!word.starts_with(b"-") && !assigned && program(word)).then_some(word)
+}
+
+/// `runs` tells whether `text`, the bytes a string literal spells, holds `exec` or `env` with
+/// the executable's word behind it that [`executed`] takes.
+fn runs(text: &[u8]) -> bool {
+    found(text, b'e', |at| {
+        let rest = &text[at..];
+        let word = match (rest.strip_prefix(b"exec"), rest.strip_prefix(b"env")) {
+            (Some(behind), _) => executed(behind, false),
+            (None, Some(behind)) => executed(behind, true),
+            (None, None) => None,
+        };
+        word.is_some()
+    })
+}
+
+/// `carries` tells whether `line`, a line of a text without its line feed, ends in a backslash,
+/// a carriage return aside. In a literal with escapes the bytes of the next line then stand on
+/// the same line of the text the literal spells.
+fn carries(line: &[u8]) -> bool {
+    line.strip_suffix(b"\r").unwrap_or(line).ends_with(b"\\")
+}
+
+/// `carried` returns the count of the bytes of `text` in which a literal with escapes spells
+/// one line of its text, as [`spelled`] reads them: up to the first line feed of the text,
+/// which the source spells as a line feed that no backslash takes or as the escape `\n`, with
+/// that line feed or that escape, or to the end of `text`. So of `"#!/bin/sh\n\`,
+/// `    exec python3 \"$@\"\n\` and `    echo done\n"` on three lines of a source the second
+/// line of the text is the bytes from the backslash that ends the first of the three to the
+/// escape on the second. A backslash at a line's end takes the
+/// line feed and the white space behind it, lines of white space alone among it, so the line
+/// goes on behind them; a backslash ahead of a carriage return that no line feed follows takes
+/// nothing. Where `first` holds, the line is the first line of the text that the literal
+/// spells, and `text` may run past the literal's end: the count then ends ahead of that line
+/// feed, ahead of the first escape of a line feed and ahead of the first quote that no
+/// backslash takes, which closes the literal.
+fn carried(text: &[u8], first: bool) -> usize {
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        match (byte, text.get(at + 1)) {
+            (b'\n', _) => return at + usize::from(!first),
+            (b'"', _) | (b'\\', Some(b'n')) if first => return at,
+            (b'\\', Some(b'n')) => return at + 2,
+            (b'\\', Some(&feed @ (b'\n' | b'\r')))
+                if feed == b'\n' || text.get(at + 2) == Some(&b'\n') =>
+            {
+                let blank = |byte: &&u8| byte.is_ascii_whitespace();
+                at += 1 + text[at + 1..].iter().take_while(blank).count();
+            }
+            (b'\\', Some(b'r' | b't' | b'0' | b'\\' | b'\'' | b'"')) => at += 2,
+            _ => at += 1,
+        }
+    }
+    at
+}
+
+/// `opening` returns the bytes in which the source spells the first line of `text`, the text of
+/// a string literal or the bytes of a source from a literal's first byte on. In a literal with
+/// escapes, as `escapes` tells, they are the bytes that [`carried`] counts for a first line:
+/// the line ends ahead of the first escape of a line feed,
+/// of the first quote that no backslash takes, which closes the literal, and of the first line
+/// feed that no backslash takes. A backslash at a line's end takes the line feed and the white
+/// space behind it, lines of white space alone among it, and the first line goes on behind
+/// them. In a raw literal the bytes are the first line of `text` with its line feed and with
+/// each line that a backslash at a line's end would carry it on to: the line behind such a
+/// backslash and, ahead of that line, each line of white space alone.
+fn opening(text: &[u8], escapes: bool) -> &[u8] {
+    if escapes {
+        return &text[..carried(text, true)];
+    }
+    let (mut end, mut carried) = (0, false);
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        end += line.len();
+        let whole = line.strip_suffix(b"\n");
+        let blank = carried && whole.is_some_and(|line| line.trim_ascii().is_empty());
+        carried = blank || whole.is_some_and(carries);
+        if !carried {
+            break;
+        }
+    }
+    &text[..end]
+}
+
+/// `heads` tells whether `text`, the text of a string literal in which a backslash escapes as
+/// `escapes` tells, opens with `#!` and holds `python` in any ASCII case in the bytes that spell
+/// its first line, by [`opening`].
+fn heads(text: &[u8], escapes: bool) -> bool {
+    text.starts_with(b"#!") && lettered(opening(text, escapes))
+}
+
+/// `words` tells whether `text` spells the interpreter's name where the word behind an `exec`
+/// or an `env` holds it: `python` and its version behind a `/`, white space or the escape of a
+/// tab, with the end of `text`, a byte that [`ends`] a word or a backslash behind the version,
+/// and with a call ahead of it by [`calls`].
+fn words(text: &[u8]) -> bool {
+    // Each name ahead of `read` was read and its line held no call, so a later name's line is
+    // searched for one from `read` on: the search reads a byte once, however many names a line
+    // holds.
+    let mut read = 0;
+    found(text, b'y', |at| {
+        // Most of a source's `y` bytes stand in another word, which the next byte tells.
+        if text.get(at + 1) != Some(&b't') {
+            return false;
+        }
+        let name = at
+            .checked_sub(1)
+            .and_then(|from| text[from..].strip_prefix(b"python"));
+        let Some(rest) = name else {
+            return false;
+        };
+        let ahead = &text[..at - 1];
+        let opens = matches!(ahead, [.., b'/'] | [.., b'\\', b't'])
+            || ahead.last().is_some_and(u8::is_ascii_whitespace);
+        let closes = |byte: &u8| ends(byte) || *byte == b'\\';
+        if !(opens && rest.get(version(rest)).is_none_or(closes)) {
+            return false;
+        }
+        let called = calls(&ahead[read..]);
+        read = ahead.len();
+        called
+    })
+}
+
+/// `calls` tells whether `ahead`, bytes of a text that end where a name opens, hold `exec` or
+/// `env` with a space, a tab or a backslash behind it on the name's line as the source spells
+/// it, or on a line before it that a backslash at its end carries on, with or without lines of
+/// white space alone between the two, which such a backslash takes as well. No line feed stands
+/// between the two in the bytes a form holds, so a call on any other line is none of the name's.
+fn calls(ahead: &[u8]) -> bool {
+    let called = |line: &[u8]| {
+        found(line, b'e', |at| {
+            let rest = &line[at..];
+            let behind = rest
+                .strip_prefix(b"exec")
+                .or_else(|| rest.strip_prefix(b"env"));
+            matches!(behind, Some([b' ' | b'\t' | b'\\', ..]))
+        })
+    };
+    let mut lines = ahead.rsplit(|&byte| byte == b'\n');
+    let mut line = lines.next().unwrap_or_default();
+    loop {
+        if called(line) {
+            return true;
+        }
+        let mut before = lines.next();
+        while before.is_some_and(|line| line.trim_ascii().is_empty()) {
+            before = lines.next();
+        }
+        match before {
+            Some(before) if carries(before) => line = before,
+            _ => return false,
+        }
+    }
+}
+
+/// `invokes` returns each line of the Rust source `held` that starts a Python interpreter by a
+/// form of a string literal's text or of the source's code, in the source's order and once
+/// each, without its line feed. A literal's text is the bytes [`spelled`] gives for the
+/// literal, and it holds one of two forms:
+///
+/// - its first line, which ends at the text's first line feed, is a script's and names the
+///   interpreter, by the test of a file's first line: `#!`, a word that does not open with `[`,
+///   and `python` in any ASCII case. A text that opens with a Rust attribute holds none, as a
+///   file that opens with one is no script;
+/// - `exec` or `env`, one space or tab or more, and the executable's word, which is the name
+///   [`starts`] reads, `python` alone or with a version, and nothing more, alone or as the last
+///   part of a path. The word ends at the text's end, at a space, a tab, a line feed and a
+///   carriage return, and at `<`, `>`, `|`, `&`, `;`, `(`, `)`, a quote mark and a backtick. A
+///   word that opens with `-` is an option and no executable. Behind `env` a word that holds
+///   `=` is an assignment and no executable; behind `exec` the word is the executable whatever
+///   `=` it holds. The form reads `exec` and `env` at any byte of the text,
+///   also at the end of a longer word, as in `pyenv python3`.
+///
+/// The second form is read in the code of the source as well, as in the tokens of a macro's
+/// call: a word of the code that ends in `exec` or `env`, one space or tab or more behind it
+/// in the source's bytes, and the executable's word by the same test, [`executed`], read in
+/// those bytes. The name of such a word is a piece of the source, so a name that stands in a
+/// comment is none.
+///
+/// A comment and a char literal hold no form. A form of `exec` or `env` stands on the line of
+/// the source that holds it, and two forms on one line are one line of the list. A form of the
+/// code stands on its line. A literal's text is read one line at a time, by [`carried`]: a
+/// line ends at a line feed of the text, which the escape `\n` spells as well, and a line that
+/// a backslash at a line's end carries on is one line. So of `"#!/bin/sh\n\`,
+/// `    exec python3 \"$@\"\n\` and `    echo done\n"` on three lines of a source the second
+/// alone is a line of the list. A form of a line of the
+/// text that stands on one line of the source stands on that line. A form of a line of the
+/// text that a backslash carries over more lines of the source than one stands on each of
+/// those lines that holds a byte of that line which the literal spells, whichever of them
+/// holds the form's own bytes: a row of the port list then stands for one line of the source
+/// alone, and a start added or rewritten on any of them is a line with no row. A line of the
+/// source that holds white space alone, which the backslash takes with the line feed, or only
+/// the backslash that carries the text on, holds no such byte. The first form stands on
+/// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
+/// absolute path in a script's text, which [`launches`] takes with the line on which the
+/// literal opens: the form stays on that line, so the one start is one finding. A
+/// literal is read for a form only where its text holds the letters as the source spells them,
+/// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
+/// is that of its own bytes. The function reads one source by its text, so these pass it: a
+/// name behind an option of `env` or of `exec`, behind an assignment of `env` or behind a quote
+/// mark, a
+/// file that the text calls by its name with neither `exec` nor `env` ahead of it, and a name
+/// that a literal spells in pieces, with another escape than [`spelled`] reads or builds at run
+/// time.
+///
+/// The pieces of the source and the two lists the reader makes of them, the places of its
+/// findings and its lines, take `most` bytes at the most together, as [`launches`] counts
+/// them: a source whose request passes that limit has no list of lines, `None`, and so has one
+/// for which the memory is refused, the memory for the copy of a literal's text among it.
+pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
+    // A source whose bytes pass neither test holds no literal that passes one, which spares
+    // each build the cutting of nearly every source. The bytes ahead of `clear` spell a first
+    // line that holds no letters, and the search goes on behind them: a literal that opens
+    // behind that line on the same source line is read by its own first line.
+    let mut clear = 0;
+    let opens = |at: usize| {
+        let quoted = at >= clear && at > 0 && held[at - 1] == b'"';
+        if !(quoted && held[at..].starts_with(b"#!")) {
+            return false;
+        }
+        // The quote of a raw literal stands behind its `r` or behind its `#` marks.
+        let escapes = !(at > 1 && matches!(held[at - 2], b'r' | b'#'));
+        let line = opening(&held[at..], escapes);
+        clear = at + line.len();
+        lettered(line)
+    };
+    if !(words(held) || found(held, b'#', opens)) {
+        return Some(Vec::new());
+    }
+    // The pieces stand in the source's order. What the pieces and the counts beside them leave
+    // of the limit is the room of the two lists below, as in `launches`.
+    let (pieces, literals) = pieces(held, most)?;
+    let slots = pieces
+        .capacity()
+        .checked_mul(size_of::<(usize, Piece<'_>)>())?;
+    let counts = literals.capacity().checked_mul(size_of::<usize>())?;
+    let mut room = most.checked_sub(slots)?.checked_sub(counts)?;
+    // The offset in the source of the first byte of `part`, a part of the source's bytes.
+    let place = |part: &[u8]| part.as_ptr().addr() - held.as_ptr().addr();
+    // The offset at which the line of the byte at `at` opens. The pieces stand in the source's
+    // order and so do the lines of a literal's text, so `at` stands at or behind each offset
+    // asked for before it, and the search reads no byte twice.
+    let (mut read, mut start) = (0, 0);
+    let mut lined = |at: usize| {
+        let feed = held[read..at].iter().rposition(|&byte| byte == b'\n');
+        start = feed.map_or(start, |feed| read + feed + 1);
+        read = at;
+        start
+    };
+    // The lines of the forms, each by the offset at which it opens. A form that stays on the
+    // line on which its literal opens can follow one on a later line of that literal, so the
+    // offsets are put in order behind the walk.
+    let mut opened: Vec<usize> = Vec::new();
+    let mut formed = |opened: &mut Vec<usize>, at: usize| match opened.last() == Some(&at) {
+        true => Some(()),
+        false => kept(opened, at, &mut room),
+    };
+    for (offset, piece) in &pieces {
+        match *piece {
+            Piece::Text(text, escapes) => {
+                let (headed, worded) = (heads(text, escapes), words(text));
+                if !(headed || worded) {
+                    continue;
+                }
+                let (from, open) = (place(text), lined(*offset));
+                // Whether the text is a script's, by its first line, and the offset in the
+                // text of the line that is read.
+                let (mut scripted, mut at) = (false, 0);
+                while at < text.len() {
+                    let rest = &text[at..];
+                    let length = if escapes {
+                        carried(rest, false)
+                    } else {
+                        let feed = rest.iter().position(|&byte| byte == b'\n');
+                        feed.map_or(rest.len(), |feed| feed + 1)
+                    };
+                    let line = &rest[..length];
+                    if at == 0 || words(line) {
+                        let spelled = spelled(line, escapes)?;
+                        let mut lines = spelled.split(|&byte| byte == b'\n');
+                        if at == 0 {
+                            let head = lines.next().unwrap_or_default();
+                            scripted = script(head);
+                            if headed && names(head) {
+                                formed(&mut opened, open)?;
+                            }
+                        }
+                        if runs(&spelled) {
+                            // An `exec` of an absolute path in a script's text is a line of
+                            // the class on a program's name, on the line on which the
+                            // literal opens.
+                            if scripted && lines.any(executes) {
+                                formed(&mut opened, open)?;
+                            } else {
+                                // Every other form stands on each line of the source that
+                                // holds a byte of this line of the text which the literal
+                                // spells. Behind the first, a line of the source opens in
+                                // the white space that the backslash ahead of it takes, and
+                                // a line that holds nothing more, or only the backslash
+                                // that carries the text on, holds no such byte.
+                                let mut on = from + at;
+                                for part in line.split_inclusive(|&byte| byte == b'\n') {
+                                    let left = match on > from + at {
+                                        true => part.trim_ascii_start(),
+                                        false => part,
+                                    };
+                                    if !matches!(left, b"" | b"\\\n" | b"\\\r\n") {
+                                        formed(&mut opened, lined(on))?;
+                                    }
+                                    on += part.len();
+                                }
+                            }
+                        }
+                    }
+                    at += length;
+                }
+            }
+            // The word that calls and the bytes behind it stand in the source as they are
+            // read. A name that is no piece of the source stands in a comment.
+            Piece::Word(word) => {
+                let assigns = word.ends_with(b"env");
+                let behind = &held[place(word) + word.len()..];
+                let called = (assigns || word.ends_with(b"exec")).then_some(behind);
+                let executable = called.and_then(|behind| executed(behind, assigns));
+                let named = executable.is_some_and(|word| {
+                    let name = word.rsplit(|&byte| byte == b'/').next();
+                    let at = |offset: &(usize, Piece<'_>)| offset.0;
+                    name.is_some_and(|name| pieces.binary_search_by_key(&place(name), at).is_ok())
+                });
+                if named {
+                    formed(&mut opened, lined(*offset))?;
+                }
+            }
+            Piece::Mark(_) => {}
+        }
+    }
+    opened.sort_unstable();
+    opened.dedup();
+    let mut lines = Vec::new();
+    for from in opened {
+        let length = held[from..].iter().position(|&byte| byte == b'\n');
+        let line = &held[from..from + length.unwrap_or(held.len() - from)];
+        kept(&mut lines, line, &mut room)?;
+    }
+    Some(lines)
+}
+
+/// `forms` returns each line of the entry at `path` with the bytes `held` that [`invokes`]
+/// takes, where the entry is a Rust source outside the rule's own two directories, and no line
+/// for any other entry but a shell text in a file whose name ends in `.rs`, which
+/// [`bounded`] tells by the file's first line and reads line by line as well: of such a file
+/// it returns the lines that [`starts`] takes with those that [`invokes`] takes outside the
+/// rule's own two directories, each once and in the file's order. It reads the source as
+/// [`bounded`] does, behind an interpreter line
+/// where one opens it. The lines are the source's starting lines with the precedence of the
+/// class on a program's name set aside: a line that [`launches`] takes as well stands among
+/// them, where [`bounded`] gives it as a finding of that class alone, and a line that
+/// [`launches`] alone takes does not.
+///
+/// The range check asks it, through `started_of` of `tree.rs`, of a file of a commit's first
+/// parent in which the read found a line of the class, at the path of a row that the commit's
+/// list gains. A line that both readings take then counts as a line the parent holds, so its
+/// row enters where the commit takes the cause of the class's finding away and keeps the line.
+/// A shell text can hold a line of the class, on a line that the shell reads as a comment, and
+/// the lines that [`starts`] takes of it count beside that line as they count without it.
+///
+/// `None` stands for a source whose pieces or lists [`invokes`] does not hold within
+/// [`SCRATCH`] bytes, and for a shell text whose list of lines takes more than that or is
+/// refused its memory.
+pub fn forms<'a>(path: &[u8], held: &'a [u8]) -> Option<Vec<&'a [u8]>> {
+    let first = held.split(|&byte| byte == b'\n').next().unwrap_or_default();
+    let (text, own) = (
+        source(path) && shell(path, first),
+        OWN.iter().any(|own| path.starts_with(own)),
+    );
+    if !source(path) || own && !text {
+        return Some(Vec::new());
+    }
+    let behind = if interpreted(held) {
+        &held[first.len()..]
+    } else {
+        held
+    };
+    let invoked = match own {
+        true => Vec::new(),
+        false => invokes(behind, SCRATCH)?,
+    };
+    if !text {
+        return Some(invoked);
+    }
+    // Both lists stand in the file's order, and a line of `invokes` opens where a line of the
+    // file opens, so one walk of the file's lines gives each line of either once.
+    let (mut lines, mut room) = (Vec::new(), SCRATCH);
+    let mut invoked = invoked.into_iter().peekable();
+    for line in held.split(|&byte| byte == b'\n') {
+        let formed = invoked.next_if(|taken| taken.as_ptr() == line.as_ptr());
+        if formed.is_some() || starts(line) {
+            kept(&mut lines, line, &mut room)?;
+        }
+    }
+    Some(lines)
+}
+
+/// `copied` returns a copy of `bytes`, and [`Spent::Room`] where the allocator refuses the
+/// copy's reservation.
+pub fn copied(bytes: &[u8]) -> Result<Vec<u8>, Spent> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len())
+        .map_err(|_| Spent::Room)?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
 }
 
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
@@ -1057,13 +2066,66 @@ pub fn findings(path: &[u8], held: Option<&[u8]>) -> Result<Vec<Finding>, Spent>
 /// [`bounded`] charges twice [`ALLOCATION`] per finding because `Finding::Starts` owns two buffers.
 const ALLOCATION: usize = 32;
 
+/// `interpreted` tells whether the Rust source `held` opens with an interpreter line as the
+/// compiler tells one: behind a byte order mark or none the source opens with `#!`, and the
+/// first byte behind that `#!` which is neither Rust's white space nor part of a comment that
+/// is no doc comment is no `[`, which would open an inner attribute. The compiler reads past
+/// the line's end for that byte, and so does this function. A line comment is a doc comment
+/// where it opens with `//!`, or with `///` and no fourth `/`; a block comment is one where it
+/// opens with `/*!`, or with `/**` and neither a third `*` nor a `/` behind it. A block comment
+/// holds the comments nested in it, and one that never closes runs to the source's end.
+fn interpreted(held: &[u8]) -> bool {
+    let mark = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
+    let Some(mut rest) = held[mark..].strip_prefix(b"#!") else {
+        return false;
+    };
+    loop {
+        rest = match rest {
+            [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', behind @ ..] => behind,
+            [b'/', b'/', b'!', ..] | [b'/', b'*', b'!', ..] => return true,
+            [b'/', b'/', b'/', behind @ ..] if behind.first() != Some(&b'/') => return true,
+            [b'/', b'*', b'*', behind @ ..] if !matches!(behind.first(), Some(b'*' | b'/')) => {
+                return true;
+            }
+            [b'/', b'/', ..] => {
+                let end = rest.iter().position(|&byte| byte == b'\n');
+                &rest[end.unwrap_or(rest.len())..]
+            }
+            [b'/', b'*', ..] => {
+                let (mut depth, mut end) = (1_usize, 2);
+                while depth > 0 && end < rest.len() {
+                    let (opens, closes) = (
+                        rest[end..].starts_with(b"/*"),
+                        rest[end..].starts_with(b"*/"),
+                    );
+                    depth = depth + usize::from(opens) - usize::from(closes);
+                    end += if opens || closes { 2 } else { 1 };
+                }
+                &rest[end..]
+            }
+            _ if blank(rest) > 0 => &rest[blank(rest)..],
+            _ => return rest.first() != Some(&b'['),
+        };
+    }
+}
+
 /// `bounded` returns the findings of the entry at `path` and charges each finding to `room`.
 /// When `held` is `None`, only `Finding::Named` and `Finding::Shell` can match.
 /// A charge is the size of a `Finding`, twice [`ALLOCATION`], and the bytes the finding copies.
 /// The copied bytes are the path and, for `Finding::Starts` and `Finding::Launches`, the
 /// matching line.
-/// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and
-/// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] does not hold.
+/// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and at
+/// the first finding for whose place among the findings, or for whose copy of the path or of
+/// the line, the allocator refuses the reservation: a finding of a path or of a line takes its
+/// place and its copies ahead of its charge, and the shell finding its place ahead of the
+/// charge and the copy that [`shells`] makes. It returns
+/// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] or [`invokes`] does
+/// not hold. Of a Rust source that opens with an interpreter line, by [`interpreted`], both
+/// read the bytes behind that line, and the check of a file's first line reads the line.
+/// A file whose name ends in `.rs` and whose first line is a shell's, by [`shell`], is a shell
+/// text: [`starts`] reads it line by line, and the two read it behind that as they read a Rust
+/// source, where a line that [`starts`] took is that one finding. A comment line of the shell
+/// that holds a form of either is a finding by that.
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
@@ -1075,41 +2137,103 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         Ok(())
     };
     let mut found = Vec::new();
+    // The shell finding takes its place among the findings behind a reservation that can
+    // fail, ahead of its charge.
+    let shelled =
+        |mut found: Vec<Finding>, first: &[u8], room: &mut u64| -> Result<Vec<Finding>, Spent> {
+            let places = usize::from(shell(path, first));
+            found.try_reserve(places).map_err(|_| Spent::Room)?;
+            found.extend(shells(path, first, room)?);
+            Ok(found)
+        };
+    // A finding of a path takes its place among the findings and its copy of the path behind
+    // reservations that can fail, and its charge comes last.
+    let mut pathed =
+        |found: &mut Vec<Finding>, class: fn(Vec<u8>) -> Finding| -> Result<(), Spent> {
+            found.try_reserve(1).map_err(|_| Spent::Room)?;
+            let place = copied(path)?;
+            charged(path.len())?;
+            found.push(class(place));
+            Ok(())
+        };
     let named = |ending: &&str| {
         let from = path.len().saturating_sub(ending.len());
         path[from..].eq_ignore_ascii_case(ending.as_bytes())
     };
     if ENDINGS.iter().any(named) {
-        charged(path.len())?;
-        found.push(Finding::Named(path.to_vec()));
+        pathed(&mut found, Finding::Named)?;
     }
     let Some(held) = held else {
-        found.extend(shells(path, b"", room)?);
-        return Ok(found);
+        return shelled(found, b"", room);
     };
     let mut lines = held.split(|&byte| byte == b'\n');
     let first = lines.next().unwrap_or_default();
-    let letters = |piece: &[u8]| piece.eq_ignore_ascii_case(b"python");
-    if script(first) && first.windows(6).any(letters) {
-        charged(path.len())?;
-        found.push(Finding::Interpreter(path.to_vec()));
+    if names(first) {
+        pathed(&mut found, Finding::Interpreter)?;
     }
-    if scanned(path, first) {
+    // A line of a file read whole can be as long as the file, so the finding's place and its
+    // two copies stand behind reservations that can fail as well, and its charge comes last.
+    let mut lined = |found: &mut Vec<Finding>,
+                     line: &[u8],
+                     class: fn(Vec<u8>, Vec<u8>) -> Finding|
+     -> Result<(), Spent> {
+        found.try_reserve(1).map_err(|_| Spent::Room)?;
+        let (place, text) = (copied(path)?, copied(line)?);
+        charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
+        found.push(class(place, text));
+        Ok(())
+    };
+    // The word stands in a Rust source's module names, recorded arguments and comments, which
+    // start nothing, so a Rust source is read by its own two readings alone. A file whose name
+    // ends in `.rs` and whose first line is a shell's is a shell text: the two readings cut it
+    // by Rust's comments and quotes, where a `/*`, a `//` or a quote mark of a shell line hides
+    // what follows, so it is read line by line as well, as a file of any other name with that
+    // first line is. The compiler reads no token of an interpreter line, so such a file can be
+    // a Rust source too, in which the line scan takes an attribute's line for a comment: the
+    // two readings read it below as they read each Rust source.
+    let text = source(path) && shell(path, first);
+    if text || !source(path) && scanned(path, first) {
         for line in std::iter::once(first).chain(lines) {
             if starts(line) {
-                charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
-                found.push(Finding::Starts(path.to_vec(), line.to_vec()));
+                lined(&mut found, line, Finding::Starts)?;
             }
         }
     }
+    // A line of a shell text that the line scan took is that one finding, and each other line
+    // of the two readings is a finding of its reading's class. The cost is a comment line of
+    // the shell that holds a form of either reading, which is a finding.
+    let given = |line: &[u8]| text && starts(line);
     if source(path) {
-        for line in launches(held, SCRATCH).ok_or(Spent::Scratch)? {
-            charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
-            found.push(Finding::Launches(path.to_vec(), line.to_vec()));
+        // The compiler reads no token of an interpreter line that opens a source, where a
+        // quote or the opening of a comment would take the code below it, so both readings
+        // are handed the bytes behind that line. Their lines stay lines of the source.
+        let held = if interpreted(held) {
+            &held[first.len()..]
+        } else {
+            held
+        };
+        let launched = launches(held, SCRATCH).ok_or(Spent::Scratch)?;
+        for line in &launched {
+            if !given(line) {
+                lined(&mut found, line, Finding::Launches)?;
+            }
+        }
+        // A line that names an interpreter as a program to start is a finding of that class
+        // alone, so one line gives one fault. Both readings give their lines in the source's
+        // order.
+        let classed = |line: &[u8]| {
+            let place = |taken: &&[u8]| taken.as_ptr();
+            launched.binary_search_by_key(&line.as_ptr(), place).is_ok()
+        };
+        if !OWN.iter().any(|own| path.starts_with(own)) {
+            for line in invokes(held, SCRATCH).ok_or(Spent::Scratch)? {
+                if !classed(line) && !given(line) {
+                    lined(&mut found, line, Finding::Starts)?;
+                }
+            }
         }
     }
-    found.extend(shells(path, first, room)?);
-    Ok(found)
+    shelled(found, first, room)
 }
 
 /// `shells` returns the `Finding::Shell` of the entry at `path` where [`shell`] takes it, by
@@ -1237,7 +2361,11 @@ pub fn spared<K: Ord>(counts: &mut [(K, usize)], key: &K) -> bool {
 /// charged to `room` as it is written, its bytes and [`LINE`], and [`Spent::Room`] stands for the
 /// lines of a tree that the room does not hold. The count of the rows of `left` is a list of
 /// [`counted`], charged to `spare`, and [`Spent::Listed`] stands for a count that it does not
-/// hold.
+/// hold. The text of one fault, with its line cut at `most`, and then its path, cut at `most`
+/// as well, are built ahead of their charge, so `most` bounds the part of a line or of a path
+/// that is built uncharged at one time, beside the fault's fixed words and the count of the
+/// bytes left out. It bounds no other memory: the list of the faults grows with their count.
+/// The function takes `most` as its caller gives it, with no ceiling of its own.
 pub fn faults_within(
     found: &[Finding],
     left: &[(&str, &str)],
@@ -1362,5 +2490,108 @@ pub fn listed(source: &str, spare: &mut usize) -> Option<Result<Vec<(String, Str
         if stored(&mut rows, path, line, spare).is_none() {
             return Some(Err(Spent::Listed));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Finding, Spent, bounded, forms};
+    use crate::heap::limited;
+
+    /// The reading that the range check asks of a first parent's file gives, for a shell text
+    /// in a file whose name ends in `.rs`, the lines that the line scan takes with the lines
+    /// that the reading of a Rust source's forms takes, each once and in the file's order, and
+    /// no line that the class on a program's name alone takes. The lines are written by hand
+    /// from the file: the attribute's line holds a start of the class alone, the second a form
+    /// of a literal's text that the line scan does not take, the third the bare name, which no
+    /// form takes, and the fourth both. A reading that gives no line for a shell text drops
+    /// the three, one of the forms alone drops the third, and one that adds both lists gives
+    /// the fourth twice. In one of the rule's own two directories, where no form is read, a
+    /// shell text of the first three of those lines gives the third alone, the line of the
+    /// line scan: a reading that asks the forms there gives the second as well. The fourth
+    /// line behind a first line that is no shell's stands in a Rust source, and is the one
+    /// line of the reading there.
+    #[test]
+    fn the_reading_of_a_first_parent_s_source_gives_the_lines_of_a_shell_text_once_each() {
+        let classed: &[u8] =
+            br##"#[cfg(unix)] fn run() { std::process::Command::new("python3"); }"##;
+        let formed: &[u8] = br##"#[cfg(unix)] fn plant() { write("exec\tpython3 tool"); }"##;
+        let (named, line): (&[u8], &[u8]) = (b"python3 tools/demo", b"exec python3 tool");
+        let path = b"tools/exec.rs";
+        let text = [&b"#!/bin/sh"[..], classed, formed, named, line, b""].join(&b"\n"[..]);
+        assert_eq!(forms(path, &text), Some(vec![formed, named, line]));
+        let own = b"crates/kestrike-tools/tests/no_python/shapes.rs";
+        let text = [&b"#!/bin/sh"[..], classed, formed, named, b""].join(&b"\n"[..]);
+        assert_eq!(forms(own, &text), Some(vec![named]));
+        let held = |first: &[u8]| [first, b"\n", line, b"\n"].concat();
+        assert_eq!(forms(path, &held(b"#!/bin/sh")), Some(vec![line]));
+        assert_eq!(forms(path, &held(b"#!/usr/bin/env run")), Some(vec![line]));
+    }
+
+    /// The place of an entry's shell finding among its findings, and the copy of the path of a
+    /// finding of a path, stand behind reservations that can fail. A shell file of 128 lines
+    /// that each start an interpreter gives 128 findings of a line, which fill the 128 places
+    /// of the list, so the shell finding asks for the list's growth to 256 places. The limit
+    /// refuses a request above the bytes of 128 places, so it refuses that growth alone: each
+    /// copy of the path and of a line is shorter, and the file of 127 such lines gives its 128
+    /// findings under the same limit. The entry ends with the cause of a spent room, and the
+    /// room holds the charges of the 128 findings of a line and none for the shell finding: a
+    /// charge is the size of a finding, 32 bytes for the allocator's record of each of its two
+    /// buffers, and the bytes it copies. A path longer than the limit ends an entry whose name
+    /// is a Python file's, and one whose first line names an interpreter, the same way, with
+    /// no charge. A reading that extends the list by the shell finding, or copies such a path,
+    /// with no reservation ends the test executable at the refused request.
+    #[test]
+    fn a_refused_place_of_a_shell_finding_and_a_refused_copy_of_a_path_are_a_spent_room() {
+        let limit = 128 * size_of::<Finding>();
+        let read = |path: &[u8], held: Option<&[u8]>| {
+            let mut room = u64::MAX;
+            let found = limited(limit, || bounded(path, held, &mut room));
+            (found.map(|found| found.len()), u64::MAX - room)
+        };
+        let (path, line) = (b"tools/run.sh", b"python3 tool");
+        let lines = |count: usize| [line.as_slice(), b"\n"].concat().repeat(count);
+        let record = size_of::<Finding>() + 2 * 32;
+        let charge = (record + path.len() + line.len()) as u64;
+        let shell = (record + path.len()) as u64;
+        assert_eq!(
+            read(path, Some(&lines(127))),
+            (Ok(128), 127 * charge + shell)
+        );
+        assert_eq!(
+            read(path, Some(&lines(128))),
+            (Err(Spent::Room), 128 * charge)
+        );
+        let long = [vec![b'a'; limit], b".py".to_vec()].concat();
+        assert_eq!(read(&long, None), (Err(Spent::Room), 0));
+        let script = b"#!/usr/bin/python3\n";
+        assert_eq!(
+            read(&long[..limit + 1], Some(script)),
+            (Err(Spent::Room), 0)
+        );
+    }
+
+    /// The copy of a finding's line stands behind a reservation that can fail, and a line
+    /// whose copy the memory grants is a finding whatever its length. The file is one starting
+    /// line of 4,104 bytes. Under a limit of one byte less than the line the copy is the one
+    /// request of the thread that the limit refuses: the entry ends with the cause of a spent
+    /// room, and the room holds what it held. With no limit the same entry gives the line, and
+    /// the room holds its charge: the size of a finding, 32 bytes for the allocator's record
+    /// of each of its two buffers, and the bytes of the path and of the line. A reading that
+    /// copies the line by an allocation that aborts ends the test executable at the refused
+    /// request.
+    #[test]
+    fn a_refused_copy_of_a_line_is_a_spent_room_and_a_granted_one_is_the_line_s_finding() {
+        let path = b"scripts/run";
+        let line = [b"python3 ".as_slice(), &[b'x'; 4096]].concat();
+        let mut room = u64::MAX;
+        let refused = limited(line.len() - 1, || bounded(path, Some(&line), &mut room));
+        assert_eq!((refused, room), (Err(Spent::Room), u64::MAX));
+        let granted = bounded(path, Some(&line), &mut room);
+        let charge = (size_of::<Finding>() + 2 * 32 + path.len() + line.len()) as u64;
+        assert_eq!(
+            (granted, u64::MAX - room),
+            (Ok(vec![Finding::Starts(path.to_vec(), line)]), charge)
+        );
     }
 }

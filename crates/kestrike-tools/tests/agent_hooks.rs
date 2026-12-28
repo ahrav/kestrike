@@ -259,10 +259,16 @@ impl Repo {
 
     /// `commit` commits the index with no hook, also where it holds no change.
     fn commit(&self) {
-        let done =
-            run(self
-                .authored()
-                .args(["commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]));
+        let done = run(
+            crate::git_support::unmaintained(&mut self.authored()).args([
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--no-verify",
+                "-m",
+                "x",
+            ]),
+        );
         assert_eq!(done.code, Some(0), "git commit: {done}");
     }
 }
@@ -876,6 +882,20 @@ fn the_staged_scan_reads_the_whole_index_from_a_directory_below_the_top() {
     }
 }
 
+/// `stable_pins` lists each stable toolchain that the workflow text `text` pins, in the text's order. A
+/// pin is the text between `STABLE: "` and the next quote on a line that only blanks open, as the
+/// launcher reads it; a comment may follow the closing quote.
+pub(crate) fn stable_pins(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            line.trim_start_matches([' ', '\t'])
+                .strip_prefix("STABLE: \"")
+        })
+        .filter_map(|rest| rest.split_once('"'))
+        .map(|(pin, _)| pin.to_owned())
+        .collect()
+}
+
 /// The workflow `tracker-references` installs the stable toolchain that `agent-checks.yml` pins
 /// and then starts the tool on the head's tree.
 #[test]
@@ -883,30 +903,18 @@ fn the_tracker_workflow_installs_the_pinned_stable_and_scans_the_head() {
     let read = |name: &str| {
         fs::read_to_string(top().join(".github/workflows").join(name)).expect("the workflow reads")
     };
-    // A pin is the text between `STABLE: "` and the next quote on a line that only blanks open,
-    // as the launcher reads it; a comment may follow the closing quote.
-    let pins = |text: &str| -> Vec<String> {
-        text.lines()
-            .filter_map(|line| {
-                line.trim_start_matches([' ', '\t'])
-                    .strip_prefix("STABLE: \"")
-            })
-            .filter_map(|rest| rest.split_once('"'))
-            .map(|(pin, _)| pin.to_owned())
-            .collect()
-    };
     assert_eq!(
-        pins("  STABLE: \"1.2.3\" # the pin\n# STABLE: \"0\"\n"),
+        stable_pins("  STABLE: \"1.2.3\" # the pin\n# STABLE: \"0\"\n"),
         ["1.2.3"]
     );
-    let pinned = pins(&read("agent-checks.yml"));
+    let pinned = stable_pins(&read("agent-checks.yml"));
     assert_eq!(
         pinned.len(),
         1,
         "agent-checks.yml pins one stable toolchain"
     );
     let workflow = read("tracker-references.yml");
-    assert_eq!(pins(&workflow), pinned);
+    assert_eq!(stable_pins(&workflow), pinned);
     // The steps of the one job, each from its `- ` to the next, with comment lines left out.
     let live: Vec<&str> = workflow
         .lines()
@@ -1033,7 +1041,13 @@ fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone(
     passes(&["symbolic-ref", "HEAD", "refs/heads/first"]);
     fs::write(repo.path.join("tracked.txt"), "tracked\n").expect("the file is written");
     passes(&["add", "--", "tracked.txt"]);
-    passes(&["commit", "-q", "-m", "base"]);
+    passes(
+        &[
+            &crate::git_support::UNMAINTAINED[..],
+            &["commit", "-q", "-m", "base"],
+        ]
+        .concat(),
+    );
     passes(&["branch", "other"]);
     let snapshot = || index_and_worktree(&repo.path, &git);
     let head_of = |state: &State| {
@@ -1140,7 +1154,13 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
         fs::write(repo.path.join(name), text).expect("the file is written");
         passes(&["add", "--", name]);
     }
-    passes(&["commit", "-q", "-m", "base"]);
+    passes(
+        &[
+            &crate::git_support::UNMAINTAINED[..],
+            &["commit", "-q", "-m", "base"],
+        ]
+        .concat(),
+    );
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(repo.path.join("flagged.txt"), text).expect("the file is written");
         passes(&["stash", "-q"]);

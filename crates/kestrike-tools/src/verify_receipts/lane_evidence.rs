@@ -42,7 +42,10 @@ fn fixed(job: &str, qualified: bool, fuzz: bool) -> Vec<&'static str> {
         }
         "quint" => with(&IDENTIFIED, &["quint.txt", "results.json"]),
         "tlc" => with(&IDENTIFIED, &["tlc.txt", "results.json"]),
-        "kani" => with(&IDENTIFIED, &["kani-list.json", "Cargo.lock"]),
+        "kani" => with(
+            &IDENTIFIED,
+            &["kani-list.json", "kani-list.d", "Cargo.lock"],
+        ),
         "rc11" | "genmc" => IDENTIFIED.to_vec(),
         "verus" => with(
             &IDENTIFIED,
@@ -57,7 +60,7 @@ fn fixed(job: &str, qualified: bool, fuzz: bool) -> Vec<&'static str> {
         "asan" => with(&with(&REPORTED, &["qualified.json"]), &SELECTED),
         _ if fuzz => FUZZ.to_vec(),
         _ if qualified => with(&REPORTED, &SELECTED),
-        "loom" => with(&REPORTED, &SELECTED),
+        "loom" => with(&with(&REPORTED, &["loom-env.txt"]), &SELECTED),
         "workspace" => with(
             &with(&REPORTED, &["unheld.txt", "contract.txt", "peak-rss.txt"]),
             &SELECTED,

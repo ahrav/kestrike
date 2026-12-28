@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-fresh-first-acquisition-order-and-crash-fence-bounds",
+  "kind": "contract-change",
+  "changed": "The invariant bounded the fence of a fresh first acquisition at FENCE_ROUNDS fence steps per page. Fencing::fenced bounds a fence by a budget of store calls, FENCE_ROUNDS times the calls of one pass over every page, and behind a pass with a throttled write by FENCE_SPAN_US on the store class's clock, so a page can take more than FENCE_ROUNDS fence steps. The clause now names those two bounds; the record a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call states them with their cases.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fresh-first-acquisition-order-and-crash"
+  }
+}

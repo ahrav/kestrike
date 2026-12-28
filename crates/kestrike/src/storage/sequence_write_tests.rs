@@ -15,8 +15,8 @@
 //! at the writes' terminals; and a volume without a sequence arena, which
 //! refuses a multi-extent fill that the same volume with an arena reserves.
 
-use super::attempt::CacheVersion;
-use super::attempt_tests::{begin, departed, live, records, service};
+use super::attempt::{CacheVersion, FillHold};
+use super::attempt_tests::{begin, departed, gate, live, records, service, shard_control};
 use super::claim_exit_tests::{
     FILLING, FREE, PARKED, conserved_after_service, conserved_at, judged,
 };
@@ -31,6 +31,7 @@ use super::ledger::SlotPartition;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
 use super::owner_fixture::{fill_holds, units_free, write_holds};
+use super::place_claim::Claimed;
 use super::publish_tests::{
     PAGE, RETRIES, TRIES, budget, index_config, storage_config, storage_from,
 };
@@ -43,9 +44,11 @@ use super::{
     Admitted, FillAttempt, FillPublishError, PlacingFill, ReadStatus, ReceiveError, WorkBudget,
     WritableFill,
 };
-use crate::index::{IndexConfig, Key};
+use crate::index::{IndexConfig, Key, ShardIndex};
 
 const METADATA: usize = 24;
+/// The one shard of [`storage`]'s index.
+const SHARD: ShardIndex = ShardIndex(0);
 
 /// An indexed storage of 768 units and eight slots whose largest object has
 /// three extents, with one sequence arena root and two fill records.
@@ -1453,6 +1456,155 @@ fn a_complete_placement_refused_for_budget_at_each_revalidation_step_returns_its
         "premise: the revalidation's six steps"
     );
     fill.abort();
+}
+
+/// What a shard hold claims for its fill.
+#[derive(Debug, PartialEq)]
+struct HoldClaims {
+    /// Every lease credit in use, a registered lookup's among them. The fixture
+    /// is fresh, so none but its one fill can hold a credit.
+    credits: usize,
+    /// The place that each fill record's place word names.
+    places: Vec<Option<Claimed>>,
+    /// The shard's additional-key claims.
+    reserved: usize,
+}
+
+/// Runs `with` on the fill table's hold under the shard gate. The caller
+/// chooses the words it reads or writes, so the reading and a hand-written
+/// place word each name the place words themselves.
+fn with_fill_hold<R>(
+    storage: &Storage<TestPlatform>,
+    with: impl FnOnce(FillHold<'_, '_>) -> R,
+) -> R {
+    let table = storage.fill_table(SHARD).unwrap();
+    let _held = gate(storage).try_lock().expect("the shard gate is free");
+    // SAFETY: `fill_table` returned `table`, so the storage is live and
+    // `table` is one of its root image's fill tables; `SHARD` is shard zero,
+    // whose gate `_held` holds until `with` returns, so the `&mut`s formed
+    // here are the only references into the keys, fingerprints and place words.
+    with(unsafe { storage.fill_hold(table) })
+}
+
+/// Beside a held shard gate the helper ends the test and borrows nothing: the
+/// contract of `fill_hold` asks for that gate for the whole borrow.
+#[test]
+#[should_panic(expected = "the shard gate is free")]
+fn a_fill_hold_borrow_beside_a_held_shard_gate_ends_the_test() {
+    let storage = storage();
+    let _held = gate(&storage).try_lock().unwrap();
+    with_fill_hold(&storage, |_| ());
+}
+
+fn hold_claims(storage: &Storage<TestPlatform>) -> HoldClaims {
+    HoldClaims {
+        credits: storage.lease_report().unwrap().reserved,
+        places: with_fill_hold(storage, |hold| {
+            hold.places.iter().map(|&word| Claimed::of(word)).collect()
+        }),
+        reserved: storage.shard_report(SHARD).unwrap().reserved,
+    }
+}
+
+/// Completes a placement on the fresh, open `storage`, reads the claims,
+/// closes the storage and has the placement's shard hold refused `Closed` by
+/// the check under the shard gate. Returns the claims read ahead of the
+/// close, which are none.
+fn refuse_hold_closed(storage: &Storage<TestPlatform>) -> HoldClaims {
+    assert!(!storage.is_closed(), "premise: the admission is open");
+    let (_, placing) = placed_whole(storage);
+    let ahead = hold_claims(storage);
+    assert_eq!(
+        ahead,
+        HoldClaims {
+            credits: 0,
+            places: vec![None; 2],
+            reserved: 0
+        },
+        "premise: nothing is claimed ahead of the hold"
+    );
+    storage.close();
+    assert!(storage.is_closed(), "premise: the admission is closed");
+    let taken = super::probe::counts().gate_taken;
+    assert_eq!(
+        placing.reserve_storage(TRIES, &mut budget()).err(),
+        Some(super::FillReserveError::Closed),
+        "premise: the closed storage refuses the hold"
+    );
+    assert!(
+        super::probe::counts().gate_taken > taken,
+        "premise: the hold took the shard gate ahead of its refusal"
+    );
+    ahead
+}
+
+/// Names every reading that differs between `ahead` and `behind`.
+fn moved_claims(ahead: &HoldClaims, behind: &HoldClaims) -> Vec<&'static str> {
+    [
+        ("the credit count", ahead.credits != behind.credits),
+        ("a place word", ahead.places != behind.places),
+        (
+            "the shard's reserved count",
+            ahead.reserved != behind.reserved,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(reading, moved)| moved.then_some(reading))
+    .collect()
+}
+
+/// Fails with the name of every reading that a refused hold moved.
+fn judge_refused_hold(ahead: &HoldClaims, behind: &HoldClaims) {
+    let moved = moved_claims(ahead, behind);
+    assert!(
+        moved.is_empty(),
+        "the refused hold moved {}: {ahead:?} ahead of it, {behind:?} behind it",
+        moved.join(", ")
+    );
+}
+
+/// A complete placement's shard hold claims two `Shared` lease credits and an
+/// index place only behind its check, whose first read is the cutoff that
+/// `Storage::close` stores. The credits belong to the fill's owner, and a
+/// refused hold builds none. Behind a hold refused `Closed` the credit count,
+/// the place words and the shard's `reserved` count read as they did ahead of
+/// the close.
+#[test]
+fn a_complete_placement_refused_closed_takes_no_credit_and_names_no_place() {
+    let storage = storage();
+    let ahead = refuse_hold_closed(&storage);
+    judge_refused_hold(&ahead, &hold_claims(&storage));
+}
+
+/// Two credits, a place word that names a pair and one additional-key claim,
+/// each written by hand behind the refusal, are what a hold that claims ahead
+/// of its check leaves beside its pending pair. Each write moves its own
+/// reading and no other, and the judgment names all three. Each write names
+/// its word apart from the reading: the lease controls' count, the hold's
+/// place words and the shard control's count. A reading that takes another
+/// word stays as it was behind that write and fails the check there.
+#[test]
+#[should_panic(
+    expected = "the refused hold moved the credit count, a place word, the shard's reserved count:"
+)]
+fn negative_control_claims_left_behind_a_refused_hold_fail_by_the_name_of_each_reading() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let storage = storage();
+    let ahead = refuse_hold_closed(&storage);
+    storage.leases().reserved.fetch_add(2, Relaxed);
+    let credited = hold_claims(&storage);
+    assert_eq!(moved_claims(&ahead, &credited), ["the credit count"]);
+    let named = Claimed { bucket: 0, pair: 0 };
+    with_fill_hold(&storage, |hold| hold.places[0] = named.word());
+    let placed = hold_claims(&storage);
+    assert_eq!(moved_claims(&credited, &placed), ["a place word"]);
+    shard_control(&storage).reserved.fetch_add(1, Relaxed);
+    let counted = hold_claims(&storage);
+    assert_eq!(
+        moved_claims(&placed, &counted),
+        ["the shard's reserved count"]
+    );
+    judge_refused_hold(&ahead, &counted);
 }
 
 /// Aborting a placement with extents placed refunds the unplaced charge at

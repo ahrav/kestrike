@@ -1,10 +1,12 @@
 //! The record's cases: one JSON object with both headers and each part's figures, read back with the measure
 //! reader and compared with the fixture's layout.
 
+use crate::heap::limited;
 use crate::measure::reader::{Value, parse};
 use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::allowance::Given;
 use crate::tools::measure_raw_pair::allowance::tests::given;
+use crate::tools::measure_raw_pair::derive::Roomless;
 use crate::tools::measure_raw_pair::derive::tests::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
     COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
@@ -19,7 +21,8 @@ use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Snapshot, Which};
 /// The record of the two files under the four values the cases pass and the fixture's reference: the
 /// fixture headers' commit and patch set.
 fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
-    super::text(workload, volume, wire, &given(), (COMMIT, PATCHES))
+    let text = super::text(workload, volume, wire, &given(), (COMMIT, PATCHES));
+    text.expect("the lists of a part's latencies find memory")
 }
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
@@ -114,7 +117,9 @@ fn bytes(section: &[usize], rows: usize) -> u64 {
 /// holds both operations with no rate, its reads and hits with the large object's counts, median and p99, and
 /// each operation of either file with each class's counts, median, p90 and p99: the device's and the
 /// transport's, the wire's medians being the ones the latency lines add. A rate
-/// part holds its one operation with its rate: every rate row of the fixture lasts half its gap, and each part
+/// part holds its one operation with its rate: every rate row of the wire's fixture lasts half its gap, and
+/// every row of a batch of the volume's half of the batch's rows' gaps, the four gaps of a part at depth 4,
+/// so a read of that part lasts 2,000 microseconds and a write 5,000. Each part
 /// carries its rows' body bytes in one second, at depth 1 and at depth 4, on both files. A write that ends
 /// behind its part's second counts for no rate.
 #[test]
@@ -129,7 +134,7 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
     let reference =
         format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
     assert!(record.starts_with("{\"kind\":\"io2\",\"volume\":{") && record.ends_with(&reference));
-    let other = super::text(&workload(), &volume, &wire, &given(), (PATCHES, COMMIT));
+    let other = super::text(&workload(), &volume, &wire, &given(), (PATCHES, COMMIT)).unwrap();
     let (body, swapped) = (
         record.strip_suffix(&reference),
         other.len() - reference.len(),
@@ -231,17 +236,17 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
     };
     let (saturation, load) = (&taped.saturation, &taped.load);
     let names = |which: Which| which.parts().map(|name| Value::Text(name.to_owned()));
-    for (file, which, rows) in [
-        (device, Which::Volume, [250, 1000, 250, 400]),
-        (transport, Which::Wire, [250, 500, 250, 800]),
+    for (file, which, rows, batch) in [
+        (device, Which::Volume, [250, 1000, 250, 400], 4),
+        (transport, Which::Wire, [250, 500, 250, 800], 1),
     ] {
         let [below, above] = which.ops();
         let failed = which.failed();
         let expected = [
             (below, rated(rows[0], 2000, saturation)),
-            (below, rated(rows[1], 500_000 / rows[1], saturation)),
+            (below, rated(rows[1], batch * 500_000 / rows[1], saturation)),
             (above, rated(rows[2], 2000, load)),
-            (above, rated(rows[3], 500_000 / rows[3], load)),
+            (above, rated(rows[3], batch * 500_000 / rows[3], load)),
         ];
         for (at, (op, expected)) in expected.into_iter().enumerate() {
             let part = at + 1;
@@ -661,7 +666,7 @@ fn each_rate_part_of_the_wire_holds_the_readings_of_the_regime_s_rule() {
         share: (3, 7),
         rule: "another rule".to_owned(),
     };
-    let record = super::text(&workload(), &volume, &wire, &other, (COMMIT, PATCHES));
+    let record = super::text(&workload(), &volume, &wire, &other, (COMMIT, PATCHES)).unwrap();
     let stated = "\"allowance\":{\"rule\":\"another rule\",\
                   \"sustained_bits_per_s\":1000000000,\"peak_bits_per_s\":1500000000,\"share\":[3,7],\
                   \"hit\":{\"cap_bytes_per_s\":121297395,\"peak_bytes_per_s\":181946093,\
@@ -715,6 +720,7 @@ fn a_part_s_rate_and_tenths_stand_over_the_workload_s_span() {
         &given(),
         (COMMIT, PATCHES),
     );
+    let record = record.unwrap();
     let texts = [
         r#"{"client":[7,0,0,0,0],"owner":null}"#,
         r#"{"client":[12,0,0,0,0],"owner":null}"#,
@@ -849,6 +855,7 @@ fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
         &given(),
         (COMMIT, PATCHES),
     );
+    let record = record.unwrap();
     let count = |text: &str| record.matches(text).count();
     assert_eq!(count(" is a control: "), 2);
     for (control, counter) in [("hit-1", "bw_in"), ("fill-1", "bw_out")] {
@@ -964,4 +971,18 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     for record in [&plain, &expected, &text(&workload(), &held, &wire)] {
         assert!(!record.contains("page_lines"));
     }
+}
+
+/// A list of a part's latencies takes its room as it grows, by a reservation that can fail. The record's
+/// first list is of the 2,211 reads of the volume's open part, which asks at its 513th latency for the room
+/// of 1,024: under an allocator that refuses a request of those 8,192 bytes no record is made and the
+/// refusal names the 512 members the list holds, where a growth that cannot fail would end the process.
+#[test]
+fn a_list_of_latencies_that_finds_no_memory_ends_the_record() {
+    let (volume, wire) = fixture();
+    let (workload, given) = (workload(), given());
+    let recorded = limited(8191, || {
+        super::text(&workload, &volume, &wire, &given, (COMMIT, PATCHES))
+    });
+    assert_eq!(recorded, Err(Roomless(512)));
 }

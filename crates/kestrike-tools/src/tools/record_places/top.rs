@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 use crate::environ::{self, Environ};
 use crate::git;
 #[cfg(target_os = "linux")]
-pub(crate) use crate::kani::top::{CEILING, LEVEL, ceiling, named, refusal};
+pub(crate) use crate::kani::top::{CEILING, LEVEL, apart, ceiling, named, refusal, unredirected};
 use crate::paths;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use pinned::{CEILING, LEVEL, ceiling, named, refusal};
+pub(crate) use pinned::{CEILING, LEVEL, apart, ceiling, named, refusal, unredirected};
+
+/// Git reads objects from each directory this variable lists, beside the repository's own
+/// object store.
+pub(crate) const ALTERNATES: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
 
 #[cfg(not(target_os = "linux"))]
 #[expect(dead_code)]

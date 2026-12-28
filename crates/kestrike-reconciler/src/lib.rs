@@ -32,6 +32,7 @@ pub mod cli;
 pub mod config;
 pub mod directory;
 pub mod file;
+pub mod install;
 pub mod part;
 pub mod process;
 pub mod run;

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-a-step-at-once-behind-the-first-store-error",
+  "kind": "contract-change",
+  "changed": "One clause of one record changes, and no rule of the catalog. alarm-catalog-controls-and-reference-evaluator: over forty view periods in which the store class denies each write the tenure counts forty-one refused writes, where it counted forty. Behind the first store error of a run of steps the duties send one view and one step ahead of their periods (Duties::stepped in crates/kestrike/src/host/duties.rs), and behind the second the steps keep their periods.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "The clause of its invariant that begins \"over the entries a shared-reach tenure's duties publish through forty view periods\" states the new count. status_tests::store_window_tests::a_row_fires_while_an_owner_refuses_mutations_behind_refused_store_writes and control_a_row_fires_while_an_owner_refuses_mutations_behind_unknown_store_writes assert forty-one, and each failed with forty expected on the tree that joined the two changes. Each row still fires once, and no other entry row fires."
+  }
+}

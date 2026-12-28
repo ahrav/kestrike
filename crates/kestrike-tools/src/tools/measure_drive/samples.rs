@@ -138,8 +138,9 @@ impl Phase {
     }
 }
 
-/// Why a run stopped at a GET. `Differs` holds the first offset at which the returned metadata and
-/// body differ from the key's content; the other causes returned no byte.
+/// Why a run stopped at a GET or at a fill of the load. `Differs` holds the first offset at which
+/// the returned metadata and body differ from the key's content; the other causes returned no
+/// byte, and a fill stops a run as `Refused` or `Error` alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     Differs(u64),
@@ -491,7 +492,8 @@ impl<W: Write> Samples<W> {
         self.out.flush()
     }
 
-    /// Writes the last line of a run that stopped at a GET and flushes the file.
+    /// Writes the last line of a run that stopped at a GET or at a fill of the load and flushes
+    /// the file.
     pub(super) fn failed(&mut self, phase: Phase, key: u64, cause: Cause) -> io::Result<()> {
         let (why, offset) = cause.words();
         writeln!(

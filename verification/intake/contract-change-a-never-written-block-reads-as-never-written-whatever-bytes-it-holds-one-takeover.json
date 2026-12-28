@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-never-written-block-reads-as-never-written-whatever-bytes-it-holds-one-takeover",
+  "kind": "contract-change",
+  "changed": "The end of case 4 in the invariant of a-never-written-block-reads-as-never-written-whatever-bytes-it-holds in verification/obligations.json, with the takeover mark of HOST-HEALTH in crates/kestrike/src/host/agent.rs. Case 4, the fleet's lone loss over a replacement volume whose root slots are led by the root magic, stated that three of the fleet's six hosts take the shard once each, that the zone loop's bound on moves ends the walk with MoveBound and that the run stalls at its settle. A successor's agent now keeps a volume it took over at its own nomination out of its host's health bit until the volume serves, so nothing takes the shard from the second host: two hosts take the shard once each and are held back Unformatted, the loop names the shard a standby and states no blocker for it, and the run settles. The end at MoveBound stands for a run whose agents read no takeover mark, and the end at six hosts and AttachClosed for such a run whose loop counts no move as well. No tenure serves the replacement and the alarm row first-format-held fires, as before. Cases 1 to 3 and case 5 stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
+    "reason": "The record states the walk's end at the first successor and the two ends under the plants, and its listed test a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serves_no_tenure holds all three by value: the held starts, the owners, the attempt count, whether the last record names a standby, the settled blocker and the stall. LIMITS: the fleet starts a held-back process no second time, so no case reads the successor's later start, behind which the loop withholds a new standby and moved-unserved pages."
+  }
+}

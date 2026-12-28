@@ -1,10 +1,11 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use super::super::{SoakConfig, SoakFailure};
+use super::super::{BoundConfig, SMOKE_BOUND, SoakConfig, SoakFailure};
 use super::{RecordedHost, concluded_line, json_string, run_line};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
+use crate::storage::AttachShape;
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 7,
@@ -40,31 +41,79 @@ fn host() -> RecordedHost {
     }
 }
 
-type Row = (SoakConfig, u64, RecordedHost, NvmeBinding, u64);
+type Row = (SoakConfig, BoundConfig, RecordedHost, NvmeBinding, u64);
 
-fn written((config, seconds, host, nvme, session): &Row) -> String {
+fn bound(seconds: u64) -> BoundConfig {
+    BoundConfig {
+        run: Duration::from_secs(seconds),
+        ..SMOKE_BOUND
+    }
+}
+
+fn written_under((config, bound, host, nvme, session): &Row, shape: &AttachShape) -> String {
     run_line(
         config,
-        Duration::from_secs(*seconds),
-        host,
+        bound,
+        (host, Some(1_798_210_000)),
         nvme,
         Reach::Shared,
         *session,
+        shape,
     )
 }
 
+fn written(row: &Row) -> String {
+    written_under(row, &AttachShape::EBS)
+}
+
+const AHEAD_OF_THE_ATTACH: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 7, \"seconds\": 90, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\", \"occupied_bytes\": 67108864, \"volume_bytes\": 1073741824}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\", \"own_wall_clock_unix_seconds\": 1798210000}, \"tenure_session\": 4294967298";
+
 #[test]
-fn the_run_line_states_the_run_the_device_the_host_and_the_session() {
-    let base: Row = (CONFIG, 90, host(), binding(SERIAL), SESSION);
+fn the_run_line_states_the_run_the_device_the_host_the_session_and_the_shape_of_the_attach() {
+    let base: Row = (CONFIG, bound(90), host(), binding(SERIAL), SESSION);
     assert_eq!(
         written(&base),
-        "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 7, \"seconds\": 90, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\"}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\"}, \"tenure_session\": 4294967298}}"
+        format!(
+            "{AHEAD_OF_THE_ATTACH}, \"attach\": {{\"buffer_bytes\": 262144, \"table_depth\": 16, \"read_ahead\": 0}}}}}}"
+        ),
+        "a grant of 262,144 bytes or more"
+    );
+    let smaller = AttachShape::select(131_072, 8192).expect("a grant that holds the chunk");
+    assert_eq!(
+        written_under(&base, &smaller),
+        format!(
+            "{AHEAD_OF_THE_ATTACH}, \"attach\": {{\"buffer_bytes\": 131072, \"table_depth\": 24, \"read_ahead\": 1}}}}}}"
+        ),
+        "a grant of 131,072 bytes"
+    );
+}
+
+#[test]
+fn the_run_line_states_the_host_s_own_clock_at_the_start_and_null_where_it_read_none() {
+    let base: Row = (CONFIG, bound(90), host(), binding(SERIAL), SESSION);
+    let read = written(&base);
+    assert!(
+        read.contains("\"own_wall_clock_unix_seconds\": 1798210000}, \"tenure_session\""),
+        "a clock that read a second states it: {read}"
+    );
+    let unread = run_line(
+        &CONFIG,
+        &bound(90),
+        (&host(), None),
+        &binding(SERIAL),
+        Reach::Shared,
+        SESSION,
+        &AttachShape::EBS,
+    );
+    assert!(
+        unread.contains("\"own_wall_clock_unix_seconds\": null}, \"tenure_session\""),
+        "a clock that reads ahead of the epoch states no second: {unread}"
     );
 }
 
 #[test]
 fn runs_that_differ_in_one_input_or_identity_write_two_run_lines() {
-    let base: Row = (CONFIG, 90, host(), binding(SERIAL), SESSION);
+    let base: Row = (CONFIG, bound(90), host(), binding(SERIAL), SESSION);
     let other_seed = SoakConfig { seed: 8, ..CONFIG };
     let other_volume = NvmeBinding {
         volume: "vol-0fedcba9876543210".to_owned(),
@@ -74,12 +123,22 @@ fn runs_that_differ_in_one_input_or_identity_write_two_run_lines() {
         boot: "8d3c1b2a-0000-4000-8000-000000000002".to_owned(),
         ..host()
     };
-    let varied: [Row; 5] = [
-        (other_seed, 90, host(), binding(SERIAL), SESSION),
-        (CONFIG, 91, host(), binding(SERIAL), SESSION),
-        (CONFIG, 90, host(), other_volume, SESSION),
-        (CONFIG, 90, other_boot, binding(SERIAL), SESSION),
-        (CONFIG, 90, host(), binding(SERIAL), SESSION + 1),
+    let other_size = NvmeBinding {
+        capacity: 2 << 30,
+        ..binding(SERIAL)
+    };
+    let other_span = BoundConfig {
+        raw_bytes: 128 << 20,
+        ..bound(90)
+    };
+    let varied: [Row; 7] = [
+        (other_seed, bound(90), host(), binding(SERIAL), SESSION),
+        (CONFIG, bound(91), host(), binding(SERIAL), SESSION),
+        (CONFIG, other_span, host(), binding(SERIAL), SESSION),
+        (CONFIG, bound(90), host(), other_volume, SESSION),
+        (CONFIG, bound(90), host(), other_size, SESSION),
+        (CONFIG, bound(90), other_boot, binding(SERIAL), SESSION),
+        (CONFIG, bound(90), host(), binding(SERIAL), SESSION + 1),
     ];
     for row in &varied {
         assert_ne!(written(row), written(&base), "{row:?}");
@@ -98,11 +157,12 @@ fn a_text_member_stands_as_one_json_string() {
     assert_eq!(json_string("é"), "\"é\"");
     let line = run_line(
         &CONFIG,
-        Duration::from_secs(1),
-        &host(),
+        &bound(1),
+        (&host(), None),
         &binding("S\", \"volume\": \"vol-f"),
         Reach::Instance,
         1,
+        &AttachShape::EBS,
     );
     assert!(
         line.contains("\"serial\": \"S\\\", \\\"volume\\\": \\\"vol-f\", \"pci_address\""),

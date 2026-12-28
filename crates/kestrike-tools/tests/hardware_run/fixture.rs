@@ -106,7 +106,7 @@ impl Lane {
 
 fn git(tree: &Path, args: &[&str]) -> String {
     let mut command = Command::new("/usr/bin/git");
-    command
+    crate::git_support::unmaintained(&mut command)
         .args([
             "-c",
             "user.name=lane",
@@ -279,6 +279,13 @@ impl State {
 
     pub fn at(&self, name: &str) -> PathBuf {
         self.path.join(name)
+    }
+
+    /// The observer directory at the place a sweep gives it by default: `observer` under the
+    /// artifacts directory that [`State::lane`] names, beside the run directory of each role.
+    pub fn observer(&self) -> String {
+        let root = self.path.to_str().expect("the scratch path is UTF-8");
+        format!("{root}/artifacts/observer")
     }
 
     pub fn disposition(&mut self, profile: &str, disposition: &str) {

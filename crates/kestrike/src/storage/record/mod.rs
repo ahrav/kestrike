@@ -40,6 +40,8 @@ mod inspect;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_chunk_len_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_offset_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_read_error_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_tests;
@@ -56,6 +58,10 @@ mod layout;
 mod layout_tests;
 #[cfg(test)]
 mod layout_total_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod opened;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod opened_tests;
 mod predicate;
 #[cfg(test)]
 mod predicate_tests;
@@ -63,6 +69,10 @@ mod predicate_tests;
 mod scan_fuzz_tests;
 #[cfg(test)]
 mod sealed_header_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod stream;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod stream_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod vector_tests;
 mod window;
@@ -72,12 +82,14 @@ mod window_tests;
 #[cfg(test)]
 pub(crate) use crc32c::take_zero_run_builds;
 pub use crc32c::{Crc32c, RunningCrc, ZeroRun, ZeroRuns};
+#[cfg(test)]
+pub(crate) use crc32c_tests::mechanisms;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use header::HEADER_VERSION;
 #[cfg(test)]
-pub(crate) use header::{ChunkMismatch, EncodeError, claim_header, framing};
+pub(crate) use header::{ChunkMismatch, EncodeError, claim_header};
 pub(crate) use header::{
-    ExpectedHeader, ExtentPosition, admits, check_header, encode_header, feed_header,
+    ExpectedHeader, ExtentPosition, admits, check_header, encode_header, feed_header, framing,
     put_chunk_crc, seal_header, verify_header,
 };
 pub use header::{HeaderMismatch, RecordIdentity};
@@ -86,4 +98,8 @@ pub use inspect::{Finding, Image, Report, Verdict, Window, WindowError, inspect}
 pub(crate) use layout::RecordPricer;
 pub use layout::{RecordConfig, RecordConfigError, RecordLayout, ValidRecordConfig};
 pub(crate) use layout::{first_window_end, header_bytes};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use opened::{Differs, Identity, Opened, Sha256Value, Stated};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use stream::{Node, Target, Withheld, withheld};
 pub(crate) use window::window_crc;

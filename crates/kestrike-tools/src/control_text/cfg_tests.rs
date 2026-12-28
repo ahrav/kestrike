@@ -197,6 +197,23 @@ fn a_predicate_that_does_not_parse_is_refused_by_its_text() {
 }
 
 #[test]
+fn a_raw_string_of_more_than_255_marks_is_no_value() {
+    let raw = |marks: usize| format!("feature = r{0}\"measure\"{0}", "#".repeat(marks));
+    let plain = cfg_formula("feature = \"measure\"");
+    assert!(plain.is_ok());
+    for marks in [0, 1, 255] {
+        assert_eq!(cfg_formula(&raw(marks)), plain, "{marks} marks");
+    }
+    for marks in [256, 300] {
+        let refused = cfg_formula(&raw(marks));
+        assert!(
+            matches!(refused, Err(Refusal::Unparsed(_))),
+            "{marks} marks: {refused:?}"
+        );
+    }
+}
+
+#[test]
 fn a_predicate_nested_past_the_bound_is_refused() {
     check_rule("depth");
     let doc = recorded();

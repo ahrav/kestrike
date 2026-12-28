@@ -272,26 +272,53 @@ fn a_link_a_flood_or_no_exit_code_in_the_token_s_directory_is_refused_under_its_
 }
 
 #[test]
-fn the_row_s_process_writes_no_result_through_a_link_in_the_token_s_directory() {
+fn the_row_s_process_writes_the_row_s_result_and_none_through_a_link_in_the_token_s_directory() {
     let (document, _) = document(FILE);
     let id = "an-empty-vector-behind-its-two-capture-files";
     let row = document.rows().find(|row| text_of(row, "id") == id);
-    let tree = Tree::build(&document, row.expect("the row stands in the document"));
+    let row = row.expect("the row stands in the document");
     let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
-    let place = fresh(&parent, "chaos-recorded-stopper-");
-    let top = tree.root.as_os_str().as_encoded_bytes();
-    for (name, data) in [("top", top), ("row", id.as_bytes()), ("held", b"kept")] {
-        created(&place.join(name), data).expect("a file of the case is made");
+    let written = |link: Option<&str>| {
+        let tree = Tree::build(&document, row);
+        let place = fresh(&parent, "chaos-recorded-stopper-");
+        let top = tree.root.as_os_str().as_encoded_bytes();
+        for (name, data) in [("top", top), ("row", id.as_bytes()), ("held", b"kept")] {
+            created(&place.join(name), data).expect("a file of the case is made");
+        }
+        if let Some(name) = link {
+            symlink("held", place.join(name)).expect("the link is made");
+        }
+        let ended = std::panic::catch_unwind(|| one(&place));
+        let target = fs::read(place.join("held")).map_err(|error| error.kind());
+        let gave = left(&place).map(|gave| (gave.stdout, gave.stderr, gave.exit));
+        fs::remove_dir_all(&place).expect("the scratch directory is removed");
+        (ended, target, gave)
+    };
+    let files = [
+        ("stdout", "standard output"),
+        ("stderr", "standard error"),
+        ("exit", "the exit"),
+    ];
+    for (name, file) in files {
+        let (ended, target, _) = written(Some(name));
+        let fault = ended.expect_err("the write at the link ends the row's process");
+        let said = fault
+            .downcast_ref::<String>()
+            .expect("the fault holds its words");
+        let lead = format!("{file} is written: ");
+        assert!(said.starts_with(&lead), "{name}: {said}");
+        assert!(said.contains("AlreadyExists"), "{name}: {said}");
+        assert_eq!(target, Ok(b"kept".to_vec()), "{name}");
     }
-    symlink("held", place.join("stdout")).expect("the link is made");
-    let ended = std::panic::catch_unwind(|| one(&place));
-    let target = fs::read(place.join("held")).map_err(|error| error.kind());
-    fs::remove_dir_all(&place).expect("the scratch directory is removed");
-    let fault = ended.expect_err("the write at the link ends the row's process");
-    let said = fault
-        .downcast_ref::<String>()
-        .expect("the fault holds its words");
-    assert!(said.starts_with("standard output is written: "), "{said}");
-    assert!(said.contains("AlreadyExists"), "{said}");
-    assert_eq!(target, Ok(b"kept".to_vec()));
+    let (ended, _, gave) = written(None);
+    assert!(
+        ended.is_ok(),
+        "the row's process writes its three new files"
+    );
+    let owed = (
+        b"deadline_fired False\n".to_vec(),
+        b"IndexError: list index out of range\n".to_vec(),
+        1,
+    );
+    assert_eq!(gave, Ok(owed));
 }

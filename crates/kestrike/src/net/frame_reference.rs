@@ -6,7 +6,7 @@
 //! 2. At least 192 bytes arrived (first invariant).
 //! 3. The magic at bytes `[0, 8)` is `IMGNET01` (layout paragraph).
 //! 4. The header length, the `u16` at 12, is 192 (layout paragraph).
-//! 5. The version, the `u16` at 8, is 3 (layout paragraph).
+//! 5. The version, the `u16` at 8, is 4 (layout paragraph).
 //! 6. The kind, the byte at 10, is 1 to 29 (sixth invariant's kind ranges).
 //! 7. The flags, the byte at 11, are 0 (layout paragraph).
 //! 8. The reserved `u16` fields at 14 and 122 are 0 (layout paragraph).
@@ -82,7 +82,7 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if be(bytes, 12, 2) != 192 {
         return Err(Refusal::HeaderLen);
     }
-    if be(bytes, 8, 2) != 3 {
+    if be(bytes, 8, 2) != 4 {
         return Err(Refusal::Version);
     }
     if bytes[10] < 1 || bytes[10] > 29 {

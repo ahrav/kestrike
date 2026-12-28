@@ -141,7 +141,8 @@ fn os_texts(argv: &[OsString]) -> Vec<String> {
         .collect()
 }
 
-static ALL: LazyLock<Vec<Case>> = LazyLock::new(|| family_cases().unwrap());
+static ALL: LazyLock<Vec<Case>> =
+    LazyLock::new(|| cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap());
 
 fn subject(row: &Value) -> Case {
     let Value::String(name) = field(row, "case") else {
@@ -266,7 +267,7 @@ fn the_tenure_cases_equal_their_rows() {
     }
     let mut listed = DISPATCH.cases(&source()).unwrap();
     listed.retain(|case| case.fields().family == "tenure");
-    assert_eq!(listed, *ALL);
+    assert_eq!(listed, family_cases().unwrap());
 }
 
 #[test]

@@ -279,6 +279,7 @@ pub(crate) struct FillImage {
     /// its fill took at reservation, as the `place_claim` module encodes
     /// them, or zero; written and read only under the shard gate.
     pub places: Field<u64>,
+    pub versions: Field<u64>,
     /// Each record's row: its producer's terminal, its followers and the
     /// reserved object a follower reads, as the `row` module states.
     pub rows: Field<FillRow>,
@@ -324,6 +325,34 @@ impl RootImage {
         reader_limit: usize,
         fills: &[usize],
     ) -> Result<Self, ControlLayoutOverflow> {
+        let mut tables = Vec::with_capacity(fills.len());
+        let image = Self::laid(page_size, reader_limit, fills, |table| tables.push(table))?;
+        Ok(Self {
+            fills: tables.into_boxed_slice(),
+            ..image
+        })
+    }
+
+    /// `extent_of` returns the page-rounded extent that [`RootImage::layout`] computes for the same arguments,
+    /// using stack storage alone.
+    ///
+    /// # Errors
+    ///
+    /// `extent_of` returns `ControlLayoutOverflow` if the page-rounded extent is unrepresentable.
+    pub(crate) fn extent_of(
+        page_size: usize,
+        reader_limit: usize,
+        fills: &[usize],
+    ) -> Result<usize, ControlLayoutOverflow> {
+        Self::laid(page_size, reader_limit, fills, |_| {}).map(|image| image.extent)
+    }
+
+    fn laid(
+        page_size: usize,
+        reader_limit: usize,
+        fills: &[usize],
+        mut table: impl FnMut(Option<FillImage>),
+    ) -> Result<Self, ControlLayoutOverflow> {
         let mut layout = ControlLayout::new();
         let descriptor = layout.field::<RootDescriptor>(1)?;
         let closed = layout.field::<AtomicBool>(1)?;
@@ -336,19 +365,21 @@ impl RootImage {
         let maintenance = layout.field::<Gate>(1)?;
         let grace = layout.field::<GraceCursor>(1)?;
         let registrations = layout.field::<RegistrationRecord>(reader_limit)?;
-        let mut tables = Vec::with_capacity(fills.len());
+        let mut any_fills = false;
         for &records in fills {
             if records == 0 {
-                tables.push(None);
+                table(None);
                 continue;
             }
-            tables.push(Some(FillImage {
+            any_fills = true;
+            table(Some(FillImage {
                 control: layout.field::<FillControl>(1)?,
                 custody: layout.field::<FillCustody>(1)?,
                 states: layout.field::<AtomicU64>(records)?,
                 keys: layout.field::<Key>(records)?,
                 fingerprints: layout.field::<u64>(records)?,
                 places: layout.field::<u64>(records)?,
+                versions: layout.field::<u64>(records)?,
                 rows: layout.field::<FillRow>(records)?,
             }));
         }
@@ -364,8 +395,8 @@ impl RootImage {
             maintenance,
             grace,
             registrations,
-            any_fills: tables.iter().any(Option::is_some),
-            fills: tables.into_boxed_slice(),
+            any_fills,
+            fills: Box::default(),
             extent: layout.extent(page_size)?,
         })
     }
@@ -459,6 +490,9 @@ pub(crate) struct PoolImage {
     /// The retired allowance `T`, or `u64::MAX` for a storage without
     /// watermarks, which no retired charge reaches.
     pub retired_limit: u64,
+    pub apart_limit: u64,
+    pub read_limit: u64,
+    pub holder_rights: usize,
 }
 
 impl PoolImage {
@@ -492,6 +526,14 @@ impl PoolImage {
             retired_limit: volume
                 .maintenance
                 .map_or(u64::MAX, |marks| marks.retired_units),
+            apart_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.apart_units),
+            read_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.read_units),
+            holder_rights: config.object_rights()
+                - volume.maintenance.map_or(0, |marks| marks.spare_rights),
         })
     }
 

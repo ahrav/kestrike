@@ -8,6 +8,7 @@ use crate::failover::report::status::{STEP_ERRORS, StepError};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, Outcome as Written, StoreError};
 
@@ -223,7 +224,8 @@ fn a_step_a_tick_past_its_barrier_sends_no_detach_and_the_next_step_bars_first()
             continue;
         }
         assert_eq!(step.detaches, [], "{case}");
-        assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Moved)), "{case}");
+        let late = Some(Verdict::Wait(Reason::Overrun));
+        assert_eq!(verdict(&step), late, "{case}");
         let before = shard_commits(&cell);
         let again = turn(&mut cell);
         assert_eq!(shard_commits(&cell), before + 1, "{case}: a new barrier");
@@ -260,7 +262,7 @@ fn a_step_whose_clock_fails_to_read_sends_no_detach() {
     let reading = clock.take();
     let step = turn(&mut cell);
     assert_eq!(step.detaches, []);
-    assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Moved)));
+    assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Overrun)));
     clock.set(reading);
     assert_eq!(turn(&mut cell).detaches, [(lost.active, owner)]);
 }
@@ -303,7 +305,7 @@ fn mark_due() -> Marking {
         if let Some(made) = made {
             cell.fixture.world.volume(made, warning());
         }
-        let settled = kept.is_some_and(|first| cell.now_us >= first + SETTLE_US);
+        let settled = kept.is_some_and(|first| cell.now_us >= first + TICK_US + SETTLE_US);
         if let Some(spare) = made.filter(|_| settled) {
             assert_eq!(cell.shard(1).spare, None);
             assert!(cell.volume(1).live(owner).is_none(), "the owner's End");
@@ -312,7 +314,7 @@ fn mark_due() -> Marking {
         let at = cell.now_us;
         nominated_tick(&mut cell, standby, FRESH_US);
         let mut listings = cell.zone.clean.keys();
-        match listings.any(|listing| listing.0 == lost.active) {
+        match listings.any(|listing| listing.1 == lost.active) {
             true => kept.get_or_insert(at),
             false => continue,
         };
@@ -379,7 +381,7 @@ fn fence_lines(outcomes: &[Outcome], owner: Host) -> Vec<(Step, Verdict)> {
 fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_alarm_until_its_release()
  {
     use crate::failover::reconcile::OperatorRelease;
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     for detached in [false, true] {
         let (mut cell, lost) = lost_zone();
         let (owner, standby) = (lost.owner, lost.standby.unwrap());
@@ -396,26 +398,34 @@ fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_al
             host,
             fenced: true,
         };
-        let mut alarms = 0;
+        let correlated = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
         while cell.now_us < bound + 4 * TICK_US {
             let at = cell.now_us;
-            let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
-            for host in [owner, third] {
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            let rows = &survey.plan().shards;
+            let row = rows.iter().find(|row| row.shard == shard(1)).unwrap();
+            assert_eq!((row.state, row.blocker), correlated, "{detached} {at}");
+            let held = cell.volume(1);
+            assert!(held.live(owner).is_some(), "{detached} {at}");
+            for ended in [standby, third] {
+                assert_eq!(held.live(ended).is_none(), detached, "{at}");
+            }
+            for host in [owner, third].into_iter().filter(|_| !detached) {
                 let line = (end(host), Verdict::Alarm(Reason::Fence));
                 let expected = Vec::from_iter((at >= bound).then_some(line));
-                assert_eq!(fence_lines(&outcomes, host), expected, "{detached} {at}");
-                assert!(cell.volume(1).live(host).is_some(), "{detached} {at}");
+                assert_eq!(fence_lines(&outcomes, host), expected, "{at}");
             }
-            alarms += usize::from(at >= bound);
+            if detached {
+                assert_eq!(fence_lines(&outcomes, owner), [], "{at}");
+            }
         }
-        assert_eq!(alarms, 4, "{detached}");
         let request = receipt(&cell, 1).unwrap().request;
         let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
         assert!(released.unwrap().value().released, "{detached}");
         super::turns_to_flip(&mut cell, &lost);
         super::flipped_once(&cell, &lost);
     }
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
 }
 
 #[test]
@@ -438,39 +448,75 @@ fn a_hold_over_a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_
     assert!(cell.volume(1).live(owner).is_none());
 }
 
+fn peer_mark_in_flight(cell: &Cell, (owner, standby): (Host, Host)) {
+    use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
+    use crate::storage::store::StoreError;
+    use crate::storage::store::sim::Arm;
+    let gate = StandbyGate::qualified();
+    let target = crate::failover::retire::Target::of(&cell.shard(1));
+    let peers = cell.fixture.directory().peers();
+    let mut other = peer(cell);
+    let witness = other.deposition(&gate, shard(1), target, standby, owner, &peers, &[]);
+    let rows = cell.listed(1);
+    let listings = [1, 2].map(|at| Listing {
+        at,
+        instances: &rows,
+    });
+    let timing = Settle {
+        requested: 0,
+        settle: 1,
+    };
+    for arm in [Arm::Pass, Arm::Pass, Arm::Hold] {
+        cell.store().schedule(arm);
+    }
+    let newest = || Ok(rows.clone());
+    let sent = other.mark_deposed(
+        &gate,
+        &witness.unwrap(),
+        &peers,
+        &listings,
+        &[],
+        timing,
+        newest,
+    );
+    assert_eq!(sent, Err(ReconcileError::Store(StoreError::Unknown)));
+}
+
+fn parked_mark() -> (
+    Cell,
+    super::super::Lost,
+    crate::failover::zone_loop::plan::Survey,
+) {
+    let Marking {
+        mut cell,
+        lost,
+        spare,
+    } = mark_due();
+    let standby = lost.standby.unwrap();
+    peer_mark_in_flight(&cell, (lost.owner, standby));
+    assert_eq!(cell.store().0.borrow().parked().len(), 1, "the mark");
+    name_spare(&mut cell, spare, lost.owner);
+    for _ in 0..8 {
+        let due = super::attached(&cell, lost.active);
+        assert_eq!(due, [instance(standby.get())]);
+        let fenced = cell.zone.fence_witness(shard(1), None).is_some();
+        if fenced {
+            break;
+        }
+        let survey = nominated_survey(&mut cell, standby);
+        let ready = cell.zone.volumes.health(spare, cell.zone.ticks);
+        if ready == Some(crate::failover::loss::Health::Available) {
+            return (cell, lost, survey);
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+    }
+    panic!("no survey whose step reaches the loss fence");
+}
+
 #[test]
 fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_the_first_detach() {
     let receipt_key = Key::Replacement(shard(1));
-    let parked_mark = || {
-        let Marking {
-            mut cell,
-            lost,
-            spare,
-        } = mark_due();
-        let standby = lost.standby.unwrap();
-        let survey = nominated_survey(&mut cell, standby);
-        super::park(&cell, Key::Volume(lost.active));
-        cell.actuate(&survey);
-        cell.after_actuate();
-        assert_eq!(cell.store().0.borrow().parked().len(), 1, "the mark");
-        name_spare(&mut cell, spare, lost.owner);
-        for _ in 0..8 {
-            let due = super::attached(&cell, lost.active);
-            assert_eq!(due, [instance(standby.get())]);
-            let fenced = cell.zone.fence_witness(shard(1), None).is_some();
-            if fenced {
-                break;
-            }
-            let survey = nominated_survey(&mut cell, standby);
-            let ready = cell.zone.volumes.health(spare, cell.zone.ticks);
-            if ready == Some(crate::failover::loss::Health::Available) {
-                return (cell, lost, survey);
-            }
-            cell.actuate(&survey);
-            cell.after_actuate();
-        }
-        panic!("no survey whose step reaches the loss fence");
-    };
     let detaches = |cell: &Cell, from: usize| {
         let events = cell.fixture.world.events();
         let sent = |event: &&super::Event| matches!(event, super::Event::Detach(..));
@@ -487,7 +533,7 @@ fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_th
     let released = Released::default();
     let (seen, store) = (released.clone(), cell.store().clone());
     let land: Box<dyn FnOnce()> = Box::new(move || seen.borrow_mut().extend(store.release()));
-    before_nth_read(&cell.faults, receipt_key, count.get() - 1, land);
+    before_nth_read(&cell.faults, receipt_key, count.get() - 2, land);
     let from = cell.fixture.world.events().len();
     cell.actuate(&survey);
     cell.after_actuate();
@@ -503,7 +549,7 @@ fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_th
 
 #[test]
 fn a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark() {
-    use crate::failover::loss::{FenceMark, MARK_WRITER, Receipt};
+    use crate::failover::loss::{FenceMark, Receipt, WriterHeld};
     use crate::failover::records::{CodecError, SuccessorRule};
     use crate::storage::store::Tracked;
     let (cell, lost) = flip_tick();
@@ -531,18 +577,17 @@ fn a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark() {
         ..stored.clone()
     };
     let refused = Err(SuccessorRule::State);
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let admitted = [&stored, &moved, &changed, &cleared].map(|next| next.admits(&stored));
     let mut creator = super::reconciler_client(&crate::storage::store::sim::Shared::new());
-    creator.admit_single_reach_creates();
     let made = creator.create(Key::Replacement(shard(1)), stored.clone());
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(admitted, [Ok(()), refused, refused, Ok(())]);
     assert_eq!(moved.admits(&stored), Ok(()), "a writer that writes marks");
     assert_eq!(
         made.map(drop),
         Err(StoreError::Codec(CodecError::Version)),
-        "a client that admits single-reach creates"
+        "a create of a receipt that holds a mark"
     );
 }
 
@@ -598,7 +643,7 @@ fn a_spare_a_peer_rejected_behind_the_survey_keeps_its_attempt_under_a_lost_host
         if rejected {
             let trigger = Trigger::Attachment(Mismatch::Duplicate);
             let target = Target::of(&cell.shard(1));
-            let request = Retirement::new(spare, Role::Spare, target, trigger).unwrap();
+            let request = Retirement::new(shard(1), spare, Role::Spare, target, trigger).unwrap();
             peer(&cell).retire_spare(shard(1), &request).unwrap();
             let state = super::super::record_of(&cell, spare).state;
             assert_eq!(state, VolumeState::Retired);
@@ -626,7 +671,7 @@ fn stored_mark(cell: &Cell, active: crate::failover::records::VolumeId) {
     let gate = StandbyGate::qualified();
     let mut other = peer(cell);
     let (target, spare) = (Target::of(&record), record.spare.unwrap());
-    let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+    let witness = other.displacement(&gate, record.shard, target, spare, &[], &[]);
     let mark = FenceMark {
         volume: active,
         streak: 1,
@@ -805,7 +850,7 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
         attach(&mut cell, third);
         cell.drops = false;
         named(&mut cell);
-        crate::failover::loss::MARK_WRITER.set(false);
+        let writer_held = crate::failover::loss::WriterHeld::set();
         let displaced = [lost.owner, third];
         for host in displaced {
             ended_and_gone(&mut cell, host);
@@ -840,7 +885,7 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
             let marks = displaced.map(|host| marked(&cell.volume(1), host));
             assert_eq!(marks, [false; 2], "{case} {at}");
         }
-        crate::failover::loss::MARK_WRITER.set(true);
+        drop(writer_held);
         let first = *alarmed
             .first()
             .unwrap_or_else(|| panic!("{case}: no alarm"));
@@ -885,7 +930,7 @@ fn one_deferred_end_past_both_bounds_is_told_once_a_tick() {
 #[test]
 fn a_second_displaced_host_waits_under_a_hold_for_the_owner_s_mark_and_is_marked_behind_it() {
     use crate::failover::reconcile::OperatorRelease;
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     let (mut cell, lost) = lost_zone();
     let (owner, standby) = (lost.owner, lost.standby.unwrap());
     let third = free_host(&cell, &[]);
@@ -941,7 +986,7 @@ fn a_second_displaced_host_waits_under_a_hold_for_the_owner_s_mark_and_is_marked
         assert_eq!(closed.detaches, [], "{}", closed.at);
         assert!(!flipped(&cell, &lost), "{}", closed.at);
     }
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
 }
 
 #[test]
@@ -951,6 +996,8 @@ fn an_entry_that_takes_no_mark_alarms_fence_beside_the_loss_fence_of_a_planned_r
     let third = free_host(&cell, &[]);
     attach(&mut cell, third);
     named(&mut cell);
+    let unlisted = instance(standby.get());
+    cell.fixture.world.detach(lost.active, unlisted);
     ended_and_gone(&mut cell, third);
     plant_volume(&cell, 1, |held| {
         let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
@@ -1141,9 +1188,10 @@ fn a_loop_that_stands_still_while_a_second_loop_settles_and_flips_sends_no_detac
             false => before_nth_read(&pair.faults, last, count.get() - 1, stands_still),
         }
         let now = pair.ahead.borrow().now_us;
+        let clock = super::super::super::world::Standing(now, pair.seen.clock.clone());
         let ran = pair
             .stalled
-            .actuate(&gate, &pair.survey, now, &mut pair.seen);
+            .actuate(&gate, &pair.survey, clock, &mut pair.seen);
         assert!(ran.is_ok(), "{between}");
         assert!(pair.hook.borrow().is_none(), "{between}: the standstill");
         assert!(
@@ -1158,3 +1206,6 @@ fn a_loop_that_stands_still_while_a_second_loop_settles_and_flips_sends_no_detac
         );
     }
 }
+
+#[path = "replace_closure.rs"]
+mod closure;

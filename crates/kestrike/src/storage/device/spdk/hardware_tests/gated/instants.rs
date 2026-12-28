@@ -8,7 +8,8 @@
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
-//!   volume's report and the command table's count. On the turn of an acknowledgment it takes one try of the
+//!   volume's report, the command table's count and the capture mutex's lost tries from the owner's report. On the
+//!   turn of an acknowledgment it takes one try of the
 //!   capture mutex for the journal's end. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
 //!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
 //!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
@@ -20,7 +21,9 @@
 //!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner.
-//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, and a hold reads, at
+//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
+//!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
+//!   hold reads, at
 //!   its decision, the tenure's stop and the host loop's exit predicate. A watch submits no command, completes
 //!   none and changes no slot. The predicate's read of a lost volume withdraws the storage's readiness, as the
 //!   host loop's own read at the end of that turn does.
@@ -45,7 +48,9 @@ use super::super::cell::pattern::{Fate, Pattern};
 use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
+use super::instant::Instant as State;
 use super::ops::Counts;
+use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
@@ -53,8 +58,12 @@ use crate::storage::{AllocationId, Storage, VolumeReport};
 
 /// The short names of the gated cases' own variables: the instant, and the stream's rounds and pace.
 pub(crate) const INSTANT: &str = "INSTANT";
+pub(crate) const POINT: &str = "POINT";
 pub(crate) const ROUNDS: &str = "STREAM_ROUNDS";
 pub(crate) const PACE: &str = "STREAM_PACE_MS";
+/// The short name of the variable that arms the record of the owner's endings, and the one word it admits.
+pub(crate) const ENDINGS: &str = "ENDINGS";
+pub(crate) const RECORD: &str = "record";
 /// A stream sends 20 rounds, with 5 ms between two refills, where its variables are unset.
 pub(crate) const DEFAULT_ROUNDS: u64 = 20;
 pub(crate) const DEFAULT_PACE_MS: u64 = 5;
@@ -82,6 +91,7 @@ pub(crate) enum Instant {
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
+    Point(State),
 }
 
 impl Instant {
@@ -96,11 +106,19 @@ impl Instant {
             Self::PayloadWrite => "payload-write-outstanding",
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
+            Self::Point(state) => state.name(),
         }
     }
 
     pub(crate) fn held(self) -> bool {
         self != Self::Streaming
+    }
+
+    pub(crate) fn point(self) -> Option<State> {
+        match self {
+            Self::Point(state) => Some(state),
+            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming => None,
+        }
     }
 }
 
@@ -108,7 +126,9 @@ impl TryFrom<String> for Instant {
     type Error = String;
 
     fn try_from(word: String) -> Result<Self, String> {
-        Self::parse(&word).ok_or_else(|| format!("{word:?} names no instant"))
+        let point = || State::parse(&word).filter(|state| State::POINTS.contains(state));
+        (Self::parse(&word).or_else(|| point().map(Self::Point)))
+            .ok_or_else(|| format!("{word:?} names no instant"))
     }
 }
 
@@ -118,12 +138,14 @@ impl From<Instant> for String {
     }
 }
 
-/// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace.
+/// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
+/// it holds whether the start's words arm the record of the owner's endings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
+    pub(crate) endings: bool,
 }
 
 impl Default for Given {
@@ -132,6 +154,7 @@ impl Default for Given {
             instant: None,
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
+            endings: false,
         }
     }
 }
@@ -158,16 +181,44 @@ fn stream_admitted(rounds: u64, pace_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// `pointed` returns `Ok(None)` when `POINT` is unset or empty.
+///
+/// # Errors
+///
+/// For an unrecognized nonempty word, the error names `POINT` and lists the words from `State::POINTS`.
+pub(crate) fn pointed(var: Var<'_>) -> Result<Option<State>, String> {
+    let Some(word) = Reader(var).set(POINT)?.filter(|word| !word.is_empty()) else {
+        return Ok(None);
+    };
+    let point = State::parse(&word).filter(|state| State::POINTS.contains(state));
+    point.map(Some).ok_or_else(|| {
+        let words = State::POINTS.map(State::name).join(", ");
+        admits(POINT, &format!("one of {words}"))
+    })
+}
+
+pub(crate) fn pointing<'v>(
+    var: Var<'v>,
+    given: &Given,
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'v {
+    let point = given.instant.and_then(Instant::point);
+    move |asked| match asked == Reader::name(POINT) {
+        true => point.map(|point| point.name().into()),
+        false => var(asked),
+    }
+}
+
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults.
+    /// variables are not read, and the stream holds its defaults. `read` reads no word of the endings record and
+    /// returns it off: [`Given::recording`] reads that word.
     ///
     /// # Errors
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
     /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
-    /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
+    /// `MAX_PACE_MS`.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
@@ -177,6 +228,13 @@ impl Given {
                 let words = Instant::ALL.map(Instant::word).join(", ");
                 admits(INSTANT, &format!("one of {words}"))
             })?),
+        };
+        let instant = match (instant, pointed(var)?) {
+            (Some(_), Some(_)) => {
+                let beside = format!("no word beside a word of {}", Reader::name(INSTANT));
+                return Err(admits(POINT, &beside));
+            }
+            (instant, point) => instant.or(point.map(Instant::Point)),
         };
         if instant != Some(Instant::Streaming) {
             return Ok(Self {
@@ -198,26 +256,53 @@ impl Given {
             instant,
             rounds,
             pace_ms,
+            ..Self::default()
         })
     }
 
-    /// `passed` is what `start` hands its owner's unit: the instant's word, and beside `streaming` the stream's
-    /// rounds, which size the tenure, and its pace.
-    pub(crate) fn passed(&self) -> Vec<(String, String)> {
-        let Some(instant) = self.instant else {
-            return Vec::new();
+    /// `recording` is `self` with the record of the owner's endings as `var` words it: `record` arms it, and an
+    /// unset or empty variable leaves it off. A gated start and a gated owner read the word here, apart from the
+    /// crash's three variables.
+    ///
+    /// # Errors
+    ///
+    /// For a nonempty UTF-8 value other than `record`, `recording` returns an error containing the variable's name and `record`.
+    pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
+        let endings = match Reader(var).set(ENDINGS)?.as_deref() {
+            None | Some("") => false,
+            Some(RECORD) => true,
+            Some(_) => return Err(admits(ENDINGS, RECORD)),
         };
-        let mut passed = vec![(Reader::name(INSTANT), instant.word().to_owned())];
-        if instant == Instant::Streaming {
-            passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
-            passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+        Ok(Self { endings, ..self })
+    }
+
+    /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
+    /// the start's words arm that record.
+    pub(crate) fn passed(&self) -> Vec<(String, String)> {
+        let mut passed = Vec::new();
+        match self.instant {
+            Some(instant) if instant.point().is_some() => {
+                passed.push((Reader::name(POINT), instant.word().to_owned()));
+            }
+            Some(instant) => {
+                passed.push((Reader::name(INSTANT), instant.word().to_owned()));
+                if instant == Instant::Streaming {
+                    passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
+                    passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+                }
+            }
+            None => {}
+        }
+        if self.endings {
+            passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
         }
         passed
     }
 
-    /// The full names of the three variables, which a unit unsets where `start` passes none.
+    /// The full names of the crash's four variables, which a unit unsets where `start` passes none.
     pub(crate) fn names() -> Vec<String> {
-        [INSTANT, ROUNDS, PACE].map(Reader::name).to_vec()
+        [INSTANT, ROUNDS, PACE, POINT].map(Reader::name).to_vec()
     }
 
     /// The rounds of the stream that sizes the tenure: `rounds` beside `streaming`, and 0 beside every other
@@ -308,11 +393,20 @@ thread_local! {
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
     /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
+
+    /// `BETWEEN` runs in [`earlier`] between its two listings of the state directory, with the reader's name,
+    /// `earlier`. It holds nothing unless a case installed a hook on the reading thread.
+    pub(super) static BETWEEN: RefCell<Option<Listed>> = const { RefCell::new(None) };
 }
 
 /// `listed` runs the calling thread's [`LISTED`] hook for the reader `reader`, where one is installed.
 pub(super) fn listed(reader: &str) {
-    LISTED.with(|hook| {
+    hooked(&LISTED, reader);
+}
+
+/// `hooked` runs the calling thread's hook `at` for the reader `reader`, where one is installed.
+fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &str) {
+    at.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook(reader);
         }
@@ -326,12 +420,31 @@ pub(super) fn listed(reader: &str) {
 /// no ordinal and is neither a staging name nor a removal name, refuse the lookup at any ordinal, as the cell's
 /// scan of its own records does. Between the listing and its first read it runs the thread's [`LISTED`] hook.
 ///
+/// A start whose open record is gone leaves the lookup nothing to read, and an older start or none would answer
+/// for it. The endings record tells such a start: a gated owner creates it behind its accepted open, at the
+/// first fill or invalidation it ends, and no other command writes one. So the lookup lists the endings records
+/// beside the open records, by their names alone, and refuses an entry of a start below `ordinal` that holds no
+/// open record and that is later than the start it would answer, or where it would answer none. An entry beside
+/// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
+/// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
+/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+///
+/// The lookup lists the endings records first and the open records second, and runs the thread's [`BETWEEN`]
+/// hook between the two listings. A `start` reads the lookup under no lock that holds an owner off, and an owner
+/// publishes its open record ahead of its endings record. Listed in the other order, the open records can miss
+/// the open of a start below `ordinal` whose owner then publishes it and its endings record ahead of the second
+/// listing, and the lookup would refuse a directory that lost no record. In this order an endings entry that the
+/// first listing holds had its open record published ahead of that listing, so the second listing holds that
+/// record wherever no entry was removed meanwhile. The order claims nothing against a removal beside the lookup:
+/// an open record that leaves the directory between the two listings is read as one that was gone ahead of both.
+///
 /// # Errors
 ///
 /// `earlier` returns the failure of the directory's scan and the refusal of an open record below `ordinal` that
 /// the cell's reader refuses. It returns an error for an open record that the listing named and that is absent at
 /// its read: an older start would then answer for a start whose open the lookup never read. An open record that
-/// stands and reads refused is passed over.
+/// stands and reads refused is passed over. It returns an error that names the endings entry that stands with no
+/// open record of its start, as stated above.
 pub(crate) fn earlier(
     dir: &Path,
     base: &Base,
@@ -341,10 +454,27 @@ pub(crate) fn earlier(
         launch: None,
         ..base.clone()
     };
-    let mut opens =
-        ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
+    let listed_of = |kind: &str| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    // Where both listings fail, the lookup returns the open records' failure: its answer on a directory that
+    // no command changes meanwhile does not follow the order of the two listings.
+    let endings = listed_of("endings");
+    hooked(&BETWEEN, "earlier");
+    let mut opens = listed_of("open")?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
+    let unopened = endings?
+        .into_iter()
+        .filter(|start| *start < ordinal && opens.binary_search(start).is_err())
+        .max();
+    let opened_above = |answer: Option<u64>| match unopened {
+        Some(start) if answer.is_none_or(|before| before < start) => Err(format!(
+            "{} stands with no open record of its start",
+            record_name("endings", start)
+        )),
+        _ => Ok(()),
+    };
     listed("earlier");
     for before in opens.into_iter().rev() {
         let Some((opening, _)) = opening(dir, before, &any_launch)? else {
@@ -354,9 +484,11 @@ pub(crate) fn earlier(
             ));
         };
         if opening.open != Opened::Refused {
+            opened_above(Some(before))?;
             return Ok(Some((before, opening)));
         }
     }
+    opened_above(None)?;
     Ok(None)
 }
 
@@ -599,7 +731,7 @@ impl Outstanding {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming => None,
+            Instant::Streaming | Instant::Point(_) => None,
         }
     }
 }
@@ -612,6 +744,51 @@ pub(crate) struct Journal {
     pub(crate) certified: u64,
     pub(crate) persisted: u64,
     pub(crate) head: u64,
+}
+
+/// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
+/// tries as the pool's telemetry record counts them, and `shard_gates` sums the failed tries of the shards that
+/// report; a gate's failed try found the gate busy or poisoned. A record is written behind a sample of the log,
+/// which a live pool alone gives, so `pool_gate` reads 0 for a drained storage in no record, and `shard_gates` is 0
+/// where the storage holds no index. Both are read with no lock. `capture_owner` and `capture_lane` are the capture
+/// mutex's lost tries at its two ends, from the owner's report: the owner thread's as the pool counts them, and the
+/// store lane's by kind as the owner adopted them with its jobs' completions. The gates' counts and
+/// `capture_owner` run from the storage's initialization, across every owner and tenure over it, and
+/// `capture_lane` from the owner's start. The reads of the log that the tenure's rig and its watch make through the
+/// uncounted suffix entry stand in neither count of the capture mutex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tries {
+    pub(crate) pool_gate: u64,
+    pub(crate) shard_gates: u64,
+    pub(crate) capture_owner: u64,
+    pub(crate) capture_lane: LostTries,
+}
+
+impl Tries {
+    /// The counts at `turn`: the two gates' from the storage and the capture mutex's from the owner's report.
+    fn of(turn: &Turn<'_>) -> Self {
+        let storage = turn.storage;
+        let shards = storage
+            .index_geometry()
+            .map_or(0, |index| index.shards().len());
+        let failed = |shard| storage.shard_report(crate::index::ShardIndex(shard));
+        let shard_gates = (0..shards).filter_map(failed).fold(0_u64, |sum, shard| {
+            sum.saturating_add(shard.failed_tries as u64)
+        });
+        let pool_gate = storage.live_pool().map_or(0, |pool| {
+            pool.telemetry()
+                .failed_tries
+                .load(std::sync::atomic::Ordering::Relaxed) as u64
+        });
+        let (capture_lane, capture_owner) = turn.capture_lost;
+        Self {
+            pool_gate,
+            shard_gates,
+            capture_owner,
+            capture_lane,
+        }
+    }
 }
 
 /// The fill or invalidation in flight at the record's turn.
@@ -658,6 +835,7 @@ pub(crate) struct Record {
     pub(crate) session: u64,
     pub(crate) outstanding: Outstanding,
     pub(crate) journal: Journal,
+    pub(crate) tries: Tries,
     /// The count of the fills and invalidations that the owner's wire ended as acknowledged in this tenure, in
     /// the order it ended them. The wire counts an act where it ends it, ahead of the reply's write on the cell's
     /// socket, so the count holds an act whose reply was never written and whatever a client read of a reply.
@@ -740,6 +918,8 @@ pub(super) struct Turn<'t> {
     pub(super) acts: Counts,
     pub(super) report: VolumeReport,
     pub(super) table_commands: u64,
+    /// The capture mutex's lost tries in the owner's report: the store lane's by kind, and the owner thread's.
+    pub(super) capture_lost: (LostTries, u64),
     pub(super) storage: &'t Storage<TestPlatform>,
     pub(super) session: u64,
     pub(super) ending: bool,
@@ -766,11 +946,21 @@ impl Drop for Watching {
     }
 }
 
-/// `watching` installs `watch` for the tenure that runs next on the calling thread, which holds no other watch.
+/// `watching` installs `watch` on the calling thread.
+///
+/// # Panics
+///
+/// If the calling thread already holds a watch, `watching` panics before replacing it.
 pub(crate) fn watching(watch: Watch) -> Watching {
-    let standing = WATCH.replace(Some(watch));
-    debug_assert!(standing.is_none(), "the thread already holds a watch");
+    let held = WATCH.with_borrow(Option::is_some);
+    assert!(!held, "the thread already holds a watch");
+    WATCH.set(Some(watch));
     Watching(std::marker::PhantomData)
+}
+
+#[cfg(test)]
+pub(super) fn watched() -> Option<u64> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
 }
 
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and
@@ -872,7 +1062,7 @@ impl Watch {
             base: base.clone(),
             ordinal,
             keys,
-            instant,
+            instant: instant.filter(|instant| instant.point().is_none()),
             earlier,
             park,
             taken: 0,
@@ -1049,6 +1239,7 @@ impl Watch {
             session: turn.session,
             outstanding: Outstanding::of(&turn.report, turn.table_commands),
             journal,
+            tries: Tries::of(turn),
             acked: turn.acts.acked,
             owed: owed(&self.ends, journal.persisted),
             in_flight: turn.acts.flight.map(|request| Flight {

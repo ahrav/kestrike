@@ -137,6 +137,15 @@ fn the_shipped_table_refuses_one_contradicted_statement_of_each_code() {
                 read: Some((0x1d0f, 0xcd02)),
             },
         ),
+        // The EBS model on a pair that no row of the table names: `ebs` admits that model on its row's pair alone.
+        (
+            (EBS_MODEL, 0x0065, VOLUME_SERIAL),
+            request(DeviceKind::Ebs, None),
+            IdentityError::KindPci {
+                kind: DeviceKind::Ebs,
+                read: Some((0x1d0f, 0x0065)),
+            },
+        ),
         (
             (EBS_MODEL, 0x8061, STATED),
             request(DeviceKind::Hdd, Some(STATED)),

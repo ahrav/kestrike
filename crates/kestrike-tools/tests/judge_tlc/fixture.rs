@@ -260,7 +260,25 @@ fn tlc_log(checkout: &Checkout, case: &Case, states: &[String; 2]) -> String {
 
 /// `result` returns the case's result record and a map of `sany.log` and `tlc.log` to their bytes.
 fn result(checkout: &Checkout, case: &Case) -> (Value, BTreeMap<String, Vec<u8>>) {
-    let mut command = vec!["java", "tlc2.TLC", "-coverage", "1"];
+    let workers = python::str_of(member(&checkout.registry, "workers")).to_string();
+    let mut command = vec![
+        "java",
+        "-Xmx4g",
+        "-XX:+UseParallelGC",
+        "-cp",
+        JAR,
+        "tlc2.TLC",
+    ];
+    command.extend([
+        "-workers",
+        &workers,
+        "-fp",
+        "0",
+        "-seed",
+        "1",
+        "-coverage",
+        "1",
+    ]);
     if case.liveness {
         command.extend(["-lncheck", "final"]);
     }
