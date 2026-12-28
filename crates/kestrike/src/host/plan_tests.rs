@@ -4972,9 +4972,14 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
         (6, 64, 0, 1, 0),
         (5, 65, 0, 2, 0),
         (6, 64, 0, 2, 0),
-        (6, 64, 0, 3, 0),
+        (6, 64, 0, 2, 1),
     ];
-    assert_eq!(reads, rests);
+    assert_eq!(
+        reads, rests,
+        "each reading is (residents, free slots, slots in flight, evicted, expired): the PUT of the ninth key \
+         finds the eighth expired, and the owner makes its slot from that resident; the wrong form evicts a \
+         third living resident and leaves the expired one standing"
+    );
     let served = [
         (Fetched::Complete, object(2)),
         (Fetched::Missing, Vec::new()),
