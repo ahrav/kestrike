@@ -351,7 +351,7 @@
    "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
    "document": "crates/kestrike/src/native/hosted.rs",
    "region": [{"after": "Step::Start(kind, words) => {"}, {"before": "Streams::standard()"}],
-   "in": ["match crate::soak::core_bounded() {\n                Ok(true) => {}\n                Ok(false) => complain(format_args!(\n                    \"the core limit: {}\",\n                    crate::soak::CORE_AT_ZERO\n                )),\n                Err(error) => return failed(format_args!(\"the core limit: {error}\")),"],
+   "in": ["match crate::soak::core_bounded() {\n                Ok(true) => {}\n                Ok(false) => complain(format_args!(\n                    \"the core limit: {}\",\n                    crate::soak::CORE_AT_ZERO\n                )),\n                Err(error) => return refused(format_args!(\"the core limit: {error}\")),"],
    "order": ["crate::soak::limits_as_errors()", "stoppable()", "crate::soak::core_bounded()"]
   },
   {
