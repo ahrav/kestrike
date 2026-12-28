@@ -1012,7 +1012,8 @@ fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
 /// nonblank lines,
 /// and every event of kind `exit` and of kind `start` of another role under that episode and
 /// profile. Every nonblank line is parsed, whatever it holds. A line that is a JSON document other
-/// than an object is no event.
+/// than an object is no event, and a line that no line feed ends, a carriage return read as one,
+/// holds no event of kind `end`: an append that failed within its line leaves such a line.
 ///
 /// # Errors
 ///
@@ -1048,10 +1049,12 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
     let (mut exits, mut starts, mut observed) = (Vec::new(), Vec::new(), Vec::new());
     let (mut others, mut begun, mut ends) = (Vec::new(), Vec::new(), Vec::new());
     let lines = newlines(lines);
-    let lines = lines.split('\n');
+    let lines = lines.split_inclusive('\n');
     let lines = lines.filter(|line| !strip_str(line).is_empty());
     for (at, line) in lines.enumerate() {
-        let event = json::parse_unique(line).map_err(|error| unread(error.to_string()))?;
+        let whole = line.strip_suffix('\n');
+        let parsed = json::parse_unique(whole.unwrap_or(line));
+        let event = parsed.map_err(|error| unread(error.to_string()))?;
         let Ok(members) = shape::object(&event) else {
             continue;
         };
@@ -1073,7 +1076,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
             }
         } else if own && equal(kind, &observation) {
             observed.push((at, event));
-        } else if own && equal(kind, &end) {
+        } else if own && whole.is_some() && equal(kind, &end) {
             ends.push((at, event));
         }
     }
