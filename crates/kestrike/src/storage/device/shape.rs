@@ -248,6 +248,15 @@ impl HostGrant {
         open_writes: None,
     };
 
+    pub(crate) const fn planned(kind: DeviceKind) -> Self {
+        let (read_bytes, write_bytes) = AttachShape::grant_bytes(kind);
+        Self {
+            read_bytes,
+            write_bytes,
+            ..Self::UNSTATED
+        }
+    }
+
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
     /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
     /// count, since a volume ends a command no sooner than either rate admits.
@@ -555,6 +564,20 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme => Some(1024),
             DeviceKind::Ebs | DeviceKind::Hdd => None,
+        }
+    }
+
+    pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
+        match kind {
+            DeviceKind::Nvme => (32 << 20, 8 << 20),
+            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 24 << 20),
+        }
+    }
+
+    pub(crate) const fn batch(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 32,
+            DeviceKind::Ebs | DeviceKind::Hdd => 16,
         }
     }
 
