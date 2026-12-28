@@ -18,10 +18,10 @@
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
 //! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
-//!   storage, its first budgeted allocation. A failed reading, or a reading below `plan::budgets`, ends the
+//!   storage, its first budgeted allocation. A failed reading, or a reading below `Plan::budgets`, ends the
 //!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
 //!   available and required byte counts. That check covers this owner alone. The start then enters
-//!   `plan::budgets` under its configuration's path in the host's table of owner budgets
+//!   `Plan::budgets` under its configuration's path in the host's table of owner budgets
 //!   (`OwnerBudgets::enter`) and keeps the entry until the run returns. A refused entry ends the run with
 //!   `End::Failed`.
 //! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
@@ -325,8 +325,7 @@ impl Display for Unheld {
 }
 
 /// `held` checks the host's available memory against the budgets of a single owner (BUDGETS-HELD).
-pub(crate) fn held(reading: Result<u64, String>) -> Result<(), Unheld> {
-    let budgets = plan::budgets();
+pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unheld> {
     match reading {
         Err(failed) => Err(Unheld::Unread(failed)),
         Ok(available) if available < budgets => Err(Unheld::Short { available, budgets }),
@@ -503,10 +502,10 @@ impl Start<'_> {
             return self.ended(End::Failed, line);
         }
         // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
-        if let Err(unheld) = held((self.memory)()) {
+        if let Err(unheld) = held((self.memory)(), plan.budgets()) {
             return self.ended(End::Failed, unheld);
         }
-        if let Err(refused) = (self.entered)(words.config.as_path(), plan::budgets()) {
+        if let Err(refused) = (self.entered)(words.config.as_path(), plan.budgets()) {
             return self.ended(End::Failed, refused);
         }
         let storage = match plan.storage(LinuxPlatform) {
@@ -659,7 +658,7 @@ impl Start<'_> {
                 key: Key::attachment(assignment.fields().incarnation),
             };
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
-            let mut budget = EngineBudget::new(plan::BUDGET);
+            let mut budget = EngineBudget::new(plan.allowance());
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
