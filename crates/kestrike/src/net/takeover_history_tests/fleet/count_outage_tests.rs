@@ -6,7 +6,7 @@
 //! shard records each round (`Scenario::ImpairedReread`).
 
 use super::faults::{Action, Episode, Faults, Trigger};
-use super::host_tests::{hosted_unstarted, taken};
+use super::host_tests::{hosted_unstarted, shard_owner_changes, taken};
 use super::*;
 
 const LOST: u64 = 31;
@@ -72,18 +72,63 @@ fn a_whole_store_outage_moves_a_restarting_owner_s_shard_only_past_the_grace_of_
     let through = |end: u64| {
         let script = vec![restart(hosts::FAULTED), outage(Vec::new(), end - LOST)];
         let report = played(script);
-        (taken(&report), owner_of(&report, hosts::FAULTED))
+        let attempts = report.hosts.takeovers.len();
+        let moved = (taken(&report), owner_of(&report, hosts::FAULTED));
+        (moved, attempts, report.recon.first_nomination)
     };
-    assert_eq!(through(TURNED - 1), (vec![], H3));
-    assert_eq!(through(TURNED), (vec![(S4, H0)], H0));
+    assert_eq!(through(TURNED - 1), ((vec![], H3), 0, None));
+    let (moved, _, nominated) = through(TURNED);
+    assert_eq!(moved, (vec![(S4, H0)], H0));
+    assert!(
+        nominated.is_some_and(|round| round >= TURNED),
+        "{nominated:?}"
+    );
 }
 
 /// H0, H3 and H4 restart while every store request fails for 120 rounds. Each standby reads three hosts
 /// declared and holds its nominations (DECLARED-BRAKE in `host::agent`).
 #[test]
 fn three_hosts_that_restart_through_a_whole_store_outage_keep_their_shards() {
-    let script = vec![restart(0), restart(3), restart(4), outage(Vec::new(), 120)];
-    let report = played(script);
+    fn all_unhealthy(fleet: &Fleet<'_>) -> bool {
+        let now = fleet.detector_now();
+        let unhealthy = |at: &usize| {
+            let agent = fleet.hosts[*at].agent.as_ref();
+            agent.is_some_and(|agent| !agent.healthy(now))
+        };
+        [0, 3, 4].iter().all(unhealthy)
+    }
+    let marker = Episode {
+        trigger: Trigger::When(all_unhealthy),
+        scope: Vec::new(),
+        action: Action::Delay(Vec::new(), 0),
+        heal: Some(0),
+    };
+    let script = || {
+        vec![
+            restart(0),
+            restart(3),
+            restart(4),
+            outage(Vec::new(), 120),
+            marker.clone(),
+        ]
+    };
+    let report = played(script());
+    let healed = LOST + 120;
+    let declared = report.hosts.fired[4].expect("the three hosts read unhealthy together");
+    assert!((TURNED..healed).contains(&declared), "round {declared}");
+    let nominated = report.recon.first_nomination;
+    assert!(
+        nominated.is_none_or(|round| round >= healed),
+        "{nominated:?}"
+    );
+    let early = (report.hosts.takeovers.iter()).filter(|attempt| attempt.round < healed);
+    assert_eq!(early.count(), 0, "{:?}", report.hosts.takeovers);
     assert_eq!(taken(&report), []);
-    assert_eq!(owner_of(&report, hosts::FAULTED), H3);
+    assert_eq!(shard_owner_changes(&report), [0, 0, 0, 0, 0, 0]);
+    let unbraked = crate::failover::detect::tests::planted("unbraked", || played(script()));
+    let nominated = unbraked.recon.first_nomination;
+    assert!(
+        nominated.is_some_and(|round| (declared..healed).contains(&round)),
+        "{nominated:?} behind round {declared}"
+    );
 }

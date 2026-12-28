@@ -9132,9 +9132,11 @@ shard to the next generation on an empty listed disk. The steps stand in
 
 The map has no row for the operator's hold. The code can open a receipt held
 or latch one, `create_replacement`, `record_attach_bound`, `supersede` and
-`retire_created` refuse over it, and `release_hold` clears it. R of the model
-holds no such flag, so no history here has a held receipt, a latch or a
-release.
+`retire_created` refuse over it, and `release_hold` clears it. Behind a hold
+of a receipt that records its created volume, `claim` writes S back
+unchanged at a read of its own, which refuses a W7 in flight. R of the model
+holds no such flag, so no history here has a held receipt, a latch, that
+write-back or a release.
 
 Three store records carry the change:
 

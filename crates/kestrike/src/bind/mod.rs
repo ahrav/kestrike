@@ -525,6 +525,7 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};
+pub(crate) use behind_open::Opened;
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
 pub use binder::SESSION_SPAN;

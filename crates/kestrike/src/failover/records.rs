@@ -308,8 +308,12 @@ impl VolumeId {
     /// zero bytes.
     #[inline]
     pub(crate) fn from_field(field: &[u8; VOLUME]) -> Option<Self> {
-        let [len, name @ ..] = *field;
-        is_volume_field(len, &name).then_some(Self { len, name })
+        let mut name = [0; MAX_VOLUME_LEN];
+        name.copy_from_slice(&field[1..]);
+        is_volume_field(field[0], &name).then_some(Self {
+            len: field[0],
+            name,
+        })
     }
 }
 
@@ -1375,12 +1379,14 @@ impl ShardRecord {
         )
     }
 
+    pub(crate) fn bounds_session(&self, session: u64) -> bool {
+        crate::storage::Session::is_activated(session)
+            && session >> 32 == self.generation.get()
+            && session <= self.current_session()
+    }
+
     pub(crate) fn names_own_session(&self) -> bool {
-        self.checkpoint.is_none_or(|named| {
-            crate::storage::Session::is_activated(named.session)
-                && named.session >> 32 == self.generation.get()
-                && named.session <= self.current_session()
-        })
+        (self.checkpoint).is_none_or(|named| self.bounds_session(named.session))
     }
 }
 

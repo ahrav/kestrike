@@ -327,12 +327,16 @@ const STATED: &str = "i-0123456789abcdef0";
 pub(crate) const REPORT_US: u64 = 3 * H;
 
 pub(crate) fn agent() -> Agent {
+    agent_reporting_each(REPORT_US)
+}
+
+pub(crate) fn agent_reporting_each(period_us: u64) -> Agent {
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         bounds(),
         keys(host(OWN)),
-        reporting(host(OWN), REPORT_US),
+        reporting(host(OWN), period_us),
     )
     .unwrap()
 }

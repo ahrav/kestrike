@@ -927,7 +927,6 @@ impl Ended {
     }
 }
 
-/// What the scenario read after the held command's recorded attempt landed again on the reused extent.
 struct Landing {
     /// `landed_at` pairs the attempt's offset within the extent with the number of payload bytes preceding that offset.
     landed_at: (usize, usize),
@@ -1606,7 +1605,6 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         "behind the refill and its reads",
     );
 
-    // Step 8 runs under the two modes that land, where the held command recorded an attempt.
     let recorded = match mode {
         Mode::Landing | Mode::StaleIdentity => ended.late.attempt.as_ref(),
         Mode::PayloadLanding => {

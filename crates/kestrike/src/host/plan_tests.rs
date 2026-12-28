@@ -577,6 +577,18 @@ fn two_sizings_of_an_equal_layout_hold_an_equal_slot_count_and_index_limit() {
 #[test]
 fn a_plan_s_pass_of_one_extent_members_fits_its_side_list_and_a_checkpoint_slot() {
     use crate::storage::checkpoint::units;
+    let repair = "a plan with a sequence arena makes members of several extents, and four rules then need their \
+         repair: a pass is admitted by its member count alone (Capture::start), a walk turn reserves one chunk \
+         (Cut::turn_reserve), the encode takes more extents than the load guard (EncodeRefusal::Extents), and a \
+         side list of one word a member overflows (CaptureConfig::extent_words)";
+    let two_extents = Config {
+        object_bytes: 253_889,
+        ..configured()
+    };
+    assert!(
+        planned(&two_extents).is_err_and(|refused| refused.keys == ["object_bytes"]),
+        "an object of 253889 bytes is not refused by its size: {repair}"
+    );
     for (keys_max, object_bytes) in [(6, 1 << 10), (600, 253_888), (1024, 253_888), (1984, 1)] {
         let config = Config {
             keys_max,
@@ -588,10 +600,7 @@ fn a_plan_s_pass_of_one_extent_members_fits_its_side_list_and_a_checkpoint_slot(
         assert_eq!(
             plan.storage.volume().block_roots,
             0,
-            "{keys_max} keys: a plan with a sequence arena makes members of several extents, and four rules then \
-             need their repair: a pass is admitted by its member count alone (Capture::start), a walk turn \
-             reserves one chunk (Cut::turn_reserve), the encode takes more extents than the load guard \
-             (EncodeRefusal::Extents), and a side list of one word a member overflows (CaptureConfig::extent_words)"
+            "{keys_max} keys: {repair}"
         );
         let policy = CapturePolicy::new(plan.capture, 0, &mut EngineBudget::new(BUDGET));
         let policy = policy.expect("the plan judged its capture policy");
