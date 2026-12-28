@@ -17,7 +17,9 @@
  * and stopped with nothing held. The nine calls of a request refuse: the case
  * sends no request line. Under the script `contained`, the word of
  * KESTRIKE_SCRIPT_STOP, the stop answers as one that contained its runtime: a
- * release held at the header pool beside the contained outcome.
+ * release held at the header pool beside the contained outcome. The stand-in
+ * tells a hold itself: its `pause`, the call a service stays in, writes one
+ * word on the error stream and then stays.
  *
  * `poll` returns the C library's answer. Under a script, the word of
  * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
@@ -50,6 +52,10 @@
 #include <unistd.h>
 
 #define SCRIPTED_UNFILLED 79
+/* The status of a process whose word of the hold the error stream refused. */
+#define SCRIPTED_UNTOLD 78
+/* The word the stand-in writes on the error stream where the service stays. */
+#define SCRIPTED_HELD "scripted: held"
 /* How long the script `inside` holds its answer back, in milliseconds. */
 #define INSIDE_MS 100
 
@@ -253,4 +259,28 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 		}
 	}
 	return ready;
+}
+
+/*
+ * The call in which a service that keeps itself alive stays, which tells the
+ * hold itself: the first call writes SCRIPTED_HELD and a line feed on the
+ * error stream, by one write that passes no buffer of the C library, and each
+ * call then stays as the C library's `pause` does, until a signal's handler
+ * returns. So a case reads the word from a process that stays, and from no
+ * process that wrote a line of its own and ended. A word the stream refuses
+ * ends the process with SCRIPTED_UNTOLD.
+ */
+int pause(void)
+{
+	static const char word[] = SCRIPTED_HELD "\n";
+	static int told;
+	sigset_t none;
+
+	if (!told) {
+		told = 1;
+		if (write(STDERR_FILENO, word, sizeof word - 1) < 0)
+			_exit(SCRIPTED_UNTOLD);
+	}
+	sigemptyset(&none);
+	return sigsuspend(&none);
 }

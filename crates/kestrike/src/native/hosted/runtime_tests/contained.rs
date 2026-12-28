@@ -126,7 +126,7 @@ fn released(scene: &Scripted) -> (usize, usize, usize) {
     (steps.undone(), memory.calls(Op::Unmap).len(), memory.live())
 }
 
-/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The case starts its stop once the lock counts each waiter parked, asserts that count behind the stop's start, where its thread no longer owns the runtime, and reads each waiter's outcome within the cases' bound, so it rejects a containment that ends each request and signals nobody; the control, whose waiters read `Expired` parked or not, asserts no park. its two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
+/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The case starts its stop once the lock counts each waiter parked, asserts that count behind the stop's start, where its thread no longer owns the runtime, and reads each waiter's outcome within the cases' bound, so it rejects a containment that ends each request and signals nobody; the control, whose waiters read `Expired` parked or not, asserts no park. The case's two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
 fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let (scene, held) = held_over(bringup_tests::Plant::Refuse(ReleaseStage::PortStop));
     let wakes = plant.is_none();
@@ -140,19 +140,22 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let shut = scene.gate.stall();
     let turns = scene.gate.passes.load(Ordering::SeqCst);
     let deadline_us = handle.now_us() + wait_us;
-    let queued = || handle.get(KEY, 0, deadline_us).expect("an entry is free");
+    let queued = || handle.get(KEY, 0, deadline_us);
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"body"));
     let put = lent.put(KEY, 1, 0, 4, 1_000, 0, deadline_us);
-    let put = put.expect("the table takes the put");
-    let tickets = [queued().ticket, queued().ticket, put.ticket];
-    let ended_as = tickets.map(|ticket| {
+    // The two gets and the put are kept as the table answered them and asserted behind the stop's start. A stall of the host ahead of one of them passes the requests' deadline, the table then refuses it, and an assertion that failed here would drop the runtime on this thread.
+    let submitted = [queued(), queued(), put];
+    let tickets = submitted.iter().flatten().map(|taken| taken.ticket);
+    let tickets: Vec<_> = tickets.collect();
+    let ended_as = tickets.iter().map(|&ticket| {
         let (handle, (ends, ended_as)) = (handle.clone(), mpsc::channel());
         thread::spawn(move || {
             let _ = ends.send(done(handle.wait(ticket)).outcome());
         });
         ended_as
     });
+    let ended_as: Vec<_> = ended_as.collect();
     // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. The loop asserts nothing: this thread still owns the runtime, and a failed assertion here would drop it into the port's unproven stop, where the drop holds this thread. The loop ends once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline.
     let began = Instant::now();
     let parked = loop {
@@ -170,6 +173,11 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"body"));
     let stopped = stopping(runtime);
+    let refused = submitted.map(|taken| taken.err().map(|refused| refused.cause));
+    assert_eq!(
+        refused, [None; 3],
+        "the table takes the two gets and the put"
+    );
     // The control's waiters read `Expired` parked or not, so the control asserts no park.
     assert!(parked || !wakes, "each waiter parks in its wait");
     let began = Instant::now();
@@ -309,7 +317,7 @@ fn a_contained_start_reads_contained_also_where_its_supervisor_returned() {
     );
 }
 
-/// A turn of the serving loop that panics contains the runtime with no supervisor asked: the get that turn started reads `Contained`, a later get is refused `Contained`, the stop returns on the notice at once, and no further turn runs. The release still runs every scripted stage behind the port's proven stop, so the registration is undone once and the arena unmapped: the catch frees a stage only behind that proof.
+/// A turn of the serving loop that panics contains the runtime with no supervisor asked: the get that turn started reads `Contained`, a later get is refused `Contained`, the stop returns on the notice at once, and no further turn runs. The release still runs every scripted stage behind the port's proven stop, so the registration is undone once and the arena unmapped: the catch frees a stage only behind that proof. Behind the stop the gauge of entries in use reads one: the get's completion is taken and dropped, and the entry stays counted, since a stop that returned on the notice discharges nothing of what the polling side owed. The case rejects a stop that discharges in the notice's arm, which would hand the entry to a later request while the driver that took its request may still stand.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -332,6 +340,8 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
     let refused = later.unwrap_err();
     assert_eq!(refused.cause, Refusal::Contained);
     assert_eq!(report, on_the_notice());
+    let in_use = handle.counters().entries_in_use;
+    assert_eq!(in_use, 1, "a stop on the notice discharges nothing");
     let function = ended(&scene);
     let steps = scene.steps();
     let scripted = (UP.len() - 2, RELEASE.len() - 2);

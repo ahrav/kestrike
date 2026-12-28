@@ -42,8 +42,9 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command, ExitStatus, Output, Stdio};
+use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -157,6 +158,11 @@ const WRITE_SIGNALS: [(&str, u32); 3] = [("SIGPIPE", 13), ("SIGTTOU", 22), ("SIG
 /// a stop whose report reads the contained outcome.
 const HOLDS: &str =
     "c_client: the stop's report reads the contained outcome, so the process stays alive";
+
+/// The word the stand-in writes on the service's error stream in the call
+/// the service stays in, `SCRIPTED_HELD` of `c_client/scripted.c`: only a
+/// process that stays writes it.
+const HELD: &str = "scripted: held";
 
 /// What a `serve` over the stand-in left: its status, the lines of its
 /// standard output that hold a byte, its error stream, each datagram that
@@ -312,18 +318,27 @@ fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
     }
 }
 
+/// Ends the process `id` through the shell's `kill`, with SIGKILL.
+fn killed(id: u32) {
+    let mut kill = Command::new("/bin/sh");
+    kill.args(["-c", "kill -KILL \"$1\"", "sh"]);
+    let _ = kill.arg(id.to_string()).status();
+}
+
 /// Runs `service` over the stand-in under its stop script `contained`, as
 /// [`unit`] starts it, and stops it where the service manager is told ready.
-/// It then reads the service's error stream to the hold's line, [`HOLDS`],
-/// or to the stream's end, whichever comes first, with no pause. Returns the
-/// lines it read and what a look at the service found behind them, a status
-/// where it had ended. The service is ended and waited for here.
+/// It then reads the service's error stream to the stand-in's word of the
+/// hold, [`HELD`], or to the stream's end, whichever comes first. A second
+/// thread ends the service at [`LIMIT`], which ends its stream, so a
+/// service that stays with no word ends this read as well, and no wait here
+/// ends on a pause. Returns the lines read. The service is ended and waited
+/// for here.
 ///
 /// # Panics
 ///
 /// Panics where the service ends, or is still silent at [`LIMIT`], ahead of
 /// its first datagram.
-fn held(scene: &Scene, service: &Path) -> (Vec<String>, Option<ExitStatus>) {
+fn held(scene: &Scene, service: &Path) -> Vec<String> {
     let scripts = [
         ("KESTRIKE_SCRIPT_READY", "inside"),
         ("KESTRIKE_SCRIPT_STOP", "contained"),
@@ -337,18 +352,27 @@ fn held(scene: &Scene, service: &Path) -> (Vec<String>, Option<ExitStatus>) {
         assert!(began.elapsed() < LIMIT, "premise: the service tells ready");
     }
     stopped(unit.id());
+    // The second thread waits for this read's end, which the dropped sender tells it, and ends the service where the limit comes first.
+    let (read, limit) = mpsc::channel::<()>();
+    let id = unit.id();
+    let ends = thread::spawn(move || {
+        if limit.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout) {
+            killed(id);
+        }
+    });
     let stream = unit.stderr.take().expect("the error stream's pipe");
     let mut said = Vec::new();
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         said.push(line);
-        if said.last().is_some_and(|line| line == HOLDS) {
+        if said.last().is_some_and(|line| line == HELD) {
             break;
         }
     }
-    let ended = unit.try_wait().expect("the service is waited for");
+    drop(read);
+    ends.join().expect("the limit's thread ends");
     let _ = unit.kill();
     let _ = unit.wait();
-    (said, ended)
+    said
 }
 
 /// A whole command line of `serve`, with a scene's three paths for `STATE`,
@@ -515,8 +539,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HOLDS, OTHER, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound, client, entries,
-        held, keyed, ran, reload, scripted, served, shipped, symlink, valued,
+        HELD, HOLDS, OTHER, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound, client,
+        entries, held, keyed, ran, reload, scripted, served, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -798,22 +822,35 @@ mod program {
     /// `KESTRIKE_OK` with a release held at the header pool beside the
     /// contained outcome, as a stop that contained its runtime does. The
     /// service is stopped where the service manager is told ready. It then
-    /// writes the hold's own line on its error stream and stays: the case
-    /// reads that stream to the line or to the stream's end, with no pause,
-    /// and the process is still up behind the line. The case then ends it.
+    /// writes the hold's own line on its error stream and stays, and the
+    /// stand-in, in the call the service stays in, writes its word of the
+    /// hold behind that line. The case reads the stream to that word, which
+    /// only a process that stays writes, or to the stream's end, and holds
+    /// the stream's last two lines to the hold's line and the word.
     ///
-    /// The case rejects a service that holds only where a stage is held with
-    /// the outcome absent, a report the library does not write: such a
-    /// service ends its process, and its error stream ends with no line of
-    /// the hold.
+    /// The case rejects a service that writes the hold's line and then ends
+    /// its process, and one that holds only where a stage is held with the
+    /// outcome absent, a report the library does not write: the stream of
+    /// either ends with no word. A service that stays with no line of its
+    /// own fails at the line, and one that stays outside the stand-in's call
+    /// is ended at the limit and fails at the word.
     #[test]
     fn a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive() {
         let scene = Scene::made();
         let service = scripted(&scene.own);
-        let (said, ended) = held(&scene, &service);
-        let last = said.last().map(String::as_str);
-        assert_eq!(last, Some(HOLDS), "the hold's line: {said:?}");
-        assert_eq!(ended, None, "the service ended behind its hold's line");
+        let said = held(&scene, &service);
+        let last: Vec<&str> = said
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            last,
+            [HOLDS, HELD],
+            "the hold's line, then the word: {said:?}"
+        );
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

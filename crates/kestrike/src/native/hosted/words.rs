@@ -857,7 +857,16 @@ impl Write for Within<'_> {
 ///
 /// The error of a timeout the stream refused or of a line it did not take whole in that time.
 pub(crate) fn told(stream: &UnixStream, line: &str) -> std::io::Result<()> {
-    Within(stream, Instant::now() + TOLD).write_all(format!("{line}\n").as_bytes())
+    sent(stream, format!("{line}\n").as_bytes())
+}
+
+/// Writes `frame`, a reply's line with its line feed, to `stream`, the whole of it within [`TOLD`]. The write allocates nothing, so a starter that holds a frame's bytes ahead of its stop answers with them behind a containment's notice.
+///
+/// # Errors
+///
+/// The error of a timeout the stream refused or of a frame it did not take whole in that time.
+pub(crate) fn sent(stream: &UnixStream, frame: &[u8]) -> std::io::Result<()> {
+    Within(stream, Instant::now() + TOLD).write_all(frame)
 }
 
 /// `line` where it fits one frame with its line feed, else the failed reply whose code is `check:frame`: a reader takes at most [`FRAME`] bytes of a frame, and a longer reply would reach it cut.

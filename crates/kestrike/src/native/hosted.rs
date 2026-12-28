@@ -2492,7 +2492,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     // RECORDS: the rig gets the mappings read under the lock of their directory and that lock, which the starter gave up for it.
     let mappings = mappings.clone();
-    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. A stop of the runtime, and its drop in an unwind, that join the polling thread return behind the arming of the hold. On a containment's notice neither joins. The stop returns with no release, this call returns there with nothing that can unwind between, and this thread pays the contained hold in [`guarded`] on its straight line. The runtime's drop in an unwind parks this thread itself. Behind a stop or a drop that joined, the release returned and the function was read: where it reads in reach the half parks this thread, and where it reads stopped the process is free to end, on an unwind as on the straight line.
+    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. A stop of the runtime, and its drop in an unwind, that join the polling thread return behind the arming of the hold. On a containment's notice neither joins. The stop returns with no release, this call returns there with nothing that can unwind between, and this thread pays the contained hold in [`guarded`] on its straight line. The runtime's drop in an unwind parks this thread itself. Behind a stop or a drop that joined a polling thread that returned, the release returned and the function was read: where it reads in reach the half parks this thread, and where it reads stopped the process is free to end, on an unwind as on the straight line. The join of a polling thread that unwound outside a turn is the exception: it gives that thread's panic and no release, which the stop resumes on this thread and the drop leaves with the thread. The port's own drop ran its stop as that thread's frames went: it cleared the function's bus mastering and read the clear back, or, where that stop stayed unproven, asked the supervisor, whose containment this thread then meets as above.
     let (owed, pays) = runtime::starter_hold();
     let rig = move |_: &Config| {
         let bench = bench();
@@ -2806,6 +2806,8 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
             ))),
         }
     };
+    // NOTHING IS ALLOCATED BEHIND THE NOTICE: the contained reply of a loaded stop is formed here, ahead of the start and so of its stop. Behind a containment's notice this thread stands between that notice and its park, where a refused allocation would end the process the park is there to keep, so it writes bytes it already holds.
+    let contained = format!("{}\n", words::contained());
     let ran = started(given, lock, reserve, bench, counts, at_ready);
     // A CONTAINED START STAYS ALIVE: a start or a stop that returned on a containment's notice left its polling thread, or the watchdog's thread that thread waits on, held with what the start acquired, and no release is known to have run. The process is ended only once the host or the device is contained from outside, so this thread answers a loaded stop with the contained reply and then parks for good, with the process's memory and its locks, and writes no end record and none of the lines behind it.
     let Some(Ran {
@@ -2816,7 +2818,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     }) = ran
     else {
         if let Some((_, asker)) = loaded {
-            let _ = words::told(&asker, &words::contained());
+            let _ = words::sent(&asker, contained.as_bytes());
         }
         hold_once(HELD_CONTAINED)
     };

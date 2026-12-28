@@ -1720,6 +1720,9 @@ fn a_served_start_whose_stop_is_contained_publishes_no_end_record() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+/// A guarded start that is contained parks its starter. The start is refused at a stage and its port's stop then refuses, so the port asks the program's supervisor, which parks the polling thread; the runtime tells the containment ahead of that park, the start returns contained with no release, and the starter parks on its straight line with the contained notice. The park's hook reads that notice on the starter's thread, from inside a park that has no return.
+///
+/// The case rejects a guarded start that returns its status in the place of parking: the starter's thread then sends its return where the notice was to come, and the process would end while its polling thread holds what the start acquired behind an unproven stop.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
