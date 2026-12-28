@@ -6,15 +6,16 @@
 //! crate's other sources they ask only whether a file stands at a path.
 //!
 //! [`scan`] states what a file passes. Of the names that reach other code it judges each `use`, each path
-//! written with `::`, each module's declaration and the names of [`LOADERS`]. Code that a text reaches by
-//! none of these passes the scan: a method whose `impl` stands in a file outside the list, a macro called by
-//! its bare name, the loaders aside, a function of an `extern` block. So do a full path into another crate
-//! outside a `use`, an item that a listed module re-exports from a file the list lacks, a declaration or a
-//! path that a macro's expansion writes, a visibility that the macro is given among them, and a `path`
-//! attribute in a file outside the three directories that names a `_tests.rs` file inside them. The scan
-//! evaluates no `cfg`: a module that a text declares under a false one still opens a `use`, and of the `cfg`
-//! on a module of a `_tests.rs` file it reads the words alone. The cases hold the tools of the checkout to
-//! the list of the checkout and nothing more.
+//! written with `::`, each module's declaration, each `extern crate`, the word `super` in a root and the
+//! names of [`LOADERS`]. Code that a text reaches by none of these passes the scan: a method whose `impl`
+//! stands in a file outside the list, a macro called by its bare name, the loaders aside, a function of an
+//! `extern` block. So do a full path into another crate outside a `use`, an item that a listed module
+//! re-exports from a file the list lacks, a declaration or a path that a macro's expansion writes, a
+//! visibility that the macro is given among them, and a `path` attribute in a file outside the three
+//! directories that names a `_tests.rs` file inside them. The scan evaluates no `cfg`: a module that a text
+//! declares under a false one still opens a `use`, and of the `cfg` on a module of a `_tests.rs` file it
+//! reads the words alone. The cases hold the tools of the checkout to the list of the checkout and nothing
+//! more.
 //!
 //! One name of another crate is admitted, in one file: [`ADMITTED`]. The scan takes the name and reads nothing
 //! behind it. The lock of the commit that the tools are built at selects the crate, and the order of a counted
