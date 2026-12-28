@@ -322,7 +322,11 @@ fn an_operator_file_behind_a_link_whose_lookup_fails_for_its_length_is_refused_w
         entry(&kept.join("operator.json")),
         "premise: the system opens a file inside the evidence directory"
     );
-    refused_with_no_call(&mut case, "the operator file cannot be resolved: ", "");
+    refused_with_no_call(
+        &mut case,
+        "the operator file's directory cannot be resolved: ",
+        "",
+    );
 }
 
 #[test]

@@ -19,6 +19,8 @@ use super::tape::Tape;
 pub(crate) const TAPE: &str = "cell-tape";
 pub(crate) const MEASURES: &str = "cell-measures";
 pub(crate) const POLL: Duration = Duration::from_millis(5);
+/// A `Child`'s `Watched::wait` makes at most `REAPS` exit checks, one `POLL` apart.
+const REAPS: u32 = 2_000;
 const BLOCK: usize = 1 << 16;
 pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
 
@@ -29,7 +31,7 @@ pub(crate) const IMAGE_BYTES: u64 = 1 << 30;
 const SEALS: libc::c_int =
     libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 
-/// Why no tools binary is pinned. `File` means the path holds no regular file with an execute bit and the ELF magic; `Image` names the step of the sealed copy that was refused.
+/// `File` indicates that the tools path failed validation: pinning requires a regular file with an execute bit, ELF magic, and owner and mode satisfying [`supplied`]. `Image` identifies the sealed-copy step that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unpinned {
     File,
@@ -163,11 +165,18 @@ pub(crate) fn anonymous(flags: libc::c_uint) -> io::Result<File> {
 }
 
 /// `sealed` adds the image's seals to `image` and reads them back: `Ok` means the kernel reports every one of them set.
+///
+/// Each `fcntl` call passes a third argument of the width of `unsigned long`, which musl's
+/// wrapper reads from its variable arguments for every command.
 fn sealed(image: &File) -> io::Result<()> {
+    let (added, unused) = (
+        libc::c_ulong::from(SEALS.cast_unsigned()),
+        0 as libc::c_ulong,
+    );
     // SAFETY: `image` holds its descriptor open across both calls, and `fcntl` with these commands reads and writes no memory of this process.
     let seals = unsafe {
-        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, SEALS) {
-            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS),
+        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, added) {
+            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS, unused),
             refused => refused,
         }
     };
@@ -178,7 +187,11 @@ fn sealed(image: &File) -> io::Result<()> {
     }
 }
 
-/// `imaged` copies `source` into a memory file from `create`, seals the copy and returns it with the digest read through the sealed descriptor. The copy holds at most `IMAGE_BYTES` bytes and carries an execute bit; a copy that does not start with the ELF magic is `Unpinned::File`.
+pub(crate) fn supplied(owner: u32, mode: u32, caller: u32) -> bool {
+    (owner == 0 || owner == caller) && mode & 0o022 == 0
+}
+
+/// `imaged` uses one metadata snapshot to check `source`. It requires a regular file with an execute bit and an owner and mode that satisfy [`supplied`] for the effective UID. Failed eligibility checks return `Unpinned::File`. On success, `imaged` returns a sealed, executable ELF-magic copy of at most `IMAGE_BYTES` bytes in a memory file from `create`, plus the digest of the sealed bytes. A failed ELF magic check returns `Unpinned::File`.
 pub(crate) fn imaged(
     mut source: &File,
     create: impl FnMut(libc::c_uint) -> io::Result<File>,
@@ -187,7 +200,14 @@ pub(crate) fn imaged(
     let step =
         |name: &'static str| move |error: io::Error| refused(format!("{name}: {:?}", error.kind()));
     let above = || refused(format!("the binary is above {IMAGE_BYTES} bytes"));
-    if source.metadata().map_err(step("copy"))?.len() > IMAGE_BYTES {
+    let status = source.metadata().map_err(step("copy"))?;
+    // SAFETY: The `geteuid` contract permits an unconditional call.
+    let caller = unsafe { libc::geteuid() };
+    let executable = status.is_file() && status.mode() & 0o111 != 0;
+    if !(executable && supplied(status.uid(), status.mode(), caller)) {
+        return Err(Unpinned::File);
+    }
+    if status.len() > IMAGE_BYTES {
         return Err(above());
     }
     let mut image = memory_file(create).map_err(step("memfd_create"))?;
@@ -210,17 +230,13 @@ pub(crate) fn imaged(
 }
 
 impl Tools {
-    /// Opens the file at `path` once, checks through that descriptor that it is a regular file with an execute bit, and pins its sealed image.
+    /// The open descriptor fixes the source of the pinned image even if `path` is replaced during copying.
     pub(crate) fn pinned(path: &Path) -> Result<Self, Unpinned> {
         let source = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
             .map_err(|_| Unpinned::File)?;
-        let meta = source.metadata().map_err(|_| Unpinned::File)?;
-        if !meta.is_file() || meta.mode() & 0o111 == 0 {
-            return Err(Unpinned::File);
-        }
         let (image, sha256) = imaged(&source, anonymous)?;
         Ok(Self {
             image,
@@ -294,6 +310,62 @@ impl Pinned {
         Ok(Self { copy, sha256 })
     }
 
+    pub(crate) fn moved(text: String) -> io::Result<Self> {
+        let copy = memory_file(anonymous)?;
+        Self::moved_into(copy, text.into_bytes(), PIECE, &mut |_, _| ())
+    }
+
+    /// Writing the suffix at its original offset preserves byte order while `bytes` releases each copied suffix. After each `shrink_to_fit`, `moved` receives `copy` and the actual remaining capacity. Success guarantees that the sealed copy matches the input length and SHA-256.
+    pub(crate) fn moved_into(
+        copy: File,
+        mut bytes: Vec<u8>,
+        piece: usize,
+        moved: &mut dyn FnMut(&File, usize),
+    ) -> io::Result<Self> {
+        let (length, digest) = (bytes.len() as u64, sha256_of(&bytes));
+        while !bytes.is_empty() {
+            let at = bytes.len().saturating_sub(piece.max(1));
+            copy.write_all_at(&bytes[at..], at as u64)?;
+            bytes.truncate(at);
+            bytes.shrink_to_fit();
+            moved(&copy, bytes.capacity());
+        }
+        drop(bytes);
+        sealed(&copy)?;
+        let sha256 = sha256_at(&copy, length)?;
+        if copy.metadata()?.len() != length || sha256 != digest {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self { copy, sha256 })
+    }
+
+    pub(crate) fn mapped(&self) -> io::Result<Mapped> {
+        let length = usize::try_from(self.copy.metadata()?.len())
+            .map_err(|_| io::Error::from(io::ErrorKind::FileTooLarge))?;
+        if length == 0 {
+            let start = std::ptr::null();
+            return Ok(Mapped { start, length });
+        }
+        let (protection, flags) = (libc::PROT_READ, libc::MAP_PRIVATE);
+        let descriptor = self.copy.as_raw_fd();
+        // SAFETY: `self.copy` keeps `descriptor` open during `mmap`, and the null address lets the kernel choose the mapping address.
+        let start = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                protection,
+                flags,
+                descriptor,
+                0,
+            )
+        };
+        if start == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let start = start.cast_const().cast();
+        Ok(Mapped { start, length })
+    }
+
     /// The copy's path under this process's number in `/proc`, which a child of this process opens after its `execve` closed the descriptor.
     pub(crate) fn path(&self) -> PathBuf {
         let (process, descriptor) = (std::process::id(), self.copy.as_raw_fd());
@@ -302,6 +374,35 @@ impl Pinned {
 
     pub(crate) fn sha256(&self) -> &str {
         &self.sha256
+    }
+}
+
+const PIECE: usize = 1 << 26;
+
+/// `start` addresses `length` readable bytes that [`Pinned::mapped`] mapped from a sealed copy, and is null where `length` is 0.
+pub(crate) struct Mapped {
+    start: *const u8,
+    length: usize,
+}
+
+impl std::ops::Deref for Mapped {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        if self.length == 0 {
+            return &[];
+        }
+        // SAFETY: `start` addresses a mapping of `length` readable bytes that stands until this value drops, and the mapped file is sealed against writes, growth and shrinking, so the bytes stay initialized and unchanged.
+        unsafe { std::slice::from_raw_parts(self.start, self.length) }
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        if self.length > 0 {
+            // SAFETY: the range is the mapping this value owns, and a borrow of its bytes ends before the drop.
+            unsafe { libc::munmap(self.start.cast_mut().cast(), self.length) };
+        }
     }
 }
 
@@ -420,15 +521,25 @@ pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
     polled(pipe.as_raw_fd(), libc::POLLIN, POLL)
 }
 
+pub(crate) fn poll_ms(wait: Duration) -> libc::c_int {
+    let whole = wait.as_millis();
+    let part = u128::from(!wait.subsec_nanos().is_multiple_of(1_000_000));
+    libc::c_int::try_from(whole + part).unwrap_or(libc::c_int::MAX)
+}
+
 /// `polled` returns `Ok(true)` for any reported event, including a hangup or descriptor error. A timeout of `wait` or `EINTR` yields `Ok(false)`; other `poll` failures propagate.
-fn polled(descriptor: libc::c_int, events: libc::c_short, wait: Duration) -> io::Result<bool> {
+pub(crate) fn polled(
+    descriptor: libc::c_int,
+    events: libc::c_short,
+    wait: Duration,
+) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: descriptor,
         events,
         revents: 0,
     };
     // SAFETY: `&mut polled` provides one writable `pollfd` for the duration of the call, matching `nfds = 1`.
-    let ready = unsafe { libc::poll(&mut polled, 1, wait.as_millis() as libc::c_int) };
+    let ready = unsafe { libc::poll(&mut polled, 1, poll_ms(wait)) };
     match (ready, io::Error::last_os_error()) {
         (-1, error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
         (-1, error) => Err(error),
@@ -502,7 +613,8 @@ pub(crate) fn turn(
     }
 }
 
-/// After the child's output ends, the capture uses `pause(most)` between exit checks.
+/// After the child's output ends, the capture uses `pause(most)` between exit checks. `wait` returns `Ok(None)` for a
+/// child that still runs when its bounded exit checks end.
 pub(crate) trait Watched {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
 
@@ -510,7 +622,7 @@ pub(crate) trait Watched {
 
     fn kill(&mut self) -> io::Result<()>;
 
-    fn wait(&mut self) -> io::Result<ExitStatus>;
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>>;
 }
 
 impl Watched for Child {
@@ -526,9 +638,23 @@ impl Watched for Child {
         Child::kill(self)
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
-        Child::wait(self)
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        exited_within(self, REAPS)
     }
+}
+
+/// `exited_within` returns the child's exit status, or `Ok(None)` after `checks` exit checks, one `POLL` apart, each
+/// find it running.
+pub(crate) fn exited_within(child: &mut Child, checks: u32) -> io::Result<Option<ExitStatus>> {
+    for check in 0..checks {
+        if check > 0 {
+            std::thread::sleep(POLL);
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+    }
+    Ok(None)
 }
 
 /// `watched` passes `min(POLL, latest left() result)` to `output` and `pause`. Even at zero remaining time, `watched` polls `output` and checks the child before evaluating the deadline. After `Output::Ended`, `pause` spaces further exit checks. On a capture error, `watched` calls `stopped` only if the last `try_wait` returned `Ok(None)`.
@@ -618,11 +744,12 @@ pub(crate) fn read_apart<C: Watched>(
     watched((name, budget), &mut child, output, left)
 }
 
-/// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child, and names a wait that failed. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
+/// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child within the bound of `Watched::wait`, and names a wait that failed and a child that still runs at that bound. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
 pub(crate) fn stopped(error: String, child: &mut dyn Watched) -> String {
     let Err(refused) = child.kill() else {
         return match child.wait() {
-            Ok(_) => error,
+            Ok(Some(_)) => error,
+            Ok(None) => format!("{error}; it still runs behind its kill"),
             Err(lost) => format!("{error}; its wait behind the kill: {:?}", lost.kind()),
         };
     };
@@ -634,24 +761,38 @@ pub(crate) fn stopped(error: String, child: &mut dyn Watched) -> String {
     format!("{error}; no kill reached it ({:?}): {left}", refused.kind())
 }
 
-/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, it sends the child a kill; the limit, an output past `budget` bytes and an output error each end it so. It waits for the child only behind a kill that the kernel accepted. `Err` names a refused kill or a failed wait, and a child whose kill was refused can outlive the call.
+/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, it sends the child a kill; the limit, an output past `budget` bytes and an output error each end it so. It waits for the child only behind a kill that the kernel accepted, within the bound of `Watched::wait`. `Err` names a refused kill, a failed wait or a child that still runs at that bound, and a child whose kill was refused or that still runs at the bound can outlive the call.
 pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
     (name, budget): (&str, u64),
-    clock: Clock<'_>,
+    (clock, limit_us): Clock<'_>,
 ) -> Result<(i32, String), String> {
-    let (code, stage) = captured((inputs, tools), words, (name, budget), clock)?;
+    let run: Clock<'_> = (&mut *clock, limit_us);
+    let (code, stage) = captured((inputs, tools), words, (name, budget), run)?;
+    read_back(&stage, (name, budget), (clock, limit_us)).map(|text| (code, text))
+}
+
+pub(crate) fn read_back(
+    stage: &File,
+    (name, budget): (&str, u64),
+    clock: Clock<'_>,
+) -> Result<String, String> {
+    let mut timely = Timely {
+        from: stage.take(budget.saturating_add(1)),
+        clock,
+        late: false,
+    };
     let mut bytes = Vec::new();
-    (&stage)
-        .take(budget.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let read = timely.read_to_end(&mut bytes);
+    if timely.late {
+        return Err(format!("{name}: its read reached the limit"));
+    }
+    read.map_err(|error| format!("{name}: {:?}", error.kind()))?;
     if bytes.len() as u64 > budget {
         return Err(over(name, budget));
     }
-    let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
-    Ok((code, text))
+    String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))
 }
 
 /// `cloexec_above_stderr` marks each descriptor above stderr that is open at the call close-on-exec. The threads of this process share its descriptor table and see the mark.

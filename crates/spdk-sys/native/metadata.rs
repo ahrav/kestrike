@@ -2,10 +2,12 @@
 //! metadata, checks the SPDK release against the installed header, checks
 //! the environment archive's symbols for evidence that initialization bypasses
 //! SPDK's log and for `sigbus_range_add`, which the `SIGBUS` chaining patch
-//! defines, and checks the disassembly of the ENA driver's two queue release
-//! functions for a branch on a 64-bit zero test. The build rejects the install
-//! if the NVMe archive contains an undefined reference to
-//! `nvme_ctrlr_cmd_doorbell_buffer_config`.
+//! defines, and checks the disassembly of the ENA driver for a branch on a
+//! 64-bit zero test in each of its two queue release functions and for the
+//! `-EINVAL` that `ena_copy_customer_metrics` returns. The build rejects the
+//! install if the NVMe archive contains an undefined reference to
+//! `nvme_ctrlr_cmd_doorbell_buffer_config`, and requires that archive to
+//! define `spdk_nvme_kept_ctrlr_count`.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -520,6 +522,86 @@ pub fn check_ena_queue_release(archive: &Path, listing: &str) -> Result<(), Stri
         }
     }
     Ok(())
+}
+
+/// The patch makes `ena_copy_customer_metrics` return `-EINVAL` when the metric count differs
+/// from the count required by the capability.
+pub const METRICS_COPY_PATCH: &str = "0004-ena-report-failed-metrics-copy.patch";
+
+const METRICS_COPY: &str = "ena_copy_customer_metrics";
+
+/// Checks `listing`, the `objdump --disassemble --no-show-raw-insn` listing
+/// of the install's `librte_net_ena.a` at `archive`, for the `-EINVAL` that
+/// `ena_copy_customer_metrics` returns under [`METRICS_COPY_PATCH`]. The
+/// check accepts both `ena_copy_customer_metrics` and dot-suffixed labels
+/// for compiler-generated parts of the function. At least one matching body
+/// must contain an instruction that [`moves_einval`] matches. The pinned
+/// function returns `void`.
+///
+/// # Errors
+///
+/// Each error names `archive` and `ena_copy_customer_metrics`.
+pub fn check_ena_metrics_result(
+    archive: &Path,
+    prefix: &[u8],
+    listing: &str,
+) -> Result<(), String> {
+    let mut bodies = 0_usize;
+    let mut lines = listing.lines();
+    while let Some(line) = lines.next() {
+        let label = line
+            .strip_suffix(">:")
+            .and_then(|line| line.rsplit_once(" <"));
+        let suffix = label.and_then(|(_, name)| name.strip_prefix(METRICS_COPY));
+        if !suffix.is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.')) {
+            continue;
+        }
+        bodies += 1;
+        let mut body = lines.by_ref().take_while(|line| !line.is_empty());
+        if body.any(moves_einval) {
+            return Ok(());
+        }
+    }
+    if bodies == 0 {
+        return Err(std::format!(
+            "{} defines no {METRICS_COPY}",
+            archive.display()
+        ));
+    }
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{}'s {METRICS_COPY} moves no -22 into a 32-bit register, the -EINVAL that \
+         {METRICS_COPY_PATCH} returns for a count of metrics that is not the capability's, so \
+         the install under {prefix} lacks crates/spdk-sys/native/patches/{METRICS_COPY_PATCH} \
+         and a read of a metric by its ID behind a failed copy counts bytes of the stack as \
+         the metric; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which \
+         takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
+/// Whether `instruction`, a line of an `objdump --disassemble
+/// --no-show-raw-insn` listing, moves -22, the value of `-EINVAL` on Linux,
+/// as a 32-bit immediate:
+///
+/// - AArch64: `mov` of `#0xffffffea` into a `w` register.
+/// - x86-64 in AT&T syntax: `mov` or `movl` of `$0xffffffea` into a register
+///   or a memory operand.
+fn moves_einval(instruction: &str) -> bool {
+    let (mnemonic, operands) = decoded(instruction);
+    let Some((first, second)) = operands.split_once(',') else {
+        return false;
+    };
+    // GNU objdump prints `//` and the decimal value behind an AArch64 immediate.
+    let second = second.split("//").next().unwrap_or_default().trim();
+    let narrow = first.strip_prefix('w').is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    match mnemonic {
+        "mov" if narrow => second == "#0xffffffea",
+        "mov" | "movl" => first == "$0xffffffea" && !second.is_empty(),
+        _ => false,
+    }
 }
 
 /// Whether `instruction` and `next`, two adjacent lines of an `objdump

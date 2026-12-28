@@ -25,11 +25,6 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
-//! The build checks the install for three patches of `native/patches`: the
-//! NVMe archive's symbols for `0001`, the ENA driver's code for the
-//! null-queue release branch of `0002`, and the environment archive's
-//! symbols for `0003`.
-//!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
 //! `Patches` line of the build record `native/install.sh build` wrote into
@@ -474,7 +469,10 @@ fn main() {
     let ena_archive = archive("rte_net_ena");
     let disassembly = ["--disassemble", "--no-show-raw-insn"];
     listing("objdump", "code", &ena_archive, &disassembly)
-        .and_then(|code| metadata::check_ena_queue_release(&ena_archive.installed, &code))
+        .and_then(|code| {
+            metadata::check_ena_queue_release(&ena_archive.installed, &code)?;
+            metadata::check_ena_metrics_result(&ena_archive.installed, prefix.as_bytes(), &code)
+        })
         .unwrap_or_else(|reason| fail(&reason));
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());

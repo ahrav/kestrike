@@ -8,6 +8,7 @@ mod errors;
 mod fixture;
 mod group;
 mod hold;
+mod outcomes;
 mod raw;
 mod recorder;
 mod replay;

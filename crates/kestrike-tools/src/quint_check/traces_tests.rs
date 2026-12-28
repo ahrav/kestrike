@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Module;
-use super::super::{CaseFields, DISPATCH, Family, InputTexts, recorded_tests};
+use super::super::{
+    CaseFields, DISPATCH, Family, InputTexts, Refused, SessionModel, judge, recorded_tests,
+};
 use super::*;
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
@@ -390,6 +392,40 @@ const SECOND: Family = Family {
     ..BOUND
 };
 const REFUSING: Dispatch = Dispatch(&[("binder", &FIRST), ("creation", &SECOND)]);
+/// Two traces of three steps each, of which the replay drives the leading two of `cut` and all of `whole`.
+const PARTIAL: Family = Family {
+    binds_traces: Traces::Bound(|_| {
+        let mut metadata = Object::new();
+        metadata.insert("steps", Value::Integer(Integer::from(3u64)));
+        let cut = Trace::new("cut", "loss.qnt", metadata.clone())?.driven(2)?;
+        let whole = Trace::new("whole", "loss.qnt", metadata)?;
+        Declaration::new("fixtures", "loss", vec![cut, whole])
+    }),
+    ..BOUND
+};
+const PARTIAL_ROWS: Dispatch = Dispatch(&[("loss", &PARTIAL)]);
+
+/// A replay's steps are those its traces declare as driven, and each trace keeps its own count. The judge takes a
+/// report of the driven steps and refuses one that counts every step the traces hold.
+#[test]
+fn a_replay_that_drives_leading_steps_reports_those_and_no_others() {
+    let case = replay("loss-replay");
+    let of = |count: u64| Integer::from(count);
+    let driven = PARTIAL_ROWS.replay_steps(&case).unwrap();
+    assert_eq!(driven, Some(vec![of(2), of(3)]));
+    let declared = PARTIAL_ROWS.replay_traces(&case).unwrap().unwrap();
+    assert!(declared.traces().iter().all(|t| *t.steps() == of(3)));
+    let judged = |actions: u64| {
+        let report = format!("core replay: traces=2 actions={actions} agreement=all");
+        let log = format!("{report}\ntest result: ok. 1 passed;\n");
+        let session = SessionModel::no_session();
+        judge(&PARTIAL_ROWS, &case, &log, &Value::Integer(of(0)), &session)
+    };
+    let facts = judged(5).unwrap();
+    assert_eq!(facts.get("actions"), Some(&Value::Integer(of(5))));
+    let refused = "loss-replay: core replay failed or reported no agreement";
+    assert_eq!(judged(6), Err(Refused::Mismatch(refused.into())));
+}
 
 fn bound(name: &str, patch: Option<(String, Object)>) -> Result<InputTexts, Refusal> {
     let healthy = patch.is_none();
@@ -863,7 +899,12 @@ fn a_declaration_gives_each_trace_its_steps() {
         steps(r#"{"recipe": [], "steps": 24}"#),
         Ok(Integer::from(24u64))
     );
+    assert_eq!(steps(r#"{"steps": 0}"#), Ok(Integer::from(0u64)));
     let refused = |text: &str| steps(text).unwrap_err().to_string();
+    assert_eq!(
+        refused(r#"{"steps": -1}"#),
+        "t: declared steps must not be negative"
+    );
     assert_eq!(
         refused(r#"{"seed": "0x1"}"#),
         "t: a declaration gives steps or a recipe"
@@ -877,6 +918,11 @@ fn a_declaration_gives_each_trace_its_steps() {
         "t: a declared recipe needs a length"
     );
     let trace = Trace::new("t", "a.qnt", metadata(r#"{"steps": 1}"#)).unwrap();
+    assert!(trace.clone().driven(1).is_ok());
+    assert_eq!(
+        trace.clone().driven(2).unwrap_err(),
+        Refusal("t: a replay drives 2 steps of a trace of 1".into())
+    );
     assert_eq!(
         Declaration::new("d", "k", vec![trace.clone(), trace.clone()]).unwrap_err(),
         Refusal("t: declared twice".into())
@@ -972,16 +1018,16 @@ fn a_trace_is_read_as_strict_utf_8_and_a_failed_reservation_names_its_path() {
 }
 
 #[test]
-fn a_listing_lists_nothing_or_is_refused_as_the_runner_s_glob() {
+fn a_listing_lists_nothing_or_is_refused_with_its_directory() {
     let made = Made::new(&state("the declared traces"));
     let source = made.scratch.0.join("quint");
-    let names = "fixtures: fixture names differ from the declaration";
     let fixtures = made.fixtures();
+    let denied = format!("{}: Permission denied", fixtures.display());
     fs::set_permissions(&fixtures, Permissions::from_mode(0o300)).unwrap();
     let scan_denied = fs::read_dir(&fixtures).is_err();
     let found = made.verify();
     fs::set_permissions(&fixtures, Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(found, if scan_denied { names } else { "ok" });
+    assert_eq!(found, if scan_denied { &denied } else { "ok" });
     assert_eq!(made.verify(), "ok");
     let outer = made.scratch.0.join("outer");
     DirBuilder::new().mode(0o700).create(&outer).unwrap();
@@ -1041,13 +1087,10 @@ fn a_listing_classifies_each_status_and_scan_error() {
     assert_eq!(classified(Path::new("d"), Ok(None), unreached), Ok(vec![]));
     let file = classified(Path::new("d"), Ok(Some(false)), unreached);
     assert_eq!(file, Ok(vec![]));
-    let denied = classified(Path::new("d"), Ok(Some(true)), || Err(raw(libc::EACCES)));
-    assert_eq!(denied, Ok(vec![]));
-    let failed = classified(Path::new("d"), Ok(Some(true)), || Err(raw(libc::EIO)));
-    assert_eq!(
-        failed,
-        Err(Refusal(format!("d: {}", system(&raw(libc::EIO)))))
-    );
+    for code in [libc::EACCES, libc::EIO] {
+        let failed = classified(Path::new("d"), Ok(Some(true)), || Err(raw(code)));
+        assert_eq!(failed, Err(Refusal(format!("d: {}", system(&raw(code))))));
+    }
     let names = classified(Path::new("d"), Ok(Some(true)), || Ok(vec!["t".into()]));
     assert_eq!(names, Ok(vec![OsString::from("t")]));
     assert_eq!(spelled(Path::new("")), Path::new("."));

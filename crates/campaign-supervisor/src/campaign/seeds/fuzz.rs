@@ -1384,8 +1384,8 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
 /// # Errors
 ///
 /// [`Error::Held`] for a corpus past [`crate::scan_bound`] files, a failed
-/// listing of the corpus and a root whose key table is full, which keeps
-/// every failure file and run directory.
+/// listing of the corpus and a root that holds a failure past its
+/// [`super::KEYS`] keys, which keeps every failure file and run directory.
 /// When `record.alarm` is set, `opened` returns [`Error::Held`] to
 /// preserve the missed control's evidence in `control/`.
 fn opened<'a>(

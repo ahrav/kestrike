@@ -282,6 +282,33 @@ fn a_record_that_passes_every_clause_admits_its_process() {
     );
 }
 
+/// An owner refusal clears the digest retained from the preceding boot refusal.
+#[test]
+fn an_owner_refusal_drops_the_digest_a_parsed_record_left() {
+    let mut facts = Scripted::passing();
+    facts.boot = Some(b"00000000-88ef-4d44-9227-72b44517e344\n".to_vec());
+    let mut writer = judge();
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        writer.standing(),
+        ClockWriter::RecordRefused(RecordRefusal::Boot)
+    );
+    let parsed = DIGEST.as_bytes().try_into().unwrap();
+    assert_eq!(
+        writer.seen(),
+        Some(parsed),
+        "a record that parses stores its digest before the later clause refuses it"
+    );
+    facts.record.as_mut().unwrap().0 = owned(DAEMON, 0o100_644);
+    facts.now += RECORD_SPACING_NS;
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        writer.standing(),
+        ClockWriter::RecordRefused(RecordRefusal::Owner)
+    );
+    assert_eq!(writer.seen(), None);
+}
+
 /// Each row applies a suffix of `breaks` to test refusal precedence. The assertion distinguishes competing failures only when they produce different `ClockWriter` values.
 #[test]
 fn admission_names_the_first_clause_that_fails() {

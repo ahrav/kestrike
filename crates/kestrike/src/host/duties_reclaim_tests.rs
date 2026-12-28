@@ -976,6 +976,110 @@ impl Store for AtShardRead {
     }
 }
 
+#[derive(Clone)]
+struct ShardFirst {
+    inner: Shared,
+    /// `pairs` counts `read_all` calls with exactly two keys, `Key::Volume` followed by `Key::Shard`. The count
+    /// includes the current call when `between` runs.
+    pairs: Rc<Cell<usize>>,
+    /// `between` runs between the two answers of pair number `at`, counted from one.
+    at: usize,
+    between: Hook,
+}
+
+impl Store for ShardFirst {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        if !matches!(keys, [Key::Volume(_), Key::Shard(_)]) {
+            return keys.iter().map(|key| self.read(key)).collect();
+        }
+        self.pairs.set(self.pairs.get() + 1);
+        let shard = self.read(&keys[1]);
+        if self.pairs.get() == self.at
+            && let Some(between) = self.between.borrow_mut().take()
+        {
+            between();
+        }
+        vec![self.read(&keys[0]), shard]
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+fn dropped_beside_a_commit_between_a_pair_s_answers(
+    race: Option<(usize, bool)>,
+) -> (bool, Option<usize>) {
+    staged_keyed(|mut stage| {
+        end_c(&stage.store);
+        stage
+            .registry
+            .borrow_mut()
+            .entries
+            .retain(|entry| entry.pair != keyed_c());
+        let (at, designated) = race.unwrap_or((0, false));
+        let store = ShardFirst {
+            inner: stage.store.clone(),
+            pairs: Rc::default(),
+            at,
+            between: Rc::default(),
+        };
+        let pairs = Rc::clone(&store.pairs);
+        let (shared, watched) = (stage.store.clone(), stage.store.clone());
+        let between = move || {
+            if designated {
+                designate(&shared, Some(c_host()));
+            }
+            rewrite_volume(&shared, |_| {});
+        };
+        *store.between.borrow_mut() = Some(Box::new(between));
+        let raced = Rc::clone(&store.between);
+        let mut duties = duties_on(&stage, Client::open(store, MemLog::default()).unwrap());
+        let mut dropped_at = None::<usize>;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if dropped_at.is_none() && dropped(&watched) {
+                    dropped_at = Some(pairs.get());
+                }
+                let from = race.map(|(at, _)| at).or(dropped_at);
+                let settled = from.is_some_and(|from| pairs.get() >= from + 8);
+                exit.or(settled.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped, "{race:?}");
+        assert_eq!(raced.borrow().is_none(), race.is_some(), "{race:?}");
+        let standby = designated.then(c_host);
+        assert_eq!(shard_now(&stage.store).standby, standby);
+        (dropped(&stage.store), dropped_at)
+    })
+}
+
+#[test]
+fn a_designation_between_a_pair_s_shard_first_answers_keeps_the_ended_pair_of_the_host_it_names() {
+    let (dropped, at) = dropped_beside_a_commit_between_a_pair_s_answers(None);
+    let at = at.expect("the duties drop the ended pair");
+    assert!(dropped && at >= 1, "the drop behind pair {at}");
+    assert_eq!(
+        dropped_beside_a_commit_between_a_pair_s_answers(Some((at, false))),
+        (true, Some(at)),
+        "with no designation, the view whose pair the commit fell in drops the ended pair"
+    );
+    assert!(
+        !dropped_beside_a_commit_between_a_pair_s_answers(Some((at, true))).0,
+        "the duties dropped the pair of the host that the shard record names standby"
+    );
+}
+
 /// When C's takeover CAS commits against the owner's serving: after A stops, or right after the `n`-th shard
 /// read of A's lane. A View reads the volume record, then the shard record, so the CAS then falls between that
 /// View's reads and the drop job its poll can queue.

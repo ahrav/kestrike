@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::super::cell::tools::{hex, piped};
 use super::super::LINE_BOUND;
-use super::super::cases::{alone, finish, holder, issuer, restart, say_refused};
+use super::super::cases::{alone, finish, holder, issuer, own_key, restart, say_refused};
 use super::super::handoff::Handoff;
 use super::super::pace::Pace;
 use super::super::reading::Word;
@@ -129,9 +129,11 @@ fn a_start_is_alone_only_with_exact_one_name_and_one_test_thread_and_no_other_ar
 }
 
 /// A start of a hardware case that is not alone in its process on one test thread is refused at the case's
-/// first statement, with nothing attached. Each of the three cases runs in children of its own, each with
+/// first statement, with nothing attached. Each of the four cases runs in children of its own, each with
 /// `KESTRIKE_MAPPINGS` taken out of its environment, so a child that passes the check ends at the binding
-/// step's first line, the read of that variable, with nothing bound. Started as the child helper starts every
+/// step's first line, the read of that variable, with nothing bound. A child that holds the variable all the
+/// same, as one started by hand with the child's marker, ends at its own first assertion, ahead of the case.
+/// Started as the child helper starts every
 /// child, by its exact name alone and with `--test-threads=1`, a case passes the check: its standard error
 /// names the variable and holds nothing of the refusal. Started through a shell that takes the thread count
 /// out of the helper's command and `RUST_TEST_THREADS` out of its environment, which is a start under
@@ -152,10 +154,16 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
     );
     if is_child(&id) {
         report(&entered(&id));
+        // A case's body binds the volume this variable names: the probe runs a body only without it.
+        assert!(
+            std::env::var_os("KESTRIKE_MAPPINGS").is_none(),
+            "a child of the start's probe runs with the mappings variable taken out"
+        );
         match std::env::var(CASE).as_deref() {
             Ok("holder") => holder(),
             Ok("issuer") => issuer(),
             Ok("restart") => restart(),
+            Ok("own-key") => own_key(),
             other => panic!("the child names the case it starts: {other:?}"),
         }
         return;
@@ -175,7 +183,7 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
         let bound = |line: &String| line.contains("KESTRIKE_MAPPINGS");
         (stderr.iter().any(refusal), stderr.iter().any(bound))
     };
-    for case in ["holder", "issuer", "restart"] {
+    for case in ["holder", "issuer", "restart", "own-key"] {
         let named = [(CASE, OsStr::new(case))];
         let lone = ExactChild::spawn_under("env", &["-u", "KESTRIKE_MAPPINGS"], &id, &named);
         assert_eq!(
@@ -587,7 +595,8 @@ impl Supervisor for Waits {
 }
 
 /// A finish under a watchdog that expired joins the watchdog's supervisor ahead of the guard's abort. The
-/// holder's and the issuer's case finish their environment under the watchdog their stop returned, whose
+/// holder's, the issuer's and the own key's case finish their environment under the watchdog their stop
+/// returned, and the restart's form under the one its last stop returned, whose
 /// supervisor parks where it expires: the case then ends in that park, with its driver stopped and detached.
 /// A child runs the cases' finish over a stand-in environment, which makes no native call, under a watchdog
 /// that has expired and whose supervisor waits half a second in its containment and then reports its return.

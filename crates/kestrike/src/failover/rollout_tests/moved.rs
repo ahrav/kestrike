@@ -82,7 +82,7 @@ fn a_planned_exit_whose_shard_another_owner_holds_at_a_later_tenure_charges_its_
 #[test]
 fn a_planned_exit_short_of_one_condition_stays_in_progress_on_its_host() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil); 16] = [
+    let cases: [(&str, Spoil); 17] = [
         ("the record names the reporting host", |world| {
             world.records.get_mut(&shard(3)).unwrap().owner = host(1);
         }),
@@ -102,6 +102,12 @@ fn a_planned_exit_short_of_one_condition_stays_in_progress_on_its_host() {
             "the record's attempt count is one past the largest",
             |world| {
                 world.records.get_mut(&shard(3)).unwrap().attempts = ATTEMPTS_MAX + 1;
+            },
+        ),
+        (
+            "twice the record's attempt count passes a u32 and wraps to an epoch above the entry's",
+            |world| {
+                world.records.get_mut(&shard(3)).unwrap().attempts = (1 << 31) + 3;
             },
         ),
         (
@@ -176,6 +182,63 @@ fn a_moved_exit_in_a_stale_report_charges_its_host_nothing() {
     left(&mut world).exit = exit(operation(9), ExitStatus::Draining);
     let (flying, transfers, ..) = read(&mut world);
     assert!(flying && transfers == 1);
+}
+
+#[test]
+fn a_view_without_the_record_ends_no_planned_exit_on_a_gate_that_released_the_handoff() {
+    type Spoil = fn(&mut World);
+    let views: [(&str, Spoil); 2] = [
+        ("the tick read no record of the shard", |world| {
+            world.unread.push(shard(5));
+        }),
+        ("the view omits the shard", |world| {
+            world.omitted.push(shard(5));
+        }),
+    ];
+    for (name, spoil) in views {
+        let mut world = World::new();
+        let mut gate = gate_with(2, 2);
+        let command = handoff(&world, 5, 7);
+        let first = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&first), [(1, 5)], "{name}");
+        world.later(20);
+        world.complete(&first.admitted[0]);
+        world.records.get_mut(&shard(5)).unwrap().standby = Some(host(2));
+        left(&mut world).exit = exit(operation(7), ExitStatus::Withdrawn);
+        let released = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.unreleased().count(), 0, "{name}: {released:?}");
+        let moved = gate.flight(&world.observation());
+        assert_eq!((moved.hosts, moved.transfers), (vec![], 0), "{name}");
+        world.later(1);
+        spoil(&mut world);
+        let flight = gate.flight(&world.observation());
+        assert_eq!(
+            (flight.hosts, flight.transfers),
+            (vec![host(1)], 0),
+            "{name}: the exit holds its host again, and the gate's own released row counts no transfer"
+        );
+    }
+}
+
+#[test]
+fn a_record_that_names_another_shard_than_the_fact_that_holds_it_ends_no_planned_exit() {
+    let mut world = World::new();
+    handed(&mut world, 3, 1, 2, ExitStatus::Withdrawn);
+    let foreign = ShardRecord {
+        shard: shard(4),
+        ..world.records[&shard(3)]
+    };
+    let gate = gate_with(2, 2);
+    let mut observation = world.observation();
+    let own = gate.flight(&observation);
+    assert_eq!((own.hosts.contains(&host(1)), own.transfers), (false, 0));
+    let fact = (observation.shards.iter_mut()).find(|fact| fact.shard == shard(3));
+    fact.unwrap().record = Some(&foreign);
+    let flight = gate.flight(&observation);
+    assert_eq!(
+        (flight.hosts.contains(&host(1)), flight.transfers),
+        (true, 1)
+    );
 }
 
 #[test]
@@ -391,6 +454,12 @@ fn a_moved_exit_in_a_stale_report_releases_no_transfer() {
     world.hosts.get_mut(&host(1)).unwrap().fresh = false;
     let stale = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(gate.unreleased().count(), 1, "{stale:?}");
+    let flight = gate.flight(&world.observation());
+    assert_eq!(
+        (flight.hosts, flight.transfers),
+        (vec![host(1)], 1),
+        "the row charges its host and its transfer, and the moved exit charges no second one"
+    );
     world.later(1);
     world.hosts.get_mut(&host(1)).unwrap().fresh = true;
     let command = handoff(&world, 1, 8);
@@ -444,4 +513,50 @@ fn a_rebuilt_gate_releases_the_logged_handoff_and_admits_its_former_owner_s_host
     let command = handoff(&world, 1, 8);
     let next = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&next), [(1, 1)]);
+}
+
+/// The gate releases a completed transfer only once the target's entry counts a completed read.
+#[test]
+fn a_handoff_whose_target_completes_no_read_stays_unreleased_and_halts_the_zone_past_the_progress_bound()
+ {
+    for reads in [0, 1] {
+        let mut world = World::new();
+        let mut gate = gate_with(2, 2);
+        let command = handoff(&world, 5, 7);
+        let first = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&first), [(1, 5)]);
+        world.later(20);
+        world.complete(&first.admitted[0]);
+        world.records.get_mut(&shard(5)).unwrap().standby = Some(host(2));
+        world.entry(5).served = Some(reads);
+        let graded = tick(&mut gate, &mut world, Vec::new());
+        let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+        world.later(1);
+        let further = handoff(&world, 1, 8);
+        let early = tick(&mut gate, &mut world, vec![further]);
+        if reads > 0 {
+            assert_eq!(held, [], "{graded:?}");
+            assert_eq!(admitted_pairs(&early), [(1, 1)]);
+            continue;
+        }
+        assert_eq!(
+            (graded.state, &held[..]),
+            (State::Verifying, &[operation(7)][..])
+        );
+        assert_eq!(early.decisions, [Decision::Refused(Reason::Busy)]);
+        world.later(10_000 - 21);
+        let at_bound = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((at_bound.state, gate.halt()), (State::Verifying, None));
+        world.later(1);
+        let other = handoff(&world, 3, 9);
+        let past = tick(&mut gate, &mut world, vec![other]);
+        let halt = Some(Reason::ProgressUnverified);
+        assert_eq!(
+            (past.state, past.reason, gate.halt()),
+            (State::Halted, halt, halt)
+        );
+        assert_eq!(past.decisions, [Decision::Refused(Reason::Halted)]);
+        let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+        assert_eq!(held, [operation(7)]);
+    }
 }

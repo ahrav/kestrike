@@ -15,6 +15,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
+| say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
 
 The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
@@ -57,8 +58,10 @@ SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
 4.4 or later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
-`pyelftools`): without it the command ends in a Python traceback that names the
-module. Run the command as the user who owns the checkout. `PREFIX` is an
+`pyelftools`): `build` reads ahead of its clone whether the host holds it where
+a Python reads it with no variable set, and where it tells the module absent
+the command ends there with a line that names the module. Run the command as
+the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
@@ -74,6 +77,13 @@ cargo build --locked --release -p kestrike-c           # target/release/libkestr
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
+
+A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
+of this section, records no source revision, so each of the five programs of
+the second command answers `--version` with the word `unrecorded` and a
+receipt of `kestrike-soak` holds that word as its `revision`:
+`crates/kestrike/help/kestrike-bind.md` gives the build command that records
+the revision.
 
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give

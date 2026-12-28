@@ -1,9 +1,10 @@
 //! The cases start the lane in the checkout under the stand-ins of [`Lane`], and each asserts the
 //! exit and the evidence of a lane that fails ahead of the lock check behind the dispatch.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::{executable, shell_word};
 
@@ -177,7 +178,7 @@ fn a_readonly_function_named_printf_leaves_the_head_s_refusal_at_status_2() {
     );
 }
 
-const QEMU_RECORDS: [&str; 18] = [
+const QEMU_RECORDS: [&str; 24] = [
     "exit.txt",
     "failure.txt",
     "pins.txt",
@@ -190,12 +191,18 @@ const QEMU_RECORDS: [&str; 18] = [
     "report.json",
     "guest.json",
     "native-archive-rows.txt",
+    "envelope.txt",
     "receipt.json",
     "credit.json",
     "build.txt",
-    "envelope.txt",
-    "guest.txt",
     "guest-initrd.img",
+    "guest.txt",
+    "pkg-config.txt",
+    "measure.txt",
+    "native.txt",
+    "native-archives.txt",
+    "native-configure.txt",
+    "native-lineage.txt",
 ];
 
 const EARLIER: &str = "an earlier attempt\n";
@@ -219,11 +226,33 @@ fn qemu(lane: &Lane, program: &str, words: &[&str]) -> Command {
     command
 }
 
+fn provisioned(lane: &Lane, command: &mut Command) -> PathBuf {
+    let named = |name: &str| lane.path(&format!("provisioned/{name}"));
+    let reference = named("artifact.json");
+    let inputs = format!(
+        "KESTRIKE_GUEST_QEMU={}\nKESTRIKE_GUEST_KERNEL={}\nKESTRIKE_GUEST_INITRD={}\nKESTRIKE_GUEST_ARTIFACT={}\n",
+        named("qemu").display(),
+        named("bzImage").display(),
+        named("initrd.img").display(),
+        reference.display()
+    );
+    lane.tree()
+        .create(Path::new("guest-inputs.env"), inputs.as_bytes())
+        .expect("the inputs file is created");
+    command.env("KESTRIKE_GUEST_INPUTS", lane.path("guest-inputs.env"));
+    reference
+}
+
 #[test]
-fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_earlier_attempt() {
+fn a_qemu_start_holds_no_record_of_an_earlier_attempt_and_removes_guest_where_it_is_accepted() {
     let shadows = "echo ran >> \"$STARTUP_RECORD\"\n\
                    rm() { echo rm >> \"$STARTUP_RECORD\"; return 0; }\n";
-    for startup in [None, Some(shadows)] {
+    for (startup, accepted) in [
+        (None, false),
+        (Some(shadows), false),
+        (None, true),
+        (Some(shadows), true),
+    ] {
         let lane = Lane::new();
         for name in QEMU_RECORDS {
             seeded(&lane, &format!("evidence/{name}"));
@@ -231,6 +260,16 @@ fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_
         seeded(&lane, "evidence/guest/run/guest.json");
         seeded(&lane, "evidence/toolchains.txt");
         let mut command = qemu(&lane, "bash", &[SCRIPT, "qemu"]);
+        let failure = if accepted {
+            let reference = provisioned(&lane, &mut command);
+            format!(
+                "the artifact reference {} is missing; the hardware build publishes it\n",
+                reference.display()
+            )
+        } else {
+            "KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file\n"
+                .to_owned()
+        };
         if let Some(text) = startup {
             lane.tree()
                 .create(Path::new("startup"), text.as_bytes())
@@ -240,24 +279,34 @@ fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_
                 .env("STARTUP_RECORD", lane.path("startup-record.txt"));
         }
         let step = lane.run(command);
-        assert_eq!(step.code, Some(1), "{startup:?}: {step:?}");
+        assert_eq!(step.code, Some(1), "{startup:?} {accepted}: {step:?}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            "KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file\n",
-            "{startup:?}: {step:?}"
+            failure,
+            "{startup:?} {accepted}: {step:?}"
         );
-        let gone = QEMU_RECORDS.iter().filter(|name| **name != "failure.txt");
-        for name in gone.chain(&["guest"]) {
+        for name in QEMU_RECORDS.iter().filter(|name| **name != "failure.txt") {
             let path = lane.path(&format!("evidence/{name}"));
             let stands = path.try_exists().expect("the entry's name is looked up");
-            assert!(!stands, "{startup:?}: {name} of the earlier attempt stands");
+            assert!(
+                !stands,
+                "{startup:?} {accepted}: {name} of the earlier attempt stands"
+            );
+        }
+        let guest = lane.path("evidence/guest");
+        let stands = guest
+            .try_exists()
+            .expect("the directory's name is looked up");
+        assert_eq!(stands, !accepted, "{startup:?}: the earlier guest output");
+        if stands {
+            assert_eq!(lane.read("evidence/guest/run/guest.json"), EARLIER);
         }
         assert_eq!(lane.read("evidence/toolchains.txt"), EARLIER);
         if startup.is_some() {
             assert_eq!(
                 lane.read("startup-record.txt"),
-                "ran\n",
-                "the startup file's function ran"
+                "ran\nrm\n",
+                "{accepted}: the function ran for another removal than the exit trap's"
             );
         }
     }
@@ -279,7 +328,9 @@ fn a_qemu_attempt_ends_at_an_old_guest_output_that_mountpoint_answers_for() {
         &lane.bin().join("mountpoint"),
         "#!/usr/bin/env bash\nexit 0\n",
     );
-    let step = lane.run(qemu(&lane, "bash", &[SCRIPT, "qemu"]));
+    let mut command = qemu(&lane, "bash", &[SCRIPT, "qemu"]);
+    provisioned(&lane, &mut command);
+    let step = lane.run(command);
     assert_eq!(step.code, Some(1), "{step:?}");
     let guest = lane.path("evidence/guest");
     assert_eq!(
@@ -290,6 +341,26 @@ fn a_qemu_attempt_ends_at_an_old_guest_output_that_mountpoint_answers_for() {
         ),
         "{step:?}"
     );
+    assert_eq!(lane.read("evidence/guest/earlier"), EARLIER, "{step:?}");
+}
+
+#[test]
+fn a_stop_at_the_old_guest_output_ends_the_qemu_lane_with_143_ahead_of_the_removal() {
+    let lane = Lane::new();
+    seeded(&lane, "evidence/report.json");
+    seeded(&lane, "evidence/guest/earlier");
+    executable(
+        &lane.bin().join("mountpoint"),
+        "#!/usr/bin/env bash\nkill -TERM \"$PPID\"\nexit 1\n",
+    );
+    let mut command = qemu(&lane, "bash", &[SCRIPT, "qemu"]);
+    provisioned(&lane, &mut command);
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(143), "{step:?}");
+    assert_eq!(lane.read("evidence/exit.txt"), "143\n", "{step:?}");
+    let report = lane.path("evidence/report.json");
+    assert!(!report.try_exists().expect("the report's name is looked up"));
     assert_eq!(lane.read("evidence/guest/earlier"), EARLIER, "{step:?}");
 }
 
@@ -341,6 +412,7 @@ fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output(
             &[&unshared[..], &["bash", "-c", script]].concat(),
         );
         command.env("HELD", lane.path(held));
+        provisioned(&lane, &mut command);
         let step = lane.run(command);
         if step.stdout == "no mount\n" {
             unrun(&format!("no tmpfs mounts in the namespace here: {step:?}"));

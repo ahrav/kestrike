@@ -3,8 +3,8 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Work, encode_counted, key,
-    layout, rows_bound, run, sectored_key, units,
+    Checkpoint, Counted, Reread, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Work, encode_counted,
+    key, layout, rows_bound, run, sectored_key, units,
 };
 use super::checkpoint_tests::{
     Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, settle, whole,
@@ -598,10 +598,19 @@ fn word(payload: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(payload[at..at + 8].try_into().unwrap())
 }
 
-const UNIT_0: [Change; 6] = [
+const UNIT_0: [Change; 8] = [
     ("form 2", |payload| payload[20] = 2),
     ("a form word above 1", |payload| payload[23] = 1),
-    ("a byte after the form", |payload| payload.push(1)),
+    ("a key pair word above 1", |payload| payload.push(2)),
+    ("a byte after a zero key pair word", |payload| {
+        payload.resize(32, 0);
+        payload.push(1);
+    }),
+    ("a byte after the key pair", |payload| {
+        payload.push(1);
+        payload.resize(48, 0);
+        payload.push(1);
+    }),
     ("rows that need more units", |payload| set(payload, 0, 163)),
     ("rows that span fewer units", |payload| {
         set(payload, 0, 41);
@@ -661,6 +670,35 @@ fn a_compact_unit_0_of_another_form_or_counts_out_of_range_loads_the_slot_cold()
             "{write:?}"
         );
         assert!(cold(&load), "{write:?}: {load:?}");
+    }
+}
+
+#[test]
+fn a_compact_slot_whose_unit_0_states_a_key_pair_routes_every_entry_under_that_pair() {
+    use super::key_pair_tests::{hasher_of, routed_by, writer};
+    for write in BOTH {
+        let entries = one_tenure(82, sized);
+        let plan = fixed(write, entries.len(), SHAPE);
+        let [k0, k1] = writer().words();
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 0 {
+                payload.extend_from_slice(&1u64.to_le_bytes());
+                payload.extend_from_slice(&k0.to_le_bytes());
+                payload.extend_from_slice(&k1.to_le_bytes());
+            }
+        });
+        let load = slot.load();
+        assert_eq!(load.damage, None, "{write:?}");
+        assert_eq!(
+            (load.pair, load.verdict),
+            (Some(writer()), Ok(())),
+            "{write:?}"
+        );
+        assert_eq!(
+            routed_by(&load, &hasher_of(writer())),
+            canonical(entries),
+            "{write:?}"
+        );
     }
 }
 
@@ -1277,7 +1315,7 @@ fn a_compact_slot_at_its_charge_held_whole_decodes_within_its_charged_bytes() {
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::in_slot_under(write, (units, slot_units), (READER, CAPTURE), limits);
-    for at in (0..units).rev() {
+    for at in std::iter::once(0).chain((1..units).rev()) {
         fed.land(at, &slot.units[at][..]);
     }
     let load = fed.finish();
@@ -1643,9 +1681,9 @@ fn reads_landed_out_of_order_over_many_destinations_queue_one_set_of_facts_withi
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = fed(many);
+    fed.land(0, &[]);
     fed.land(2, &units[1][..]);
     fed.land(1, &units[0][..]);
-    fed.land(0, &[]);
     let load = fed.finish();
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     assert!(cold(&load.load()), "the slot of twelve named units");
@@ -2158,6 +2196,13 @@ impl Listed {
         // The load reads a window again where its first read failed a unit's check.
         if fed.decode.take_reread(|_, _| true).is_some() {
             fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        }
+        while let Some(job) = fed.decode.resume() {
+            fed.decode.landed(run(job));
+            if let Some(Reread::Units { first, .. }) = fed.decode.take_reread(|_, _| true) {
+                let first = first as usize;
+                fed.land_unapplied(first, &slot.units[first..=first]);
+            }
         }
         self.landed.insert(unit);
         self.stitch(splits);

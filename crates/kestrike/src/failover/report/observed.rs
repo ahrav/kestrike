@@ -6,8 +6,8 @@
 //! [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
 
 use super::{
-    Backlog, Captures, Damage, Enumeration, Gauge, Hold, RecoveryStatus, RecoveryTimes,
-    Registrants, Retention, StoreOutcomes, Watermark,
+    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Gauge, Hold,
+    RecoveryStatus, RecoveryTimes, Registrants, Retention, StoreOutcomes, Watermark,
 };
 use crate::failover::attachments::Mismatch;
 use crate::storage::checkpoint::UnitDamage;
@@ -168,13 +168,20 @@ impl Retention {
     /// restored.
     pub fn of(report: &RecoveryReport) -> Self {
         let warm = &report.warm;
+        let disputed = |count: u64| {
+            Some(u16::try_from(count).map_or(DISPUTED_MOST, |count| count.min(DISPUTED_MOST)))
+        };
+        let expired = warm.expired.min(EXPIRED_MOST);
         Self {
             first_damage: warm.first_damage.as_ref().map(Damage::from),
-            installed: warm.installed,
-            omitted: warm.left_out(),
+            installed: Some(warm.installed),
+            omitted: Some(warm.omitted),
+            expired: Some(expired),
             held_units: report.held_units,
             failed_units: warm.failed_units,
             unread_units: warm.unread_units,
+            disputed_units: disputed(warm.disputed_units.into()),
+            disputed_blocks: disputed(warm.disputed_blocks),
             suffix_damage: warm.suffix_damage,
             suffix_tails: warm.suffix_tails,
             suffix_dropped: warm.suffix_dropped,

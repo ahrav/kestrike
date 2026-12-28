@@ -17,6 +17,7 @@ use crate::json::{Object, Value};
 use crate::paths;
 use crate::python;
 use crate::text::{self, Text};
+use crate::tla_check::documents::STREAM_FAILED;
 
 /// `JAR` indexes the jar path in a recorded `tlc.argv`.
 pub const JAR: usize = 4;
@@ -342,6 +343,10 @@ fn operands(argv: &[Text], jar: &Value, output: &Text, host: bool) -> Result<boo
     Ok(spelled(&argv[OUTPUT]).map_err(unresolved)? == spelled(output).map_err(unresolved)?)
 }
 
+/// `exit_rule` passes the runner's exit 0 and refuses every other one: an exit of [`INTERRUPTED`] as
+/// an incomplete run; [`STREAM_FAILED`] as a tool failure, since a failed write of a stream is the
+/// runner's own failure and no outcome of a case, whatever `results.json` holds; and each other exit
+/// as the mismatch of a case the runner refused.
 fn exit_rule(exit: &crate::json::Integer) -> Result<(), Error> {
     if INTERRUPTED
         .iter()
@@ -353,6 +358,11 @@ fn exit_rule(exit: &crate::json::Integer) -> Result<(), Error> {
             "timeout",
         )
         .into());
+    }
+    if *exit == crate::json::Integer::from(u64::from(STREAM_FAILED)) {
+        return Err(tool_failure(format!(
+            "the runner exited {exit}: a write to one of its streams failed, which is no outcome of a case"
+        )));
     }
     if *exit != crate::json::Integer::from(0u64) {
         return Err(Refusal::new(

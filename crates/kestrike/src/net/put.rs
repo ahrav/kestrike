@@ -4,7 +4,7 @@
 //! - Conservation: `live` and each peer's count equal the live PUT records in the request table, active and draining, because `release` lowers them only when `requests.release` frees the record.
 //! - GET backlog: the request table counts active and draining GETs. The backlog check rejects a BEGIN with `RequestPressure` when the total reaches [`PutConfig::get_backlog`] and `2 * peers` times the issuing peer's count of them reaches `get_backlog` too. Rejection precedes allocation of a request slot, lane, or fill record. Existing PUTs continue, and a peer whose own count falls short passes this check whatever GETs the other peers hold.
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
-//! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
+//! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the volume's READ-ORDER holds its write back, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
 //! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only waiting PUTs' ranks and visits those PUTs in rank order. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Run waiters: `report.run_waiters` equals the placing PUTs whose builder waits for a free run and stays at most `config.run_waiters`. A placement that begins to wait raises it once, or ends its PUT in the same turn when the count is at the cap; a waiter's retry that clears the wait and `end` on an admitted waiting placement each lower it once.
@@ -17,7 +17,7 @@ use crate::storage::page_coverage::Fencing;
 use crate::storage::{
     BeginError, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt, FillFailure,
     FillPublishError, FillReserveError, Ineligible, PlacingFill, Platform, ReceiveError, Volume,
-    WorkBudget, WorkKind, WritableFill,
+    WorkBudget, WorkKind, WritableFill, expired,
 };
 
 use super::data_hash::DataHash;
@@ -433,6 +433,8 @@ pub struct PutReport {
     pub command_waits: u64,
     /// Receives the volume refused for a full table, an empty pool or a spent budget, which the next progress turn retries.
     pub receive_waits: u64,
+    /// Counts READ-ORDER holds that the volume records in `writes_kept_back` during a fill receive.
+    pub order_waits: u64,
     /// Placement calls, at PREPARE or on a progress turn, that left the PUT placing for the next turn: extents still unplaced, a placement completed with the shard hold still to take, a budget short of one placement at the PREPARE, or a busy pool gate. A call that found no free run counts in `run_waits`, or in `run_wait_refused` when refused at the run-waiter cap.
     pub place_waits: u64,
     /// `run_waits` counts one wait per waiting PUT per turn: the placement call, at PREPARE or on a progress turn, that finds no free run for the next extent and leaves the PUT placing, and each later progress pass that again finds no free run. A pass whose retry meets a busy pool gate counts in `place_waits` instead. The waiting PUT retains its request slot and fill record, and its [`Builder`](crate::storage::Builder) its object slot, sequence block, placed extents and the units still promised, between passes. A pass retries the waiter's placement, or counts the wait from the pool's run bound alone while that bound proves no free run for the marked waiters' least wait units, until a retry places an extent or the PUT ends. Placements refused at the run-waiter cap count in `run_wait_refused`.
@@ -2112,7 +2114,6 @@ impl<'m> PutCore<'m> {
         self.awaits_command |= below && wait == Wait::Command;
     }
 
-    /// Counts a refused receive. For `Budget` and `TableFull`, the call records a command wait.
     fn receive_wait<C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
@@ -2120,7 +2121,6 @@ impl<'m> PutCore<'m> {
         peer: PeerId,
         refusal: ReceiveError,
     ) {
-        self.report.receive_waits += 1;
         let wait = match refusal {
             ReceiveError::PoolExhausted => Wait::Buffer,
             _ => Wait::Command,
@@ -2161,14 +2161,23 @@ impl<'m> PutCore<'m> {
             unreachable!("prime and consume receive only into a priming or ready fill");
         };
         let written = self.report.write_commands;
+        let kept = volume.counters().writes_kept_back;
         let result = self.funded(commands, |call| match checksum {
             Some(checksum) => fill.receive_verified(volume, bytes, checksum, call),
             None => fill.receive(volume, bytes, call),
         });
+        let kept = volume.counters().writes_kept_back - kept;
+        let waits = matches!(
+            result,
+            Err(ReceiveError::Budget(_) | ReceiveError::PoolExhausted | ReceiveError::TableFull)
+        );
+        self.report.order_waits += kept;
+        self.report.receive_waits += u64::from(waits && kept == 0);
         let refused = result.is_ok() && fill.submit_refused();
         let starved = !refused
             && self.report.write_commands == written
             && result.as_ref().is_ok_and(|&taken| taken < bytes.len());
+        self.report.write_commands = self.report.write_commands.saturating_sub(kept);
         put.staged = refused
             || (put.staged
                 && matches!(
@@ -2702,6 +2711,10 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         .and_then(|deadline| u32::try_from(deadline / NANOS).ok())
         .filter(|&seconds| seconds < u32::MAX)
         .ok_or(before(Status::InvalidRequest))?;
+    // The end rounds down to a whole second, so a life under one second can end at a second this sample has already reached. The publication judges the same predicate on the same end, so no sample at or above this one passes its expiry check and the put could never be published: the PREPARE ends here, ahead of any claim on the storage, and the client uploads nothing.
+    if expired(ticks, expires_s) {
+        return Err(before(Status::Expired));
+    }
     let Some(Stage::Authority(attempt)) = put.stage.take() else {
         return Err(before(Status::InvalidRequest));
     };
@@ -2762,7 +2775,7 @@ enum Wait {
 /// Why a PREPARE or a placement turn refused its reservation.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ReserveRefusal {
-    /// The PREPARE ended before its reservation with `TooLarge`, `OwnerUnavailable`, `Closed`, `ClockUnavailable` or `InvalidRequest`.
+    /// The PREPARE ended before its reservation with `TooLarge`, `OwnerUnavailable`, `Closed`, `ClockUnavailable`, `InvalidRequest` or `Expired`.
     Before(Status),
     /// The storage refused the reservation or a placement step.
     Fill(FillReserveError),

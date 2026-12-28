@@ -55,7 +55,6 @@ use super::lease::{ExtentLease, Resident};
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::probe::{self, Primitive};
-use super::readiness::State as Readiness;
 #[cfg(test)]
 use super::slot::expired;
 use super::tables::RetainCounters;
@@ -106,8 +105,6 @@ pub(super) enum LeaseRefusal {
     /// The object's count read zero, so its anchor and every right were
     /// released, or its word carries a different incarnation or is malformed.
     Retired,
-    /// The slot carries the recovered-origin marker and the readiness word
-    /// differs from `Live`, so READ-READY refuses the grant.
     NotLive,
 }
 
@@ -273,7 +270,7 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
         budget: &mut WorkBudget,
     ) -> Result<(), LeaseRefusal> {
         // READ-READY requires `Live` readiness before granting access to a slot carrying the recovered-origin marker.
-        if current & word::MARKER != 0 && self.storage.readiness.state() != Readiness::Live {
+        if current & word::MARKER != 0 && !self.storage.readiness.grants_recovered() {
             return Err(LeaseRefusal::NotLive);
         }
         reserve_credit(self.storage, root.lease_limit, credit, budget)?;

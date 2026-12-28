@@ -32,14 +32,15 @@
 //! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
 
 use std::fmt;
-use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
+use kestrike::failover::records::Namespace;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
@@ -54,7 +55,7 @@ use kestrike_aws::CallFaults;
 use crate::change::{self, Keyed};
 use crate::config::{ConfigError, GuardError, Service};
 use crate::directory::SUCCESSION;
-use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
+use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
 use crate::{check, cli, directory, signal, status};
@@ -174,6 +175,18 @@ fn late_us(tick_us: u64) -> u64 {
     READ_US.saturating_mul(2).saturating_add(tick_us)
 }
 
+fn table_id(instance: Namespace) -> String {
+    let id = u128::from_be_bytes(instance.bytes());
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        id >> 96,
+        (id >> 80) & 0xffff,
+        (id >> 64) & 0xffff,
+        (id >> 48) & 0xffff,
+        id & 0xffff_ffff_ffff
+    )
+}
+
 /// Microseconds on `clock` since `origin`.
 ///
 /// # Errors
@@ -232,7 +245,10 @@ where
     }
     let (exchange, faults) = match table() {
         Ok(opened) => opened,
-        Err(error) => return Exit::Open(error),
+        Err(error) => {
+            let (table, host) = (&service.table, service.dynamodb.host());
+            return Exit::Open(format!("store table {table:?} at {host}: {error}"));
+        }
     };
     let (failures, marks) = (Failures::default(), Marks::new(clock));
     let exchange = Noted::new(exchange, &failures, &marks);
@@ -265,7 +281,7 @@ where
 /// reports one line for each source in it (READ-FAULT).
 fn run<X, F, I, V, C>(
     service: &Service,
-    state: &File,
+    state: &HeldDirectory,
     log: Watermarks,
     (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V, C>,
@@ -280,7 +296,8 @@ where
 {
     let marks = Rc::clone(&sources.marks);
     let mut clock = || marks.mark();
-    let client = match Client::open(Dynamo(exchange), log) {
+    let instance = exchange.namespace();
+    let client = match Client::open(Dynamo(exchange), Timed::new(log, &marks)) {
         Ok(client) => client,
         Err(error) => return Exit::State(StateError::log(error)),
     };
@@ -303,6 +320,20 @@ where
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
     cli::report(format_args!("{}", service.opening()));
+    cli::report(format_args!(
+        "store table {:?} at {}: opened, TableId {}",
+        service.table,
+        service.dynamodb.host(),
+        table_id(instance)
+    ));
+    let (last_us, mut unstamped) =
+        match status::sealed_stamp(state, service.writer, service.status_key) {
+            Ok(last_us) => (Some(last_us), None),
+            Err(unstamped) => (None, Some(unstamped)),
+        };
+    let floor_us = last_us.map_or(0, |last_us| last_us.saturating_add(1));
+    let mut stamped_us = 0;
+    let mut lifted = false;
     let mut unread = status::Unread::default();
     let mut refused = RefusedReports::default();
     loop {
@@ -355,24 +386,35 @@ where
                     None => cli::report(format_args!("tick {number}: {failed}")),
                 }
             }
-            if let Some(lost) = lost {
-                cli::report(format_args!("tick {number}: {lost}"));
+        };
+        let report_refused = || {
+            if let DirectoryRead::Succession(refusal) = &directory_read {
+                cli::report(format_args!(
+                    "tick {}: directory file {}: refused by succession ({refusal:?}) over the directory last admitted, \
+                     so the tick read no store record; {SUCCESSION}",
+                    tick.survey.status().tick,
+                    directory_path.display()
+                ));
             }
         };
         let fault = (failed.iter().find(|failed| failed.source == STORE))
             .and_then(|failed| failed.fault.as_deref());
-        let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
-        if let Err(error) = &sealed {
-            cli::report(format_args!("the tick's status did not seal: {error:?}"));
+        let stamp_us = wall_us.max(floor_us);
+        let sealed = writer.seal(std::slice::from_ref(&tick.part), stamp_us, now_us);
+        match &sealed {
+            Ok(_) => stamped_us = stamped_us.max(stamp_us),
+            Err(error) => cli::report(format_args!("the tick's status did not seal: {error:?}")),
         }
         let ended_us = match loop_us(&mut clock, origin) {
             Ok(ended_us) => ended_us,
             Err(exit) if tick.part.store.alarm == StoreAlarm::Clear => {
                 report_failed();
+                report_refused();
                 return exit;
             }
             Err(exit) => {
                 report_failed();
+                report_refused();
                 cli::report(format_args!("the tick's status did not publish: {exit}"));
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
@@ -397,6 +439,24 @@ where
         let published = status::publish(state, &document, sealed.as_deref().ok());
         let _ = marks.mark();
         report_failed();
+        if let Some(unstamped) = unstamped.take() {
+            cli::report(format_args!(
+                "{unstamped}, so this run's seals carry the wall clock's reading"
+            ));
+        }
+        if let Some(last_us) = last_us
+            && sealed.is_ok()
+            && wall_us <= last_us
+            && stamped_us == floor_us
+            && !std::mem::replace(&mut lifted, true)
+        {
+            cli::report(format_args!(
+                "tick {}: the wall clock reads {wall_us} us, {} us below the last seal stamp this state directory \
+                 held at the start ({last_us} us), so each seal carries {floor_us} us until the clock passes it",
+                tick.survey.status().tick,
+                last_us - wall_us
+            ));
+        }
         match published {
             Ok(()) => {
                 if sealed.is_ok() && !std::mem::replace(&mut announced, true) {
@@ -404,9 +464,13 @@ where
                 }
                 let _ = writeln!(std::io::stdout(), "{}", status::line(status, &context));
             }
-            Err(error) if alarm == StoreAlarm::Clear => return Exit::State(StateError::Io(error)),
+            Err(error) if alarm == StoreAlarm::Clear => {
+                report_refused();
+                return Exit::State(StateError::Io(error));
+            }
             Err(error) => cli::report(format_args!("the tick's status did not publish: {error}")),
         }
+        report_refused();
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
         }
@@ -416,24 +480,18 @@ where
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
         }
-        if let DirectoryRead::Succession(refusal) = &directory_read {
-            cli::report(format_args!(
-                "tick {}: directory file {}: refused by succession ({refusal:?}) over the directory last admitted, \
-                 so the tick read no store record; {SUCCESSION}",
-                tick.survey.status().tick,
-                directory_path.display()
-            ));
-        }
         if context.overran() {
             cli::report(format_args!(
                 "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
-                 {} reads{}",
+                 {} reads, watermark {} us in {} raises{}",
                 tick.survey.status().tick,
                 context.duration_us(),
                 spans.instances_us,
                 spans.volumes_us,
                 spans.store_us,
                 spans.store_reads,
+                spans.watermark_us,
+                spans.watermark_raises,
                 SecondSends(tick.resent)
             ));
         }

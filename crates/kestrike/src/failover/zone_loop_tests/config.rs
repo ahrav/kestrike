@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
-use crate::failover::records::{Layout, LayoutRefusal};
+
 use crate::failover::sim::layout;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::config::*;
@@ -30,7 +30,6 @@ fn config_with(shards: usize, report_period_us: u64) -> ZoneConfig {
         name,
         shards,
         owner(),
-        layout(),
         directory,
         report_period_us,
         Controller::Absent,
@@ -49,28 +48,6 @@ fn refusal(change: impl FnOnce(&mut ZoneConfig)) -> ConfigRefusal {
     let mut config = config_of(8);
     change(&mut config);
     config.validate().unwrap_err()
-}
-
-/// LAYOUT-CREATED: a replacement layout the configuration admits is one a validated volume can hold, so its prefix
-/// stops at `PREFIX_UNIT_MAX` units and the successor step of a single-reach shard admits it.
-#[test]
-fn a_replacement_layout_past_the_widest_prefix_a_validated_volume_holds_is_refused() {
-    use crate::storage::PREFIX_UNIT_MAX;
-    let validated = |units: u64| {
-        let mut config = config_of(8);
-        config.replacement.units = units;
-        assert_eq!(config.replacement.check_floor(), Ok(()), "{units}");
-        config.validate().map(|_| ())
-    };
-    assert_eq!(validated(PREFIX_UNIT_MAX), Ok(()));
-    for units in [PREFIX_UNIT_MAX + 1, PREFIX_UNIT_MAX + 2, u64::MAX] {
-        let max = PREFIX_UNIT_MAX;
-        assert_eq!(
-            validated(units),
-            Err(ConfigRefusal::Layout(LayoutRefusal::TooWide { units, max })),
-            "{units}: the configuration admitted a replacement prefix no validated volume holds"
-        );
-    }
 }
 
 #[test]
@@ -189,16 +166,11 @@ fn zone_directory(zone: Zone, shards: u32) -> Directory<ReconcilerProjection> {
 
 #[test]
 fn validation_keeps_the_values_the_caller_supplies() {
-    let replacement = Layout {
-        units: 24,
-        ..layout()
-    };
     let mut config = ZoneConfig::defaults(
         Zone(2),
         "eu-west-3c".into(),
         8,
         owner(),
-        replacement,
         PathBuf::from("/srv/zone-2/directory"),
         REPORT_PERIOD_US,
         Controller::Serves,
@@ -210,14 +182,6 @@ fn validation_keeps_the_values_the_caller_supplies() {
     assert_eq!((c.zone, c.name.as_str()), (Zone(2), "eu-west-3c"));
     assert_eq!(c.directory, PathBuf::from("/srv/zone-2/directory"));
     assert_eq!(c.controller, Controller::Serves);
-    assert_eq!(
-        (
-            c.replacement.units,
-            c.replacement.slots,
-            c.replacement.entries
-        ),
-        (24, 3, 64)
-    );
     assert_eq!((c.loss_ticks, c.population_cap), (3, 5));
     assert_eq!(
         bounds.cap_below_shards(&zone_directory(Zone(2), 8)),
@@ -315,28 +279,6 @@ fn each_invalid_relation_refuses_naming_it() {
         refusal(|c| c.owner.registrant_max = 2),
         ConfigRefusal::PairCap
     );
-    for units in [18, 19, 23] {
-        assert_eq!(
-            refusal(|c| c.replacement.units = units),
-            ConfigRefusal::Layout(LayoutRefusal::TooFewDeltaBlocks { units, least: 24 })
-        );
-    }
-    for units in [21, 22, 26] {
-        assert_eq!(
-            refusal(|c| {
-                c.replacement.slots = 4;
-                c.replacement.units = units;
-            }),
-            ConfigRefusal::Layout(LayoutRefusal::TooFewDeltaBlocks { units, least: 27 })
-        );
-    }
-    for (slots, units) in [(3, 24), (4, 27)] {
-        let mut config = config_of(8);
-        (config.replacement.slots, config.replacement.units) = (slots, units);
-        let bounds = config.validate().unwrap();
-        let kept = bounds.config().replacement.units;
-        assert_eq!(kept, units);
-    }
     assert_eq!(
         refusal(|c| c.tick_us = c.report_period_us + 1),
         ConfigRefusal::Tick
@@ -468,7 +410,7 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
 
 #[test]
 fn each_relation_validates_at_its_inside_edge() {
-    let inside: [fn(&mut ZoneConfig); 24] = [
+    let inside: [fn(&mut ZoneConfig); 22] = [
         |c| c.report_period_us = c.standby_target_us / 6 - 1,
         |c| c.fresh_periods = 2,
         |c| c.silent_periods = c.fresh_periods + 1,
@@ -479,11 +421,6 @@ fn each_relation_validates_at_its_inside_edge() {
         |c| c.absent_ticks = 1,
         |c| c.loss_ticks = 60,
         |c| c.owner.registrant_max = 3,
-        |c| c.replacement.units = 24,
-        |c| {
-            c.replacement.slots = 4;
-            c.replacement.units = 27;
-        },
         |c| {
             c.standby_target_us = 700_000_000;
             c.stopped_dwell_us = 650_000_000;
@@ -548,7 +485,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 29] = [
+    let cases: [(Change, ConfigRefusal); 27] = [
         (
             |c| {
                 c.name.clear();
@@ -587,43 +524,9 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
         (
             |c| {
                 c.owner.registrant_max = 1;
-                c.replacement.slots = 2;
+                c.fresh_periods = 1;
             },
             ConfigRefusal::PairCap,
-        ),
-        (
-            |c| {
-                c.replacement.slots = 2;
-                c.fresh_periods = 1;
-            },
-            ConfigRefusal::Layout(LayoutRefusal::TooFewSlots { slots: 2 }),
-        ),
-        (
-            |c| c.replacement.units = 17,
-            ConfigRefusal::Layout(LayoutRefusal::BelowFloor {
-                units: 17,
-                floor: 18,
-            }),
-        ),
-        (
-            |c| {
-                c.replacement.units = 18;
-                c.fresh_periods = 1;
-            },
-            ConfigRefusal::Layout(LayoutRefusal::TooFewDeltaBlocks {
-                units: 18,
-                least: 24,
-            }),
-        ),
-        (
-            |c| {
-                c.replacement.units = crate::storage::PREFIX_UNIT_MAX + 1;
-                c.fresh_periods = 1;
-            },
-            ConfigRefusal::Layout(LayoutRefusal::TooWide {
-                units: crate::storage::PREFIX_UNIT_MAX + 1,
-                max: crate::storage::PREFIX_UNIT_MAX,
-            }),
         ),
         (
             |c| {
@@ -659,6 +562,21 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.stopped_dwell_us = c.standby_target_us;
             },
             ConfigRefusal::Tick,
+        ),
+        (
+            |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 3_000_001;
+            },
+            ConfigRefusal::Tick,
+        ),
+        (
+            |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 1_000_000;
+                c.stopped_dwell_us = c.standby_target_us;
+            },
+            ConfigRefusal::ReportPeriod,
         ),
         (
             |c| {
@@ -797,10 +715,6 @@ fn the_name_path_owner_bounds_and_layout_refuse() {
             needed_above: 36
         })
     );
-    assert_eq!(
-        refusal(|c| c.replacement.slots = 2),
-        ConfigRefusal::Layout(LayoutRefusal::TooFewSlots { slots: 2 })
-    );
 }
 
 #[test]
@@ -934,6 +848,27 @@ fn a_tick_under_one_millisecond_is_refused_and_the_test_seam_admits_it() {
     }
     assert_eq!(judged(1_000, false), Ok(1_000));
     assert_eq!(judged(0, true), Err(ConfigRefusal::Zero(Field::TickUs)));
+}
+
+#[test]
+fn a_report_period_at_or_under_three_seconds_is_refused_and_the_test_seam_admits_it() {
+    const TICK: u64 = 1_000_000;
+    let judged = |report_period_us: u64, seam: bool| {
+        let mut config = config_with(8, report_period_us);
+        config.tick_us = TICK;
+        let bounds = match seam {
+            true => config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US + TICK),
+            false => config.validate(),
+        };
+        bounds.map(|bounds| bounds.config().report_period_us)
+    };
+    assert_eq!(REPORT_PERIOD_FLOOR_US, 3_000_000);
+    for report_period_us in [TICK, 2_999_999, 3_000_000] {
+        let refused = Err(ConfigRefusal::ReportPeriod);
+        assert_eq!(judged(report_period_us, false), refused);
+        assert_eq!(judged(report_period_us, true), Ok(report_period_us));
+    }
+    assert_eq!(judged(3_000_001, false), Ok(3_000_001));
 }
 
 #[test]
