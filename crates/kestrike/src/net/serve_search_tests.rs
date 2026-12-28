@@ -1217,7 +1217,7 @@ fn a_duplicate_before_the_drain_reaches_the_post_release_replay_state() {
 
 /// The pre-final-ACK search's distinct states, transitions and stack high
 /// water.
-const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (48_582, 122_642, 82);
+const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (47_250, 120_338, 82);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.

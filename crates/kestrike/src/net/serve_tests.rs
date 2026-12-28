@@ -998,7 +998,6 @@ fn a_window_of_4096_sends_every_fragment_without_waiting() {
     assert_eq!(sent.len(), 40);
 }
 
-/// A lost START and lost DATA are resent from the base after the retry interval; a lost COMPLETE is recovered when the client's repeated final ACK replays the cached COMPLETE; exhausting the attempts ends the request with one ERROR.
 #[test]
 fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
     let mut core = core();
@@ -1017,21 +1016,30 @@ fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
     core.tick(1_000);
     assert_eq!(
         kinds(&poll(&mut core, 1_000)),
-        [(Kind::Data, 0), (Kind::Data, 1)]
-    );
-    core.ack(session(4), &ack(&request, &manifest, 1, 5), 1_100);
-    core.tick(2_100);
-    assert_eq!(
-        kinds(&poll(&mut core, 2_100)),
         [(Kind::Data, 1)],
-        "the retry restarts at the base"
+        "the first retry resends the last sent fragment alone"
     );
-    core.ack(session(4), &ack(&request, &manifest, 2, 6), 2_200);
-    assert!(poll(&mut core, 2_200).is_empty());
+    core.tick(2_999);
+    assert!(poll(&mut core, 2_999).is_empty(), "the wait doubled");
+    core.tick(3_000);
+    assert_eq!(
+        kinds(&poll(&mut core, 3_000)),
+        [(Kind::Data, 0), (Kind::Data, 1)],
+        "the second retry restarts at the base"
+    );
+    core.ack(session(4), &ack(&request, &manifest, 1, 5), 3_100);
+    core.tick(4_100);
+    assert_eq!(
+        kinds(&poll(&mut core, 4_100)),
+        [(Kind::Data, 1)],
+        "the first retry behind the progress"
+    );
+    core.ack(session(4), &ack(&request, &manifest, 2, 6), 4_200);
+    assert!(poll(&mut core, 4_200).is_empty());
     assert!(core.is_ended(id), "the final ACK ends the request");
     let replays = core.report().replays;
-    core.ack(session(4), &ack(&request, &manifest, 2, 6), 2_300);
-    assert!(poll(&mut core, 2_300).is_empty());
+    core.ack(session(4), &ack(&request, &manifest, 2, 6), 4_300);
+    assert!(poll(&mut core, 4_300).is_empty());
     assert_eq!(core.report().replays, replays + 1);
     assert_eq!(core.report().completed, 1);
     // A second request whose client never answers.
@@ -1043,14 +1051,14 @@ fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
         0..2 * 8192,
         payload(2 * 8192).into(),
         &[],
-        3_000,
+        5_000,
     );
-    poll(&mut core, 3_000);
+    poll(&mut core, 5_000);
     let mut errors = 0;
     // Three retries at waits of one, two and four intervals, then the end eight intervals later.
     for step in 1..=20 {
-        core.tick(3_000 + step * 1_000);
-        errors += poll(&mut core, 3_000 + step * 1_000)
+        core.tick(5_000 + step * 1_000);
+        errors += poll(&mut core, 5_000 + step * 1_000)
             .iter()
             .filter(|frame| frame.header.kind == Kind::Error)
             .inspect(|frame| assert_eq!(frame.header.status, Status::TimedOut as u16))
@@ -1060,7 +1068,6 @@ fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
     assert!(core.is_ended(other));
 }
 
-/// A receipt mask resends exactly the holes below the highest held fragment, once per guard interval: a repeated mask within the interval resends nothing, a mask after it resends the holes still open, a mask naming an unsent fragment is stale, and the base passing a hole drops it. The slow retry still restarts from the base and clears the queued holes.
 #[test]
 fn a_receipt_mask_resends_only_the_holes_once_per_guard_interval() {
     let mut core = core();
@@ -1116,8 +1123,8 @@ fn a_receipt_mask_resends_only_the_holes_once_per_guard_interval() {
     core.tick(3 * HOLE_GUARD_US + 1_000);
     assert_eq!(
         kinds(&poll(&mut core, 3 * HOLE_GUARD_US + 1_000)),
-        [(Kind::Data, 4), (Kind::Data, 5)],
-        "the retry restarts from the base"
+        [(Kind::Data, 5)],
+        "the first retry resends the last sent fragment alone"
     );
     core.ack(
         session(8),
@@ -1732,7 +1739,11 @@ fn steady_state_serving_allocates_nothing() {
         count += core.poll(2_000, 64, |frames| frames.count());
     }
     assert_eq!(crate::instrument::allocations(), allocations);
-    assert!(count > 4 * 5, "{count}");
+    assert_eq!(
+        count,
+        4 * 5,
+        "three fragments, one retried fragment and one refusal a request"
+    );
 }
 
 /// Over seeded histories of GETs, duplicates, refusals, chunks under the read-grant policy, read ends, ACKs, cancels, ticks and partial drains, every live request is counted active or draining exactly once, retained chunks plus an outstanding command stay within two buffers, retention matches the receipt base, an ended request holds no chunk, a request leaves the table only through a drain the predicate proved, and the ready bits, due times, ended bits and tick bound that let calls skip requests cover every request that could act; completions, errors and retries all occur.
@@ -3700,7 +3711,6 @@ fn indexes_hold(core: &Core<Chunk>) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.check_indexes())).is_ok()
 }
 
-/// A core whose one GET sent START and three fragments at time 0 and then retried without progress at `backoff`, the times its doubling wait sets. With `start_acked`, an ACK at time 0 acknowledges START and no fragment before the retries. Each of those ticks retries once and resends from fragment 0, and no tick one microsecond earlier retries.
 fn backed_off(backoff: &[u64], start_acked: bool) -> (Core<Chunk>, Header) {
     let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
     let config = ServeConfig {
@@ -3737,10 +3747,11 @@ fn backed_off(backoff: &[u64], start_acked: bool) -> (Core<Chunk>, Header) {
         core.tick(at);
         assert_eq!(core.report().retries, retry as u64 + 1, "the retry at {at}");
         let resent = kinds(&poll(&mut core, at));
+        let from = if retry == 0 { 2 } else { 0 };
         assert_eq!(
             resent.iter().find(|frame| frame.0 == Kind::Data),
-            Some(&(Kind::Data, 0)),
-            "the retry at {at} resends from fragment 0: {resent:?}"
+            Some(&(Kind::Data, from)),
+            "the retry at {at} resends from fragment {from}: {resent:?}"
         );
     }
     (core, request)
@@ -3769,7 +3780,6 @@ fn around(core: &mut Core<Chunk>, ack: &Header, acked_us: u64, checked_us: u64) 
     }
 }
 
-/// Three retries at waits of one, two and four intervals leave the next retry eight intervals after the third. An ACK for fragment 0 half an interval after the third retry makes progress, so the request retries one interval after that ACK, not at the time the backoff set, and resends from fragment 1. The slot indexes hold right after the ACK, which lowered the request's due time, and after the retry.
 #[test]
 fn progress_after_backoff_retries_one_interval_after_the_ack() {
     const RETRY_US: u64 = CONFIG.retry_us;
@@ -3786,7 +3796,7 @@ fn progress_after_backoff_retries_one_interval_after_the_ack() {
             retries_before: 3,
             sent_before: vec![],
             retries_at: 4,
-            sent_at: vec![(Kind::Data, 1), (Kind::Data, 2)],
+            sent_at: vec![(Kind::Data, 2)],
             indexes_after_tick: true,
         },
         "progress at {acked_us} lowers the due time to the retry at {}",
@@ -3819,7 +3829,6 @@ fn progress_at_the_capped_wait_retries_one_interval_after_the_ack() {
     );
 }
 
-/// The control: the same backoff on a request whose START was acknowledged at time 0, then an ACK that repeats that receipt. It makes no progress, so the wait stays at eight intervals: the tick one interval after the ACK retries nothing, and the retry comes eight intervals after the third.
 #[test]
 fn an_ack_without_progress_after_backoff_keeps_the_lengthened_wait() {
     const RETRY_US: u64 = CONFIG.retry_us;
@@ -4281,7 +4290,6 @@ fn a_ready_check_and_a_spend_match_a_take() {
     assert!(!pacer.ready(1_000));
 }
 
-/// A wait on receipt that starts after the request waited on nothing for longer than the retry interval retries at the next tick, because its retry counts from its last progress, and resends from the base; this holds whether or not a tick ran during the idle interval.
 #[test]
 fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
     for idle_tick in [false, true] {
@@ -4322,8 +4330,8 @@ fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
         assert_eq!(core.report().retries, 1, "idle tick {idle_tick}");
         assert_eq!(
             kinds(&poll(&mut core, 3_000)),
-            [(Kind::Data, 1), (Kind::Data, 2)],
-            "the retry restarts at the base"
+            [(Kind::Data, 2)],
+            "the first retry resends the last sent fragment alone"
         );
         core.tick(4_999);
         assert_eq!(
