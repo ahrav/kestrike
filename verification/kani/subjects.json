@@ -77,14 +77,25 @@
    "crates/kestrike/src/failover/records.rs",
    "crates/kestrike/src/failover/retire.rs",
    "crates/kestrike/src/failover/serving.rs",
+   "crates/kestrike/src/failover/serving/report_window_kani.rs",
    "crates/kestrike/src/failover/withhold.rs",
+   "crates/kestrike/src/failover/withhold/mark_kani.rs",
    "crates/kestrike/src/net/ownership.rs",
+   "crates/kestrike/src/storage/mod.rs"
+  ],
+  "crates/kestrike/src/failover/serving/report_window_kani.rs": [
+   "crates/kestrike/src/failover/bounds.rs",
+   "crates/kestrike/src/failover/evidence.rs",
+   "crates/kestrike/src/failover/mod.rs",
+   "crates/kestrike/src/failover/serving.rs",
+   "crates/kestrike/src/failover/serving/record_window_kani.rs",
    "crates/kestrike/src/storage/mod.rs"
   ],
   "crates/kestrike/src/failover/serving_kani.rs": [
    "crates/kestrike/src/failover/identity.rs",
    "crates/kestrike/src/failover/serving.rs",
    "crates/kestrike/src/failover/serving/record_window_kani.rs",
+   "crates/kestrike/src/failover/serving/report_window_kani.rs",
    "crates/kestrike/src/lib.rs",
    "crates/kestrike/src/net/ownership.rs"
   ],
@@ -106,12 +117,24 @@
    "crates/kestrike/src/failover/symbolic_kani.rs",
    "crates/kestrike/src/net/ownership.rs"
   ],
+  "crates/kestrike/src/failover/withhold/mark_kani.rs": [
+   "crates/kestrike/src/failover/mod.rs",
+   "crates/kestrike/src/failover/withhold.rs"
+  ],
   "crates/kestrike/src/failover/zone_loop/evidence_kani.rs": [
    "crates/kestrike/src/failover/evidence.rs",
    "crates/kestrike/src/failover/loss.rs",
    "crates/kestrike/src/failover/mod.rs",
    "crates/kestrike/src/failover/zone_loop/directory.rs",
    "crates/kestrike/src/failover/zone_loop/evidence.rs"
+  ],
+  "crates/kestrike/src/host/fallback_kani.rs": [
+   "crates/kestrike/src/failover/serving.rs",
+   "crates/kestrike/src/failover/serving/record_window_kani.rs",
+   "crates/kestrike/src/failover/serving/report_window_kani.rs",
+   "crates/kestrike/src/host/fallback.rs",
+   "crates/kestrike/src/lib.rs",
+   "crates/kestrike/src/storage/mod.rs"
   ],
   "crates/kestrike/src/host/supervise_kani.rs": [
    "crates/kestrike/src/host/agent.rs",
@@ -235,6 +258,39 @@
   "crates/kestrike/src/storage/recovery/session.rs": [
    "crates/kestrike/src/net/ownership.rs"
   ],
+  "crates/kestrike/src/storage/volume/activation/tail_kani.rs": [
+   "crates/kestrike/src/storage/volume/activation.rs",
+   "crates/kestrike/src/storage/volume/attach.rs",
+   "crates/kestrike/src/storage/volume/authority.rs",
+   "crates/kestrike/src/storage/volume/checkpoint.rs",
+   "crates/kestrike/src/storage/volume/clock.rs",
+   "crates/kestrike/src/storage/volume/composed.rs",
+   "crates/kestrike/src/storage/volume/config.rs",
+   "crates/kestrike/src/storage/volume/cpus.rs",
+   "crates/kestrike/src/storage/volume/fence.rs",
+   "crates/kestrike/src/storage/volume/following.rs",
+   "crates/kestrike/src/storage/volume/gate_fixture.rs",
+   "crates/kestrike/src/storage/volume/gate_replay.rs",
+   "crates/kestrike/src/storage/volume/helpers.rs",
+   "crates/kestrike/src/storage/volume/helpers_model.rs",
+   "crates/kestrike/src/storage/volume/loaded_ends.rs",
+   "crates/kestrike/src/storage/volume/metadata.rs",
+   "crates/kestrike/src/storage/volume/mod.rs",
+   "crates/kestrike/src/storage/volume/next_start.rs",
+   "crates/kestrike/src/storage/volume/open.rs",
+   "crates/kestrike/src/storage/volume/placement.rs",
+   "crates/kestrike/src/storage/volume/read.rs",
+   "crates/kestrike/src/storage/volume/read_kani_bands.rs",
+   "crates/kestrike/src/storage/volume/readiness.rs",
+   "crates/kestrike/src/storage/volume/ready.rs",
+   "crates/kestrike/src/storage/volume/ready_kani.rs",
+   "crates/kestrike/src/storage/volume/report.rs",
+   "crates/kestrike/src/storage/volume/tick.rs",
+   "crates/kestrike/src/storage/volume/warm.rs",
+   "crates/kestrike/src/storage/volume/warm_model.rs",
+   "crates/kestrike/src/storage/volume/write.rs",
+   "crates/kestrike/src/storage/volume/write_guard.rs"
+  ],
   "crates/kestrike/src/storage/volume/read.rs": [
    "crates/kestrike/src/storage/record/arithmetic.rs",
    "crates/kestrike/src/storage/record/crc32c.rs",
@@ -266,6 +322,15 @@
    "crates/kestrike/src/storage/volume/fence.rs"
   ],
   "crates/kestrike/src/failover/serving/record_window_kani.rs": [
+   "crates/kestrike/src/storage/volume/fence.rs"
+  ],
+  "crates/kestrike/src/failover/serving/report_window_kani.rs": [
+   "crates/kestrike/src/storage/volume/fence.rs"
+  ],
+  "crates/kestrike/src/host/fallback_kani.rs": [
+   "crates/kestrike/src/storage/recovery/layout.rs",
+   "crates/kestrike/src/storage/recovery/load_guard.rs",
+   "crates/kestrike/src/storage/recovery/mod.rs",
    "crates/kestrike/src/storage/volume/fence.rs"
   ],
   "crates/kestrike/src/native/hosted/boundary.rs": [

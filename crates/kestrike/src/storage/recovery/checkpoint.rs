@@ -3799,7 +3799,7 @@ impl Regroup {
 #[cfg(kani)]
 mod verification {
     use super::super::capture::CaptureEntry;
-    use super::{Checkpoint, Member, ROW_LEN, fields, put_row, row};
+    use super::{Checkpoint, Member, ROW_LEN, UNIT_LEN, chunk_bytes, fields, put_row, row};
     use crate::net::ownership::Shard;
 
     /// Over two symbolic `(shard, session, capture, unit)` tuples: the unit identities are equal exactly when the
@@ -3866,5 +3866,50 @@ mod verification {
         };
         put_row(&mut written, &member, decoded.index, decoded.extent);
         assert!(written == bytes);
+    }
+
+    fn placed_slot() -> (u32, u32, u128, u128) {
+        let units: u32 = kani::any();
+        kani::assume((1..=4096).contains(&units));
+        let slot_units: u32 = kani::any();
+        kani::assume((units..=4096).contains(&slot_units));
+        let shift: u32 = kani::any();
+        kani::assume(shift <= 6);
+        let per = 1u32 << shift;
+        let start: u32 = kani::any();
+        kani::assume(start < per);
+        let last = (start + units - 1) >> shift;
+        let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+        let charged = chunk_bytes((units, slot_units), 1, u128::from(per) * UNIT_LEN as u128);
+        (units, per, charged, (u128::from(last) + 1) * window)
+    }
+
+    #[kani::proof]
+    fn the_chunk_state_charge_covers_every_window_a_slot_touches() {
+        let (units, per, charged, touched) = placed_slot();
+        assert!(
+            charged >= touched,
+            "the charge covers each window from the slot's first unit to its last"
+        );
+        kani::cover!(
+            charged == touched && per == 64 && units == 56,
+            "a slot of 56 units over two windows of 64 is charged exactly those two"
+        );
+        kani::cover!(
+            charged == touched && per == 1,
+            "a slot in one-unit windows is charged one window a unit"
+        );
+        kani::cover!(charged > touched, "a slot with split reads is charged more");
+    }
+
+    #[kani::proof]
+    fn a_planted_charge_of_the_quotient_alone_misses_a_window() {
+        let (units, per, _, touched) = placed_slot();
+        let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+        let quotient = u128::from(units.div_ceil(per)) * window;
+        kani::cover!(
+            quotient < touched && per == 64 && units == 56,
+            "a planted charge of the quotient misses the second window of 56 units"
+        );
     }
 }

@@ -121,3 +121,6 @@ pub(crate) fn exceeds(
         _ => false,
     }
 }
+
+#[cfg(kani)]
+mod mark_kani;
