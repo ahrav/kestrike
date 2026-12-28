@@ -46,7 +46,7 @@
 //!   the reset: a key file `init` has yet to write has no numbers to compare. It reads
 //!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
 //!   that stands in the state directory under a name the commands remove, in the store directory, or under
-//!   the key file's staging name beside the key file
+//!   the key file's staging name beside the key file, or under such a name in another state directory
 //!   ([`removed_entry`]), so neither command removes an entry its own paths run through. Another
 //!   configuration's state directory is told by the owner lock's file at each admission, which is each
 //!   command of this configuration, and by nothing between two of them: a directory that becomes a state
@@ -201,7 +201,7 @@ enum Unplaced {
     Above(Place, PathBuf),
     /// The path runs through an entry that `init` or `reset` removes, a link or not: an entry of the state
     /// directory under a name the owner uses there or under a staging name, or an entry of the store
-    /// directory.
+    /// directory. In another configuration's state directory it is an entry under such a name.
     Through(Place, PathBuf),
     /// The path's last component is a link, which the loader does not follow: the path names no file a start
     /// reads, whatever the link names.
@@ -354,6 +354,7 @@ struct Places {
 /// break themselves. The walk reads each entry in its own directory with no link followed and follows a
 /// link by its own text, so the entries of a link's target are read as well, the file a last link names
 /// among them; it ends at the first name that links nothing, which is the file to write.
+/// An entry under a reserved name in another directory that holds the owner lock's file is returned too.
 ///
 /// # Errors
 ///
@@ -385,7 +386,8 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
             let staged = |(above, name): &(Identity, OsString)| {
                 within == *above && part.eq_ignore_ascii_case(name)
             };
-            if (within == places.state && reserved(&part))
+            if (reserved(&part)
+                && (within == places.state || at.join(LOCK_NAME).symlink_metadata().is_ok()))
                 || Some(within) == places.store
                 || places.staged.as_ref().is_some_and(staged)
             {

@@ -1764,7 +1764,10 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
 /// `supervisor`, the three names that directory's supervisor replaces or appends to, is refused as
 /// standing in another owner's state directory, and the file that stands there keeps its bytes; so is a
 /// name there that ends in a period, and a plain name no owner uses is admitted there. The same names in a
-/// directory that holds no lock file are admitted. A path at or below that directory's store directory,
+/// directory that holds no lock file are admitted. A path that runs through a link under `report` there is
+/// refused as running through an entry, as it is through the own state directory, the link stands, and the
+/// same link in the directory with no lock file is a path like any other.
+/// A path at or below that directory's store directory,
 /// under the store's name in either ASCII case, is refused the same way, since that configuration's reset
 /// removes the store's files, and the same path below a directory with no lock file is admitted. The
 /// configuration's own state directory is not taken for another's: a directory there under the store's name
@@ -1772,7 +1775,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
 /// admission that held a name to the configuration's
 /// own state directory alone would admit each of them, and the other directory's supervisor would write
 /// over the key file; one that looked for the lock's file in the key file's own directory alone would admit
-/// a file below the store directory.
+/// a file below the store directory; one that read a path's entries against the own state directory alone
+/// would admit the path through the link, which the other supervisor's next install replaces.
 #[test]
 fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
     let rig = Rig::new();
@@ -1801,6 +1805,24 @@ fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
     let spelled = with_keys(other.path("principals.1."));
     assert_eq!(spelled, Some(Unplaced::Elsewhere(Place::Keys)));
     assert_eq!(with_keys(other.path("principals.1")), None);
+    // A path that runs through an entry under an owner's name there, a link to a private directory, is
+    // refused as it is through the own state directory. The same link in the directory with no lock file
+    // is a path like any other, and each link stands.
+    let files = rig.files.path("");
+    fs::remove_file(other.path("report")).unwrap();
+    for held in [&other, &apart] {
+        symlink(&files, held.path("report")).unwrap();
+    }
+    let through = fs::canonicalize(other.path("")).unwrap().join("report");
+    assert_eq!(
+        with_keys(other.path("report").join("principals.1")),
+        Some(Unplaced::Through(Place::Keys, through))
+    );
+    assert_eq!(with_keys(apart.path("report").join("principals.1")), None);
+    for held in [&other, &apart] {
+        let linked = fs::read_link(held.path("report")).unwrap();
+        assert_eq!(linked, files, "the link stands");
+    }
     for store in ["soak-store", "Soak-Store"] {
         for held in [&other, &apart] {
             for dir in [held.path(store), held.path(store).join("below")] {
