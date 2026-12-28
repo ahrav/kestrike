@@ -1406,7 +1406,17 @@ fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
         assert_eq!(held, head != start, "{name}");
     }
     let short = format!("authority-refused-{}.tmp", "0".repeat(63));
-    for name in ["notes.tmp", "authority", "authority.TMP", short.as_str()] {
+    let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
+    let free = [
+        "notes.tmp",
+        "authority",
+        "authority.TMP",
+        short.as_str(),
+        "Authority.tmp",
+        upper.as_str(),
+        "authority.tmp.tmp",
+    ];
+    for name in free {
         assert!(!super::binding::swept(name.as_bytes()), "{name}");
     }
 }

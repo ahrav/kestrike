@@ -4524,14 +4524,16 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     assert!(dangling.is_symlink() && !state.join("cell-release/unmade").exists());
 }
 
-/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the input check, under the manifest's variable and in the check's standing words, and stands with its inode, its bytes and its one link. The file is one the sweep takes: of the case's own user, with one link, mode 0600 and no byte, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The case takes the measure's order: the check, and behind a check that passed alone the admission over the same inputs, with a probe that reads no device. A check that read the list of `owned` alone would pass the manifest, and the admission's lock would unlink it; so would a check that handed the binder's rule the name behind the strip of its staging suffix. The other side: a file of the same making at `notes.tmp`, at a refused record's name with 63 digits and at `authority.TMP`, none of which the sweep takes, passes the check. The premise, in a fixture of its own in which no check runs: the admission removes a file of the same making at each of the three names. Under the start form the check holds none of the three and the acquisition sweeps nothing, so the file stands there behind a check that passed.
+/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the input check, under the manifest's variable and in the check's standing words, and stands with its inode, its bytes and its one link. The file is one the sweep takes: of the case's own user, with one link, mode 0600 and no byte, at `mappings.tmp`, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The case takes the measure's order: the check, and behind a check that passed alone the admission over the same inputs, with a probe that reads no device. Wherever the check passed, the admission is required to succeed, so a file that stands behind it stands behind an acquisition that ran. A check that read the list of `owned` alone would pass the manifest at each of the authority record's three names, and the admission's lock would unlink it; so would a check that handed the binder's rule the name behind the strip of its staging suffix. `mappings.tmp` is held in both forms as the staging name of `mappings`, so its row holds the refusal and does not turn with the binder's rule. The other side: a file of the same making at `notes.tmp`, at a refused record's name with 63 digits, at `authority.TMP`, at `Authority.tmp`, at a refused record's name whose 64 digits are uppercase and at `authority.tmp.tmp`, none of which the sweep takes, passes the check and stands unchanged behind the admission. A rule that folded the record's letters would refuse the fourth and the fifth, and one that also asked the binder's rule of the name behind the strip would refuse the last. The premise, in a fixture of its own in which no check runs: the admission removes a file of the same making at each of the four names. Under the start form the check holds `mappings.tmp` alone and the acquisition sweeps nothing, so a file at one of the other three stands there behind a check that passed.
 #[test]
 fn an_input_at_a_swept_staging_name_is_refused_ahead_of_the_owner_lock_and_stands_unchanged() {
     let digest = "0123456789abcdef".repeat(4);
+    // Each swept staging name, with whether the start form's check holds it as well.
     let taken = [
-        "authority.tmp".to_owned(),
-        format!("authority-refused-{digest}.tmp"),
-        format!("authority-unconfirmed-{digest}.tmp"),
+        ("mappings.tmp".to_owned(), true),
+        ("authority.tmp".to_owned(), false),
+        (format!("authority-refused-{digest}.tmp"), false),
+        (format!("authority-unconfirmed-{digest}.tmp"), false),
     ];
     let staged = |scratch: &Scratch, name: &str| {
         let state = scratch.path().join("state");
@@ -4571,36 +4573,50 @@ fn an_input_at_a_swept_staging_name_is_refused_ahead_of_the_owner_lock_and_stand
         let var =
             |name: &str| -> Option<std::ffi::OsString> { given.get(name).cloned().map(Into::into) };
         let refused = on_low_cpus(|| cell_checked(&var).err());
-        if refused.is_none() {
-            let _ = admission(&Inputs::read(&var).unwrap());
-        }
-        (refused, file, stood)
+        let passed = refused.is_none();
+        let admitted = passed.then(|| admission(&Inputs::read(&var).unwrap()));
+        (refused, admitted, file, stood)
     };
-    for name in &taken {
-        let scratch = Scratch::new();
-        let (refused, file, stood) = ordered(&scratch, name);
-        let named = Cell::new(None);
-        super::binding::head_form! {
-            named.set(kept("WC_MANIFEST", &file));
-        }
-        assert_eq!(refused, named.into_inner(), "{name}");
-        let stands = std::fs::symlink_metadata(&file).map(|meta| (meta.ino(), meta.nlink()));
+    let unchanged = |name: &str, passed: bool, admitted, file: &Path, stood: &(u64, Vec<u8>)| {
+        let ran: Option<Result<(), String>> = passed.then_some(Ok(()));
+        assert_eq!(admitted, ran, "{name}: the admission behind the check");
+        let stands = std::fs::symlink_metadata(file).map(|meta| (meta.ino(), meta.nlink()));
         let stands = stands.map_err(|error| error.kind());
         assert_eq!(
             stands,
             Ok((stood.0, 1)),
             "{name}: the entry and its one name"
         );
-        assert_eq!(std::fs::read(&file).unwrap(), stood.1, "{name}: its bytes");
+        assert_eq!(std::fs::read(file).unwrap(), stood.1, "{name}: its bytes");
+    };
+    for (name, on_start) in &taken {
+        let scratch = Scratch::new();
+        let (refused, admitted, file, stood) = ordered(&scratch, name);
+        let named = Cell::new(on_start.then(|| kept("WC_MANIFEST", &file)).flatten());
+        super::binding::head_form! {
+            named.set(kept("WC_MANIFEST", &file));
+        }
+        assert_eq!(refused, named.into_inner(), "{name}");
+        unchanged(name, refused.is_none(), admitted, &file, &stood);
     }
     let short = format!("authority-refused-{}.tmp", "0".repeat(63));
-    for name in ["notes.tmp", short.as_str(), "authority.TMP"] {
+    let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
+    let free = [
+        "notes.tmp",
+        short.as_str(),
+        "authority.TMP",
+        "Authority.tmp",
+        upper.as_str(),
+        "authority.tmp.tmp",
+    ];
+    for name in free {
         let scratch = Scratch::new();
-        let (refused, _, _) = ordered(&scratch, name);
+        let (refused, admitted, file, stood) = ordered(&scratch, name);
         assert_eq!(refused, None, "{name}: a free name");
+        unchanged(name, true, admitted, &file, &stood);
     }
     super::binding::head_form! {
-        for name in &taken {
+        for (name, _) in &taken {
             let scratch = Scratch::new();
             let (state, file) = staged(&scratch, name);
             let admitted = admission(&inputs(&state));
@@ -6681,7 +6697,7 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
     assert_eq!(shown_attribute(&sys.join("absent"), &serial), None);
 }
 
-/// A run cannot show a record that no call wrote without undefined behaviour, so the case holds the source: the body of `mount` and the body of `on` each start their one record zeroed, and neither starts one unwritten. A call that returns 0 and wrote nothing then reads as no mount id and as another file system type. A start that left the record unwritten would hand such a call's bytes on as the kernel's answer.
+/// The case holds the source, by its spellings: the body of `mount` and the body of `on` each hold one record, start it with `zeroed()`, spell no `uninit()` and take it with one `assume_init()`. Over a zeroed start a call that returns 0 and wrote no record reads as no mount id and as another file system type; no case asserts by a run what `mount` and `on` answer for such a call. A start that left the record unwritten would hand such a call's bytes on as the kernel's answer.
 #[test]
 fn a_sysfs_read_starts_both_of_its_records_zeroed() {
     let source = include_str!("measure.rs");
@@ -6702,12 +6718,6 @@ fn a_sysfs_read_starts_both_of_its_records_zeroed() {
 const SYSFS_READ_CHILD: std::time::Duration = std::time::Duration::from_secs(60);
 const SYSFS_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn fifo_at(path: &Path) {
-    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
-}
-
 /// The read keeps its root open until it has compared the root's mount with the attribute's. The path handed for the attribute leads through `/proc/self/fd/N`, where N is the lowest free descriptor number ahead of the read, the number that the read's first open, the root's, takes. That path resolves only while the root's descriptor is open, so the attribute's text comes back only from a read that still holds its root when it opens the attribute. A read that closed the root once it had the root's mount id would find no entry at the path. The case runs alone in a child, where no other case takes or frees a descriptor.
 #[test]
 fn a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts() {
@@ -6715,6 +6725,7 @@ fn a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts() {
         "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
         "a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts",
     );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     crate::exact_child::run(id, SYSFS_READ_CHILD, || {
         use std::os::fd::AsRawFd;
         let scratch = Scratch::new();
@@ -6742,6 +6753,7 @@ fn a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_tha
         "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
         "a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_that_waits_on_it",
     );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     crate::exact_child::run(id, SYSFS_READ_CHILD, || {
         use std::os::unix::fs::OpenOptionsExt;
         use std::sync::Arc;
@@ -6750,7 +6762,7 @@ fn a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_tha
         let root = scratch.path().join("sys");
         std::fs::create_dir(&root).unwrap();
         let (fifo, regular) = (root.join("fifo"), root.join("serial"));
-        fifo_at(&fifo);
+        super::inputs_tests::fifo(&fifo);
         std::fs::write(&regular, "vol0abc \n").unwrap();
         let (opening, returned) = (
             Arc::new(AtomicBool::new(false)),
@@ -6810,11 +6822,12 @@ fn a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writ
         "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
         "a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writer",
     );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     crate::exact_child::run(id, SYSFS_READ_CHILD, || {
         use std::os::unix::fs::OpenOptionsExt;
         let scratch = Scratch::new();
         let (root, real) = (scratch.path().join("sys"), scratch.path().join("real"));
-        fifo_at(&root);
+        super::inputs_tests::fifo(&root);
         std::fs::create_dir(&real).unwrap();
         let regular = real.join("serial");
         std::fs::write(&regular, "vol0abc \n").unwrap();
