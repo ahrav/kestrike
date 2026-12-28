@@ -2197,6 +2197,73 @@ fn a_fill_lends_while_ended_fills_still_hold_every_run_of_the_volume() {
 }
 
 #[test]
+fn a_lent_fill_s_header_that_waited_for_a_command_goes_as_its_list_at_the_next_empty_offer() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 99);
+    let crc = Crc32c::detect();
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let fragments = cut(len, first);
+    assert_eq!(
+        fragments.len(),
+        5,
+        "premise: five fragments in three commands"
+    );
+    let before = dev.volume.report();
+    let mut lent = Vec::new();
+    for range in &fragments[..4] {
+        let fragment = &payload[range.clone()];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    }
+    let sent = |dev: &Device<'_, '_>| {
+        let report = dev.volume.report();
+        (
+            report.writes_submitted - before.writes_submitted,
+            report.write_lists - before.write_lists,
+        )
+    };
+    assert_eq!(sent(&dev), (1, 1), "premise: the second segment's list");
+    let last = &payload[fragments[4].clone()];
+    let mut packet = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    packet.bytes_mut()[IO_UNIT..IO_UNIT + last.len()].copy_from_slice(last);
+    let piece = packet.source(IO_UNIT..IO_UNIT + last.len()).unwrap();
+    let piece = piece.hold().unwrap();
+    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+    let offered = fill.lend(&mut dev.volume, piece, crc.checksum(last), &mut one);
+    assert!(offered.is_ok(), "the fill takes the last fragment");
+    assert_eq!(
+        (sent(&dev), fill.submit_refused(), one.operations_used()),
+        ((2, 1), true, 1),
+        "the call's one command is the third segment's, and the header's waits staged"
+    );
+    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut one), Ok(0));
+    assert_eq!(
+        (sent(&dev), fill.submit_refused(), one.operations_used()),
+        ((3, 2), false, 1),
+        "the empty offer sends the header's command as the list it was refused as"
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+        None
+    );
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
+    drop((lease, lent, packet));
+    retire_all(&storage, &[k]);
+}
+
+#[test]
 fn a_drive_that_refuses_a_list_gets_the_segment_copied_and_holds_the_same_record() {
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
