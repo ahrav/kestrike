@@ -1197,24 +1197,25 @@ fn a_refused_rebuild_closes_the_gate_and_a_logged_row_needs_its_admission_report
 
 /// A rebuild refuses `Malformed` a logged row whose admission report reads a boot of sixteen zero bytes or a sequence
 /// of 0, a transfer's as a restart's, and the gate stays unrebuilt. Under the smallest pair that the report's reader
-/// accepts, taken from a report that its writer sealed, the same row rebuilds the gate.
+/// accepts, taken from a report that its writer sealed, the same row rebuilds the gate and stands in its log. The gate
+/// that admitted a handoff takes that row again, and refuses its copy under sequence 0 `Malformed`, not `Conflict`, and
+/// closes.
 #[test]
 fn a_rebuild_refuses_a_logged_row_whose_admission_report_no_accepted_report_gives() {
     use crate::failover::report::tests::writer_for;
     use crate::failover::report::{Reader, ReportKey};
+    use crate::failover::zone_loop::tests::observe::host_state;
     let mut world = solo();
-    let mut first = gate();
-    let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
-    let action = admitted.admitted[0];
+    let restart = vec![start(A, release(1, NEW))];
+    let action = tick(&mut gate(), &mut world, restart).admitted[0];
     let (boot, sequence) = action.seen.unwrap();
     assert!(boot != [0; 16] && sequence >= 1, "{boot:?} {sequence}");
+    let mut holder = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut holder, &mut world, vec![command]).admitted[0];
     let (key, mut least) = ([7; 32], [0; 16]);
     least[15] = 1;
-    let build = BuildIdentity {
-        era: ERA,
-        digest: None,
-    };
-    let state = unobserved(build, unavailable_headroom());
+    let state = host_state();
     let sealed = writer_for(action.host, &key, least, core::num::NonZeroU64::MIN)
         .seal(&state, &[], 0, 0)
         .unwrap();
@@ -1222,30 +1223,42 @@ fn a_rebuild_refuses_a_logged_row_whose_admission_report_no_accepted_report_give
         .accept(&sealed, |_| Some(ReportKey::derive(&key)))
         .unwrap();
     assert_eq!((report.writer.boot, report.sequence), (least, 1));
-    let malformed = Err(RebuildError::Malformed(action.id));
-    let under = |boot, sequence| Action {
+    let under = |action: Action, boot, sequence| Action {
         seen: Some((boot, sequence)),
         ..action
     };
-    let transfer = Action {
-        kind: ActionKind::Transfer { target: host(3) },
-        ..under([0; 16], sequence)
-    };
-    let least = under(report.writer.boot, report.sequence);
+    let malformed = |action: Action| Err(RebuildError::Malformed(action.id));
+    let (target_boot, target_sequence) = moved.seen.unwrap();
+    let transfer = under(moved, [0; 16], target_sequence);
+    let least = under(action, report.writer.boot, report.sequence);
     let rows = [
-        ("a zero boot", under([0; 16], sequence), malformed),
-        ("sequence 0", under(boot, 0), malformed),
-        ("a zero boot and sequence 0", under([0; 16], 0), malformed),
-        ("a transfer under a zero boot", transfer, malformed),
-        ("the smallest accepted pair", least, Ok(())),
+        ("a zero boot", under(action, [0; 16], sequence), false),
+        ("sequence 0", under(action, boot, 0), false),
+        (
+            "a zero boot and sequence 0",
+            under(action, [0; 16], 0),
+            false,
+        ),
+        ("a transfer under a zero boot", transfer, false),
+        ("the smallest accepted pair", least, true),
     ];
     let read = rows.map(|(name, logged, _)| {
         let mut restarted = Gate::new(bounds());
         let rebuilt = restarted.rebuild([logged], [], None, world.now_us);
-        (name, rebuilt, restarted.rebuilt())
+        (name, rebuilt, restarted.rebuilt(), restarted.logged())
     });
-    let expected = rows.map(|(name, _, rebuilt)| (name, rebuilt, rebuilt.is_ok()));
+    let expected = rows.map(|(name, logged, accepted)| match accepted {
+        true => (name, Ok(()), true, vec![logged]),
+        false => (name, malformed(logged), false, Vec::new()),
+    });
     assert_eq!(read, expected);
+    assert_eq!(holder.rebuild([moved], [], None, world.now_us), Ok(()));
+    assert!(holder.rebuilt());
+    let copy = under(moved, target_boot, 0);
+    let refused = holder.rebuild([copy], [], None, world.now_us);
+    assert_eq!(refused, malformed(moved));
+    assert!(!holder.rebuilt());
+    assert_eq!(holder.logged(), [moved]);
 }
 
 #[test]
