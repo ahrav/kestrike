@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 133] = [
+const CITED: [(&str, &str, &str); 152] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1113,112 +1113,187 @@ const CITED: [(&str, &str, &str); 133] = [
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-end-foreign-place",
+        "displaced-takeover-ends-nothing-place",
         "violation PlaceHasNoEarlierWrite",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-end-foreign-place-behind-a-restart",
-        "violation PlaceHasNoEarlierWrite",
-    ),
-    (
-        "displaced-owner-late-write-model",
-        "displaced-no-end-foreign-history",
+        "displaced-takeover-ends-nothing-history",
         "violation HistoryStands",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-end-foreign-lost-remove",
+        "displaced-takeover-ends-nothing-lost-remove",
         "violation LoadKeepsRecords",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-end-foreign-refused-load",
+        "displaced-takeover-ends-nothing-held-start",
         "violation LoadIsWhole",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-end-foreign-slot",
+        "displaced-takeover-ends-nothing-slot",
         "violation NamedSlotStands",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-end-foreign-payload",
+        "displaced-takeover-ends-nothing-payload",
         "violation PayloadStands",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-disable-place",
+        "displaced-restart-ends-nothing-place",
         "violation PlaceHasNoEarlierWrite",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-disable-history",
-        "violation HistoryStands",
-    ),
-    (
-        "displaced-owner-late-write-model",
-        "displaced-no-disable-lost-remove",
+        "displaced-restart-ends-nothing-lost-remove",
         "violation LoadKeepsRecords",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-disable-refused-load",
-        "violation LoadIsWhole",
-    ),
-    (
-        "displaced-owner-late-write-model",
-        "displaced-no-disable-slot",
+        "displaced-restart-ends-nothing-slot",
         "violation NamedSlotStands",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-no-disable-payload",
+        "displaced-attached-ends-nothing-place",
+        "violation PlaceHasNoEarlierWrite",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-attached-ends-nothing-lost-remove",
+        "violation LoadKeepsRecords",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-attached-ends-nothing-slot",
+        "violation NamedSlotStands",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-restart-ends-no-displaced-write",
+        "violation PlaceHasNoEarlierWrite",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-completed-lands-later-place",
+        "violation PlaceHasNoEarlierWrite",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-completed-lands-later-history",
+        "violation HistoryStands",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-completed-lands-later-lost-remove",
+        "violation LoadKeepsRecords",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-completed-lands-later-held-start",
+        "violation LoadIsWhole",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-completed-lands-later-slot",
+        "violation NamedSlotStands",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-completed-lands-later-payload",
         "violation PayloadStands",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-reuse-behind-a-made-up-completion",
-        "violation PlaceHasNoEarlierWrite",
+        "displaced-mutant-slot-behind-a-made-up-completion",
+        "violation SecondUseIsGated",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-reuse-behind-an-error-status",
-        "violation PlaceHasNoEarlierWrite",
+        "displaced-mutant-slot-behind-an-error-status",
+        "violation SecondUseIsGated",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-reuse-with-a-child-open",
-        "violation PlaceHasNoEarlierWrite",
+        "displaced-mutant-slot-with-a-child-open",
+        "violation SecondUseIsGated",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-reuse-ahead-of-the-cut",
-        "violation HistoryStands",
+        "displaced-mutant-slot-of-an-unanswered-publication",
+        "violation SecondUseIsGated",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-unanswered-publication-settles",
-        "violation HistoryStands",
+        "displaced-mutant-block-past-a-bad-end",
+        "violation SecondUseIsGated",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-late-block-taken-for-the-later-one",
+        "displaced-mutant-resend-clears-the-bad-end",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-block-ahead-of-the-cut",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-unanswered-publication-gives-room",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-payload-ahead-of-the-durable-remove",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-payload-over-a-live-entry",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-resend-behind-a-made-up-end",
+        "violation ResendHoldsTheSameBytes",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-resend-of-other-bytes",
+        "violation ResendHoldsTheSameBytes",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-block-read-without-its-session",
         "violation LoadTakesItsOwn",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-block-of-the-turn-before-taken",
+        "displaced-mutant-block-read-without-its-place",
         "violation LoadTakesItsOwn",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-late-unit-taken-for-the-later-one",
+        "displaced-mutant-unit-read-without-its-publication",
         "violation LoadTakesItsOwn",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-late-payload-served",
+        "displaced-mutant-payload-read-without-its-session",
+        "violation HitIsOwn",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-payload-read-without-its-key",
+        "violation HitIsOwn",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-chunk-read-without-its-checksum",
         "violation HitIsOwn",
     ),
     (
@@ -1228,13 +1303,13 @@ const CITED: [(&str, &str, &str); 133] = [
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-closed-journal-takes-a-fill",
-        "violation LoadKeepsRecords",
+        "displaced-mutant-acknowledged-ahead-of-the-page",
+        "violation InvalidationHolds",
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-earlier-suffix-read-past-its-end",
-        "violation BarredStaysOut",
+        "displaced-mutant-closed-journal-takes-a-fill",
+        "violation LoadKeepsRecords",
     ),
     (
         "displaced-owner-late-write-model",
@@ -1243,7 +1318,27 @@ const CITED: [(&str, &str, &str); 133] = [
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-publication-keeps-the-earlier-suffix",
+        "displaced-mutant-own-suffix-ahead-of-the-raised-end",
+        "violation LoadKeepsRecords",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-whole-block-behind-a-hole-unread",
+        "violation LossIsTold",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-certified-end-unread",
+        "violation LossIsTold",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-earlier-suffix-read-past-its-end",
+        "violation BarredStaysOut",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-publication-below-an-inherited-end",
         "violation PublicationDropsEarlier",
     ),
 ];
