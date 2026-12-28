@@ -739,6 +739,7 @@ pub(crate) fn initialize<P: Platform>(
         phase: super::finalize::Phase::Live,
         close: super::closing::CloseCursor::start(),
         maintain: super::maintain::MaintainCursor::start(),
+        rest: Default::default(),
         finalize: super::finalize::FinalizeCursor::start(),
     })
 }

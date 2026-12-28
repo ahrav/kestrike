@@ -217,7 +217,7 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub(crate) use shape::ShapeHeld;
-pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
+pub use shape::{AttachShape, Rest, ShapeMember, ShapeRefusal};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]

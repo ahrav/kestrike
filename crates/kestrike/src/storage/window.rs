@@ -358,6 +358,10 @@ impl Window {
             })
     }
 
+    pub(super) fn chosen(&self, live: &Pool) -> bool {
+        matches!(self.phase, Phase::Commit | Phase::Wait) && self.in_flight(live)
+    }
+
     pub(super) fn step(
         &mut self,
         tables: &mut Tables<'_>,

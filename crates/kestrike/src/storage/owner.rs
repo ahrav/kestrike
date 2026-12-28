@@ -279,6 +279,8 @@ pub struct Storage<P: Platform> {
     pub(super) close: CloseCursor,
     /// Budgeted maintenance's root gate and cursors, outside every mapping.
     pub(super) maintain: super::maintain::MaintainCursor,
+    /// The units and the slots of the storage's rest, stored and loaded under the pool gate, outside every mapping.
+    pub(super) rest: [AtomicU64; 2],
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
 }

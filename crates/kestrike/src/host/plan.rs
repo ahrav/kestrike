@@ -182,7 +182,7 @@ use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT,
     LoadLimits, NodeMask, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
-    RecoveryLimits, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
+    RecoveryLimits, Rest, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
     ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
@@ -598,19 +598,24 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
 ///
+/// The retired allowance reserves `rest.units` beyond `2 * puts * largest + 1`; the free-slot floor reserves
+/// `rest.slots` beyond `config.volume.slot_count - keys`.
 fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     puts: u32,
+    rest: Rest,
 ) -> Result<ValidatedConfig, String> {
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
     let retired = (u64::from(puts).checked_mul(2))
         .and_then(|victims| victims.checked_mul(largest))
-        .and_then(|units| units.checked_add(1));
+        .and_then(|units| units.checked_add(1))
+        .and_then(|units| units.checked_add(rest.units));
     let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
-    let free = config.volume.slot_count.checked_sub(keys);
+    let free =
+        (config.volume.slot_count.checked_sub(keys)).and_then(|free| free.checked_add(rest.slots));
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -706,6 +711,7 @@ pub struct Plan {
     allowance: usize,
     headroom: usize,
     budgets: u64,
+    rest: Rest,
 }
 
 impl Plan {
@@ -781,6 +787,9 @@ impl Plan {
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
         created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
         let payload = bytes / IO_UNIT - layout.units as usize;
+        let rest = mapped.map_or(Rest::NONE, |entry| {
+            AttachShape::rest(entry.kind, payload as u64, slots)
+        });
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
             raw_bytes: bytes,
@@ -820,7 +829,7 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let storage = watermarked(storage, keys, caps.put.puts).map_err(&sizing)?;
+        let storage = watermarked(storage, keys, caps.put.puts, rest).map_err(&sizing)?;
         let index = index(&storage).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
         let charges = charges.map_err(|error| sizing(format!("storage: {error:?}")))?;
@@ -901,6 +910,7 @@ impl Plan {
             allowance,
             headroom,
             budgets,
+            rest,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1055,14 +1065,17 @@ impl Plan {
         let placement = PlacementConfig { control_home: 0 };
         let index = self.index.clone();
         let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
-        initialized.map_err(|failure| match failure.cleanup {
+        let storage = initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(
                 "storage: {:?}; the rollback retained {:?}",
                 failure.error,
                 retained.iter().collect::<Vec<_>>()
             ),
-        })
+        })?;
+        let rested = storage.rest_until_certified(self.rest);
+        rested.map_err(|refused| format!("storage: the rest of {:?}: {refused:?}", self.rest))?;
+        Ok(storage)
     }
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed

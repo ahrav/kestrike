@@ -70,6 +70,20 @@ pub enum ShapeRefusal {
     Table(TableError),
 }
 
+/// A volume's reserve of payload units and object slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rest {
+    /// Units of [`IO_UNIT`](super::super::IO_UNIT) bytes.
+    pub(crate) units: u64,
+    pub(crate) slots: usize,
+}
+
+impl Rest {
+    pub const NONE: Self = Self { units: 0, slots: 0 };
+
+    pub(crate) const SHARE: u64 = 200;
+}
+
 /// `ShapeHeld` carries the [`ShapeMember`] values supplied by storage and the arena, and the storage's record
 /// chunk length. Callers pass table depth separately as `depth`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +253,26 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn rest(kind: DeviceKind, units: u64, slots: usize) -> Rest {
+        let (most_units, most_slots) = match kind {
+            DeviceKind::Nvme => (133_088, 8_000),
+            DeviceKind::Ebs | DeviceKind::Hdd => (0, 0),
+        };
+        let (units, slots) = (units / Rest::SHARE, slots / Rest::SHARE as usize);
+        Rest {
+            units: if units < most_units {
+                units
+            } else {
+                most_units
+            },
+            slots: if slots < most_slots {
+                slots
+            } else {
+                most_slots
+            },
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match Self::select(Self::expected_grant(kind), chunk) {
             Ok(shape) => shape,
@@ -319,7 +353,7 @@ impl AttachShape {
 #[cfg(test)]
 mod tests {
     use super::super::acceptance_tests::fields_of;
-    use super::{AttachShape, ShapeRefusal};
+    use super::{AttachShape, Rest, ShapeRefusal};
     use crate::bind::{DeviceKind, identities};
 
     const CHUNK: u32 = 8192;
@@ -390,5 +424,33 @@ mod tests {
             AttachShape::expected(DeviceKind::Nvme, 262_144),
             AttachShape::EBS
         );
+    }
+
+    /// The rows state a volume's payload units and object slots, then the units and the slots it rests on
+    /// `nvme`: the lesser of 133,088 units and of 8,000 slots and one part in 200 of the volume's own, rounded
+    /// down. A rest that kept a floor under a small volume, or that took the kind's values whole, fails a row.
+    #[test]
+    fn nvme_rests_the_lesser_of_133_088_units_and_8_000_slots_and_one_part_in_200_and_ebs_and_hdd_none()
+     {
+        let rows = [
+            (26_617_600, 1_600_000, 133_088, 8_000),
+            (26_617_599, 1_599_999, 133_087, 7_999),
+            (915_527_343, 1_834_235, 133_088, 8_000),
+            (915_527_343, 1_000_064, 133_088, 5_000),
+            (8_192, 16_448, 40, 82),
+            (199, 199, 0, 0),
+        ];
+        for (payload, objects, units, slots) in rows {
+            let row = format!("{payload} units and {objects} slots");
+            assert_eq!(
+                AttachShape::rest(DeviceKind::Nvme, payload, objects),
+                Rest { units, slots },
+                "{row}"
+            );
+            for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+                let rest = AttachShape::rest(kind, payload, objects);
+                assert_eq!(rest, Rest::NONE, "{kind} at {row}");
+            }
+        }
     }
 }
