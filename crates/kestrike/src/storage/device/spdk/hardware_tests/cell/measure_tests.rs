@@ -2694,7 +2694,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
+    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        let io = io_shape(storage, self.arena, table_depth, reserved);\n        let (io, short) = queued(io, granted(disk.attach_facts()));\n        self.io = Some(io);\n        if short {\n            let _ = self.stop_driver(disk);\n            return Err(Refused::new(QUEUE_SHORT));\n        }\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
     at(body, assigned);
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device

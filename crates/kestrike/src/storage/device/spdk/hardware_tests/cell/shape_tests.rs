@@ -975,7 +975,10 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
             include_str!("commands.rs"),
             "        run: base.run.clone(),\n        cycle: base.cycle,\n",
         ),
-        (device, "            requested(self.depth),\n"),
+        (
+            device,
+            "        let config = asked(self.depth, self.lock);\n",
+        ),
         (
             device,
             "        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n",
