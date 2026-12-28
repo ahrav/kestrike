@@ -454,6 +454,10 @@ fn ring_owner(gets: u32, replies: u32) -> OwnerConfig {
         },
         request_slots: 2 * gets,
         peer_requests: gets,
+        put: crate::net::put::PutConfig {
+            peer_puts: 0,
+            ..OWNER.put
+        },
         follow: crate::net::parked::FollowConfig::OFF,
         ..OWNER
     }
@@ -642,7 +646,7 @@ fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
     );
     assert_eq!(
         narrow.unwrap_err().to_string(),
-        "serve.replies is 1, below 2: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
+        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
         "the refusal's message names both counts and the rule"
     );
     assert_eq!(
@@ -674,6 +678,7 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
         peer_requests: share,
         put: crate::net::put::PutConfig {
             puts,
+            peer_puts: 0,
             window: 1,
             ..OWNER.put
         },
@@ -711,6 +716,58 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
             Ok(())
         ),
         "five GETs of one peer by each count need a ring of two entries"
+    );
+}
+
+#[test]
+fn start_counts_a_peers_puts_into_the_ring_beside_the_reads_they_leave() {
+    let owner = |peer_puts: u32, replies: u32| OwnerConfig {
+        caps: Caps {
+            slots: 5,
+            ..OWNER.caps
+        },
+        serve: ServeConfig {
+            slots: 5,
+            replies,
+            ..OWNER.serve
+        },
+        request_slots: 10,
+        peer_requests: 5,
+        put: crate::net::put::PutConfig {
+            puts: 6,
+            peer_puts,
+            window: 1,
+            ..OWNER.put
+        },
+        follow: crate::net::parked::FollowConfig::OFF,
+        ..OWNER
+    };
+    let started = |peer_puts, replies| {
+        let storage = crate::storage::owner_fixture::storage_for_puts(4, 6);
+        started_over(owner(peer_puts, replies), &storage, (4, 8))
+    };
+    assert_eq!(
+        (started(2, 2), started(2, 3)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 2,
+                floor: 3
+            }),
+            Ok(())
+        ),
+        "two PUTs of one peer and the three GETs its five places leave, which wait on reads at once, need a \
+         ring of three entries: one for each PUT and one for the reads"
+    );
+    assert_eq!(
+        (started(3, 3), started(3, 4)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 3,
+                floor: 4
+            }),
+            Ok(())
+        ),
+        "three PUTs of one peer and the two GETs beside them need a ring of four entries"
     );
 }
 
@@ -824,8 +881,8 @@ fn parked_and_reading_gets_of_one_peer_outlive_their_ladders_over_the_narrowest_
     let complete = vec![Some(Outcome::Complete); 4];
     assert_eq!(
         (ring, runs),
-        (3, [(4, complete.clone()), (4, complete)]),
-        "a peer that can park two GETs and hold two more on reads needs a ring of three; over it two parked and two reading GETs admitted in one turn all stand undecided one and a half ladders in, in either slot order, and complete once the fill publishes and the disk resumes"
+        (4, [(4, complete.clone()), (4, complete)]),
+        "a peer that can hold one PUT, park two GETs beside it and hold one more on a read needs a ring of four; over it two parked and two reading GETs admitted in one turn all stand undecided one and a half ladders in, in either slot order, and complete once the fill publishes and the disk resumes"
     );
 }
 

@@ -3713,32 +3713,79 @@ fn a_shard_read_alone_naming_the_next_activation_grants_no_bit_to_the_new_tenure
             assert_eq!(holder(&mut scene, 1).bits, Validity::ALL);
             let attempts = old.epoch.get() / 2;
             let next = shard_at(old, old.generation.get(), attempts + 1);
-            if read_first {
-                observe(&mut scene, Some(next), None, old.exhid);
-            }
-            serve_at(&mut scene, old.generation.get(), attempts);
-            let new = token(&scene);
-            assert_eq!(new.epoch.get() / 2, attempts + 1);
-            if !read_first {
-                assert_eq!(holder(&mut scene, 1).bits, 0, "the old tenure's view");
-                observe(&mut scene, Some(next), None, new.exhid);
-            }
-            let alone = holder(&mut scene, 1);
-            assert_eq!(alone.tenure, Some(tenure_of(new)));
-            observe(
-                &mut scene,
-                Some(next),
-                Some(volume_record("vol-0a", VolumeState::Active)),
-                new.exhid,
-            );
-            let both = holder(&mut scene, 1).bits;
-            answers.push((read_first, alone.bits, both));
+            let (alone, both) = bits_across_a_replacement(&mut scene, next, read_first);
+            answers.push((read_first, alone, both));
         });
     }
     assert_eq!(
         answers,
         [(false, 0, Validity::ALL), (true, 0, Validity::ALL)],
         "(read first, bits after the shard read alone, bits after both reads)"
+    );
+}
+
+fn bits_across_a_replacement(
+    scene: &mut Scene<'_, '_>,
+    next: ShardRecord,
+    read_first: bool,
+) -> (u8, u8) {
+    let old = token(scene);
+    if read_first {
+        observe(scene, Some(next), None, old.exhid);
+    }
+    serve_at(scene, next.generation.get(), next.attempts - 1);
+    let new = token(scene);
+    assert_eq!(
+        (new.generation, new.epoch.get() / 2),
+        (next.generation, next.attempts)
+    );
+    if !read_first {
+        assert_eq!(holder(scene, 1).bits, 0, "the old tenure's view");
+        observe(scene, Some(next), None, new.exhid);
+    }
+    let alone = holder(scene, 1);
+    assert_eq!(alone.tenure, Some(tenure_of(new)));
+    let active = volume_record("vol-0a", VolumeState::Active);
+    observe(scene, Some(next), Some(active), new.exhid);
+    (alone.bits, holder(scene, 1).bits)
+}
+
+#[test]
+fn a_shard_read_alone_grants_no_bit_where_both_reads_named_another_generation_or_owner() {
+    let mut answers = Vec::new();
+    for part in ["generation", "owner"] {
+        for read_first in [false, true] {
+            scene(&PRINCIPALS, |mut scene| {
+                install_view(&mut scene);
+                let old = token(&scene);
+                let (generation, attempts) = (old.generation.get(), old.epoch.get() / 2);
+                let next = if part == "generation" {
+                    shard_at(old, generation + 1, attempts)
+                } else {
+                    let next = shard_at(old, generation, attempts + 1);
+                    let other = ShardRecord {
+                        owner: crate::failover::records::Host::new(99).unwrap(),
+                        ..next
+                    };
+                    let active = volume_record("vol-0a", VolumeState::Active);
+                    let exhid = Exhid::new([0xA5; 16]).unwrap();
+                    observe(&mut scene, Some(other), Some(active), exhid);
+                    next
+                };
+                let (alone, both) = bits_across_a_replacement(&mut scene, next, read_first);
+                answers.push((part, read_first, alone, both));
+            });
+        }
+    }
+    assert_eq!(
+        answers,
+        [
+            ("generation", false, 0, Validity::ALL),
+            ("generation", true, 0, Validity::ALL),
+            ("owner", false, 0, Validity::ALL),
+            ("owner", true, 0, Validity::ALL),
+        ],
+        "(part, read first, bits after the shard read alone, bits after both reads)"
     );
 }
 
