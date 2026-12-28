@@ -2853,6 +2853,42 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
+    // A session of an owner planned under a stated rate: 80 slots, as the sizing page's own case builds them
+    // from the plan. The client's boxes follow its slots, 16 for each, so the 80 take 1,280 data buffers, which
+    // a receive pool of 1,880 holds beside the reserve of 600, and not those of an 81st slot. A client whose
+    // boxes stayed at the page's 32 would hold 2 of the 80 in flight.
+    let session = 80_u32;
+    let wide = Start {
+        slots: session,
+        ..start.clone()
+    };
+    let boxes = wide.hosted(&credential()).clients[0].fetch.boxes;
+    assert_eq!(boxes, session * 16, "a session's slots times the window");
+    let held = |slots: u32, receive: u32| {
+        let words = Start {
+            slots,
+            ..start.clone()
+        };
+        let hosted = words.hosted(&credential());
+        crate::net::driver::boxes_fit(&hosted.clients, receive - start.reserve)
+    };
+    assert!(
+        held(80, 1_880) && !held(81, 1_880) && !held(80, 1_879),
+        "a pool of 1,880 receive buffers holds the boxes of 80 slots and no more"
+    );
+    assert_eq!(
+        (1_880_u64 * 16_384, 1_024_u64 * 16_384),
+        (30_801_920, 16_777_216)
+    );
+    for stated in [
+        "on a driver that keeps 192 commands, 64 of them a client's gets. A client",
+        "buffers, whatever the owner offers. So `--slots 80` takes 1,280, which",
+        "`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and",
+        "not an 81st slot: 30,801,920 bytes of receive buffers where the pools above",
+        "hold 16,777,216. A client that keeps `--slots 2` under such an owner holds",
+    ] {
+        assert!(page.contains(stated), "the page states: {stated}");
+    }
 
     let nine = start_over("serve", state, ROUTED, &NINE_PAGES, &[]).1;
     assert_eq!(nine.backing(), Some(9));

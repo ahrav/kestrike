@@ -2169,6 +2169,11 @@
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn within_limit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/config.rs",
+     "symbol": "pub enum ConfigError",
+     "sha256": null
     }
    ],
    "alarms": [],
