@@ -502,8 +502,8 @@ fn the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest() {
     }
 }
 
-fn start(wire: u64) -> Header {
-    header(Kind::Start, wire, [7; 32])
+fn fragment(wire: u64) -> Header {
+    header(Kind::Data, wire, [7; 32])
 }
 
 #[test]
@@ -522,34 +522,34 @@ fn a_wire_slot_keeps_the_identity_of_the_last_request_ended_on_it_and_a_frame_of
         epoch: 4,
         ..SESSION
     };
-    let other_key = header(Kind::Start, first, [8; 32]);
+    let other_key = header(Kind::Data, first, [8; 32]);
     for (session, frame) in [
-        (other_peer, start(first)),
-        (other_session, start(first)),
+        (other_peer, fragment(first)),
+        (other_session, fragment(first)),
         (SESSION, other_key),
-        (SESSION, start(second)),
-        (SESSION, start(3 << 48 | 5)),
+        (SESSION, fragment(second)),
+        (SESSION, fragment(3 << 48 | 5)),
     ] {
         requests.answer(session, &frame);
         assert!(!requests.left_due(), "{session:?} {:#x}", frame.request);
     }
-    requests.answer(SESSION, &start(first));
-    requests.answer(SESSION, &start(first));
+    requests.answer(SESSION, &fragment(first));
+    requests.answer(SESSION, &fragment(first));
     assert_eq!(
         (requests.take_left(), requests.take_left()),
         (Some(get), None)
     );
 
-    requests.answer(SESSION, &start(first));
+    requests.answer(SESSION, &fragment(first));
     let later = left(0, second, Operation::Get);
     requests.leave(later);
     assert!(
         !requests.left_due(),
         "a replaced identity's CANCEL is dropped"
     );
-    requests.answer(SESSION, &start(first));
+    requests.answer(SESSION, &fragment(first));
     assert!(!requests.left_due(), "a frame of the replaced identity");
-    requests.answer(SESSION, &start(second));
+    requests.answer(SESSION, &fragment(second));
     requests.unsend_left(first);
     assert_eq!(
         (requests.take_left(), requests.take_left()),
@@ -567,15 +567,15 @@ fn a_wire_slot_keeps_the_identity_of_the_last_request_ended_on_it_and_a_frame_of
         left(2, 1, Operation::Get),
     ] {
         requests.leave(outside);
-        requests.answer(SESSION, &start(outside.wire));
+        requests.answer(SESSION, &fragment(outside.wire));
         assert!(
             !requests.left_due(),
             "an identity outside the wire slots is not kept"
         );
     }
-    requests.answer(SESSION, &start(second));
+    requests.answer(SESSION, &fragment(second));
     requests.forget_left();
-    requests.answer(SESSION, &start(second));
+    requests.answer(SESSION, &fragment(second));
     assert_eq!(requests.take_left(), None, "a forgotten identity");
 }
 
@@ -591,7 +591,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
             peer: PeerId(1),
             ..SESSION
         },
-        &start(put.wire),
+        &fragment(put.wire),
     );
     requests.refused(PeerId(0));
     assert!(
@@ -622,7 +622,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
         peer: PeerId(1),
         ..SESSION
     };
-    requests.answer(peer, &start(get.wire));
+    requests.answer(peer, &fragment(get.wire));
     requests.refused(PeerId(1));
     assert_eq!(
         (
@@ -633,7 +633,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
         (Some(get), Some(put), None),
         "the slot's GET and its upload are due together"
     );
-    requests.answer(peer, &start(get.wire));
+    requests.answer(peer, &fragment(get.wire));
     requests.settle(peer, &header(Kind::PutError, put.wire, put.key));
     requests.refused(PeerId(1));
     assert_eq!(
@@ -643,7 +643,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
     );
     let later = left(1, 1 << 48 | 9, Operation::Put);
     requests.leave(later);
-    requests.answer(peer, &start(get.wire));
+    requests.answer(peer, &fragment(get.wire));
     requests.heard();
     assert_eq!(
         (

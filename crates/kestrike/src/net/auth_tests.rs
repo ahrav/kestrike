@@ -3831,7 +3831,6 @@ pub(super) fn session_header(
                 header.grant,
                 header.remaining_ms,
             ) = (1, 3, 0, 0);
-            header.index = u32::from(kind == Kind::Complete);
             header.datagram_len = if kind == Kind::Data { 8192 } else { 0 };
             if kind == Kind::Ack {
                 header.grant = 4;
@@ -3863,15 +3862,7 @@ fn memo_slots_keep_tags_exact_across_kinds_peers_and_sessions() {
         .collect();
     let ring = KeyRing::load(&peers, &entries, 1, &mut EngineBudget::new(1 << 20)).unwrap();
     let body = [0xA5u8; 8192];
-    let kinds = [
-        Kind::Get,
-        Kind::Start,
-        Kind::Data,
-        Kind::Ack,
-        Kind::Complete,
-        Kind::Error,
-        Kind::Cancel,
-    ];
+    let kinds = [Kind::Get, Kind::Data, Kind::Ack, Kind::Error, Kind::Cancel];
     let mut draws = Draws(0x2545_F491_4F6C_DD1D);
     for round in 0..400u64 {
         let peer = draws.below(3) as usize;
@@ -4531,13 +4522,7 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
         );
         assert_eq!(tags, expected[..count], "{count} GET headers");
     }
-    let kinds = [
-        Kind::Get,
-        Kind::Ack,
-        Kind::Complete,
-        Kind::Cancel,
-        Kind::Get,
-    ];
+    let kinds = [Kind::Get, Kind::Ack, Kind::Error, Kind::Cancel, Kind::Get];
     let mixed: Vec<[u8; HEADER_LEN]> = kinds
         .iter()
         .zip(1..)
@@ -5151,7 +5136,7 @@ fn a_group_of_one_frame_runs_the_one_chain_kernel() {
     );
 }
 
-/// Every GET DATA reply carries a 16-byte digest body. On aarch64 with `sha2`, the DATA frame and a header-only START or COMPLETE share three two-chain steps in either order: the first middle header block, the last inner block and the outer block.
+/// Every GET DATA reply carries a 16-byte digest body. On aarch64 with `sha2`, the DATA frame and a header-only ERROR share three two-chain steps in either order: the first middle header block, the last inner block and the outer block.
 #[test]
 fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
     use crate::isa_witness::{Kernel, runs};
@@ -5162,8 +5147,7 @@ fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
         out
     };
     let data = encoded(&data_of(OWNER_NONCE), &[0x6B; 20]);
-    let start = encoded(&session_header(Kind::Start, OWNER_NONCE, 3, 2), &[]);
-    let complete = encoded(&session_header(Kind::Complete, OWNER_NONCE, 3, 3), &[]);
+    let error = encoded(&session_header(Kind::Error, OWNER_NONCE, 3, 2), &[]);
     let digest = [0xD1u8; 16];
     let data_input = MacInput {
         endpoint: ENDPOINT,
@@ -5174,13 +5158,10 @@ fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
     let header_only = |out: &'static [u8; HEADER_LEN]| {
         mac_input_for(out, [&[], &[]], ENDPOINT, Direction::OwnerToClient).unwrap()
     };
-    let start = header_only(Box::leak(Box::new(start)));
-    let complete = header_only(Box::leak(Box::new(complete)));
+    let error = header_only(Box::leak(Box::new(error)));
     for (first, second, case) in [
-        (&data_input, &start, "DATA then START"),
-        (&start, &data_input, "START then DATA"),
-        (&data_input, &complete, "DATA then COMPLETE"),
-        (&complete, &data_input, "COMPLETE then DATA"),
+        (&data_input, &error, "DATA then ERROR"),
+        (&error, &data_input, "ERROR then DATA"),
     ] {
         let expected = [hand_tag(&KEY, first), hand_tag(&KEY, second)];
         assert_eq!(

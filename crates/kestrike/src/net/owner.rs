@@ -3852,9 +3852,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Kind::PutData
             | Kind::Challenge
             | Kind::Ready
-            | Kind::Start
             | Kind::Data
-            | Kind::Complete
             | Kind::Error
             | Kind::PutAuthority
             | Kind::PutReady

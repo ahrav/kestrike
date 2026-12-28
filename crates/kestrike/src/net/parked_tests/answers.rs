@@ -230,9 +230,7 @@ fn a_prompt_fill() {
         }
         assert_eq!(parked(&scene), 1, "premise: the GET parked");
         finish_upload(&mut scene, put, &object);
-        let transfer = |header: &Header| {
-            header.request == request && matches!(header.kind, Kind::Start | Kind::Data)
-        };
+        let transfer = |header: &Header| header.request == request && header.kind == Kind::Data;
         for _ in 0..200 {
             if parked(&scene) == 0 {
                 break;
@@ -507,7 +505,7 @@ fn the_owners_rule() {
             scene.inject(1, &get);
             let sent = sent_in(&mut scene, 2);
             assert!(
-                (sent.iter()).any(|sent| matches!(sent.kind, Kind::Start | Kind::Data))
+                (sent.iter()).any(|sent| sent.kind == Kind::Data)
                     && (sent.iter()).all(|sent| {
                         sent.request == hit && !matches!(sent.kind, Kind::Parked | Kind::Error)
                     }),

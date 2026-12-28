@@ -473,15 +473,6 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
                 "window {window}: at most {window} boxes"
             );
         }
-        let complete = world.admitted(
-            Header {
-                kind: Kind::Complete,
-                index: count,
-                ..world.hit
-            },
-            &[],
-        );
-        world.client.complete(world.session, &complete);
         assert_eq!(
             world.client.outcome(world.id),
             Some(Outcome::Complete),

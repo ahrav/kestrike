@@ -215,7 +215,7 @@ pub enum PutRefused {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PollReport {
     pub received: u32,
-    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, PARKED, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame of the other three kinds (WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A HOLDER the shard routes take counts in `holders` alone. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
+    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a PARKED or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame of the other three kinds (WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A HOLDER the shard routes take counts in `holders` alone. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
     pub accepted: u32,
     /// Datagrams the transport took, a packed datagram once.
     pub sent: u32,
@@ -1620,12 +1620,11 @@ impl<'m> Inbox<'_, 'm> {
                     Err(_) => Taken::Dropped,
                 }
             }
-            Kind::Start | Kind::Data | Kind::Complete | Kind::Error | Kind::Parked => {
+            Kind::Data | Kind::Error | Kind::Parked => {
                 let Some(session) = self.admit_response(frame) else {
                     return Taken::Dropped;
                 };
                 match header.kind {
-                    Kind::Start => self.fetch.start(self.requests, session, &header, now_us),
                     Kind::Data => {
                         let wanted = self.fetch.wants(self.requests, session, &header);
                         if wanted.is_some() && frame.check_body(self.crc).is_err() {
@@ -1633,7 +1632,6 @@ impl<'m> Inbox<'_, 'm> {
                         }
                         return Taken::Data(session, wanted);
                     }
-                    Kind::Complete => self.fetch.complete(self.requests, session, &header),
                     Kind::Parked => self.fetch.parked(self.requests, session, &header),
                     _ => self.fetch.error(self.requests, session, &header),
                 }

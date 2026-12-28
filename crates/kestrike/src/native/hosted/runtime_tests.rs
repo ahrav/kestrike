@@ -450,10 +450,7 @@ impl Gate {
         let Some((withholds, reply)) = cut.withholds.zip(reply) else {
             return true;
         };
-        let judged = matches!(
-            reply.kind,
-            Kind::Start | Kind::Data | Kind::Complete | Kind::Error
-        );
+        let judged = matches!(reply.kind, Kind::Data | Kind::Error);
         if !judged {
             return true;
         }

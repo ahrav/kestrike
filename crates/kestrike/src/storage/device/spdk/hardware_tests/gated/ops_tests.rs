@@ -1582,7 +1582,7 @@ fn a_reply_landing_at(op: Op, early_us: u64) -> (Vec<Replied>, Vec<Seen>, bool) 
     let ticks = jumping(Rc::clone(&jump), Rc::clone(&shown));
     let (kind, bound_us) = match op {
         Op::Fill => (Kind::PutResult, WAIT_US + ops::BACKSTOP_US),
-        Op::Get => (Kind::Complete, WAIT_US + ops::BACKSTOP_US),
+        Op::Get => (Kind::Data, WAIT_US + ops::BACKSTOP_US),
         Op::Invalidate => (Kind::Invalidated, WAIT_US),
     };
     let landed = Rc::new(Cell::new(false));

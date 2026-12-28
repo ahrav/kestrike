@@ -1360,8 +1360,8 @@ fn cancel_and_oversize_end_with_custody_held() {
         (Kind::Error, Status::TooLarge as u16)
     );
     assert!(
-        !sent.iter().any(|frame| frame.header.kind == Kind::Start),
-        "no manifest for a refused object"
+        !sent.iter().any(|frame| frame.header.kind == Kind::Data),
+        "no DATA frame for a refused object"
     );
 }
 
