@@ -129,6 +129,8 @@ pub(crate) struct Attached {
     pub(crate) clock_cause: Option<String>,
     pub(crate) shape_selected: Option<bool>,
     pub(crate) notes: Vec<Note>,
+    /// The record's member `serving`, which a run whose owner served a Report window on a running clock states: the clock, the Report period and deadline, the Reports' counts and the answer times its turns observed.
+    pub(crate) serving: Option<Value>,
 }
 
 pub(crate) const JOURNAL: &str = "closed";
@@ -143,6 +145,7 @@ impl Attached {
             clock_cause: None,
             shape_selected: None,
             notes: Vec::new(),
+            serving: None,
         }
     }
 
@@ -381,6 +384,9 @@ fn ended_with(
     record["shape_selected"] = json!(attached.shape_selected);
     record["compare"] = json!(attached.compare);
     record["journal"] = json!(JOURNAL);
+    if let Some(serving) = attached.serving {
+        record["serving"] = serving;
+    }
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()
     });

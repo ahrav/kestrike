@@ -1502,8 +1502,8 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
     );
     assert_eq!(
         (legal.waited, legal.cut),
-        (0, false),
-        "under the unplanted gate the tenure withdraws behind its sweep, and its owner answers every GET"
+        (0, true),
+        "under the unplanted gate the restart takes the publication that stands, so the tenure withdraws inside its sweep and no GET waits"
     );
     let planted = [1, 2].map(|root| {
         let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);

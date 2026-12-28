@@ -222,7 +222,7 @@ fn under_the_shipped_provider_the_storage_s_tick_and_the_poll_s_time_rise_and_un
 
 #[test]
 fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
-    use super::shape::Record;
+    use super::shape::{Record, Values};
     let of = |word: &str| {
         Record::selected(word)
             .unwrap()
@@ -230,7 +230,11 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     };
     let (nvme, ebs, hdd) = (of("nvme"), of("ebs"), of("hdd"));
     assert!(nvme.is_some() && ebs.is_some(), "{nvme:?} {ebs:?}");
-    assert_eq!(ebs, hdd, "one shape for the two kinds of one transfer");
+    let joined = ebs.map(|ebs| Values {
+        write_join: 262_144,
+        ..ebs
+    });
+    assert_eq!(hdd, joined, "hdd holds the shape of ebs with joined writes");
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);
     for word in ["nvme", "ebs", "hdd"] {

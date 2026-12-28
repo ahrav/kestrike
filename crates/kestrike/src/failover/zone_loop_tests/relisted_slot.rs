@@ -405,3 +405,46 @@ fn a_survey_that_cannot_read_the_named_shard_keeps_the_slot_of_a_relisted_instan
     assert_eq!(slot(&cell, 1), Some(reserved));
     cell.clean();
 }
+
+#[test]
+fn a_directory_that_leaves_the_shard_out_keeps_the_slot_while_a_listing_shows_the_gone_instance() {
+    use super::super::actuate::relist;
+    use super::super::directory::shard_entry;
+    for (shown, refuted) in [(true, false), (false, false), (true, true)] {
+        let row = format!("shown {shown}, refuted {refuted}");
+        let (mut cell, candidate, reserved) = relisted_behind_the_gone_mark();
+        let (detach, release) = (detach_of(candidate), release_of(reserved));
+        if !shown {
+            (cell.fixture.world).detach(volume(1), instance(candidate.get()));
+        }
+        if refuted {
+            plant_shard(&cell, 2, |record| record.standby = Some(candidate));
+        }
+        relist(&mut cell, |shards| {
+            shards.retain(|entry| entry.shard != shard(1))
+        });
+        let keeps = shown && !refuted;
+        let (kept, verdict) = match keeps {
+            true => (Some(reserved), Verdict::Wait(Reason::Moved)),
+            false => (None, Verdict::Advance),
+        };
+        for tick in 0..3 * usize::from(keeps) + 1 {
+            let (survey, outcomes) = round(&mut cell, None);
+            let view = survey.observation().zone.as_ref().unwrap();
+            assert_eq!(view.shards.len(), 1, "{row}, tick {tick}");
+            assert_eq!(shows(&cell, candidate), shown, "{row}, tick {tick}");
+            assert_eq!(
+                (ran(&outcomes, release), slot(&cell, 1)),
+                (Some((verdict, None)), kept),
+                "{row}, tick {tick}"
+            );
+        }
+        relist(&mut cell, |shards| shards.insert(0, shard_entry(1)));
+        let (_, outcomes) = round(&mut cell, None);
+        let sent = (Verdict::Advance, Some(Reclaim::DetachRequested));
+        assert_eq!(ran(&outcomes, detach), keeps.then_some(sent), "{row}");
+        let requests = 1 + usize::from(keeps);
+        assert_eq!(detach_requests(&cell, 1, candidate), requests, "{row}");
+        assert_eq!(shows(&cell, candidate), refuted, "{row}");
+    }
+}
