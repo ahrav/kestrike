@@ -436,6 +436,8 @@ is compared with the volume's record in a store. A record of the kind ebs that h
 owner whose serving clock stands at 0 under a window with no end, which sends the three commands of its attach
 gate and no Report behind them: a run of the start form, the composed measure and the measure of io2. The kinds
 nvme and hdd send no Report, renew their window by reads of their shard record, and hold no serving.
+The record that the merge writes for a run's units is the exception: it holds no serving whichever owner its
+units ran, and each unit's own record shows which.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -485,7 +487,7 @@ counts above, opens the function by its config file, refuses a function that has
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's capabilities, configuration and status, and where the enable bit reads
 set waits for ready, writes the bit clear and reads the status until ready reads clear; it reads the
-configuration and the status again as a proven disable with bus mastering still clear, and closes every
+configuration and the status again as a proven disable with bus mastering still clear and no request of the function pending, and closes every
 descriptor. Each of its two
 waits is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter. That proof
 alone removes the mark, by its bytes, and the environment starts behind it: no variable, option or word
