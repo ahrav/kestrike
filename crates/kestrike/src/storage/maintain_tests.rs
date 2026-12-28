@@ -4224,7 +4224,7 @@ fn a_member_bound_ahead_of_the_met_reading_is_not_kept_in_the_place_of_a_newer_o
 }
 
 #[test]
-fn a_pool_that_nobody_reads_goes_from_the_tail_whatever_the_sweep_has_counted() {
+fn a_pool_that_nobody_reads_goes_from_the_tail_uncounted_and_a_read_tail_stays_at_the_next_fill() {
     let burst = Burst::at_rest(20, 4, true);
     let sweep = |burst: &Burst| {
         let domain = burst.storage.domain_report().unwrap();
@@ -4240,13 +4240,82 @@ fn a_pool_that_nobody_reads_goes_from_the_tail_whatever_the_sweep_has_counted() 
         (0..400).collect::<Vec<u32>>(),
         "each fill sends the oldest member"
     );
-    let (step, taken) = sweep(&burst);
+    let counted = sweep(&burst);
+    assert!(burst.found(400), "premise: one read of the tail finds it");
+    burst.publish(1);
+    let removed = burst.call(&mut generous()).1;
     assert_eq!(
-        (step, taken),
-        (21, 379),
-        "the sweep began at the first victim, behind 21 publications, and counts the 379 victims published \
-         behind that step; the hand's member is the tail each time, which goes whatever the count"
+        (removed, burst.found(400)),
+        (vec![401], true),
+        "the hand clears the read tail's bit and takes the unread member beside it; the tail stands"
     );
+    assert_eq!(
+        counted,
+        (21, 0),
+        "the sweep began at the first victim, behind 21 publications; each of the 400 victims was the tail when \
+         the hand chose it, so the sweep counted none"
+    );
+}
+
+#[test]
+fn a_candidate_the_allowance_refuses_call_after_call_counts_in_the_sweep_once_when_it_leaves() {
+    let cap = resident(8).len();
+    let storage = storage_arena(32, Some(spread_marks(11, 9)), cap, 1, 0, SLOTS);
+    let sweep = || {
+        let domain = storage.domain_report().unwrap();
+        (domain.sweep_step, domain.sweep_taken)
+    };
+    for n in 1..=22 {
+        publish_big(&storage, n);
+    }
+    assert_eq!(
+        maintain(&storage).evicted,
+        1,
+        "ten units are free of eleven"
+    );
+    assert_eq!(sweep(), (22, 0), "premise: the sweep began behind 22 binds");
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(22), RETRIES).unwrap();
+    super::attempt_tests::invalidate(&storage, &key(22)).unwrap();
+    assert_eq!(maintain(&storage).evicted, 0, "eleven units are free");
+    read_keys(&storage, 2..=21);
+    let large = super::lookup_tests::publish(&storage, key(23), u64::MAX, &resident(8));
+    for n in 24..=25 {
+        publish_big(&storage, n);
+    }
+    let mut evicted = 0;
+    for call in 0..2 {
+        let report = maintain(&storage);
+        evicted += report.evicted;
+        assert!(
+            stands(&storage, large),
+            "call {call}: eight units exceed the room the lease's retired unit leaves of an allowance of \
+             nine: {report:?}"
+        );
+    }
+    assert!(
+        evicted >= 2,
+        "premise: the hand chose the large object ahead of {evicted} victims"
+    );
+    assert_eq!(
+        (sweep(), gone(&storage, [24, 25])),
+        ((22, 0), vec![]),
+        "the large object was bound behind the sweep's start and stands, and each victim was bound ahead of it, \
+         so the sweep counts none"
+    );
+    drop(lease);
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    let free = storage.domain_report().unwrap().free_units;
+    for n in 0..free.saturating_sub(10) {
+        publish_big(&storage, 26 + n as u8);
+    }
+    let report = maintain(&storage);
+    assert!(
+        !stands(&storage, large),
+        "the large object fits: {report:?}"
+    );
+    assert_eq!(sweep(), (22, 1), "the large object counts at its commit");
 }
 
 #[test]

@@ -328,6 +328,7 @@ impl<P: Platform> Storage<P> {
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
         let mut ordered = false;
+        let mut counted = false;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             let place = match admit(tables, budget) {
@@ -368,6 +369,7 @@ impl<P: Platform> Storage<P> {
                 &mut report,
                 &mut ahead,
             );
+            counted = chosen.is_some_and(|victim| newest.counts(tables.domain, victim.id));
             pay_visits(budget, report.visited);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
@@ -378,6 +380,9 @@ impl<P: Platform> Storage<P> {
         })?;
         if ordered && matches!(framed.commit, Some(Commit::Evicted { .. })) {
             self.maintain.restart_at_tail.store(true, Ordering::Relaxed);
+        }
+        if counted && matches!(framed.commit, Some(Commit::Evicted { .. })) {
+            self.maintain.sweep.count();
         }
         if report.window.is_none()
             && framed
@@ -701,7 +706,6 @@ fn select(
         let others = tables.queue().members_len() >= 2;
         if candidate(current) && !newest.turns(tables.domain, at) {
             let victim = Victim::read(live, slot, word::incarnation(current));
-            newest.count(at);
             *ahead = newer;
             tables.queue().set_hand(newer);
             prefetch_after_selection(tables, live, slot, newer);
@@ -722,7 +726,6 @@ fn select(
                     newest.restart(&mut tables.queue());
                 }
                 let victim = Victim::read(live, next as usize, word::incarnation(after));
-                newest.count(next);
                 *ahead = rest;
                 tables.queue().set_hand(rest);
                 prefetch_after_selection(tables, live, next as usize, rest);
@@ -1021,8 +1024,12 @@ pub(super) fn room_beside(limit: u64, retired: u64) -> Option<u64> {
         .and_then(|room| room.checked_sub(spare))
 }
 
+/// The hand returns to the tail at an unread candidate whose insertion step lies among the newest one in
+/// `NEWEST_SHARE` of the domain's members.
 const NEWEST_SHARE: u32 = 10;
 
+/// A sweep that took `VICTIMS_A_MEMBER` victims for each member, from members inserted since it began, returns
+/// to the tail at the next such candidate.
 const VICTIMS_A_MEMBER: u64 = 4;
 
 #[derive(Clone, Copy)]
@@ -1038,11 +1045,12 @@ impl<'a> Newest<'a> {
     fn of(live: &'a Pool, domain: &Domain, kept: u32, sweep: &'a SweepWords) -> Self {
         let clock = live.insert_step.load(Ordering::Relaxed);
         let spared = kept.max(domain.members / NEWEST_SHARE);
+        let loaded = sweep.loaded.load(Ordering::Relaxed);
         Self {
             steps: live.steps(),
             sweep,
             kept: clock.saturating_sub(u64::from(kept)),
-            spared: clock.saturating_sub(u64::from(spared)),
+            spared: clock.saturating_sub(u64::from(spared)).max(loaded),
             clock,
         }
     }
@@ -1077,12 +1085,9 @@ impl<'a> Newest<'a> {
     }
 
     #[inline(always)]
-    fn count(self, victim: u32) {
-        let sweep = self.sweep.read();
-        if self.step(victim) > sweep.start {
-            let victims = sweep.victims.saturating_add(1);
-            self.sweep.victims.store(victims, Ordering::Relaxed);
-        }
+    fn counts(self, domain: &Domain, victim: AllocationId) -> bool {
+        let member = victim.slot().0 as u32;
+        member != domain.tail && self.step(member) > self.sweep.read().start
     }
 
     fn restart(self, queue: &mut Queue<'_>) -> u32 {
@@ -1105,6 +1110,7 @@ pub(crate) struct Sweep {
 pub(super) struct SweepWords {
     start: AtomicU64,
     victims: std::sync::atomic::AtomicU32,
+    loaded: AtomicU64,
 }
 
 impl SweepWords {
@@ -1112,6 +1118,7 @@ impl SweepWords {
         Self {
             start: AtomicU64::new(0),
             victims: std::sync::atomic::AtomicU32::new(0),
+            loaded: AtomicU64::new(0),
         }
     }
 
@@ -1126,6 +1133,11 @@ impl SweepWords {
         self.start.store(sweep.start, Ordering::Relaxed);
         self.victims.store(sweep.victims, Ordering::Relaxed);
     }
+
+    fn count(&self) {
+        let victims = self.victims.load(Ordering::Relaxed).saturating_add(1);
+        self.victims.store(victims, Ordering::Relaxed);
+    }
 }
 
 impl<P: Platform> Storage<P> {
@@ -1135,6 +1147,14 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn resume_sweep(&self, sweep: Sweep) {
         self.maintain.sweep.write(sweep);
+    }
+
+    pub(crate) fn sweep_behind_load(&self, clock: u64) {
+        self.maintain.sweep.loaded.store(clock, Ordering::Relaxed);
+        self.resume_sweep(Sweep {
+            start: clock,
+            victims: 0,
+        });
     }
 }
 
@@ -1280,7 +1300,6 @@ fn walk(
                 turned = true;
             }
             Visit::Candidate(incarnation) => {
-                newest.count(at);
                 queue.set_hand(newer);
                 walked.found = Some((slot, incarnation, newer));
                 walked.visited = visited;

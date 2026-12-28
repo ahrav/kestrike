@@ -249,7 +249,7 @@ impl Sieve {
                     moved |= !kept;
                     turned = true;
                 } else {
-                    self.sweep.1 += usize::from(step > self.sweep.0);
+                    self.sweep.1 += usize::from(at != tail && step > self.sweep.0);
                     self.hand = next;
                     self.list.retain(|&s| s != at);
                     self.steps.remove(&at);
