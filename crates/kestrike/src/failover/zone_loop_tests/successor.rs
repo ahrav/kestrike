@@ -2086,6 +2086,36 @@ fn a_slot_that_waits_for_the_one_unit_past_the_stuck_bound_times_out_no_host() {
 }
 
 #[test]
+fn a_host_offered_no_attach_keeps_its_slot_through_a_volume_listing_unread_past_the_attach_bound() {
+    for recorded in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let offered = |cell: &Cell| {
+            let host = slot_host(cell, 1)?;
+            (cell.volume(1).live(host).is_some() == recorded).then_some(host)
+        };
+        cell.run_until(8, |cell| offered(cell).is_some());
+        let host = offered(&cell).unwrap();
+        assert_eq!(cell.attach_calls(), [], "{recorded}");
+        cell.fixture.world.faults.volumes = true;
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        let rounds = stuck_us / (10 * super::observe::S) + 3;
+        for round in 0..rounds {
+            let (survey, _) = cell.tick();
+            let blocker = state_of(survey.plan(), 1).1;
+            let unavailable = Some(Blocker::ControlPlaneUnavailable);
+            assert_eq!(blocker, unavailable, "{recorded}: {round}");
+            assert_eq!(kinds(&survey), [], "{recorded}: {round}");
+            let failed = cell.zone.survey.slots.failed(shard(1), host);
+            assert!(!failed, "{recorded}: round {round} of {rounds}");
+        }
+        assert_eq!(cell.attach_calls(), [], "{recorded}");
+        cell.fixture.world.faults.volumes = false;
+        cell.run_until(20, Cell::designated);
+        assert_eq!(cell.shard(1).standby, Some(host), "{recorded}");
+    }
+}
+
+#[test]
 fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws() {
     for (hosts, draws) in [(6, 2), (30, 1)] {
         let mut cell = Cell::with(hosts, 24, true, config_of(24).validate().unwrap());
