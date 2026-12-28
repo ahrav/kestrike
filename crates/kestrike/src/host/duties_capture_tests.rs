@@ -71,7 +71,7 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
-pub(crate) const EVERY_INPUT: u16 = (1 << 11) - 1;
+pub(crate) const EVERY_INPUT: u16 = (1 << 12) - 1;
 
 pub(crate) fn ahead_turns() -> (u64, u64, u64) {
     super::capture::AHEAD_TURNS.with(Cell::take)
@@ -4518,6 +4518,7 @@ fn a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open() 
 #[test]
 fn a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open() {
     staged_fresh(fresh_store(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
         let armed = Rc::clone(&unanswered.armed);
         let mut duties = capturing_on(&stage, unanswered, MemLog::default());

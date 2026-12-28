@@ -46,6 +46,7 @@ const LANDED: &[Row] = &[
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
     ("SuffixRun", (0, 1), (0, 0)),
+    ("SuffixBound", (1, 2), (2, 2)),
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
@@ -78,6 +79,7 @@ const TABLE: &[Row] = &[
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
     ("SuffixRun", (0, 1), (0, 0)),
+    ("SuffixBound", (1, 2), (2, 2)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

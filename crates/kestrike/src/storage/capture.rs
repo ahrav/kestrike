@@ -60,6 +60,8 @@ thread_local! {
     pub(super) static REPLACE_AFTER_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests use this one-shot hook to publish an attachment after the caller reads the attach words but before [`Storage::with_suffix_attached`] tries to lock `capture`.
     pub(super) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
+    /// Tests set `SUFFIX_BUSY` to simulate `capture` mutex contention. Each call to [`Storage::with_suffix_attached`] that reaches the lock check on this thread while the count is positive consumes one count and returns `CaptureError::Unavailable`.
+    pub(crate) static SUFFIX_BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Tests use this one-shot hook to act on the pool immediately before `Storage::cut_intact` or a capture start reads the attach words.
     pub(super) static AHEAD_OF_WORDS: std::cell::RefCell<Option<AheadOfWords>> = const { std::cell::RefCell::new(None) };
     /// A planted fault: the try that the membership lock and the capture pass's visit share raises the pool's count of
@@ -813,6 +815,12 @@ impl<P: Platform> Storage<P> {
             .is_none_or(|pool| pool.journal_words().strayed())
     }
 
+    /// A storage with no live pool reads `false`, where [`Storage::strayed`] reads `true`.
+    pub(crate) fn write_failed(&self) -> bool {
+        self.live_pool()
+            .is_some_and(|pool| pool.journal_words().strayed())
+    }
+
     #[cfg(test)]
     pub(crate) fn stray(&self) {
         if let Some(pool) = self.live_pool() {
@@ -920,6 +928,11 @@ impl<P: Platform> Storage<P> {
         #[cfg(test)]
         if let Some(act) = AHEAD_OF_SUFFIX_LOCK.with(std::cell::RefCell::take) {
             act(pool.journal_words());
+        }
+        #[cfg(test)]
+        if let Some(left) = SUFFIX_BUSY.get().checked_sub(1) {
+            SUFFIX_BUSY.set(left);
+            return Err(CaptureError::Unavailable);
         }
         let mut capture = pool.capture_lock()?;
         let attachment = pool.journal_words().attachment();
