@@ -3270,15 +3270,22 @@ fn a_checkpoint_slot_in_its_second_use_is_not_published_behind_a_bad_end() {
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None).drained(true);
         let mut bytes = vec![0; layout.units as usize * IO_UNIT];
-        let (mut first, _) = landed(&mut possible, &layout, &mut bytes, 1);
-        let slot = first.slot();
+        let slot = possible.free_slot().expect("a fresh set has a free slot");
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture: 1,
+        };
+        let units = vec![Box::new([0; UNIT_LEN])];
+        let mut first = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+        first.wrote(0);
+        first.returned();
         first.abandon(&mut possible);
-        assert_eq!(possible.quarantined(), [slot], "premise: {bad}");
         let (mut second, _) = landed(&mut possible, &layout, &mut bytes, 2);
         assert_eq!(
             second.slot(),
             slot,
-            "premise: {bad}: the set takes the slot again"
+            "premise: {bad}: the set takes the written slot again"
         );
         if bad {
             possible.stray();

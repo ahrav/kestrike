@@ -375,13 +375,12 @@ impl SuffixLog {
 
     pub fn covered(&mut self, floor: u64) {
         #[cfg(test)]
-        let floor = if FLOORLESS.with(std::cell::Cell::get) {
-            u64::MAX
-        } else {
-            floor
-        };
+        let floorless = FLOORLESS.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let floorless = false;
         if let Some((_, j)) = self.open {
             let base = match self.ring {
+                Ring::Turns if floorless => u64::MAX,
                 Ring::Turns => floor.min(self.durable),
                 Ring::Once | Ring::Ended => floor.min(self.start),
             };
