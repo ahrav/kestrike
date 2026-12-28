@@ -3277,6 +3277,74 @@ mod tests {
         request(&[&base[..], extra].concat())
     }
 
+    #[test]
+    fn walk_the_lines_of_each_end() {
+        let state = |driver: Option<&str>, held: Option<&str>| DeviceState {
+            bdf: "0000:00:1f.0".to_owned(),
+            driver: driver.map(str::to_owned),
+            driver_override: held.map(str::to_owned),
+        };
+        let release = release_request(&["--volume", VOLUME]);
+        let detached = release_request(&["--volume", VOLUME, "--detached"]);
+        let unit = bind_request(&["--earlier-boot"]);
+        let bind = bind_request(&[]);
+        let absent = || {
+            BindError::EarlierBoot(EarlierBoot::Device {
+                bdf: "0000:00:1f.0".into(),
+                kernel: "nvme",
+                recorded: "nvme".into(),
+                pci: None,
+                driver: Some(None),
+            })
+        };
+        let none = || BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
+        let other = || BindError::OtherOwner {
+            bdf: "0000:00:1f.0".into(),
+            state_dir: "/run/b".into(),
+        };
+        let rows: Vec<(&str, BindError, &Arguments)> = vec![
+            (
+                "detached, V2 on nvme",
+                BindError::NotRecorded(state(Some("nvme"), None)),
+                &detached,
+            ),
+            (
+                "detached, V2 on vfio",
+                BindError::NotRecorded(state(Some("vfio-pci"), Some("vfio-pci"))),
+                &detached,
+            ),
+            (
+                "detached, listing uncertified",
+                BindError::NotRecorded(state(None, None)),
+                &detached,
+            ),
+            ("detached, second run", none(), &detached),
+            ("detached, owner B listed", other(), &detached),
+            ("release, exchanged", BindError::Changed, &release),
+            ("release, held group", BindError::VfioInUse, &release),
+            ("release behind a reboot, nothing at X", absent(), &detached),
+            (
+                "unit, V1 away",
+                BindError::Identity(IdentityError::NotFound),
+                &unit,
+            ),
+            (
+                "unit, file names V3",
+                BindError::EarlierRecord(EarlierRecord::Devices),
+                &unit,
+            ),
+            ("bind over the record", already_bound(&bind), &bind),
+        ];
+        for (name, error, arguments) in rows {
+            let lines = bind_lines(&error, arguments, None);
+            let status = exit_status(&Err(error), arguments);
+            println!("LINES | {name} | exit {status}");
+            for line in lines {
+                println!("    {line}");
+            }
+        }
+    }
+
     fn release_request(extra: &[&str]) -> Arguments {
         request(&[&["--release", "--state-dir", STATE][..], extra].concat())
     }
