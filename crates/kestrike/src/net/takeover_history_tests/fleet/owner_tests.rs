@@ -278,14 +278,14 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
     assert_eq!(oracles::retained(&[retention]).rule(), Some(unserved));
 }
 
-/// A cold tenure of the drawn cycles takes one capture pass, at its open, and none by time. With the checkpoint's
-/// name taken from s3's record on the cycles' layout, its owner's restart attaches cold, and the open of its
-/// duties makes its first pass due (`Duties::settle`): the record names capture 1 of the tenure once its rise is
-/// accounted. The tenure then publishes one FILL and holds the INVALIDATE of its object, as the cycles'
-/// background workload does in a span that fills, and the fleet steps on for twice the rounds the run had run by
-/// then, past twice the time of the tenure's open. Under the standing policy, which [`Fleet::duties_of`] gives
-/// such a tenure, the record names that one capture and no second, and the tenure serves on with that pass the
-/// last its storage started. A pass by time would name capture 2, as
+/// A cold tenure of the drawn cycles, in a cell outside `Fleet::capturing`, takes one capture pass, at its open,
+/// and none by time. With the checkpoint's name taken from s3's record on the cycles' layout, its owner's restart
+/// attaches cold, and the open of its duties makes its first pass due (`Duties::settle`): the record names
+/// capture 1 of the tenure once its rise is accounted. The tenure then publishes one FILL and holds the
+/// INVALIDATE of its object, as the cycles' background workload does in a span that fills, and the fleet steps on
+/// for twice the rounds the run had run by then, past twice the time of the tenure's open. Under the standing
+/// policy, which [`Fleet::duties_of`] gives such a tenure, the record names that one capture and no second, and
+/// the tenure serves on with that pass the last its storage started. A pass by time would name capture 2, as
 /// under a policy whose time ceiling is the time of the tenure's open, where the product's rule
 /// `CeilingNeedsChange` lets that ceiling start a pass; where another zone's outage covers such a pass, its
 /// Publish commits the shard record of a healthy zone inside the outage, which the zone check fails.
