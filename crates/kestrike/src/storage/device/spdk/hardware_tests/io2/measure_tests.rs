@@ -137,6 +137,7 @@ pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
         step: None,
         hugepages: None,
         admitted_serial: None,
+        volume_rates: None,
     }
 }
 

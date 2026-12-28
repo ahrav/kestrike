@@ -220,10 +220,14 @@ fn recorded(path: &Path) -> Result<Record, String> {
     Record::parse(&bytes)
 }
 
-pub(crate) fn shaped(named: Option<&Path>, kind: &str) -> Result<Option<Record>, String> {
+pub(crate) fn shaped(
+    named: Option<&Path>,
+    kind: &str,
+    rated: Option<&binding::Rated>,
+) -> Result<Option<Record>, String> {
     match named {
         Some(path) => recorded(path).map(Some),
-        None => Record::selected(kind),
+        None => Record::selected(kind, rated),
     }
 }
 
@@ -2854,6 +2858,8 @@ pub(crate) struct Checked {
     pub(crate) end: End,
     pub(crate) clock: Provider,
     pub(crate) journal: Word,
+    /// The plan's grant for the rates stated of the volume, `None` where none is stated.
+    pub(crate) rated: Option<binding::Rated>,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2933,15 +2939,22 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
+/// [`binding::granted`] evaluates the stated volume rates under the owner's reservation limits using `Plan::starting`.
+pub(crate) type Granted = fn(
+    &str,
+    Option<(u64, u64)>,
+    crate::storage::ReservationLimits,
+) -> Result<Option<binding::Rated>, String>;
+
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell, binding::patch_sets())
+    checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)
 }
 
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    checked_over(var, Arena::Stand, binding::patch_sets())
+    checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)
 }
 
 /// A `candidate` run requires matching installed and committed patch sets because its sealed row uses the commit's native library. `patched` accepts every other class.
@@ -2966,6 +2979,7 @@ pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
     sets: (Option<&str>, &str),
+    granted: Granted,
 ) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
@@ -3050,10 +3064,23 @@ pub(crate) fn checked_over(
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    plan.shape.record = match arena {
-        Arena::Cell => shaped(inputs.shape.as_deref(), &workload.kind)?,
+    // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
+    // command's owner serves under: the plan's refusal of the rate, or of the table it derives, ends the run
+    // ahead of the state directory.
+    let limits = match arena {
+        Arena::Cell => binding::bounded_limits(),
         #[cfg(test)]
-        Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
+        Arena::Stand => super::device::limits().map_err(|limits| limits.code)?,
+    };
+    let rated = granted(&workload.kind, inputs.volume_rates, limits)?;
+    let selected = match arena {
+        Arena::Cell => Record::selected(&workload.kind, rated.as_ref())?,
+        #[cfg(test)]
+        Arena::Stand => None,
+    };
+    plan.shape.record = match inputs.shape.as_deref() {
+        Some(path) => Some(recorded(path)?),
+        None => selected,
     };
     if journal == Word::Plan {
         let record = plan.shape.record.take();
@@ -3071,7 +3098,7 @@ pub(crate) fn checked_over(
         }
     }
     let puts = match (inputs.shape.as_deref(), arena) {
-        (None, Arena::Cell) => binding::puts(&workload.kind),
+        (None, Arena::Cell) => binding::puts(&workload.kind, rated.as_ref())?,
         _ => None,
     };
     plan.fills = fills_of(fills, &inputs.class, plan.shape.concurrency, puts)?;
@@ -3113,6 +3140,7 @@ pub(crate) fn checked_over(
         end,
         clock,
         journal,
+        rated,
         cpus,
         step,
         hugepages,
@@ -3582,6 +3610,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         end,
         clock,
         journal,
+        rated,
         cpus,
         mut step,
         hugepages,
@@ -3592,7 +3621,8 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
-    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
+    let late = Box::new(move || !inside(clock_us(), limit_us));
+    let clocks = Clocks::under(clock, late).rated(rated);
     let host = Host::system();
     if let Some(handed) = inputs.step {
         // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.

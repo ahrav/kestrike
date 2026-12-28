@@ -783,6 +783,8 @@ Two recipes for a value that changes:
 | While the owner is silent | Each save commits and stands in the row above. | No save commits, unless the service takes the other order for that time with what it costs. |
 | What the commit waits for | Nothing of the cache. | The purge's receipt. |
 
+A process that saves with no cache at hand, since its start was refused or the cache was switched off in it alone, sends no purge. Every other process of the service then goes on reading the old value, as where a saving process ends between the steps of the first order. So the switch that takes the cache away belongs to the whole service, and a process with no cache refuses the save or hands its purge to one that has it.
+
 Under either order the save that makes a key's first version submits no invalidate ([Versions](#versions)).
 
 ### Versions

@@ -48,7 +48,9 @@ KESTRIKE_CELL_SHAPE and KESTRIKE_CELL_CLOCK among them: with no shape named each
 that the product selects for the file's kind, and with no clock word it attaches the shipped provider. RECORD
 states shape_selected, shape_run, shape_product, clock, clock_cause and concurrency as that command's RECORD
 does. It ignores KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT: it keeps the journal closed and fills
-at rates.concurrency. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
+at rates.concurrency. It refuses a set KESTRIKE_CELL_STEP. It refuses a stated rate of the volume by both names,
+KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC, ahead of the state directory: its attach
+derives no shape from a rate. The file's kind picks the binder: ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
@@ -274,6 +276,12 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     if inputs.step.is_some() {
         return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
     }
+    if inputs.volume_rates.is_some() {
+        let names = binding::RATES;
+        return Err(format!(
+            "{names}: the composed measure takes no rate of its volume: its attach derives no shape from one"
+        ));
+    }
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
     let clock = Provider::named(var)?;
     if inputs.class != "characterization" {
@@ -335,7 +343,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind)?;
+    plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind, None)?;
     let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
     if let Some(turn) = &turn {
         let filled = |record: Record| record.filling(turn.puts);

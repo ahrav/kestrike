@@ -248,7 +248,7 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
     let values = |record: Option<Record>| record.map(|record| record.values());
     for word in ["ebs", "nvme", "hdd"] {
         let read = check(word, &[]).unwrap_or_else(|why| panic!("{word}: {why}"));
-        let product = Record::selected(word).unwrap();
+        let product = Record::selected(word, None).unwrap();
         assert!(product.is_some(), "{word}");
         assert_eq!(values(read.plan.shape.record), values(product), "{word}");
         assert_eq!(read.clock, Provider::Segment, "{word}: the unset word");
@@ -315,8 +315,8 @@ fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_
         assert_eq!(WORKLOAD.matches(member).count(), 1, "{member}");
     }
     for word in ["ebs", "nvme", "hdd"] {
-        let turn = binding::owner_turn(word).unwrap();
-        let product = Record::selected(word).unwrap().unwrap().values();
+        let turn = binding::owner_turn(word, None).unwrap().unwrap();
+        let product = Record::selected(word, None).unwrap().unwrap().values();
         let (gets, puts) = (product.read_ops, turn.puts);
         if word == "ebs" {
             assert_eq!((gets, puts, product.write_buffers), (8, 4, Some(8)));
@@ -367,6 +367,24 @@ fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_
         assert_eq!(shape_run["read_ops"], gets, "{word}");
         assert_eq!(clocks.selected(), Some(true), "{word}");
     }
+}
+
+#[test]
+fn the_input_check_refuses_a_stated_rate_by_both_names_ahead_of_the_state_directory() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let rates = [
+        ("VOLUME_IOPS", "256000"),
+        ("VOLUME_BYTES_PER_SEC", "4194304000"),
+    ];
+    let named = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the composed measure \
+                 takes no rate of its volume: its attach derives no shape from one";
+    assert_eq!(refusal(&whole, &rates), named);
+    let upward = scratch.path().join("state/../state");
+    let upward = ("STATE", upward.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[upward]), "KESTRIKE_CELL_STATE");
+    assert_eq!(refusal(&whole, &[rates[0], rates[1], upward]), named);
+    assert!(!scratch.path().join("state").exists());
 }
 
 #[test]

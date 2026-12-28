@@ -1093,7 +1093,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         ) {
             Ok(mut volume) => {
                 if self.bounded {
-                    super::binding::bounded(&mut volume);
+                    super::binding::bounded(&mut volume, None);
                 }
                 Ok(volume)
             }

@@ -39,7 +39,15 @@ among them where it is nonzero; and under shape_selected whether the product's o
 volume attach of the run over the attached drive: true, false, or null where the run attached no volume; under
 shape_run the bounds the owner ran the attached volume under, read from that volume, and under shape_product the
 same members of the host's plan for the attached device, both null where the run attached no volume: a run whose
-two objects differ in a member is no run of the product. Two
+two objects differ in a member is no run of the product. The three members cover the attach alone, and RECORD
+says so under shape_scope. Of the host's plan a run with no shape record takes the command table, its read and
+write shares, the read-ahead, the storage poll, the buffers and the bound on open writes. Under every shape the
+run keeps its own requests in flight, which rates.concurrency gives, its own fills in flight, which
+KESTRIKE_CELL_FILLS_IN_FLIGHT states below, its own index, with a fill record for each of those fills, its own
+marks on the storage, which are none, and its own end for a fill that the storage refuses for want of a run: a
+true shape_selected beside two equal objects states the product's attach, and the rest of the owner is the
+cell's. An attach whose driver grants fewer commands than its table asks is refused with the attach's variant
+Table and the run ends with that open refused, where a shipped owner lowers its plan to the grant. Two
 runs compare by the members of io and shape; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
@@ -316,6 +324,20 @@ Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the 
 ASCII characters with no space and no =. The device probe refuses, under KESTRIKE_CELL_DEVICE and ahead of
 the identity record and the bind, a node whose serial reads otherwise and a bound volume of this boot whose
 mappings record holds another serial. Unset, the probe takes the serial it reads under the node's name.
+Optional: KESTRIKE_CELL_VOLUME_IOPS, the operations a second the volume is provisioned for, a whole number of 1
+or more: the volume_iops of an owner's configuration. It is set beside KESTRIKE_CELL_VOLUME_BYTES_PER_SEC or not
+at all.
+Optional: KESTRIKE_CELL_VOLUME_BYTES_PER_SEC, the bytes a second the volume is provisioned for, a whole number
+of 1 or more: the volume_bytes_per_sec of an owner's configuration. One of the two without the other is refused
+by both names, and so is one of another form, a 0 and a count past 18446744073709551615 among them, with the
+rule its value breaks. Where both are set, the input check asks the host's plan for an owner's start on the workload's
+kind at these rates, under the reservation limits the command's owner serves under, and refuses, ahead of the
+state directory and in the plan's words, a rate that an owner's start refuses and a table that the rates and
+the Report deadline do not hold. A plan that stands gives the run its attach: where KESTRIKE_CELL_SHAPE is unset
+the tenure attaches with the shape, the storage poll, the buffers and the bound on open writes that plan derives
+from the rates, and under either shape_selected, shape_run and shape_product are judged against that plan. A kind
+the product plans no start for takes no rate. RECORD states the two under volume_rates, as operations and
+bytes_per_s, and null where they are unset; unset, a run plans, attaches and records as it did.
 Optional: KESTRIKE_CELL_COMPARE, the source of a fill's body and the compare of a hit's bytes: whole or edges,
 and whole where the variable is unset. Another word, an empty one included, is refused at the input check.
 RECORD states the word under compare.
@@ -487,6 +509,8 @@ is compared with the volume's record in a store. A record of the kind ebs that h
 owner whose serving clock stands at 0 under a window with no end, which sends the three commands of its attach
 gate and no Report behind them: a run of the start form, the composed measure and the measure of io2. The kinds
 nvme and hdd send no Report, renew their window by reads of their shard record, and hold no serving.
+The record that the merge writes for a run's units is the exception: it holds no serving whichever owner its
+units ran, and each unit's own record shows which.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -679,6 +703,8 @@ pub(crate) struct Inputs {
     pub(crate) step: Option<(i32, i32)>,
     pub(crate) hugepages: Option<u64>,
     pub(crate) admitted_serial: Option<String>,
+    /// The operations and the bytes the volume is stated to complete in a second, which `KESTRIKE_CELL_VOLUME_IOPS` and `KESTRIKE_CELL_VOLUME_BYTES_PER_SEC` set together.
+    pub(crate) volume_rates: Option<(u64, u64)>,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
@@ -990,16 +1016,28 @@ impl Inputs {
         let step =
             step.map(|pair| descriptors(&pair).ok_or_else(|| Reader::refused("STEP", &pair, rule)));
         let step = step.transpose()?;
-        let rule = "a whole number of digits alone, 1 to 18446744073709551615";
-        let hugepages = reader.set("HUGEPAGES")?;
-        let hugepages = hugepages
-            .map(|count| pages(&count).ok_or_else(|| Reader::refused("HUGEPAGES", &count, rule)));
-        let hugepages = hugepages.transpose()?;
+        let count = |short: &str, rule: &str| {
+            let refused = |count: &String| Reader::refused(short, count, rule);
+            let count = reader.set(short)?;
+            (count.map(|count| above_zero(&count).ok_or_else(|| refused(&count)))).transpose()
+        };
+        let hugepages = count("HUGEPAGES", COUNT)?;
         let admitted_serial = reader.set("ADMITTED_SERIAL")?;
         if let Some(serial) = &admitted_serial {
             let rule = "1 to 20 printable ASCII characters with no space and no =";
             Reader::held("ADMITTED_SERIAL", serial, rule, serial_formed(serial))?;
         }
+        // The bound on the command table takes the lesser of the two rates, so one without the other would
+        // bind a run by half of what the volume guarantees.
+        let volume_rates = match (
+            count("VOLUME_IOPS", RATE)?,
+            count("VOLUME_BYTES_PER_SEC", RATE)?,
+        ) {
+            (None, None) => None,
+            (Some(operations), Some(bytes)) => Some((operations, bytes)),
+            (Some(_), None) => return Err(lone_rate("VOLUME_IOPS")),
+            (None, Some(_)) => return Err(lone_rate("VOLUME_BYTES_PER_SEC")),
+        };
         Ok(Self {
             run,
             cycle,
@@ -1019,8 +1057,26 @@ impl Inputs {
             step,
             hugepages,
             admitted_serial,
+            volume_rates,
         })
     }
+}
+
+const COUNT: &str = "a whole number of digits alone, 1 to 18446744073709551615";
+
+/// A refusal of either rate names both variables.
+const RATE: &str = "a whole number of digits alone, 1 to 18446744073709551615: KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for";
+
+/// The refusal of one rate of the volume that is set without the other: it names both variables.
+fn lone_rate(set: &str) -> String {
+    let (operations, bytes) = (
+        Reader::name("VOLUME_IOPS"),
+        Reader::name("VOLUME_BYTES_PER_SEC"),
+    );
+    let set = Reader::name(set);
+    format!(
+        "{operations} and {bytes} are set together or not at all, and {set} alone is set: they are the two rates a volume is provisioned for"
+    )
 }
 
 fn serial_formed(serial: &str) -> bool {
@@ -1051,10 +1107,10 @@ fn shown(value: &str) -> String {
     shown
 }
 
-fn pages(count: &str) -> Option<u64> {
+fn above_zero(count: &str) -> Option<u64> {
     let plain = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
-    let pages = plain.then(|| count.parse::<u64>().ok()).flatten();
-    pages.filter(|&pages| pages > 0)
+    let count = plain.then(|| count.parse::<u64>().ok()).flatten();
+    count.filter(|&count| count > 0)
 }
 
 fn descriptors(pair: &str) -> Option<(i32, i32)> {

@@ -42,8 +42,11 @@ pub(super) fn named(
         Some("plan") if class != "characterization" => {
             Err(Reader::refused(VARIABLE, "plan", SEALED))
         }
-        Some("plan") => (binding::owner_turn(kind).map(Some))
-            .ok_or_else(|| Reader::refused(VARIABLE, "plan", UNPLANNED)),
+        Some("plan") => {
+            let planned = binding::owner_turn(kind, None);
+            let turn = planned.map_err(|refused| Reader::refused(VARIABLE, "plan", &refused))?;
+            (turn.map(Some)).ok_or_else(|| Reader::refused(VARIABLE, "plan", UNPLANNED))
+        }
         Some(other) => Err(Reader::refused(VARIABLE, other, RULE)),
     }
 }
