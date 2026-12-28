@@ -224,12 +224,18 @@ impl<'t> Tables<'t> {
         let records = self.records;
         let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
             Some(Held::Direct(extent)) => extent.start_unit(),
-            _ => u64::MAX,
+            Some(Held::Sequence { .. }) => u64::MAX,
+            None => panic!("a linked slot's locator names neither an extent nor a sequence"),
         };
         let mut members = Vec::with_capacity(self.domain.members as usize);
         members.extend(
             (0..records.len() as u32)
                 .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
+        );
+        assert_eq!(
+            members.len() as u64,
+            u64::from(self.domain.members),
+            "the linked slots are the domain's members"
         );
         members.sort_unstable_by_key(|&slot| start(slot));
         let cursor = self.extent_root.cursor();
