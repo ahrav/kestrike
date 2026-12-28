@@ -16,7 +16,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::binder::{BindError, BindRequest, Binder, EarlierBoot, Released, mappings_path};
+use super::binder::{
+    BindError, BindRequest, Binder, EarlierBoot, OtherRecord, Released, mappings_path,
+};
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed};
 use super::fixture::{
     BDF, BOOT, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
@@ -50,6 +52,7 @@ enum Owner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Bind(Owner),
+    Earlier(Owner),
     Release(Owner),
     Detached(Owner),
 }
@@ -66,7 +69,6 @@ const OPS: [Op; 4] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Outcome {
     answer: String,
-    /// `named` holds the BDF for `NotRecorded`.
     named: Option<String>,
     end: Option<Released>,
     writes: Vec<(String, String)>,
@@ -153,19 +155,27 @@ impl World {
 
     fn call(&self, op: Op, listed: bool) -> Outcome {
         let owner = match op {
-            Op::Bind(owner) | Op::Release(owner) | Op::Detached(owner) => owner,
+            Op::Bind(owner) | Op::Earlier(owner) | Op::Release(owner) | Op::Detached(owner) => {
+                owner
+            }
         };
         self.run(&self.tool(owner), op, listed)
     }
 
     fn run(&self, binder: &Binder<FakeKernel>, op: Op, listed: bool) -> Outcome {
         let (other, volume) = match op {
-            Op::Bind(Owner::A) | Op::Release(Owner::A) | Op::Detached(Owner::A) => (Owner::B, V1),
-            Op::Bind(Owner::B) | Op::Release(Owner::B) | Op::Detached(Owner::B) => (Owner::A, V2),
+            Op::Bind(Owner::A)
+            | Op::Earlier(Owner::A)
+            | Op::Release(Owner::A)
+            | Op::Detached(Owner::A) => (Owner::B, V1),
+            Op::Bind(Owner::B)
+            | Op::Earlier(Owner::B)
+            | Op::Release(Owner::B)
+            | Op::Detached(Owner::B) => (Owner::A, V2),
         };
         let others: Vec<PathBuf> = listed.then(|| self.dir(other)).into_iter().collect();
         let result: Result<Option<Released>, BindError> = match op {
-            Op::Bind(_) => {
+            Op::Bind(_) | Op::Earlier(_) => {
                 let manifest = Fixture::manifest_of(&binder.host);
                 let request = BindRequest {
                     device: Some(DeviceRequest::ebs(volume)),
@@ -174,7 +184,10 @@ impl World {
                     wc: &manifest,
                     others: &others,
                 };
-                binder.bind(&request).map(|_| None)
+                match op {
+                    Op::Earlier(_) => binder.bind_earlier(&request).0.map(|_| None),
+                    _ => binder.bind(&request).map(|_| None),
+                }
             }
             Op::Release(_) => binder.release_kept(&others).0.map(Some),
             Op::Detached(_) => binder.release_expecting(&others, volume, true).0.map(Some),
@@ -189,6 +202,7 @@ impl World {
         };
         let named = match &result {
             Err(BindError::NotRecorded(state)) => Some(state.bdf.clone()),
+            Err(BindError::OtherOwner { bdf, record, .. }) => Some(format!("{bdf} {record:?}")),
             _ => None,
         };
         Outcome {
@@ -1090,4 +1104,142 @@ fn a_release_writes_nothing_where_a_function_takes_the_recorded_eni_s_address_be
         binder.kernel.on_settle.borrow().is_empty(),
         "premise: the exchange ran at the release's first settle"
     );
+}
+
+impl World {
+    fn restarted(&mut self, places: &[(&str, &'static str)]) {
+        let stood: Vec<&'static str> = self.at.keys().copied().collect();
+        for bdf in stood {
+            self.leave(bdf);
+        }
+        for &(volume, bdf) in places {
+            self.attach(volume, bdf);
+        }
+        let boot = "proc/sys/kernel/random/boot_id";
+        self.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+    }
+
+    fn two_owners() -> Self {
+        let mut world = Self::new();
+        world.attach(V2, Z);
+        world.bound(Owner::A, true);
+        world.bound(Owner::B, true);
+        world
+    }
+}
+
+fn on_vfio() -> Option<String> {
+    Some("vfio-pci".to_owned())
+}
+
+fn blocked(record: &OtherRecord, bdf: &str) -> Option<String> {
+    Some(format!("{bdf} {record:?}"))
+}
+
+fn earlier() -> OtherRecord {
+    let boot = BOOT.to_owned();
+    OtherRecord::Named { boot }
+}
+
+#[test]
+fn two_owners_whose_volumes_exchanged_their_addresses_behind_a_stop_both_bind_over_their_records() {
+    let mut world = World::two_owners();
+    world.restarted(&[(V1, Z), (V2, X)]);
+    assert_eq!(
+        (world.record(Owner::A), world.record(Owner::B)),
+        (names(V1, X), names(V2, Z)),
+        "premise: each record of the earlier boot names the address the other's volume stands at"
+    );
+    for owner in [Owner::A, Owner::B] {
+        let outcome = world.call(Op::Earlier(owner), true);
+        assert_eq!(outcome.answer, "ok", "{owner:?}: {outcome:?}");
+    }
+    assert_eq!(
+        (world.record(Owner::A), world.record(Owner::B)),
+        (names(V1, Z), names(V2, X))
+    );
+    assert_eq!((world.driver(Z), world.driver(X)), (on_vfio(), on_vfio()));
+}
+
+#[test]
+fn a_volume_at_the_address_of_another_owner_s_departed_volume_binds_and_releases_beside_that_record()
+ {
+    let mut world = World::two_owners();
+    world.restarted(&[(V1, Z)]);
+    let stale = world.bytes(Owner::B);
+    let bound = world.call(Op::Earlier(Owner::A), true);
+    assert_eq!(bound.answer, "ok", "{bound:?}");
+    assert_eq!(
+        (world.record(Owner::A), world.driver(Z)),
+        (names(V1, Z), on_vfio())
+    );
+    let outcome = world.release(Owner::A, true);
+    assert_eq!(outcome.end, Some(Released::Restored), "{outcome:?}");
+    assert_eq!(world.driver(Z).as_deref(), Some("nvme"));
+    assert!(world.gone(Owner::A), "the released record");
+    assert!(world.bytes(Owner::B) == stale, "the other owner's record");
+    world.refuses(Op::Earlier(Owner::B), true, "Identity");
+}
+
+#[test]
+fn a_bind_refuses_a_volume_that_another_owner_s_record_of_an_earlier_boot_names_at_another_address()
+{
+    let mut world = World::new();
+    world.bound(Owner::A, true);
+    let record = world.bytes(Owner::A);
+    assert_eq!(world.release(Owner::A, true).answer, "ok");
+    fs::write(mappings_path(&world.dir(Owner::B)), &record).unwrap();
+    world.restarted(&[(V1, Z)]);
+    let before = world.records();
+    let outcome = world.call(Op::Bind(Owner::A), true);
+    assert!(outcome.refused("OtherOwner"), "{outcome:?}");
+    assert_eq!(outcome.named, blocked(&earlier(), Z));
+    assert!(world.records() == before, "each record's bytes");
+    assert_eq!(world.driver(Z).as_deref(), Some("nvme"));
+    fs::remove_file(mappings_path(&world.dir(Owner::B))).unwrap();
+    world.bound(Owner::A, true);
+    assert_eq!(
+        world.record(Owner::A),
+        names(V1, Z),
+        "control: the same bind beside a directory with no record"
+    );
+}
+
+#[test]
+fn a_bind_refuses_at_an_address_that_another_owner_s_record_of_the_running_boot_names_for_another_volume()
+ {
+    let mut world = World::new();
+    world.leave(X);
+    world.attach(V2, X);
+    world.bound(Owner::B, false);
+    world.leave(X);
+    world.attach(V1, X);
+    assert_eq!(world.record(Owner::B), names(V2, X), "premise");
+    let before = world.records();
+    let outcome = world.call(Op::Bind(Owner::A), true);
+    assert!(outcome.refused("OtherOwner"), "{outcome:?}");
+    assert_eq!(outcome.named, blocked(&OtherRecord::Running, X));
+    assert!(world.records() == before, "each record's bytes");
+    fs::remove_file(world.fixture.root.join("proc/sys/kernel/random/boot_id")).unwrap();
+    world.refuses(Op::Bind(Owner::A), true, "Host");
+}
+
+#[test]
+fn a_release_keeps_its_record_where_the_volume_of_another_owner_s_earlier_record_stands_on_nvme_at_the_address()
+ {
+    let mut world = World::new();
+    world.leave(X);
+    world.attach(V2, X);
+    world.bound(Owner::B, false);
+    world.restarted(&[(V1, X)]);
+    world.bound(Owner::A, true);
+    world.leave(X);
+    world.attach(V2, X);
+    let before = world.records();
+    let outcome = world.release(Owner::A, true);
+    assert!(outcome.refused("OtherOwner"), "{outcome:?}");
+    let boot = BOOT.to_owned();
+    assert_eq!(outcome.named, blocked(&OtherRecord::Unheld { boot }, X));
+    assert!(world.records() == before, "each record's bytes");
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
 }
