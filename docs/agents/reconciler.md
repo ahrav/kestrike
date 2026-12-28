@@ -612,10 +612,10 @@ suspended, for each tick's time and for its sleep, so a suspend reads as
 elapsed time and a listing read outside the listing gap of the one before
 restarts the zone's dwells and error runs, as
 [A tick that runs over](#a-tick-that-runs-over) states. `tick_us`
-is the least spacing between tick starts: a tick runs its reads in series,
-two EC2 listings of up to 10 s each and store reads of up to 1 s each for
-every shard, so a large zone or a slow endpoint makes a tick longer than
-`tick_us`, and the next tick then starts at once. A read takes its
+is the least spacing between tick starts: a tick runs its two EC2 listings
+of up to 10 s each and then its store calls in series, each call of up to
+16 reads of up to 1 s each, so a large zone or a slow endpoint makes a tick
+longer than `tick_us`, and the next tick then starts at once. A read takes its
 endpoint's addresses from the answer its client keeps for 30 s and renews
 from an age of 5 s, so it waits for a name lookup, inside its own
 deadline, only where the client keeps no such answer
@@ -667,7 +667,11 @@ a second write that can commit, planned while the first debt charged, the
 volume's debt counts for its
 own placement as well, until the debt's evidence or its bound ends it. A
 write of a second reconciler that lands between two reads of one tick is
-charged at the next tick. While the read is owed in that time, the plan
+charged at the next tick, with one exception: the restart read sends the
+reads of its due volumes ahead of its other reads, so a receipt and an
+attach that land behind those reads and ahead of the pass's read of an
+omitted shard whose records name the volume are charged at that same
+tick. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,
 and so does a standby start, at every attachment gauge: one that needs a
 new attachment slot, and one whose attach the volume record already holds.
@@ -714,27 +718,51 @@ next run a new stream.
 
 ### A tick that runs over
 
-A tick makes its reads in series: the directory file, the instance
+A tick makes its calls in series: the directory file, the instance
 listing, the volume listing, then one store read of the census and three
 for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
-shards. A tick whose directory the loop does not admit makes no store
+shards. The shards' reads go out in store calls of up to 16 reads
+(`AT_ONCE` in `crates/kestrike/src/storage/store/contract.rs`). The tick
+takes the listed shards 16 at a time, in the order of its reads
+([Store reads](#store-reads)), and for one such group it sends the reads
+of the shard records in one call, then those of the records of their
+active volumes, then those of their replacement receipts: 190 calls for
+1,000 shards, one for the census and three for each of 63 groups. A call
+sends its reads at once and returns when each has answered or failed, so a
+tick holds at most 16 store reads in flight. A tick whose directory the
+loop does not admit makes no store
 read, and a tick whose census read fails, or returns bytes that do not
-decode, reads no shard and no listed disk's record. A shard's reads run in that order, each added
-read at its place, and end at the first that fails: a volume record that
+decode, reads no shard and no listed disk's record. A shard's reads keep that order, each added
+read in the call of its kind, and end at the first that fails: a shard
+whose read failed has no read in its group's later calls. A volume record that
 the store does not hold fails its read, where an absent receipt reads as
-no receipt and the reads go on. Each added read has its condition (`shard_records`, `look_up`,
+no receipt and the reads go on. A failed read fails its own shard and no
+other shard of its call. Each added read has its condition (`shard_records`, `look_up`,
 `count_unnamed` and `omitted` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`):
 
 - A shard whose record names a spare adds the read of the spare's volume
   record, behind the read of its active volume's record and ahead of the
-  receipt's.
+  receipt's. A group sends the reads of its spares' records in one call
+  behind the call of its active volumes' records, for the shards whose
+  active volume's record read.
 - A shard whose receipt is of a later generation than its record and
   names a created volume that
   is neither its active volume nor its spare adds the read of that
-  volume's record. A shard therefore costs five store reads at most, and
-  one where the store holds no shard record.
+  volume's record. A group sends the reads of
+  those volume records in one call behind its receipts.
+- A shard whose receipt is of a later generation than its record, names
+  as its cause an owner lost in a generation that no session fenced and
+  stands under no operator hold adds the read of the shard's coverage
+  page 0 (`exit_read`). A loop that holds an operator's release of that
+  exit, which the service's loop never holds
+  ([Configuration file](#configuration-file)), reads page 0 also for a
+  `Shared` shard with no checkpoint, no cut and no ancestry whose active
+  volume a receipt of its own generation created and whose owner the tick
+  reads lost. A group sends the reads of page 0 in one call behind the
+  call of its receipts' volumes. A shard therefore costs six store reads
+  at most, and one where the store holds no shard record.
 - On a tick where a read shard's active volume has an error run on the
   tick's complete volume listing, or a read
   shard of `Shared` reach holds a receipt of a later generation, the
@@ -743,30 +771,34 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   longer lists, and, on a complete volume listing, one record read for
   each listed volume that reads impaired, lost or without a value and that
   no read shard's records name as its active volume, its spare or its
-  receipt's created volume. A lookup that fails stops no later one.
+  receipt's created volume. The record reads go out 16 to a call, and each
+  receipt read is a call of its own. A lookup that fails stops no later one.
 - On any other tick whose volume listing, census and shard reads all
   succeeded, the count of unnamed volumes adds one record read for each
   listed volume that reads impaired or lost, that no read shard's records
   name, and that no lookup has read retired since a complete listing
-  last held it available or left it out.
+  last held it available or left it out, 16 to a call.
 - For `debt_max_us` from a run's first tick, on each tick whose volume
   listing and store reads all answered, the restart read adds one record
-  read for each due volume, one receipt read where that record holds the
+  read for each due volume, 16 to a call and ahead of its other reads, one
+  receipt read where that record holds the
   one attach event of a volume that has held no tenure
   (`reconcile::unused`) and names a listed shard whose shard record the
-  tick read, and at most five reads, once a tick, for each shard the
+  tick read, and at most six reads, once a tick, for each shard the
   directory omits that such a record names
   ([Tick timing](#tick-timing)).
 - Each disk that the directory lists under `disks` adds one record read
-  to a pass over the list (`ZoneLoop::sweep` in
+  to a pass over the list, 16 to a call (`ZoneLoop::sweep` in
   `crates/kestrike/src/failover/zone_loop/disks.rs`). A pass starts on the
   first survey behind a directory snapshot and on a survey that reads an
   active volume of a single-reach shard for the first time or changed. It
   keeps each answer, a record, an absence or bytes that do not decode,
   and reads no disk twice that has one. A survey that reads an active
   volume of a single-reach shard for the first time or changed keeps no
-  earlier answer. A read that fails ends the pass's reads of that tick, as
-  a shard's reads end, and the next tick reads the disks that have no
+  earlier answer. A read that fails ends the pass's reads of that tick:
+  the pass keeps the answers ahead of it, drops the answers behind it in
+  the same call and sends no further call, and the next tick reads the
+  disks that have no
   answer yet, from the disk behind the failed one
   round the list. The pass ends on the tick on which every listed disk
   has an answer and the tick read the records of each listed
@@ -783,8 +815,9 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   disk's host counts no role for the receipt, so the host can take a
   standby role past `host_roles_max`. At `Open` the pick is made among
   the disks of that part, so it can give a disk on the owner's own host
-  while a free disk on another host has no answer. So the list adds one
-  failed read to a tick at most, sent twice where its request was lost
+  while a free disk on another host has no answer. So the list adds the
+  failed reads of one call to a tick at most, each sent twice where its
+  request was lost
   ([Store reads](#store-reads)).
 
 Each listing has
@@ -793,25 +826,92 @@ a deadline of 10 s and each store read one of 1 s
 is each store read but one whose request is lost, which a tick sends a
 second time for up to 16 of its reads ([Store reads](#store-reads)). No deadline
 bounds the whole tick. A tick takes the two listings' time, the count of
-its store reads times one read's time, and the seal and publish of its
-status: at 7 ms a read, 1,000 shards take 21.007 s of store reads, more
-than two tick periods at the default `tick_us`. A step acts only within
-`tick_us` of its survey's time (`Discard::Overrun` in
-`crates/kestrike/src/failover/zone_loop/actuate.rs`), so a loop whose survey
-takes that long plans each repair and makes none: at 7 ms a read that holds
-from 477 shards on, and no lost shard of such a zone comes back by itself.
-The figure assumes one
-read at a time and a read that takes 7 ms. This tree holds no measurement
-of a deployed store. A zone's own journal gives its mean read time on the
+its store calls times one call's time, and the seal and publish of its
+status: at 7 ms a call, the 190 calls of 1,000 shards take 1.33 s. The
+figure assumes a call that takes 7 ms whatever the count of its reads.
+This tree holds no measurement
+of a deployed store. A zone's own journal gives its mean call time on the
 loop's clock for a tick that ran over: the overrun line's store time
-divided by its count of reads, `<s>` by `<k>` below. It is the store's
-mean read time, for a tick whose every store read answered, which
+divided by its count of calls, `<s>` by `<c>` below. It is the store's
+mean call time, for a tick whose every store read answered, which
 [Store reads](#store-reads) tells from the journal: in another tick
-`<s>` and `<k>` hold the failed sends and the second sends as well. The
+`<s>`, `<k>` and `<c>` hold the failed sends and the second sends as well. The
 tick's `status.json` gives a least count of its reads where
 `complete.store` reads true and no row reads `Unobserved`: one read for
 the census, one for each row that reads `Initial` and three for each
 other row.
+
+A step of the loop acts only within `tick_us` of its survey's time. A step
+that the run hands to `ZoneLoop::actuate` `tick_us` or more behind that time
+returns `Discard::Overrun` ahead of its first effect (TICK-ORDER in
+`crates/kestrike/src/failover/zone_loop/actuate.rs`), and a step that began
+in time sends no provider request once the clock reads that bound
+(CALL-IN-TICK in the same file). So a zone repairs what a survey and the
+step behind it finish inside one tick period, and a zone whose survey alone
+takes `tick_us` plans a step on every tick and makes none.
+
+The time of a survey follows from the zone's count of listed shards, the
+store's call time `c` and the two listings:
+
+`survey = instances + volumes + (1 + 3 x ceil(shards / 16)) x c`
+
+The store's part is one call for the census and three for each group of 16
+listed shards. The added reads of the list above add their calls on the
+ticks that make them: one call for a group whose shards name spares, one
+for the volumes that only a receipt of the group
+names, one for the group's reads of page 0, and one for each 16 records of
+the lookups, the count of unnamed volumes, the restart read and the disk
+pass. A lost read adds its second send's call.
+
+The survey has to end under `tick_us` with room for the step's own
+requests: a step reads each record again that it writes on, one read a
+call, and it begins no provider request at `tick_us` behind the survey's
+time or later. The room holds a lost read's second send as well: a call
+of second sends can run to a read's deadline of 1 s
+([Store reads](#store-reads)), so a survey that would end inside the last
+second under `tick_us` ends past it where the store stays silent on that
+send. At the default `tick_us` of 10 s, with listings that take no
+time and a survey of three reads a shard, a zone fits a tick up to these
+counts. The directory admits 4,096 shards (`MAX_SLOTS` in
+`crates/kestrike/src/failover/standbys.rs`):
+
+| Call time `c` | Largest zone whose survey ends under `tick_us` | Its calls | Its survey |
+| --- | --- | --- | --- |
+| 5 ms | 4,096 shards | 769 | 3.85 s |
+| 7 ms | 4,096 shards | 769 | 5.38 s |
+| 10 ms | 4,096 shards | 769 | 7.69 s |
+| 20 ms | 2,656 shards | 499 | 9.98 s |
+
+The listings take their time out of the same period: where each takes 1 s,
+20 ms a call leaves 8 s, and the largest zone whose survey ends under it
+has 2,112 shards, 397 calls and 7.94 s. The step takes its
+time out of it too. In the loop's double at 20 ms a call and listings that
+take no time, a zone of 2,624 shards, whose survey ends 140 ms under the
+period, has the shards of one lost host taken over within 112 ticks, and
+one of 2,640 shards, whose survey ends 80 ms under it, has none taken over
+in 360 ticks: its steps begin and find no time for their requests. The zone of 1,000
+shards at 7 ms a call surveys in 1.33 s, 190 calls, and leaves 8.67 s of
+the period to its listings and its step. The figures assume a call that
+takes `c` whatever the count of its reads; the tree holds no measurement of
+a deployed store.
+
+Past that size nothing in the loop stops and nothing is repaired. Each
+tick surveys and plans, and its step is discarded; a lost owner's shards
+are not taken over, no standby is replaced and no end is written. The
+shards' rows keep the states and blockers their records give, so a lost
+owner's row reads `Protected` or `Enrolling` with no blocker. `status.json`
+reads `overran` true on every tick and the journal holds the overrun line
+of each. `shard-unserved` pages once a shard has stood unserved for its
+bound and names no cause. The service of this tree surveys and actuates
+nothing, so on it a long survey changes what a status shows and no repair.
+
+The zone's own call time is the overrun line's store time divided by its
+count of calls, `<s>` by `<c>` of the line
+`tick <n> took <d> us, longer than tick_us (<t> us)` below, and `<i>` and
+`<v>` of the same line are the two listings' times. A zone whose ticks end
+inside `tick_us` prints no such line: `ended_us - observed_us` of its
+`status.json` is the tick's whole time, the listings included, and that
+time divided by the calls of its survey bounds the call time from above.
 
 The run prints four lines on standard error about a tick's timing. Each
 stands apart from the `status_schema=<n>` line, which a run prints once, on
@@ -822,25 +922,30 @@ standard output, ahead of its first status line.
   `<d>`. The tick's listings and store reads count as they stand: an
   overrun voids no evidence. Behind those words the line holds the time of
   each source's reads on the loop's clock,
-  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`. A
-  read's time runs from the run's clock reading ahead of it to the reading
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`,
+  and it ends with `, store calls: <c>`. A
+  call's time runs from the run's clock reading ahead of it to the reading
   behind it, so `<i>` holds the reads of the directory file and of the
   hosts' reports, which stand between the tick's start and the instance
-  listing, and `<s>` sums the tick's `<k>` store reads, answered or
+  listing, and `<s>` sums the tick's `<c>` store calls, which sent `<k>`
+  reads, answered or
   failed. A read that the tick sent a second time counts twice in `<k>`,
-  once for each send. `<w>` sums the tick's `<n>` watermark writes: the
-  store client raises a mark behind the store read that brought it, and the
+  once for each send, and a call of second sends counts in `<c>`. `<w>`
+  sums the tick's `<n>` watermark writes: the
+  store client raises the marks of one call's reads in one write behind
+  that call, and the
   run reads its clock behind that write and its sync in the state directory,
   so a disk under the state directory that answers late shows in `<w>` and
-  `<s>` holds the reads alone. A tick raises a mark for each shard record
-  that changed, and the first tick behind `init` one for each shard
-  record. The four hold the tick's reads and its watermark writes and
+  `<s>` holds the calls alone. A tick makes one such write for each call
+  that read a shard record that changed, and the first tick behind `init`
+  one for each call of shard records. The four hold the tick's reads and
+  its watermark writes and
   leave out its seal, so `<d>` is their sum or more. No decision of the loop
   reads them.
   Where the tick sent store reads a second time
-  ([Store reads](#store-reads)), the line ends with `, second sends: <r>`,
-  their count in the tick; a tick that sent none prints the line without
-  that ending.
+  ([Store reads](#store-reads)), the line holds `, second sends: <r>`,
+  their count in the tick, ahead of `, store calls: <c>`; a tick that sent
+  none prints the line without those words.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`:
   the publish of the tick's status files and the print of its lines, which
   follow the reading `ended_us`, took `<p>`. That time counts as the tick's
@@ -908,12 +1013,12 @@ failed listing and one that names a row in two forms restart the dwells and
 runs at once, whatever the times.
 
 The run tells a tick that worked from one that stood still by the tick's
-marks of progress. It reads the loop's clock behind each store read and
+marks of progress. It reads the loop's clock behind each store call and
 each listing, answered or failed, behind each watermark write, behind the
 publish and behind the print
 of the tick's lines, and keeps the longest time between two readings of
 the tick. A tick whose longest time is at most two listings' deadlines
-(20 s) and one tick period reports its end: 3,001 reads of 7 ms do, a
+(20 s) and one tick period reports its end: 190 calls of 7 ms do, a
 read that fails at its deadline does, and at a `tick_us` of 1 ms so does
 a listing that ends 10 ms or 20 ms behind its deadline. A tick whose longest time is above
 that bound prints the line on no progress and reports no end, as a host that
@@ -1299,24 +1404,44 @@ on the evaluator's receive clock and read a zone's status itself:
 Neither row reads `zones.flags.store`. A slow store that answers every
 read raises no store alarm, and the late status is then the one signal of
 it. Where a store fault raises a row of its own as well, the two tickets
-stand side by side. An overrun of an active unit is by itself no ground
-for a stop, a start or a repair of the service.
+stand side by side. One overrun of an active unit is by itself no ground
+for a stop, a start or a repair of the service. A run of them is a ground
+for the escalation of
+[RB-control-plane](../runbooks/failover/RB-control-plane.md#a-late-status):
+a step of the loop acts only within `tick_us` of its survey's time
+(TICK-ORDER in `crates/kestrike/src/failover/zone_loop/actuate.rs`), so
+while each tick's survey takes `tick_us` or longer every step is discarded
+and the zone repairs nothing. No row fires for that state while the
+statuses stay inside the window of `status-late`: the sealed status holds
+no field for an overrun, so no row of the catalog reads one, and the state
+reads in `status.json` alone, as `overran` true on consecutive documents
+of one run, and in the journal's overrun line of each of those ticks. The
+rows that fire are the ones the missing steps leave behind them,
+`enrolling-past-stuck-bound` and `shard-unserved` among them: in the
+loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store call,
+whose every survey outlasts its tick, raises `no-standby-past-target` at
+tick 61, `enrolling-past-stuck-bound` at tick 96 and `shard-unserved` at
+tick 111 behind the loss of one host.
 
 ### Store reads
 
 [A tick that runs over](#a-tick-that-runs-over) counts a tick's store
-reads, 3,001 for 1,000 shards. Every read is one strongly
+reads, 3,001 for 1,000 shards. It counts the calls that send them as
+well, 190 for those shards. Every
+read is one strongly
 consistent `GetItem` with a deadline of 1 s
 (`crates/kestrike-aws/src/config.rs`), sent once, or twice where its first
 request is lost.
 
-A read whose request is lost is sent once more in its place, ahead of the
-tick's next read, and the tick takes the second send's answer. A request
+A read whose request is lost is sent once more, ahead of the tick's next
+call and in one call with the other lost reads of the call that sent it,
+and the tick takes the second send's answer. A request
 is lost where the call ended before its first request byte (`Unsent`) or
 ended at its deadline, in transport, or with a 5xx or another reply the
 client cannot use (`Transport`): the tick holds no answer of the store that it can use
 (`ReadFailure::Lost` in `crates/kestrike/src/storage/store/contract.rs`,
-`Dynamo::read_cause` in `crates/kestrike/src/storage/store/dynamo.rs`). A
+`Dynamo::read_cause` and `Dynamo::read_all_cause` in
+`crates/kestrike/src/storage/store/dynamo.rs`). A
 4xx reply with an error code is the store's answer and is sent once: a
 throttled read (`ThrottlingException`,
 `ProvisionedThroughputExceededException`), a denied one and every other
@@ -1327,36 +1452,42 @@ call again by itself, so every second send is the loop's.
 A tick makes at most 16 second sends (`RESENDS_A_TICK` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`), over all its store
 reads, the restart read and the lookups among them. Behind the sixteenth,
-a lost read fails at its first send. The count bounds what the loop adds
+a lost read fails at its first send: a call that loses more reads than
+the tick has second sends left sends its first lost reads again, in the
+order of the call. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
 of 1,000 shards. Their time has a bound of its own. The loop tests the sum
-of that time ahead of each second send, in every read of the tick: the
+of that time ahead of each call of second sends, in every call of the
+tick: the
 census, the shards' records, the lookups, the count of unnamed volumes,
-the restart read and the disk sweep. A second send that the store answers adds
-its own time to the sum, the run's clock read ahead of that send and
-behind it, and nothing of the first send, so a first send that ran to its
-deadline takes no second send from a later read. A read that is lost at
-its second send as well adds the time of both its sends. A lost read that
+the restart read and the disk sweep. A call of second sends that the store
+answers adds
+its own time to the sum, the run's clock read ahead of that call and
+behind it, and nothing of the call that lost them, so a call that ran to
+a read's
+deadline takes no second send from a later read. A call of second sends
+in which a read is lost again adds the time of both calls. A lost read that
 finds the sum at half of `tick_us` or more fails at its first send
 (`Resends` in `crates/kestrike/src/storage/store/client.rs`,
 `ZoneLoop::resending` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`). The run's clock is
-read at each send's start and at its end, so a standstill of the loop
-ahead of a send adds nothing to the sum. The count and the sum are a
-second send's two bounds at every time of its tick: a read lost in the
-last second ahead of `tick_us`, or past it, is sent again as any other.
-Where each lost read
+read at each call's start and at its end, so a standstill of the loop
+ahead of a call adds nothing to the sum. The count and
+the sum are the second sends' two bounds at every time of their tick: a
+read lost in the last second ahead of `tick_us`, or past it, is sent again
+as any other. Where one read of each call
 runs to its deadline of 1 s at both sends, a tick of 10 s makes three
 second sends, since the third such read brings the sum to 6 s, where the
-count alone allowed 16 s. Where six reads lose their first send at that
+count alone allowed 16 s. Where six calls each lose one first send at that
 deadline and each second send answers at once, the tick makes six second
 sends and the sum stays at 0 s. An answered read and a listing leave the
 sum as it is, so a tick whose first sends alone
 run long still runs over, and a run that gives no reading of its clock is
 bound by the count alone.
 The second sends run inside the tick: its duration, its overrun line and
-its marks of progress hold them, and an overrun line ends with their
-count ([A tick that runs over](#a-tick-that-runs-over)). Each failed send
+its marks of progress hold them, and an overrun line names their count
+ahead of its count of store calls
+([A tick that runs over](#a-tick-that-runs-over)). Each failed send
 is one failed read of the tick's `store:` line
 ([Failed reads](#failed-reads)) and of the sealed status's
 `zones.store.outcomes.unavailable`, also where the second send answered.
@@ -1364,7 +1495,8 @@ A 5xx reply, such as `InternalServerError` or `ServiceUnavailable`, reaches
 the loop as `Transport` and is sent again: the count holds what the loop
 adds behind such replies to 16 reads a tick.
 
-A tick reads its shards once round the directory's list. It asks every
+A tick reads its shards once round the directory's list, 16 at a time.
+It asks every
 listed shard, and each shard whose read fails has its own failed read: a
 store that is slow alone makes the tick run over
 ([A tick that runs over](#a-tick-that-runs-over)) and leaves no shard
@@ -1373,8 +1505,29 @@ first such shard behind that tick's own start, in the order of that tick's
 reads, while the directory still lists the shard: the tick before it read
 every shard between the two starts. So a store that answers the reads of
 `k` of `n` listed shards a tick and refuses the reads behind them has
-every shard read within `n / k` ticks, rounded up, 2 ticks for 810 of
-1,000. A shard whose reads fail at every tick is taken as the start only
+every shard read within `n / k` ticks, rounded up, 2 ticks for 800 of
+1,000. Such a store completes the groups whose reads it answered whole
+and, of the group at which its answers end, the shards whose last read
+it answered: that group's shard records and volume records are asked
+ahead of its receipts. The counts follow the group's shape. A full group
+whose shards name no spare takes 48 reads, 49 with the census for the
+first group, and its first shard is read by the tick's 34th answered
+read: the census, 16 shard records, 16 volume records and one receipt.
+Where all sixteen shards name a spare the group takes 64 reads and its
+first shard is read by the 50th, and in a zone of `n` shards below 16
+with no spare the first shard is read by read `2n + 2`, the 12th for
+five shards. A receipt's volume and a read of page 0 that the first
+shard needs stand behind the group's receipts and add to its count. A
+store that answers fewer reads of a tick than its first shard needs
+leaves every shard unread on every tick: each row reads `Unobserved`
+with source `Store` and a rising `ticks`, `complete.store` reads false,
+the tick's `store:` line counts the refused reads, and `store-unread`
+fires on the sixth such status. A loop of one read a call read ten
+shards a tick from a store that answers 33 reads of a tick, and went
+round a zone of 100 shards in ten ticks; in groups of 16 the same store
+has no shard read. The group's size does not follow the store's answers,
+so the way out is the table's read capacity, which this section states
+below. A shard whose reads fail at every tick is taken as the start only
 from a tick that started at another shard, and the tick that starts at it
 takes its next start from the shards behind it. Behind a tick that read
 each shard behind its start, and in a new run, which keeps no start, a
@@ -1394,8 +1547,9 @@ tick's status goes by the read (`ZoneLoop::observe` in
 - The census read: every shard of the zone reads `Unobserved` with source
   `Store` on that tick, and `complete.store` reads false.
 - A read of a listed shard's records: the shard reads `Unobserved` with
-  source `Store` on that tick, and `complete.store` reads false. The tick
-  skips the shard's remaining reads and the next tick reads the shard
+  source `Store` on that tick, and `complete.store` reads false. The shard
+  has no read in its group's later calls, the other shards of the group
+  keep theirs, and the next tick reads the shard
   again.
 - A lookup, or a read of the count of unnamed volumes: `complete.store`
   reads false, and each shard's row stands as the shard's own reads left
@@ -1408,8 +1562,9 @@ tick's status goes by the read (`ZoneLoop::observe` in
 - A read of a listed disk's record: `complete.store` and every row stand
   as the tick's other reads left them, but for a shard whose replacement
   waits for that record. Its row reads `Replacing` with the blocker
-  `StoreUnavailable` and prints no source. The tick reads no further
-  listed disk's record, and the next tick reads on behind that disk. A
+  `StoreUnavailable` and prints no source. The tick keeps no answer of a
+  listed disk's record behind it and sends no further call of the pass,
+  and the next tick reads on behind that disk. A
   record that never reads keeps the pass open, and the failed read of it
   that each tick's `store:` line and the sealed status's
   `zones.store.outcomes.unavailable` count is the only sign of the open
@@ -1526,7 +1681,7 @@ A zone of 4,096 shards loses 12.3 reads a tick in the mean and more than
 16 on 12 ticks in 100, so it reads every shard on 87 ticks in 100.
 The share holds for a lost send that runs to its deadline of 1 s and for
 one that is closed at once. In runs of this service against a stand-in
-table that lost one request in 1,000,
+table that lost one request in 1,000, made with one read a call,
 the zone of 4,096 shards read every shard on 266 ticks of 305 where each
 such send ran to its deadline, and on 128 ticks of 150 where each was
 closed at once. The two kinds differ in the tick's length: a send that
@@ -1535,7 +1690,11 @@ took 14.5 to 15.0 s in those runs, past the default `tick_us`
 ([A tick that runs over](#a-tick-that-runs-over)).
 Failures with one cause cluster, so the same rate can give another share,
 and a second send that follows its first within a read's time meets the
-same cause more often than an independent chance gives.
+same cause more often than an independent chance gives. A call sends its
+16 reads at once, so a brief fault that loses all of them takes the
+tick's 16 second sends in that one call, where a loop of one read a call
+lost one read to it: the reads that a later fault of the same tick loses
+then fail at their first send, and the next tick starts at their shards.
 
 The share of ticks that read a complete volume listing falls as the
 account's volumes in the zone grow. A listing sends each page once
@@ -1590,13 +1749,38 @@ the record's tenure, as for a shard of single reach whose owner serves
 again, ends that count, and a later loss of the same tenure fires the row
 again.
 
-The store table has to give a tick's reads inside each tick period: for
-1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
-A table in provisioned mode with a lower read capacity throttles the last
-reads of each tick once its unused capacity is spent. Each tick starts its
-reads one shard on, so the shards those last reads reach move through the
-list: a shard stays `Unobserved` for about as many ticks in a row as the
-table leaves shards unread on a tick, and its row's `ticks` counts them.
+The store table has to give a tick's reads as the survey asks for them,
+and the survey asks for them at the tick's start. It holds at most 16
+reads in flight, so it asks `16 / c` reads a second for a call time of `c`
+until its reads are sent: 2,286 a second at 7 ms a call and 8,000 at 2 ms,
+where a loop of one read at a time asked 143 and 500. For 1,000 shards at
+7 ms a call that is the survey's 3,001 reads in 1.33 s, about 2,260 of
+them in its first second, and nothing for the rest of the tick period; the
+mean over the default `tick_us` stays 300 a second. A table in provisioned
+mode therefore takes a read capacity at or above what the survey asks in
+one second, the smaller of its `1 + 3 x shards` reads and `16 / c`, and
+not the tick's mean: a table sized at the mean serves each survey's first
+second from capacity it left unused before. The provider's guide says that
+a table keeps up to 300 s of unused capacity for such bursts and can spend
+it on its own work without notice, and it gives one partition of a table
+at most 3,000 read units a second ("DynamoDB burst and adaptive capacity"
+in the Amazon DynamoDB Developer Guide, read on 28 December 2026). A
+zone's keys can stand in one partition: at 2 ms a call the survey asks
+8,000 reads a second and passes that figure for as long as it lasts,
+0.38 s for 1,000 shards, in either billing mode, and at 7 ms a call it
+stays under it. The tree holds no measurement of a deployed table at
+these rates.
+A table that throttles answers the reads behind its capacity with an error
+code, which the loop sends once ([above](#store-reads)): those shards read
+`Unobserved` on that tick. Each tick starts its reads at the first shard
+that the tick before it left unread, so the shards those reads reach move
+through the list: where the table answers the reads of `k` of the zone's
+`n` shards a tick, a shard stays `Unobserved` for fewer than `n / k` ticks
+in a row, rounded up, and its row's `ticks` counts them. A table that
+answers fewer reads of a tick than the first shard of a group needs, 34
+for a full group with no spare ([above](#store-reads)), leaves every
+shard `Unobserved` on every tick. The way out is the table's read
+capacity, at or above what the survey asks in one second.
 `store-unread` fires on the sixth consecutive status that counts an unread
 shard. The row reads the zone's count (`zones.blockers.store-unavailable`),
 so the six statuses need not count the same shard. A status that counts
@@ -1946,7 +2130,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | --- | --- |
 | `state` | The state directory, an absolute path that holds no control character, such as a line feed. The service prints this path in its lines. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. The service holds the word to the form of a label, 1 to 32 lowercase letters, digits and hyphens, and builds both endpoint names from it, `dynamodb.<region>.amazonaws.com` and `ec2.<region>.amazonaws.com`. No check reads whether the region exists. A `region` that names no region, or a region whose endpoints stand under another suffix, passes `init` where `name` extends it, and each start of `run` then ends at exit 1. Where the host's name service answers, the line reads `stage: Connect, step: lookup, kind: Uncategorized` and names the host the open asked, as `store table "<table>" at dynamodb.<region>.amazonaws.com` ([Name service and network path](#name-service-and-network-path)). |
-| `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). That rate is this service's alone: each owner and each waiting host of the zone reads the table `2 / view_us` times a second and the owners write it, so a provisioned table takes its read capacity and its write capacity from the sum that [Store reads](#store-reads) gives. |
+| `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, 16 at a time, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second in the mean, asked at the tick's start at `16 / c` reads a second for a call time of `c`. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above what the survey asks in one second for the zone's shard count ([Store reads](#store-reads)). That rate is this service's alone: each owner and each waiting host of the zone reads the table `2 / view_us` times a second and the owners write it, so a provisioned table takes its read capacity and its write capacity from the sum that [Store reads](#store-reads) gives. |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. Write twice that lower bound, and 8 at the least: a listing asks for a further page only behind the token of the page ahead of it, so a `pages` above the need sends no request more, and one below it ends the listing at the bound on every tick, with `<action> holds a further page behind the page bound of <pages>` on the tick's line for its source ([Failed reads](#failed-reads)). The factor and the floor are this guide's choice: no run against EC2 stands behind them. The factor covers pages down to half their size: 800 volumes in pages of 50 read complete under a `pages` of 16, and in pages of 40 they end at the bound. A listing whose last full page carries a token needs one page more than its count gives. The deadline is a second limit, and no setting moves it or the page size: the pages of both volume actions have to arrive inside the 10 s, which leaves 217 ms a page for 4,100 volumes of every workload (46 pages), 109 ms for 8,200 (91), 45 ms for 20,000 (220) and 18 ms for 50,000 (550). The service prints neither the pages a complete listing took nor, on a tick that kept to `tick_us`, the listing's own time: the document's `ended_us - observed_us` is the whole tick's. A `verdict` run gives both for the volume listing ([Verdict output](#verdict-output)): `listed=<n>` is the zone's volume count, and the run's duration is one listing's time and its credential read's. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
@@ -5064,7 +5248,7 @@ Wait two tick periods for that first status line, 20 s at the default
 `tick_us`, which is that step's Timeout. A first tick that takes longer
 is no failed start while the unit reads `active`:
 [A tick that runs over](#a-tick-that-runs-over) gives its time, from the
-two listings and the count of its store reads.
+two listings and the count of its store calls.
 
 A takeover makes one last read ahead of those two commands, and enables
 nothing where a part of it does not read as stated. Its run takes the
