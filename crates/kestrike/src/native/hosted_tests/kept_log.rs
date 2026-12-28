@@ -4,7 +4,11 @@ use std::collections::VecDeque;
 #[cfg(debug_assertions)]
 use std::fs::File;
 #[cfg(debug_assertions)]
-use std::io::Read;
+use std::io::{Read, Write};
+#[cfg(debug_assertions)]
+use std::os::fd::AsRawFd;
+#[cfg(debug_assertions)]
+use std::os::unix::net::UnixStream;
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +20,8 @@ use super::super::bringup::Stage;
 use super::super::bringup::{KeptLog, ReleaseStage};
 use super::super::bringup_tests::{Hooks, Plant, Process, hosted_guarded, run_in_scratch};
 use super::super::dataplane_tests::{BOOT, mappings};
+#[cfg(debug_assertions)]
+use super::super::hosted::Stream;
 #[cfg(debug_assertions)]
 use super::super::hosted::runtime::woken;
 use super::super::hosted::{Locked, Logged, Streams, native_bench};
@@ -49,6 +55,8 @@ const BENCH: &str = "native::hosted_tests::kept_log::the_program_s_bench_gives_i
 const IGNORED: &str = "native::hosted_tests::kept_log::a_client_asked_to_contain_ignores_the_terminal_s_signals_from_ahead_of_its_write_of_the_log";
 #[cfg(debug_assertions)]
 const UNALLOCATED: &str = "native::hosted_tests::kept_log::a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park";
+#[cfg(debug_assertions)]
+const LOADED: &str = "native::hosted_tests::kept_log::a_loaded_stop_of_a_contained_start_reads_the_contained_reply_and_its_starter_allocates_nothing_to_its_park";
 
 /// The native log the cases' environment stage keeps: a probe report of two lines.
 const PROBE: &str = "EAL: probe line one\nEAL: probe line two\n";
@@ -701,6 +709,102 @@ enum Asked {
     ThroughTheWake,
     /// The case asks through the runtime's wake while a thread stands in the runtime's stop.
     WhileAStopWaits,
+}
+
+/// The loaded stop of a start that its stop contains reads the one contained reply, and the starter allocates nothing from the containment's notice to its park. In a child process of the case's own, a served start under its guard comes up over the scripted stages, whose port's driver refuses its stop, and an asker sends a loaded stop over the requests' socket. The test allocator refuses every allocation of every thread from the driver's refusal, the port's last step ahead of its ask of the supervisor, to the starter's park, where the park's hook lifts the refusal. Inside it the runtime's wake tells the notice, the starter's stop returns on that notice, the starter writes the contained reply and parks with the contained notice. The asker reads one line, `failed code=check:contained`, and no end record stands.
+///
+/// The case rejects a start that forms its reply behind the notice, which meets the refusal and aborts the child, and one that parks with no reply, whose asker reads no line.
+///
+/// The wait for the unit's ready ends at the manager's datagram. The loaded stop's own step returns at its limit, a tenth of a second, at the latest. The wait for the park ends at the park's hook, and fails at the cases' deadline. The asker's read stands behind the park, which stands behind the reply's write, so it does not wait: it finds the line, the stream's end, or nothing.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_loaded_stop_of_a_contained_start_reads_the_contained_reply_and_its_starter_allocates_nothing_to_its_park()
+ {
+    run_in_scratch(LOADED, DEADLINE, || {
+        // The harness's own thread allocates where it begins its wait for this case and not behind it: its state reads `S` once it waits.
+        let waits = || {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+            let state = stat.rsplit_once(") ").map(|(_, state)| state);
+            state.is_some_and(|state| state.starts_with('S'))
+        };
+        assert!(reaches(waits), "the premise: the harness's thread waits");
+        let state = scratch("loaded-contained");
+        let (manager, socket) = manager(&state);
+        let ((out, _), (err, _)) = (Kept::over(&state), Kept::over(&state));
+        let prepare = |process: &Process| {
+            let driver_stop = Plant::Refuse(ReleaseStage::PortStop);
+            process.script.plant.set(Some(driver_stop));
+            // The refusal begins on the polling thread, as the driver's last act ahead of the port's ask of its supervisor.
+            let refuses: Box<dyn FnMut()> = Box::new(|| refuse_every(true));
+            *process.script.at_refused_stop.borrow_mut() = Some(refuses);
+            let unread: Stream = Box::new(std::io::sink());
+            Hooks {
+                supervisor: Some(native_bench(u32::MAX, unread).supervisor),
+                ..Hooks::default()
+            }
+        };
+        // The first count, the two behind the arena's and the environment's stage, and the second behind the start's return: the start reads no third.
+        let counts = [free(10), free(9), free(9), free(6)];
+        let counts = Arc::new(Mutex::new(VecDeque::from(counts)));
+        let read = reader(scripted(&counts));
+        // What the starter's park found: 0 until it is reached, then 1 with the contained notice and 2 with any other.
+        let parked = Arc::new(AtomicU8::new(0));
+        let (case, at_park) = (std::thread::current(), Arc::clone(&parked));
+        let served = state.clone();
+        let start = std::thread::spawn(move || {
+            // This closure runs on the starter's thread, where `guarded` parks: the refusal ends here, ahead of this hook's own drop and of the case's reads.
+            HELD.set(Some(Box::new(move |why: &str| {
+                refuse_every(false);
+                at_park.store(if why == CONTAINED { 1 } else { 2 }, Ordering::SeqCst);
+                case.unpark();
+            })));
+            let (kind, words) = start_of("serve", &served, ROUTED);
+            let locked = Locked {
+                kind,
+                words: &words,
+                credential: &credential(),
+                run: RUN,
+                mappings: &mappings(false),
+                locks: (OwnerLock::acquire(&served).unwrap(), None),
+                swept: Vec::new(),
+            };
+            let swept = Box::new(std::io::sink());
+            let streams = Streams { out, err, swept };
+            let _status = hosted_guarded(locked, prepare, &read, Some(socket.as_ref()), streams);
+        });
+        let mut datagram = [0; 64];
+        let told = manager.recv(&mut datagram);
+        let told = told.expect("the premise: the unit reports ready");
+        assert_eq!(&datagram[..told], b"READY=1");
+        // The scratch directory's path is longer than a socket's address holds, so the asker dials through a handle of the state directory, as the program's own asking word does.
+        let held = File::open(&state).expect("the premise: the state directory opens");
+        let through = format!("/proc/self/fd/{}/requests", held.as_raw_fd());
+        let asker = UnixStream::connect(through);
+        let mut asker = asker.expect("the premise: the requests' socket takes the asker");
+        let line = b"loaded-stop --seed 7 --gets 1 --limit-ms 100\n";
+        asker.write_all(line).expect("the loaded stop's line");
+        let began = Instant::now();
+        while parked.load(Ordering::SeqCst) == 0 {
+            assert!(began.elapsed() < DEADLINE, "the starter parks");
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        let parked = parked.load(Ordering::SeqCst);
+        assert_eq!(parked, 1, "the starter's park is the contained one");
+        let still = asker.set_nonblocking(true);
+        still.expect("the asker's read is set not to wait");
+        let mut reply = [0; 64];
+        let read = asker.read(&mut reply).map_err(|error| error.kind());
+        let read = read.map(|read| &reply[..read]);
+        let contained: &[u8] = b"failed code=check:contained\n";
+        assert_eq!(read, Ok(contained), "the loaded stop's one reply");
+        assert!(!state.join("end").exists(), "a contained start has no end");
+        // The starter is parked for the life of this process.
+        std::mem::forget(start);
+    });
 }
 
 /// The helper of the log writes each line with SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, though the thread that made its supervisor, and with it the helper, has all three open: the stream reads, inside each write, the mask of the thread that makes it.

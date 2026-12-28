@@ -195,7 +195,7 @@ pub struct Runtime {
     times: Vec<(bringup::Stage, u64)>,
 }
 
-/// Lets go of the handle of a polling thread that a contained start or a contained stop left. The thread may be held for the life of the process, so its handle is never joined while the thread runs and never dropped. NOTHING IS ALLOCATED BEHIND THE NOTICE: the thread that a containment's notice wakes stands between that notice and its park, where a refused allocation would end the process the park is there to keep, so the handle goes into no list, which would grow there: it is forgotten, which allocates nothing and leaves the thread running as a kept handle does. Nothing ever joined such a handle.
+/// Lets go of the handle of a polling thread that a contained start or a contained stop left. The thread may be held for the life of the process, so its handle is never joined while the thread runs and never dropped. NOTHING IS ALLOCATED BEHIND THE NOTICE: the thread that a containment's notice wakes stands between that notice and its park, where a refused allocation would end the process the park is there to keep, so the handle goes into no list, which would grow there: it is forgotten, which allocates nothing and leaves the thread running as a kept handle does.
 fn unjoined(thread: JoinHandle<Release<Infallible>>) {
     std::mem::forget(thread);
 }
@@ -408,7 +408,7 @@ impl Drop for Unwound<'_> {
 ///
 /// THE START'S WORD: the wait is the word's own, a condition under a lock, so the start's wait leaves nothing on its calling thread, whichever runtime started that thread. The thread's closure owns the word's ending, so a closure that ends with no word wakes the starter too. A thread that unwinds through the closure's body closes admission, in a frame of that body, ahead of that wake. A closure that its thread drops uncalled wakes the starter with admission as it stands, and the starter then unwinds and gives out no handle. A refused spawn drops the closure on the starter's thread ahead of the wait, and the start returns the thread's refusal.
 ///
-/// A CONTAINED START AND A CONTAINED STOP JOIN NOTHING: the word is the shell's, and a containment tells its notice there from whichever thread contains, ahead of its supervisor's call. A start that reads the notice returns [`StartError::Contained`] and keeps the thread's handle unjoined, since the supervisor may hold that thread, or one it waits on, for the life of the process.
+/// A CONTAINED START AND A CONTAINED STOP JOIN NOTHING: the word is the shell's, and a containment tells its notice there from whichever thread contains, ahead of its supervisor's call. A start that reads the notice returns [`StartError::Contained`] and lets the thread's handle go unjoined, since the supervisor may hold that thread, or one it waits on, for the life of the process.
 ///
 /// # Panics
 ///

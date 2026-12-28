@@ -347,6 +347,8 @@ pub(super) struct Script {
     volume: Cell<bool>,
     /// What the release handed the stop of the allowed functions as the caller's stage's hold of the recorded controller, where the release called that stop.
     handed: Cell<Option<bool>>,
+    /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
+    pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
 }
 
 impl Script {
@@ -718,9 +720,18 @@ impl Stages<TestPlatform> for Scripted {
             true => CLOSE_STATUS,
             false => 0,
         };
+        let mut at_refused = self.script.at_refused_stop.take();
         let port = port
             .leased(registration.device_attached())
-            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
+            .driver_stop(move |_| {
+                if !unproven {
+                    return 0;
+                }
+                if let Some(act) = at_refused.as_mut() {
+                    act();
+                }
+                -libc::EIO
+            })
             .driver_close(move || closed);
         Ok(match self.script.reset.get() {
             // The placement is the detached port's own, so the port's report stays as it was.
