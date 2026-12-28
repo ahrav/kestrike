@@ -41,13 +41,16 @@ fn a_reused_buffer_grows_to_exactly_a_longer_content_s_words_and_holds_a_shorter
 
 /// The expected bytes come from the cases' second copy of the rule, which computes each byte
 /// from its own word and knows no block. The sizes stand around the first blocks' ends, around
-/// word 256 of the stream, and at the four sizes of the kind's workload.
+/// word 256 of the stream, at the four body sizes of the kind's workload and at the three sums
+/// of 48 bytes of metadata and a body that the driver fills for the classes that hold metadata;
+/// the fourth class holds none, so its sum is its body size.
 #[test]
 fn a_content_that_ends_inside_a_block_at_its_end_or_around_it_is_the_rule_s_bytes() {
     #[rustfmt::skip]
     let sizes = [
         0, 1, 7, 8, 9, 255, 256, 257, 263, 264, 265, 511, 512, 513, 1931,
         2047, 2048, 2049, 2056, 8076, 8192, 15743, 241_011,
+        8240, 15791, 241_059,
     ];
     for bytes in sizes {
         let out = alone(21, bytes);
