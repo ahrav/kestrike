@@ -47,6 +47,7 @@ use super::checks::{
     recorded_geometry, recorded_identity, recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
+use super::holder::{Holder, Sole};
 use super::limits::{Limits, LimitsError, NamespaceFacts, Slice, completion_cap};
 use super::native::{Native, Spdk};
 use super::place::place;
@@ -378,7 +379,7 @@ impl LogPage {
 /// point into stay allocated, and the arena registration keeps its
 /// unreturned lease. A detached driver frees its staging, any log-page
 /// request and any Host Identifier request when dropped.
-pub struct SpdkDisk<'l, N: Native = Spdk> {
+pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     authority: Option<crate::failover::record::LocalRecord>,
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
@@ -437,12 +438,13 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
     #[cfg(test)]
     stall: Option<Box<dyn FnOnce()>>,
+    holder: H,
     _lock: PhantomData<&'l OwnerLock>,
     _owner_thread: PhantomData<*mut ()>,
     _native: PhantomData<N>,
 }
 
-impl<N: Native> std::fmt::Debug for SpdkDisk<'_, N> {
+impl<N: Native, H: Holder> std::fmt::Debug for SpdkDisk<'_, N, H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SpdkDisk")
             .field("limits", &self.limits)
@@ -452,7 +454,7 @@ impl<N: Native> std::fmt::Debug for SpdkDisk<'_, N> {
     }
 }
 
-impl<N: Native> Drop for SpdkDisk<'_, N> {
+impl<N: Native, H: Holder> Drop for SpdkDisk<'_, N, H> {
     fn drop(&mut self) {
         if self.state != State::Detached {
             // The controller stays attached to this process, so its host-wide device lock stays held until the
@@ -1639,12 +1641,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             acceptance: configured.acceptance,
             #[cfg(test)]
             stall: None,
+            holder: Sole,
             _lock: PhantomData,
             _owner_thread: PhantomData,
             _native: PhantomData,
         })
     }
+}
 
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// Starts the controller disable. [`disable_step`](Self::disable_step) reads CC.EN and CSTS.RDY to decide
     /// whether the disable completed.
     ///
@@ -1894,6 +1899,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 }
 
+impl<N: Native> SpdkDisk<'_, N> {
+    /// A handle through which any thread asks this driver for the EBS statistics page and reads the latest reading.
+    /// The owner thread's [`Disk::service`] calls submit the log-page command and poll the admin queue for it.
+    pub fn statistics(&self) -> StatisticsHandle {
+        StatisticsHandle(Arc::clone(&self.statistics))
+    }
+}
+
 #[cfg(test)]
 impl SpdkDisk<'_> {
     /// Makes the next `count` commands of opcode `opc` on this driver's qpair
@@ -2059,6 +2072,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             facts,
             acceptance,
             stall: None,
+            holder: Sole,
             _lock: PhantomData,
             _owner_thread: PhantomData,
             _native: PhantomData,
@@ -2074,7 +2088,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
     }
 }
 
-impl<N: Native> SpdkDisk<'_, N> {
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     fn staging(&mut self) -> &mut Staging {
         let Some(slots) = &mut self.slots else {
             unreachable!("slots live until the driver detaches")
@@ -2215,12 +2229,6 @@ impl<N: Native> SpdkDisk<'_, N> {
             [self.registered, self.reservation_registered],
             self.own.is_some(),
         )
-    }
-
-    /// A handle through which any thread asks this driver for the EBS statistics page and reads the latest reading.
-    /// The owner thread's [`Disk::service`] calls submit the log-page command and poll the admin queue for it.
-    pub fn statistics(&self) -> StatisticsHandle {
-        StatisticsHandle(Arc::clone(&self.statistics))
     }
 
     /// Advances the statistics request of a running driver: while the log-page command is outstanding, polls the admin queue once and publishes the reading once the command's callback ran; otherwise submits the command when a handle asked for one.
@@ -2435,7 +2443,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         reason = "a refused detach hands the driver back by value for a retry; boxing it would allocate on the teardown path"
     )]
     pub fn detach(mut self, undone: &Unregistered) -> Result<(), Self> {
-        if self.state != State::Stopped || !undone.undid(self.registration) {
+        if !H::DRIVER || self.state != State::Stopped || !undone.undid(self.registration) {
             return Err(self);
         }
         // SAFETY: the controller is disabled, its I/O qpair freed and the arena unregistered.
@@ -2535,6 +2543,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             State::Running | State::Gone(None) => {
                 self.state = State::Gone(code);
                 self.loss.latch();
+                self.holder.lost(event, code);
             }
             State::Gone(Some(_)) | State::Stopping | State::Stopped | State::Detached => {}
         }
@@ -2971,7 +2980,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
-unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
+unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
             capacity: self.slice.length,
@@ -3172,6 +3181,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         } else {
             self.picks_to_removal_read -= 1;
         }
+        if let Some(event) = self.holder.loss_seen() {
+            self.failed(event, None);
+        }
         self.submit_held();
         if self.staging().certified() > 0 {
             self.deliver(sink);
@@ -3227,7 +3239,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     }
 
     fn service(&mut self) {
-        self.serve_statistics();
+        if H::DRIVER {
+            self.serve_statistics();
+        }
     }
 
     fn lost(&self) -> bool {
@@ -3247,6 +3261,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// once the register reads prove it; until then, a removed controller
     /// included, every later call reports `Pending`.
     fn quiesce(&mut self) -> QuiesceStatus {
+        if !H::DRIVER {
+            return QuiesceStatus::Failed(None);
+        }
         match self.state {
             State::Stopped | State::Detached => return QuiesceStatus::Stopped,
             State::Running | State::Gone(_) => {

@@ -243,6 +243,8 @@ mod recovery;
 mod registration;
 #[cfg(test)]
 pub(crate) mod registration_tests;
+#[cfg(test)]
+mod registration_threads_tests;
 mod watchdog;
 #[cfg(test)]
 pub(crate) mod watchdog_tests;
@@ -282,7 +284,7 @@ pub use ena::{
 };
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
-pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
+pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;

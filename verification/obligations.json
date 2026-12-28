@@ -4199,6 +4199,38 @@
       "reference": "the slot's state, flags and count read before each pass, the word read after the plant, and a try-lock of the pool gate after the panic"
     },
     {
+      "id": "arena-registrations-of-several-threads-are-counted-and-serialized",
+      "property": "arena-registrations-of-several-threads-are-counted-and-serialized",
+      "transition": "arena registrations made through one environment's shared part by threads other than the environment's, over the registration cases' recording DmaPort fake and heap-backed arenas of three backing pages: a thread that registers, maps and verifies and ends with its registration live, and one that also undoes it; two threads that each run three rounds of register, map, verify, recheck and unregister at once behind one barrier, each round over a fake that notes the begin and the end of each of its calls on the table of external memory and holds each call open for one millisecond; an undo that stays parked in its first gate while another thread registers and unregisters an arena of its own; a registration whose rollback failed and one whose undo failed on one other thread; behind each, the environment's finish under the standing watchdog with a recording closure in the finalizers' place; no native call runs",
+      "invariant": "the environment counts a registration from its external registration until the last native step of its undo returned, whichever thread made it: a finish is refused with a count of 1 while another thread's registration lives behind that thread's end, and runs the timer finalizer and then the environment's once that thread undid it; a failed rollback and a failed undo on another thread leave a count of 2; the native calls that read or write the table of external memory run one at a time across threads: of the 54 calls of the two threads, nine a round (the count of free lists, the registration with DPDK and with SPDK, two lookups of the verify, two of the recheck and the two unregisters), none begins while another runs; an undo step's gate runs with the table free, so the other thread's registration and undo end within ten seconds of an undo that stays parked; LIMITS: the overlap is read on the fake's calls and on no call of DPDK or SPDK, and the container map and unmap are not noted; DPDK's heap reads the table unlocked where it grows, which no case holds and which the unsafe contract of register_in gives to its caller; no case registers through NativeDma on a second thread",
+      "job": "workspace",
+      "tests": [
+        "native::registration_threads_tests::another_thread_s_registration_refuses_the_finish_until_that_thread_undoes_it",
+        "native::registration_threads_tests::the_table_calls_of_two_threads_at_once_never_overlap",
+        "native::registration_threads_tests::a_parked_undo_leaves_the_table_to_another_thread_s_registration",
+        "native::registration_threads_tests::a_failed_cleanup_on_another_thread_stays_counted"
+      ],
+      "controls": [
+        {
+          "test": "native::registration_threads_tests::negative_control_a_registration_counted_outside_the_environment_passes_its_finish",
+          "violation": "the finish passed a live registration"
+        },
+        {
+          "test": "native::registration_threads_tests::negative_control_table_calls_under_two_locks_overlap",
+          "violation": "a table call began inside another thread's"
+        },
+        {
+          "test": "native::registration_threads_tests::negative_control_a_gate_that_parks_under_the_table_s_lock_blocks_a_registration",
+          "violation": "a registration waited on the parked undo"
+        },
+        {
+          "test": "native::registration_threads_tests::negative_control_a_count_that_falls_behind_a_failed_cleanup_is_read",
+          "violation": "a failed cleanup lowered the count"
+        }
+      ],
+      "reference": "the count a refused finish returns and the finalizers its recording closure took, read behind the threads' joins; the calls begun, ended and overlapped that the fakes note in a record of their own, outside the registration; nine table calls a round counted by hand from the registration's steps; each control runs its case's arrangement in the form the case refuses: a registration counted in a second environment, table calls under two environments' locks, a gate that takes the table's lock and parks, and a count lowered by hand behind the failed cleanups"
+    },
+    {
       "id": "assignment-authentication-and-first-failure-order",
       "property": "P-N-316; T9",
       "transition": "assignment verification and production attachment preparation, on the mapped device inputs ebs on 1d0f:8061 (shared), hdd on 1d0f:8061 (attached), nvme on 1d0f:cd01 and hdd on 1d0f:cd02 (instance) each a mappings-file fixture, and crossed or unlisted pairs (shared) as direct bind::identity_reach inputs; the three local-record writers (fresh_checked, persist_standby, FreshRecords::persist) over nvme on 1d0f:cd01, hdd on 1d0f:cd02 and hdd on 1d0f:8061, for which an attach authority is admitted under the test build's assumed supplies alone and refused outside them, over nvme on 1d0f:cd02, ebs on 1d0f:cd01 and ebs on 144d:8061, which no identity row lists, over ebs on 1d0f:8061 with a serial that names another volume, over each of the three single-reach rows and ebs on 1d0f:8061 at namespace ID 0 and at namespace ID 0xFFFFFFFF, and over ebs on 1d0f:8061 with a recorded sector size of 0, a recorded sector size of 256, a recorded capacity of 0 and a recorded capacity of 4097 bytes under 512-byte sectors",
