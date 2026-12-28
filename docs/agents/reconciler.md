@@ -1627,10 +1627,16 @@ the host's CPU with a set of features of the executable's native install.
 On a host whose CPU lacks one, the process prints one line on standard
 error and exits 126:
 `kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`.
-The features stand under the kernel's names for them in the `Features`
-line of `/proc/cpuinfo`. The same file is refused at every start on that
-host. The remedy is the service on a host whose CPU has those features,
-or an executable built for that host's CPU;
+The line opens with the name the file was started under, the last part of
+the first word of its command line: `kestrike-reconciler` for the file at
+the shipped unit's path, and the file's own name for a staged or a kept
+file that is started by its path, as
+`kestrike-reconciler.staged: refused: ...`. Where the program names
+itself in a line of its own, it prints `kestrike-reconciler` under any
+file name. The features stand under the kernel's names for them in the
+`Features` line of `/proc/cpuinfo`. The same file is refused at every
+start on that host. The remedy is the service on a host whose CPU has
+those features, or an executable built for that host's CPU;
 [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 states the cores the tree holds an install record for and the host on
 which no build helps.
