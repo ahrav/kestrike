@@ -33,7 +33,7 @@ use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
-use super::hit_checks::{HitChecks, Lent, Settled, hands};
+use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
     ChunkFold, ChunkTables, Place, Plain, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage,
     VerifiedReadInfo, Verifying,
@@ -506,7 +506,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 record.token = ahead.token;
                 record.stage = match ahead.arrived {
                     Some(Ok(done)) => Stage::Verifying(Verifying {
-                        done: Lent::new(done),
+                        done,
                         cursor: ahead.command.first,
                         fed: 0,
                         running: self.crc.start(),
@@ -776,7 +776,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     };
                     ahead.token = None;
                     ahead.arrived = Some(match terminal {
-                        Terminal::Read { done, .. } => Ok(done),
+                        Terminal::Read { done, .. } => Ok(Lent::new(done)),
                         Terminal::Failed {
                             failure: Failure::Short { .. },
                             ..
@@ -787,6 +787,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         Terminal::Failed { .. } => Err(ReadStatus::DeviceError),
                         _ => Err(ReadStatus::Quiesced),
                     });
+                    if let (Some(layout), Some(hits)) = (record.layout, self.hits.as_mut()) {
+                        let extent = record.expected.position.index;
+                        record.ahead.hand(&layout, extent, hits);
+                    }
                 }
             }
             return;
@@ -1113,12 +1117,8 @@ fn verify<'a>(
         };
         if let Some(hits) = hits {
             let begins = begins && *cursor == command.first && *cursor < command.end;
-            let handed = begins && !done.is_out() && {
-                let range = command.in_buffer(&verified, &verified.chunks(*cursor, command.end));
-                let first = verified.chunks(*cursor, *cursor + 1);
-                let first = (first.end - first.start) as u32;
-                hands(&range) && done.hand(hits, op.slot, range, first, verified.chunk_len())
-            };
+            let handed = begins && command.hand(&verified, *cursor, done, hits);
+            ahead.hand(&verified, command.extent, hits);
             if handed {
                 break 'verdict Verdict::Suspended;
             }

@@ -1754,7 +1754,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let token = record.token;
         let mut ahead = [None; MAX_READ_AHEAD as usize];
         for (slot, command) in ahead.iter_mut().zip(record.ahead.iter_mut()) {
-            command.arrived = None;
+            if !command.out() {
+                command.arrived = None;
+            }
             *slot = command.token;
         }
         record.granted = false;
@@ -2019,7 +2021,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if let Some((_, record)) = self.reads.slot_mut(slot) {
                 record.unmapped = false;
                 record.settle(self.hits.as_mut());
-                drop(record.lent.take());
+                record.lent = None;
+                record.ahead = Aheads::new();
                 self.free_read(slot);
             }
         }

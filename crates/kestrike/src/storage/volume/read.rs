@@ -24,7 +24,7 @@ use super::super::record::{
     Crc32c, ExpectedHeader, HeaderMismatch, RecordIdentity, RecordLayout, RunningCrc, ZeroRuns,
     window_crc,
 };
-use super::hit_checks::{HitChecks, Lent, Settled};
+use super::hit_checks::{HitChecks, Lent, Settled, hands};
 
 /// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -471,6 +471,35 @@ impl<'a> Aheads<'a> {
         self.slots[..usize::from(self.len)].iter_mut().flatten()
     }
 
+    pub(super) fn hand(&self, layout: &RecordLayout, extent: u32, hits: &mut HitChecks) {
+        for ahead in self.iter().filter(|ahead| ahead.command.extent == extent) {
+            if let Some(Ok(lent)) = &ahead.arrived {
+                ahead.command.hand(layout, ahead.command.first, lent, hits);
+            }
+        }
+    }
+
+    pub(super) fn settle(&mut self, hits: &mut HitChecks) {
+        let len = usize::from(self.len);
+        let mut kept = 0;
+        for at in 0..len {
+            let back = self.slots[at].as_ref().is_some_and(|ahead| {
+                matches!(&ahead.arrived, Some(Ok(lent)) if lent.is_out() && !matches!(lent.settle(hits), Settled::Out))
+            });
+            if back
+                && self.slots[at]
+                    .as_ref()
+                    .is_some_and(|ahead| ahead.token.is_none())
+            {
+                self.slots[at] = None;
+            } else {
+                self.slots.swap(kept, at);
+                kept += 1;
+            }
+        }
+        self.len = kept as u8;
+    }
+
     /// The tokens of the commands ahead still outstanding.
     pub(super) fn tokens(&self) -> impl Iterator<Item = CommandToken> + '_ {
         self.iter().filter_map(|ahead| ahead.token)
@@ -502,7 +531,7 @@ impl<'a> Aheads<'a> {
         for at in 0..len {
             if self.slots[at]
                 .as_ref()
-                .is_some_and(|ahead| ahead.token.is_some())
+                .is_some_and(|ahead| ahead.token.is_some() || ahead.out())
             {
                 self.slots.swap(kept, at);
                 kept += 1;
@@ -512,7 +541,9 @@ impl<'a> Aheads<'a> {
             *slot = None;
         }
         for ahead in self.slots[..kept].iter_mut().flatten() {
-            ahead.arrived = None;
+            if !ahead.out() {
+                ahead.arrived = None;
+            }
         }
         self.len = kept as u8;
     }
@@ -524,7 +555,13 @@ pub(super) struct Ahead<'a> {
     /// The command's token until its terminal arrives.
     pub(super) token: Option<CommandToken>,
     /// The command's outcome once its terminal arrived: its bytes, held unverified, or the status that ends the read once the current command handed off.
-    pub(super) arrived: Option<Result<ReadDone<'a>, ReadStatus>>,
+    pub(super) arrived: Option<Result<Lent<ReadDone<'a>>, ReadStatus>>,
+}
+
+impl Ahead<'_> {
+    pub(super) fn out(&self) -> bool {
+        matches!(&self.arrived, Some(Ok(lent)) if lent.is_out())
+    }
 }
 
 pub(super) enum Stage<'a> {
@@ -554,7 +591,11 @@ impl ReadRecord<'_> {
         self.token.is_some()
             || self.unmapped
             || self.ahead.tokens().next().is_some()
-            || self.lent.is_some()
+            || self.lends()
+    }
+
+    pub(super) fn lends(&self) -> bool {
+        self.lent.is_some() || self.ahead.iter().any(Ahead::out)
     }
 
     pub(super) fn end(&mut self, status: ReadStatus) {
@@ -577,12 +618,13 @@ impl ReadRecord<'_> {
         {
             self.lent = None;
         }
-        let Self { stage, lent, .. } = self;
+        self.ahead.settle(hits);
+        let Self { stage, .. } = self;
         let verifying = match stage {
             Stage::Verifying(verifying) => matches!(verifying.done.settle(hits), Settled::Out),
             _ => false,
         };
-        verifying || lent.is_some()
+        verifying || self.lends()
     }
 
     pub(super) fn newest(&self) -> &Command {
@@ -704,7 +746,7 @@ impl ReadRecord<'_> {
     pub(super) fn place(&self, closed: bool) -> Place {
         match self.stage {
             Stage::Verifying(_) | Stage::Ending(_) => Place::Ready,
-            Stage::Ended if self.lent.is_some() => Place::Ready,
+            Stage::Ended if self.lends() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,
             Stage::Next if self.granted => Place::Waiting,
@@ -795,6 +837,22 @@ impl Command {
             end: 0,
             ..*self
         }
+    }
+
+    pub(super) fn hand(
+        &self,
+        layout: &RecordLayout,
+        from: u32,
+        lent: &Lent<ReadDone<'_>>,
+        hits: &mut HitChecks,
+    ) -> bool {
+        if from >= self.end || lent.is_out() {
+            return false;
+        }
+        let range = self.in_buffer(layout, &layout.chunks(from, self.end));
+        let first = layout.chunks(from, from + 1);
+        let first = (first.end - first.start) as u32;
+        hands(&range) && lent.hand(hits, range, first, layout.chunk_len())
     }
 
     /// Whether the read's `end` lies past this command's bytes.

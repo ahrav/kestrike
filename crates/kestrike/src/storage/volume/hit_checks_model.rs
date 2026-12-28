@@ -134,7 +134,7 @@ fn two_jobs_through_one_place<R: Rules>() {
         for (buffer, expected) in [(first, [1, 2]), (second, [7, 8])] {
             let lent = Lent::<_, R>::new(buffer);
             assert!(
-                lent.hand(&mut hits, 0, 0..2, 1, 1),
+                lent.hand(&mut hits, 0..2, 1, 1),
                 "a free place takes its job"
             );
             until_back(&lent, &mut hits, &expected);
@@ -153,7 +153,7 @@ fn an_early_end<R: Rules>(lingers: bool) {
         let thread = thread::spawn(move || takes::<R>(taker, places, chunks));
         let lent = Lent::<_, R>::new(buffer);
         assert!(
-            lent.hand(&mut hits, 0, 0..2, 1, 1),
+            lent.hand(&mut hits, 0..2, 1, 1),
             "a free place takes its job"
         );
         if lingers {
@@ -163,10 +163,7 @@ fn an_early_end<R: Rules>(lingers: bool) {
             let buffer = lent.into_held();
             buffer.write([3, 4]);
             let lent = Lent::<_, R>::new(buffer);
-            assert!(
-                lent.hand(&mut hits, 0, 0..2, 1, 1),
-                "the place is free again"
-            );
+            assert!(lent.hand(&mut hits, 0..2, 1, 1), "the place is free again");
             until_back(&lent, &mut hits, &[3, 4]);
         } else {
             drop(lent);
@@ -182,10 +179,10 @@ fn one_place_asked_for_two_jobs<R: Rules>() {
         let places = vec![Arc::clone(&first.0), Arc::clone(&second.0)];
         let (first, second) = (Lent::<_, R>::new(first), Lent::<_, R>::new(second));
         assert!(
-            first.hand(&mut hits, 0, 0..1, 1, 1),
+            first.hand(&mut hits, 0..1, 1, 1),
             "a free place takes its job"
         );
-        let twice = second.hand(&mut hits, 0, 0..1, 1, 1);
+        let twice = second.hand(&mut hits, 0..1, 1, 1);
         assert_eq!(twice, !R::ONE_JOB);
         let thread = thread::spawn(move || takes::<R>(taker, places, 2));
         loop {
@@ -204,7 +201,7 @@ fn one_place_asked_for_two_jobs<R: Rules>() {
         }
         if !twice {
             assert!(
-                second.hand(&mut hits, 0, 0..1, 1, 1),
+                second.hand(&mut hits, 0..1, 1, 1),
                 "the place is free again"
             );
             until_back(&second, &mut hits, &[7]);
@@ -262,7 +259,7 @@ fn a_taker_that_ends_with_a_job_out_leaves_the_job_and_its_bytes_to_the_owner() 
             let _ = taker.step::<Kept>(fold(&places));
         });
         let lent = Lent::<_, Kept>::new(buffer);
-        let handed = lent.hand(&mut hits, 0, 0..2, 1, 1);
+        let handed = lent.hand(&mut hits, 0..2, 1, 1);
         loop {
             match lent.settle(&mut hits) {
                 Settled::Out => thread::yield_now(),
@@ -276,7 +273,7 @@ fn a_taker_that_ends_with_a_job_out_leaves_the_job_and_its_bytes_to_the_owner() 
         }
         assert_eq!(hits.out(), 0);
         assert!(
-            !lent.hand(&mut hits, 0, 0..2, 1, 1),
+            !lent.hand(&mut hits, 0..2, 1, 1),
             "an ended ring takes no job"
         );
         lent.into_held().write([5, 6]);

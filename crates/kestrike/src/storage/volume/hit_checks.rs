@@ -121,7 +121,7 @@ pub(super) struct HitChecks {
     ring: Arc<Ring>,
     told: u64,
     out: u32,
-    busy: Box<[bool]>,
+    free: Vec<u32>,
 }
 
 impl HitChecks {
@@ -136,7 +136,7 @@ impl HitChecks {
             .checked_add(order.checked_mul(size_of::<AtomicU32>())?)?
             .checked_add(reads.checked_mul(size_of::<Job>())?)?
             .checked_add(sums.checked_mul(size_of::<AtomicU32>())?)?
-            .checked_add(reads)
+            .checked_add(reads.checked_mul(size_of::<u32>())?)
     }
 
     pub(super) fn start(reads: u32, parts: u32, crc: Crc32c) -> Option<(Self, HitTaker)> {
@@ -152,7 +152,7 @@ impl HitChecks {
             ring,
             told: 0,
             out: 0,
-            busy: vec![false; reads as usize].into_boxed_slice(),
+            free: (0..reads).rev().collect(),
         };
         Some((checks, taker))
     }
@@ -163,23 +163,18 @@ impl HitChecks {
 }
 
 impl HitChecks {
-    fn hand<R: Rules>(
-        &mut self,
-        slot: u32,
-        bytes: &[u8],
-        first: u32,
-        chunk: u32,
-    ) -> Option<Ticket> {
+    fn hand<R: Rules>(&mut self, bytes: &[u8], first: u32, chunk: u32) -> Option<Ticket> {
         let ring = &*self.ring;
         let total = u32::try_from(bytes.len()).ok().filter(|&total| total > 0)?;
         let parts = parts_of(total, first, chunk.max(1));
-        let at = slot as usize;
-        let taken = R::ONE_JOB && *self.busy.get(at)?;
-        if chunk == 0 || parts as usize > ring.parts || taken || ring.ended.load(Ordering::Acquire)
-        {
+        if chunk == 0 || parts as usize > ring.parts || ring.ended.load(Ordering::Acquire) {
             return None;
         }
-        let job = ring.jobs.get(at)?;
+        let slot = *self.free.last()?;
+        if R::ONE_JOB {
+            self.free.pop();
+        }
+        let job = &ring.jobs[slot as usize];
         job.base.store(bytes.as_ptr().cast_mut(), Ordering::Relaxed);
         job.total.store(total, Ordering::Relaxed);
         job.first.store(first, Ordering::Relaxed);
@@ -187,7 +182,6 @@ impl HitChecks {
         ring.order[self.told as usize & (ring.order.len() - 1)].store(slot, Ordering::Relaxed);
         self.told += 1;
         ring.told.0.store(self.told, Ordering::Release);
-        self.busy[at] = true;
         self.out += 1;
         Some(Ticket {
             slot,
@@ -209,8 +203,10 @@ impl HitChecks {
         }
     }
 
-    fn give_back(&mut self, ticket: Ticket) {
-        self.busy[ticket.slot as usize] = false;
+    fn give_back<R: Rules>(&mut self, ticket: Ticket) {
+        if R::ONE_JOB {
+            self.free.push(ticket.slot);
+        }
         self.out -= 1;
     }
 }
@@ -312,7 +308,6 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
     pub(super) fn hand(
         &self,
         hits: &mut HitChecks,
-        slot: u32,
         range: Range<usize>,
         first: u32,
         chunk: u32,
@@ -320,8 +315,8 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         if self.is_out() {
             return false;
         }
-        let ticket = (self.held.arrived().get(range))
-            .and_then(|bytes| hits.hand::<R>(slot, bytes, first, chunk));
+        let ticket =
+            (self.held.arrived().get(range)).and_then(|bytes| hits.hand::<R>(bytes, first, chunk));
         let handed = ticket.is_some();
         self.ticket.set(ticket);
         handed
@@ -336,7 +331,7 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
             return Settled::Out;
         };
         let (slot, parts) = (ticket.slot as usize, ticket.parts as usize);
-        hits.give_back(ticket);
+        hits.give_back::<R>(ticket);
         if back {
             Settled::Back(&hits.ring.sums[slot * hits.ring.parts..][..parts])
         } else {
@@ -403,11 +398,15 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
         if self.hits.is_some() {
             return Err(ChecksApartRefusal::Given);
         }
-        let (reads, parts) = (self.reads.len(), self.read_windows);
-        let bytes = HitChecks::charge(reads, parts).ok_or(ChecksApartRefusal::Shape)?;
+        let buffers = self
+            .arena
+            .report(super::super::device::PoolKind::ReadResponse)
+            .count;
+        let parts = self.read_windows;
+        let bytes = HitChecks::charge(buffers, parts).ok_or(ChecksApartRefusal::Shape)?;
         budget.charge(bytes).map_err(ChecksApartRefusal::Budget)?;
         let (checks, taker) =
-            HitChecks::start(reads, parts, self.crc).ok_or(ChecksApartRefusal::Shape)?;
+            HitChecks::start(buffers, parts, self.crc).ok_or(ChecksApartRefusal::Shape)?;
         self.hits = Some(checks);
         Ok(taker)
     }

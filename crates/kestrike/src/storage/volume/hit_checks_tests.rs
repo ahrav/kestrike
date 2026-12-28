@@ -10,10 +10,10 @@ use super::super::test_platform::TestPlatform;
 use super::hit_checks::{Arrived, HitChecks, Lent, Settled};
 use super::lifecycle_tests::{dones, step};
 use super::volume_tests::{
-    PLACED, Record, SESSION, TICK, TestVolume, arena, attach, place, record_chunked, storage_with,
-    write, write_set,
+    CHUNK, PLACED, Record, SESSION, TICK, TestVolume, arena, attach, last_submitted, place, record,
+    record_chunked, storage_reading_ahead, storage_with, write, write_set,
 };
-use super::{HitTaker, ReadEvent, ReadOp, ReadRefusal, ReadStatus, TickConfig};
+use super::{Grant, HitTaker, ReadEvent, ReadOp, ReadRefusal, ReadStatus, TickConfig};
 use crate::storage::BufferArena;
 
 const WINDOW: u32 = 4096;
@@ -540,9 +540,9 @@ fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_
     };
     let (first, second) = (Lent::new(bytes(1)), Lent::new(bytes(2)));
     assert!(!taker.take_one(), "an empty ring");
-    assert!(first.hand(&mut hits, 0, 3..23, 4, 10));
-    assert!(second.hand(&mut hits, 1, 5..25, 4, 10));
-    assert!(!first.hand(&mut hits, 1, 3..23, 4, 10), "one job a hold");
+    assert!(first.hand(&mut hits, 3..23, 4, 10));
+    assert!(second.hand(&mut hits, 5..25, 4, 10));
+    assert!(!first.hand(&mut hits, 3..23, 4, 10), "one job a hold");
     assert_eq!(hits.out(), 2);
     let mut back = None;
     for taken in 0..6 {
@@ -561,7 +561,7 @@ fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_
     drop(first.into_held());
 
     let third = Lent::new(bytes(3));
-    assert!(third.hand(&mut hits, 0, 3..23, 4, 10));
+    assert!(third.hand(&mut hits, 3..23, 4, 10));
     assert!(
         settled(&third, &mut hits).is_none(),
         "the earlier job's count reads as out"
@@ -573,27 +573,24 @@ fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_
 }
 
 #[test]
-fn a_place_refuses_a_second_job_and_a_range_outside_the_bytes_and_more_chunks_than_its_row() {
+fn a_ring_of_one_place_refuses_a_second_job_and_a_range_outside_the_bytes_and_more_chunks_than_its_row()
+ {
     let (mut hits, _taker) = HitChecks::start(1, 2, Crc32c::detect()).expect("a ring");
     let hold = || -> Lent<Bytes> { Lent::new(Bytes(vec![0; 16])) };
     let (first, second) = (hold(), hold());
     assert!(
-        !first.hand(&mut hits, 0, 0..17, 8, 8),
+        !first.hand(&mut hits, 0..17, 8, 8),
         "past the arrived bytes"
     );
     assert!(
-        !first.hand(&mut hits, 0, 0..16, 4, 4),
+        !first.hand(&mut hits, 0..16, 4, 4),
         "four chunks for a row of two"
     );
-    assert!(
-        !first.hand(&mut hits, 1, 0..16, 8, 8),
-        "a slot past the ring's"
-    );
-    assert!(!first.hand(&mut hits, 0, 0..0, 8, 8), "an empty range");
+    assert!(!first.hand(&mut hits, 0..0, 8, 8), "an empty range");
     assert_eq!(hits.out(), 0);
-    assert!(first.hand(&mut hits, 0, 0..16, 8, 8));
+    assert!(first.hand(&mut hits, 0..16, 8, 8));
     assert!(
-        !second.hand(&mut hits, 0, 0..16, 8, 8),
+        !second.hand(&mut hits, 0..16, 8, 8),
         "the place holds a job"
     );
     assert_eq!(hits.out(), 1);
@@ -608,7 +605,7 @@ fn the_taker_moves_to_another_thread_and_folds_there() {
     let crc = Crc32c::detect();
     let (mut hits, taker) = HitChecks::start(1, 2, crc).expect("a ring");
     let lent: Lent<Bytes> = Lent::new(Bytes((0..32u8).collect()));
-    assert!(lent.hand(&mut hits, 0, 0..32, 16, 16));
+    assert!(lent.hand(&mut hits, 0..32, 16, 16));
     let mut taker = sendable(taker);
     let thread = std::thread::spawn(move || {
         let mut taken = 0;
@@ -657,4 +654,260 @@ fn a_volume_gives_its_taker_once_and_charges_the_ring_to_a_budget_that_holds_it(
     assert_eq!(again, Some(ChecksApartRefusal::Given));
     assert_eq!(budget.used(), used);
     drop(taker);
+}
+
+fn two_commands(seed: u64) -> Record {
+    let record = record(0, 0, 3 * CHUNK + 100, SESSION, seed);
+    assert_eq!(
+        record.layout.chunk_count(),
+        4,
+        "premise: two commands of two chunks each"
+    );
+    record
+}
+
+fn until_both_handed<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    control: &SimControl,
+    op: ReadOp,
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    for _ in 0..8 {
+        step(volume, control, 0, out);
+        assert!(out.is_empty(), "an event left ahead of the chunks' sums");
+        if volume.hit_jobs_out() == 2 {
+            return;
+        }
+    }
+    panic!(
+        "the command ahead was not handed over beside the first: {} out",
+        volume.hit_jobs_out()
+    );
+}
+
+#[test]
+fn both_commands_of_a_hit_are_handed_over_as_they_land_and_the_hit_ends_behind_its_last_check() {
+    let storage = storage_reading_ahead(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut taker = taker_of(&mut volume);
+    let record = two_commands(100);
+    place(&storage, &control, &record);
+    let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+    let mut out = Vec::with_capacity(8);
+    until_both_handed(&mut volume, &control, op, &mut out);
+    assert_eq!(free(&arena), BUFFERS - 2);
+    assert_eq!(take_all(&mut taker), 4, "one pass over both commands");
+    let ended = finish(&mut volume, &control, op, 0, &mut out, None);
+    assert_eq!(ended.status, Some(ReadStatus::Complete));
+    assert_eq!(ended.bytes, record.payload);
+    let third = record.layout.chunk(2).expect("in range").start;
+    assert_eq!(
+        ended.ranges,
+        [0..third, third..record.payload.len() as u64],
+        "each command's chunks leave behind its own compare, in the commands' order"
+    );
+    assert!(!taker.take_one(), "the second command took no later job");
+    assert_eq!(
+        volume.report().validated_bytes,
+        record.layout.header_bytes() as u64
+    );
+    assert_eq!((free(&arena), volume.hit_jobs_out()), (BUFFERS, 0));
+}
+
+#[test]
+fn a_chunk_altered_in_either_command_ends_the_hit_there_and_the_other_command_s_job_comes_back() {
+    for index in [0, 3] {
+        let storage = storage_reading_ahead(2);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let mut taker = taker_of(&mut volume);
+        let record = two_commands(101 + u64::from(index));
+        place_bytes(&storage, &control, &record, &altered(&record, index));
+        let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+        let mut out = Vec::with_capacity(8);
+        until_both_handed(&mut volume, &control, op, &mut out);
+        assert_eq!(take_all(&mut taker), 4);
+        let ended = finish(&mut volume, &control, op, 0, &mut out, None);
+        assert_eq!(
+            ended.status,
+            Some(ReadStatus::ChunkMismatch { index }),
+            "chunk {index}"
+        );
+        let upto = record.layout.chunk(index).expect("in range").start as usize;
+        assert_eq!(ended.bytes, record.payload[..upto], "chunk {index}");
+        step(&mut volume, &control, 0, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(
+            (volume.read_drained(op), free(&arena), volume.hit_jobs_out()),
+            (true, BUFFERS, 0),
+            "chunk {index}"
+        );
+        assert_eq!(volume.report().chunk_mismatch, 1);
+    }
+}
+
+#[test]
+fn a_cancelled_hit_keeps_the_bytes_of_both_commands_until_each_job_is_back() {
+    let storage = storage_reading_ahead(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut taker = taker_of(&mut volume);
+    let record = two_commands(110);
+    place(&storage, &control, &record);
+    let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+    let mut out = Vec::with_capacity(8);
+    until_both_handed(&mut volume, &control, op, &mut out);
+    assert_eq!(volume.cancel_read(op), Ok(()));
+    step(&mut volume, &control, 0, &mut out);
+    assert_eq!(dones(&mut out), [(op, ReadStatus::Cancelled)]);
+    let held = |volume: &TestVolume<'_, '_>| {
+        (volume.read_drained(op), free(&arena), volume.hit_jobs_out())
+    };
+    assert_eq!(held(&volume), (false, BUFFERS - 2, 2));
+    let ahead = |volume: &TestVolume<'_, '_>| -> Option<Vec<u8>> {
+        let record = volume.reads.get(op.slot, op.generation)?;
+        match &record.ahead.iter().next()?.arrived {
+            Some(Ok(lent)) => Some(lent.held().bytes().to_vec()),
+            _ => None,
+        }
+    };
+    let first = lent_bytes(&volume, op).expect("the first command's bytes");
+    let second = ahead(&volume).expect("the bytes of the command ahead");
+    assert_eq!(first, record.bytes[..first.len()]);
+    assert_eq!(second, record.bytes[first.len()..][..second.len()]);
+    assert!(taker.take_one() && taker.take_one(), "the first job");
+    step(&mut volume, &control, 0, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(
+        held(&volume),
+        (false, BUFFERS - 1, 1),
+        "the second job is still out"
+    );
+    assert_eq!(ahead(&volume), Some(second));
+    assert_eq!(take_all(&mut taker), 2);
+    step(&mut volume, &control, 0, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(held(&volume), (true, BUFFERS, 0));
+}
+
+#[test]
+fn a_cancel_between_the_two_commands_terminals_keeps_the_first_command_s_bytes_at_the_checker() {
+    let storage = storage_reading_ahead(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut taker = taker_of(&mut volume);
+    let record = two_commands(120);
+    place(&storage, &control, &record);
+    let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    let second = last_submitted(&control);
+    control.hold(second);
+    let mut out = Vec::with_capacity(8);
+    until_handed(&mut volume, &control, &mut out);
+    assert!(taker.take_one(), "the checker is inside the first job");
+    assert_eq!(volume.cancel_read(op), Ok(()));
+    step(&mut volume, &control, 0, &mut out);
+    assert_eq!(dones(&mut out), [(op, ReadStatus::Cancelled)]);
+    let pool = |arena: &BufferArena<TestPlatform>| {
+        let pool = arena.report(PoolKind::ReadResponse);
+        (pool.free, pool.quarantined)
+    };
+    let first = lent_bytes(&volume, op).expect("the first command's bytes stay");
+    assert_eq!(first, record.bytes[..first.len()]);
+    assert_eq!(
+        (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
+        ((BUFFERS - 2, 1), 1, false),
+        "one buffer at the checker and one at the drive"
+    );
+    control.release(second);
+    for _ in 0..4 {
+        step(&mut volume, &control, 0, &mut out);
+    }
+    assert!(out.is_empty(), "the late terminal frees silently");
+    assert_eq!(
+        (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
+        ((BUFFERS - 1, 0), 1, false),
+        "the second command's buffer is back and the first job is still out"
+    );
+    assert_eq!(lent_bytes(&volume, op), Some(first));
+    assert!(taker.take_one(), "the first job's second chunk");
+    assert!(!taker.take_one(), "the cancelled command ahead took no job");
+    step(&mut volume, &control, 0, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(
+        (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
+        ((BUFFERS, 0), 0, true)
+    );
+}
+
+#[test]
+fn a_command_that_lands_ahead_of_the_current_one_is_handed_over_at_its_terminal_and_outlives_a_cancel()
+ {
+    let storage = storage_reading_ahead(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut taker = taker_of(&mut volume);
+    let record = record(0, 0, 5 * CHUNK + 100, SESSION, 130);
+    assert_eq!(
+        record.layout.chunk_count(),
+        6,
+        "premise: three commands of two chunks each"
+    );
+    place(&storage, &control, &record);
+    let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    let second = last_submitted(&control);
+    control.hold(second);
+    let mut out = Vec::with_capacity(8);
+    until_handed(&mut volume, &control, &mut out);
+    assert_eq!(take_all(&mut taker), 2);
+    step(&mut volume, &control, 0, &mut out);
+    assert_eq!(out.drain(..).count(), 1, "the first command's chunks");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    until_handed(&mut volume, &control, &mut out);
+    let pool = |arena: &BufferArena<TestPlatform>| {
+        let pool = arena.report(PoolKind::ReadResponse);
+        (pool.free, pool.quarantined)
+    };
+    assert_eq!(
+        pool(&arena),
+        (BUFFERS - 2, 0),
+        "the second command is at the drive and the third at the checker"
+    );
+    let ahead = |volume: &TestVolume<'_, '_>| -> Option<Vec<u8>> {
+        let record = volume.reads.get(op.slot, op.generation)?;
+        record.ahead.iter().find_map(|ahead| match &ahead.arrived {
+            Some(Ok(lent)) => Some(lent.held().bytes().to_vec()),
+            _ => None,
+        })
+    };
+    let third = ahead(&volume).expect("the third command's bytes");
+    assert_eq!(third, record.bytes[4 * CHUNK as usize..][..third.len()]);
+    assert_eq!(volume.cancel_read(op), Ok(()));
+    step(&mut volume, &control, 0, &mut out);
+    assert_eq!(dones(&mut out), [(op, ReadStatus::Cancelled)]);
+    assert_eq!(
+        (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
+        ((BUFFERS - 2, 1), 1, false)
+    );
+    control.release(second);
+    for _ in 0..4 {
+        step(&mut volume, &control, 0, &mut out);
+    }
+    assert!(out.is_empty(), "the late terminal frees silently");
+    assert_eq!(
+        (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
+        ((BUFFERS - 1, 0), 1, false),
+        "the third command's job is still out"
+    );
+    assert_eq!(ahead(&volume), Some(third));
+    assert_eq!(take_all(&mut taker), 2);
+    step(&mut volume, &control, 0, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(
+        (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
+        ((BUFFERS, 0), 0, true)
+    );
 }
