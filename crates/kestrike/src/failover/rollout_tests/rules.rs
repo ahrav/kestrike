@@ -1195,6 +1195,59 @@ fn a_refused_rebuild_closes_the_gate_and_a_logged_row_needs_its_admission_report
     assert_eq!(held.rebuild([foreign], [], None, world.now_us), Ok(()));
 }
 
+/// A rebuild refuses `Malformed` a logged row whose admission report reads a boot of sixteen zero bytes or a sequence
+/// of 0, a transfer's as a restart's, and the gate stays unrebuilt. Under the smallest pair that the report's reader
+/// accepts, taken from a report that its writer sealed, the same row rebuilds the gate.
+#[test]
+fn a_rebuild_refuses_a_logged_row_whose_admission_report_no_accepted_report_gives() {
+    use crate::failover::report::tests::writer_for;
+    use crate::failover::report::{Reader, ReportKey};
+    let mut world = solo();
+    let mut first = gate();
+    let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
+    let action = admitted.admitted[0];
+    let (boot, sequence) = action.seen.unwrap();
+    assert!(boot != [0; 16] && sequence >= 1, "{boot:?} {sequence}");
+    let (key, mut least) = ([7; 32], [0; 16]);
+    least[15] = 1;
+    let build = BuildIdentity {
+        era: ERA,
+        digest: None,
+    };
+    let state = unobserved(build, unavailable_headroom());
+    let sealed = writer_for(action.host, &key, least, core::num::NonZeroU64::MIN)
+        .seal(&state, &[], 0, 0)
+        .unwrap();
+    let report = Reader::default()
+        .accept(&sealed, |_| Some(ReportKey::derive(&key)))
+        .unwrap();
+    assert_eq!((report.writer.boot, report.sequence), (least, 1));
+    let malformed = Err(RebuildError::Malformed(action.id));
+    let under = |boot, sequence| Action {
+        seen: Some((boot, sequence)),
+        ..action
+    };
+    let transfer = Action {
+        kind: ActionKind::Transfer { target: host(3) },
+        ..under([0; 16], sequence)
+    };
+    let least = under(report.writer.boot, report.sequence);
+    let rows = [
+        ("a zero boot", under([0; 16], sequence), malformed),
+        ("sequence 0", under(boot, 0), malformed),
+        ("a zero boot and sequence 0", under([0; 16], 0), malformed),
+        ("a transfer under a zero boot", transfer, malformed),
+        ("the smallest accepted pair", least, Ok(())),
+    ];
+    let read = rows.map(|(name, logged, _)| {
+        let mut restarted = Gate::new(bounds());
+        let rebuilt = restarted.rebuild([logged], [], None, world.now_us);
+        (name, rebuilt, restarted.rebuilt())
+    });
+    let expected = rows.map(|(name, _, rebuilt)| (name, rebuilt, rebuilt.is_ok()));
+    assert_eq!(read, expected);
+}
+
 #[test]
 fn a_retry_waits_while_the_record_moved_off_the_action_s_tenure() {
     let mut world = solo();

@@ -2265,7 +2265,8 @@ impl Gate {
                 return Err(RebuildError::Length);
             }
             let (_, _, attempts) = action.shard;
-            if !action.well_formed() || action.seen.is_none() || attempts > ATTEMPTS_MAX {
+            let reported = action.seen.is_some_and(reportable);
+            if !action.well_formed() || !reported || attempts > ATTEMPTS_MAX {
                 return Err(RebuildError::Malformed(action.id));
             }
             let logged_us = action.admitted_us;
@@ -5827,6 +5828,10 @@ fn rebooted(action: &Action, observation: &Observation<'_>) -> bool {
 fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
     let report = observation.host(host)?.report?;
     Some((report.writer.boot, report.sequence))
+}
+
+fn reportable((boot, sequence): ([u8; 16], u64)) -> bool {
+    boot != [0; 16] && sequence >= 1
 }
 
 fn saved(record: &ShardRecord) -> bool {
