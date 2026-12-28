@@ -103,11 +103,33 @@ pub(crate) struct SimStore {
     pub(crate) flips: Vec<u64>,
     /// The store counts each read and write on receipt, regardless of arm or outcome.
     requests: BTreeMap<Key, u64>,
-    /// While set, the requests of one [`Store::read_all`] or [`Store::write_all`] call reach the store in an order
-    /// drawn from this generator. Each request takes the next scheduled arm on arrival, and the results return in
-    /// the call's order.
     #[cfg(test)]
     pub(crate) shuffled: Option<crate::storage::seeded::SplitMix64>,
+    #[cfg(test)]
+    pub(crate) arm_at: Option<(u64, Arm)>,
+    #[cfg(test)]
+    pub(crate) release_at: Option<u64>,
+    #[cfg(test)]
+    pub(crate) stale_left: u8,
+    #[cfg(test)]
+    pub(crate) stale_hit: Option<Key>,
+    #[cfg(test)]
+    pub(crate) met: Option<Met>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetWrite {
+    pub(crate) key: Key,
+    pub(crate) write: Write,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Met {
+    pub(crate) late: MetWrite,
+    pub(crate) arm: Arm,
+    pub(crate) between: Option<MetWrite>,
 }
 
 impl SimStore {
@@ -130,6 +152,16 @@ impl SimStore {
             requests: BTreeMap::new(),
             #[cfg(test)]
             shuffled: None,
+            #[cfg(test)]
+            arm_at: None,
+            #[cfg(test)]
+            release_at: None,
+            #[cfg(test)]
+            stale_left: 0,
+            #[cfg(test)]
+            stale_hit: None,
+            #[cfg(test)]
+            met: None,
         }
     }
 
@@ -211,6 +243,59 @@ impl SimStore {
     #[cfg(test)]
     pub(crate) fn writer(&self, key: &Key, at: usize) -> Option<u64> {
         self.writers.get(key)?.get(at).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn land_waiting(&mut self) -> Vec<Outcome> {
+        let mut landed = self.release();
+        while let Some((key, write)) = self.held.pop_front() {
+            let serial = self
+                .held_serials
+                .pop_front()
+                .expect("a held write's serial");
+            landed.push(self.apply(&key, &write, serial, false));
+        }
+        landed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drop_waiting(&mut self) {
+        self.held.clear();
+        self.parked.clear();
+        self.held_serials.clear();
+        self.parked_serials.clear();
+    }
+
+    #[cfg(test)]
+    fn fill_between(&mut self, key: &Key, write: &Write) {
+        let Some(met) = self.met.as_mut() else {
+            return;
+        };
+        if met.between.is_none() {
+            met.between = Some(MetWrite {
+                key: *key,
+                write: write.clone(),
+            });
+        }
+    }
+
+    #[cfg(test)]
+    fn note_arm(&mut self, key: &Key, write: &Write, arm: Arm) {
+        if self.met.is_none() && !matches!(arm, Arm::Pass) {
+            self.met = Some(Met {
+                late: MetWrite {
+                    key: *key,
+                    write: write.clone(),
+                },
+                arm,
+                between: None,
+            });
+            return;
+        }
+        let same = self.met.as_ref().is_some_and(|met| met.late.key == *key);
+        if same {
+            self.fill_between(key, write);
+        }
     }
 
     /// The parked writes, in the order [`SimStore::release`] applies them.
@@ -309,6 +394,17 @@ impl SimStore {
 impl Store for SimStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         *self.requests.entry(*key).or_default() += 1;
+        #[cfg(test)]
+        if self.stale_left > 0
+            && self
+                .history
+                .get(key)
+                .is_some_and(|versions| versions.len() >= 2)
+        {
+            self.stale_left -= 1;
+            self.stale_hit = Some(*key);
+            self.schedule_next(Arm::StaleCurrentRead);
+        }
         let arm = self.arm();
         let versions = self.history.get(key).map_or(&[][..], Vec::as_slice);
         match arm {
@@ -329,8 +425,20 @@ impl Store for SimStore {
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         *self.requests.entry(*key).or_default() += 1;
         self.received += 1;
+        #[cfg(test)]
+        if let Some((at, arm)) = self.arm_at
+            && self.received == at
+        {
+            self.schedule_next(arm);
+            self.arm_at = None;
+        }
         let before = self.commit_count(key);
         let outcome = self.reply(key, write);
+        #[cfg(test)]
+        if self.release_at == Some(self.received) {
+            self.release_at = None;
+            let _landed = self.release();
+        }
         if let Outcome::Committed(version) = outcome {
             *self.replied.entry(*key).or_default() += 1;
             // The reply names this write's commit when the key's last version is the one it returned.
@@ -374,7 +482,10 @@ impl Store for SimStore {
 impl SimStore {
     fn reply(&mut self, key: &Key, write: &Write) -> Outcome {
         let serial = self.received;
-        match self.arm() {
+        let arm = self.arm();
+        #[cfg(test)]
+        self.note_arm(key, write, arm);
+        match arm {
             Arm::Delay => {
                 self.held.push_back((*key, write.clone()));
                 self.held_serials.push_back(serial);

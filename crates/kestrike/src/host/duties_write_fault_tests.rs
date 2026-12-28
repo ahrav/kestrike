@@ -15,6 +15,7 @@ use super::step_tests::{
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
 use super::{Duties, Linked};
 use crate::failover::planned::Kind;
+use crate::failover::records::{CoveragePage, Record};
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
 use crate::failover::report::{
     Ended, ExitStatus, Gauge, Metadata, Phase, RecoveryStatus, Resume, VolumeEntry,
@@ -43,8 +44,10 @@ use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{DeviceStatus, Operation};
 use crate::storage::gate_fixture::Control;
 use crate::storage::page_coverage::Interval;
+use crate::storage::page_coverage::decode_entries;
 use crate::storage::store::Client;
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, Met, Shared};
+use crate::storage::store::{Key, Write};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, object_key, region};
 use crate::storage::{
@@ -82,12 +85,19 @@ enum Span {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct StoreShot {
+    arm: Arm,
+    at: u64,
+    release_after: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Faulting {
     class: Class,
     from: u64,
     span: Span,
     status: DeviceStatus,
-    store: Option<Arm>,
+    store: Option<StoreShot>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -341,6 +351,12 @@ impl<'w> Mutations<'w> {
         (serial, probed): (u64, Option<u8>),
     ) {
         let keys: Vec<u8> = KEYS.collect();
+        if self.target.is_none() && agenda_active() {
+            match take_agenda() {
+                Some(n) => self.target = Some((n, body(n, serial))),
+                None => return,
+            }
+        }
         if self.target.is_none() {
             let drawn = choices.next(keys.len() as u64) as usize;
             let covered = |n: &u8| self.covered & (1 << *n) != 0;
@@ -510,6 +526,7 @@ fn tenure(
                     let class = class_of(device.start());
                     *writes.entry(class).or_insert(0_u64) += 1;
                     let at = turn_now.get();
+                    note_device(at, class);
                     let Some(fault) = (plan.fault)
                         .filter(|fault| fault.class == class && at >= fault.from)
                     else {
@@ -527,10 +544,16 @@ fn tenure(
                         failed += 1;
                         first_failed.get_or_insert(at);
                         failing.set(true);
-                        if let Some(arm) = fault.store
+                        if let Some(shot) = fault.store
                             && !store_sent.replace(true)
                         {
-                            requests.schedule(arm);
+                            let received = requests.0.borrow().received();
+                            let at = received.saturating_add(shot.at);
+                            let mut store = requests.0.borrow_mut();
+                            store.arm_at = Some((at, shot.arm));
+                            if matches!(shot.arm, Arm::Hold) && shot.release_after > 0 {
+                                store.release_at = Some(at.saturating_add(shot.release_after));
+                            }
                         }
                     }
                 }
@@ -601,6 +624,7 @@ fn tenure(
                 }
             },
             |owner, now| {
+                note_step(turn_now.get(), requests.0.borrow().received());
                 if let Some(shown) = rebased.take() {
                     *held = shown;
                 }
@@ -871,6 +895,48 @@ fn prefix_behind(
             again.warm
         )),
     }
+}
+
+struct Noted {
+    device: Vec<(u64, Class)>,
+    /// Each owner step records `(turn, store writes already received)`.
+    steps: Vec<(u64, u64)>,
+}
+
+thread_local! {
+    static NOTED: RefCell<Option<Noted>> = const { RefCell::new(None) };
+    static AGENDA: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+fn agenda_active() -> bool {
+    AGENDA.with(|agenda| agenda.borrow().is_some())
+}
+
+fn take_agenda() -> Option<u8> {
+    AGENDA.with(|agenda| {
+        let mut agenda = agenda.borrow_mut();
+        let keys = agenda.as_mut()?;
+        if keys.is_empty() {
+            return None;
+        }
+        Some(keys.remove(0))
+    })
+}
+
+fn note_device(turn: u64, class: Class) {
+    NOTED.with(|noted| {
+        if let Some(noted) = noted.borrow_mut().as_mut() {
+            noted.device.push((turn, class));
+        }
+    });
+}
+
+fn note_step(turn: u64, received: u64) {
+    NOTED.with(|noted| {
+        if let Some(noted) = noted.borrow_mut().as_mut() {
+            noted.steps.push((turn, received));
+        }
+    });
 }
 
 const ROLLS: Plan = Plan::of(NEVER, true, 3_000);
@@ -1796,13 +1862,21 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
 }
 
 fn beside(class: Class, arm: Arm) -> Plan {
+    shot(class, 5, arm, 1, 0)
+}
+
+fn shot(class: Class, from: u64, arm: Arm, at: u64, release_after: u64) -> Plan {
     Plan {
         fault: Some(Faulting {
             class,
-            from: 5,
+            from,
             span: Span::Block { results: 1 },
             status: DeviceStatus::Kernel(-5),
-            store: Some(arm),
+            store: Some(StoreShot {
+                arm,
+                at,
+                release_after,
+            }),
         }),
         ..ROLLS
     }
@@ -1878,4 +1952,444 @@ fn control_flipped_payload_bytes_fail_the_restart_beside_a_delayed_store_answer(
         Ok(_) => panic!("flipped payload bytes fail the restart's judgment"),
     };
     assert!(failure.contains("served"), "{failure}");
+}
+
+fn covered_rolls() -> Plan {
+    Plan {
+        cover: true,
+        ..ROLLS
+    }
+}
+
+fn counted_window(seed: u64) -> Vec<(Class, u64, u64)> {
+    NOTED.with(|noted| {
+        *noted.borrow_mut() = Some(Noted {
+            device: Vec::new(),
+            steps: Vec::new(),
+        });
+    });
+    let mut world = World::seeded(seed);
+    let _ran = world.run(Identity::owner(), covered_rolls());
+    let noted = NOTED.with(|noted| noted.borrow_mut().take().expect("the notes"));
+    let final_received = world.volume.0.0.borrow().received();
+    let mut rows = Vec::new();
+    for class in [Class::Unit, Class::Journal, Class::Payload] {
+        let mut turns = Vec::new();
+        for (turn, of) in &noted.device {
+            if *of == class && !turns.contains(turn) {
+                turns.push(*turn);
+            }
+        }
+        for turn in turns {
+            let baseline = (noted.steps.iter())
+                .find(|(at, _)| *at == turn)
+                .map(|(_, received)| *received);
+            let remaining = final_received.saturating_sub(baseline.unwrap_or(final_received));
+            if remaining > 0 {
+                rows.push((class, turn, remaining));
+            }
+        }
+    }
+    rows
+}
+
+#[derive(Clone, Copy)]
+struct Hist {
+    seed: u64,
+    class: Class,
+    turn: u64,
+    at: u64,
+    arm: Arm,
+    release_after: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meet {
+    Retry,
+    Newer,
+    OtherKey,
+}
+
+fn page_keys(write: &Write) -> Option<BTreeSet<[u8; 32]>> {
+    let bytes = match write {
+        Write::Create(value) | Write::Exact { value, .. } => value.as_slice(),
+    };
+    let page = CoveragePage::decode(bytes).ok()?;
+    let entries = decode_entries(&page.entries)?;
+    Some(entries.into_iter().map(|(key, _)| key).collect())
+}
+
+fn meet_fact(met: Option<&Met>) -> &'static str {
+    let Some(met) = met else {
+        return "no-arm";
+    };
+    let Some(between) = met.between.as_ref() else {
+        return "no-between";
+    };
+    if met.late.key != between.key {
+        return "other-record";
+    }
+    if met.late.write == between.write {
+        return "retry";
+    }
+    match met.late.key {
+        Key::Page(_, _) => match (page_keys(&met.late.write), page_keys(&between.write)) {
+            (None, _) | (_, None) => "page-decode-fail",
+            (Some(late), Some(next)) if late != next => "other-key",
+            _ => "page-same-keys",
+        },
+        Key::Shard(_) => "shard",
+        Key::Volume(_) => "volume",
+        Key::Standbys(_) => "standbys",
+        Key::Replacement(_) => "replacement",
+    }
+}
+
+fn kind_name(key: &Key) -> &'static str {
+    match key {
+        Key::Shard(_) => "shard",
+        Key::Volume(_) => "volume",
+        Key::Page(_, _) => "page",
+        Key::Standbys(_) => "standbys",
+        Key::Replacement(_) => "replacement",
+    }
+}
+fn classify(met: &Met) -> Option<Meet> {
+    match meet_fact(Some(met)) {
+        "retry" => Some(Meet::Retry),
+        "other-key" => Some(Meet::OtherKey),
+        "page-same-keys" | "shard" | "volume" | "standbys" | "replacement" => Some(Meet::Newer),
+        _ => None,
+    }
+}
+
+fn quiet(store: &Shared) {
+    let mut store = store.0.borrow_mut();
+    store.arm_at = None;
+    store.release_at = None;
+    store.stale_left = 0;
+    store.met = None;
+}
+
+fn live(ran: &Ran) -> bool {
+    let ready = |entry: &VolumeEntry| entry.readiness == Some(Readiness::Live);
+    ran.entries.iter().any(ready)
+        || ran
+            .statuses
+            .iter()
+            .any(|status| status.entry.is_some_and(|entry| ready(&entry)))
+}
+
+fn change_head(states: &[(u64, Held)], warm: &Held, n: u8) -> Option<u64> {
+    let mut prev = warm.get(&n).cloned();
+    let mut head = None;
+    for (at, held) in states {
+        let now = held.get(&n).cloned();
+        if now != prev {
+            head = Some(*at);
+            prev = now;
+        }
+    }
+    head
+}
+
+fn promises(behind: &Ran, again: &Ran, warm: &Held) -> Result<(), String> {
+    if !again.warm || !again.odd.is_empty() || again.served.len() != 12 || !live(again) {
+        return Err(format!(
+            "restart warm {} odd {:?} served {} live {} exit {:?}",
+            again.warm,
+            again.odd,
+            again.served.len(),
+            live(again),
+            again.exit
+        ));
+    }
+    let last = behind.states.last().map(|(_, held)| held).unwrap_or(warm);
+    for n in KEYS {
+        let wanted = last.get(&n);
+        let got = again.served.get(&n).cloned().flatten();
+        match (wanted, got) {
+            (Some(bytes), Some(got)) if &got == bytes => {}
+            (Some(_), Some(_)) => return Err(format!("object {n} served an older body")),
+            (None, Some(_)) => return Err(format!("object {n} came back")),
+            (None, None) => {}
+            (Some(_), None) => {
+                let tail =
+                    change_head(&behind.states, warm, n).is_some_and(|head| head >= behind.durable);
+                if !tail {
+                    return Err(format!("object {n} missed a durable fill"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn open_on(
+    volume: (Shared, Media),
+    registry: Control,
+    held: Held,
+    behind: &Ran,
+    warm: &Held,
+) -> Result<(), String> {
+    let mut world = World {
+        volume,
+        registry,
+        held,
+        choices: Choices::of(0),
+    };
+    let plan = Plan {
+        label: Some(Ended::from(&behind.exit)),
+        ..Plan::of(NEVER, true, 0)
+    };
+    let again = world.run(Identity::owner(), plan);
+    promises(behind, &again, warm)
+}
+
+fn touched_keys(warm: &Held, ran: &Ran) -> Vec<u8> {
+    let last = ran.states.last().map(|(_, held)| held).unwrap_or(warm);
+    KEYS.filter(|n| warm.get(n) != last.get(n)).collect()
+}
+
+fn follow_up(
+    volume: (Shared, Media),
+    registry: Control,
+    held: Held,
+    behind: &Ran,
+    warm: &Held,
+) -> Result<(), String> {
+    let keys = touched_keys(warm, behind);
+    AGENDA.with(|agenda| *agenda.borrow_mut() = Some(keys));
+    let mut world = World {
+        volume,
+        registry,
+        held: held.clone(),
+        choices: Choices::of(1),
+    };
+    let ran = world.run(Identity::owner(), Plan::of(NEVER, true, 40));
+    AGENDA.with(|agenda| *agenda.borrow_mut() = None);
+    world.volume.0.0.borrow_mut().land_waiting();
+    quiet(&world.volume.0);
+    let volume = (world.volume.0.clone(), world.volume.1.clone());
+    open_on(
+        volume,
+        world.registry.clone(),
+        world.held.clone(),
+        &ran,
+        &held,
+    )
+}
+
+fn run_hist(hist: Hist) -> Result<(Option<Meet>, &'static str), String> {
+    let mut world = World::seeded(hist.seed);
+    let warm = world.held.clone();
+    let mut plan = shot(hist.class, hist.turn, hist.arm, hist.at, hist.release_after);
+    plan.cover = true;
+    let ran = world.run(Identity::owner(), plan);
+    if ran.failed != 1 {
+        return Err(format!(
+            "device {:?} t{} {:?} failed {}",
+            hist.class, hist.turn, hist.arm, ran.failed
+        ));
+    }
+    let met = world.volume.0.0.borrow().met.clone();
+    let fact = meet_fact(met.as_ref());
+    let kind = met.as_ref().and_then(classify);
+    let registry = world.registry.clone();
+    let held = world.held.clone();
+    let (store, media) = (&world.volume.0, &world.volume.1);
+    let applied = copied_store(store);
+    applied.0.borrow_mut().land_waiting();
+    quiet(&applied);
+    open_on(
+        (applied, copied_media(media)),
+        registry.clone(),
+        held.clone(),
+        &ran,
+        &warm,
+    )
+    .map_err(|error| format!("applied: {error}"))?;
+    let dropped = copied_store(store);
+    dropped.0.borrow_mut().drop_waiting();
+    quiet(&dropped);
+    open_on(
+        (dropped, copied_media(media)),
+        registry.clone(),
+        held.clone(),
+        &ran,
+        &warm,
+    )
+    .map_err(|error| format!("dropped: {error}"))?;
+    let follow = copied_store(store);
+    quiet(&follow);
+    follow_up((follow, copied_media(media)), registry, held, &ran, &warm)
+        .map_err(|error| format!("follow: {error}"))?;
+    Ok((kind, fact))
+}
+
+fn judgment(error: &str) -> bool {
+    error.starts_with("applied:") || error.starts_with("dropped:") || error.starts_with("follow:")
+}
+
+fn control_arm(arm: Arm, rows: &[(Class, u64, u64)]) -> Result<(), String> {
+    let Some((class, turn, remaining)) = rows.iter().find(|(class, _, _)| *class == Class::Payload)
+    else {
+        return Err("no payload turn".to_owned());
+    };
+    let mut saw = None;
+    for at in 1..=*remaining {
+        let hist = Hist {
+            seed: 1,
+            class: *class,
+            turn: *turn,
+            at,
+            arm,
+            release_after: 0,
+        };
+        match run_hist(hist) {
+            Err(error) if judgment(&error) => {
+                saw = Some(error);
+                break;
+            }
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+    }
+    saw.map(|_| ())
+        .ok_or_else(|| format!("{arm:?} stayed green"))
+}
+
+fn control_double() -> Result<(), String> {
+    let mut world = World::seeded(1);
+    let warm = world.held.clone();
+    let ran = world.run(Identity::owner(), covered_rolls());
+    let shared = world.volume.0.clone();
+    let media = world.volume.1.clone();
+    let registry = world.registry.clone();
+    let held = world.held.clone();
+    let planted = {
+        let store = shared.0.borrow();
+        let key = store
+            .keys()
+            .copied()
+            .find(|key| matches!(key, Key::Shard(_)))
+            .ok_or("no shard")?;
+        let versions = store.versions(&key);
+        if versions.len() < 2 {
+            return Err("one shard version".to_owned());
+        }
+        let newest_bytes = versions[versions.len() - 1].value.clone();
+        let expect = versions[versions.len() - 1].version;
+        let value = versions[0].value.clone();
+        (key, Write::Exact { expect, value }, newest_bytes)
+    };
+    let copy = copied_store(&shared);
+    {
+        let mut store = copy.0.borrow_mut();
+        let at = store.received().saturating_add(1);
+        store.arm_at = Some((at, Arm::DoubleWin));
+    }
+    let mut client = copy.clone();
+    let outcome = crate::storage::store::Store::write(&mut client, &planted.0, &planted.1);
+    let read = crate::storage::store::Store::read(&mut client, &planted.0);
+    let answered_newest = read
+        .ok()
+        .flatten()
+        .is_some_and(|item| item.value == planted.2);
+    if !answered_newest {
+        return Ok(());
+    }
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        open_on((copy, copied_media(&media)), registry, held, &ran, &warm)
+    }));
+    match opened {
+        Ok(Err(_)) | Err(_) => Ok(()),
+        Ok(Ok(())) => Err(format!("DoubleWin stayed green, write {outcome:?}")),
+    }
+}
+
+fn control_stale() -> Result<(), String> {
+    let mut world = World::seeded(1);
+    let warm = world.held.clone();
+    let ran = world.run(Identity::owner(), ROLLS);
+    let store = world.volume.0.clone();
+    store.0.borrow_mut().stale_left = 8;
+    let opened = open_on(world.volume, world.registry, world.held, &ran, &warm);
+    let hit = store
+        .0
+        .borrow()
+        .stale_hit
+        .map(|key| kind_name(&key).to_owned());
+    let left = store.0.borrow().stale_left;
+    match opened {
+        Err(_) => Ok(()),
+        Ok(()) => Err(format!(
+            "StaleCurrentRead stayed green, hit {hit:?}, left {left}"
+        )),
+    }
+}
+
+#[test]
+fn a_late_store_write_beside_one_failed_device_write_keeps_the_acknowledged_record() {
+    AGENDA.with(|agenda| *agenda.borrow_mut() = None);
+    let samples = [
+        (
+            Hist {
+                seed: 1,
+                class: Class::Journal,
+                turn: 4,
+                at: 10,
+                arm: Arm::Delay,
+                release_after: 0,
+            },
+            Meet::Retry,
+        ),
+        (
+            Hist {
+                seed: 1,
+                class: Class::Journal,
+                turn: 4,
+                at: 2,
+                arm: Arm::Delay,
+                release_after: 0,
+            },
+            Meet::Newer,
+        ),
+        (
+            Hist {
+                seed: 1,
+                class: Class::Journal,
+                turn: 4,
+                at: 1,
+                arm: Arm::Delay,
+                release_after: 0,
+            },
+            Meet::OtherKey,
+        ),
+    ];
+    for (hist, want) in samples {
+        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_hist(hist)));
+        match judged {
+            Ok(Ok((Some(kind), _))) if kind == want => {}
+            Ok(Ok((kind, _))) => panic!("met {kind:?}, wanted {want:?}"),
+            Ok(Err(error)) => panic!("{error}"),
+            Err(_) => panic!("the restart did not open"),
+        }
+    }
+}
+
+#[test]
+fn the_three_controls_fail_their_judgments() {
+    let rows = counted_window(1);
+    let lost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        control_arm(Arm::LostWrite, &rows)
+    }))
+    .unwrap_or(Ok(()));
+    let doubled =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(control_double)).unwrap_or(Ok(()));
+    let stale =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(control_stale)).unwrap_or(Ok(()));
+    assert!(lost.is_ok(), "lost {lost:?}");
+    assert!(doubled.is_ok(), "doubled {doubled:?}");
+    assert!(stale.is_ok(), "stale {stale:?}");
 }
