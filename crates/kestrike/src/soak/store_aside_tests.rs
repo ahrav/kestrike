@@ -161,6 +161,7 @@ fn marks(root: &Path) -> Vec<u8> {
 #[test]
 fn a_marked_stage_in_a_store_with_no_watermark_and_no_shard_record_refuses_the_run_whole() {
     use std::os::unix::fs::PermissionsExt;
+    let _live = crate::bind::fixture::Live::enter();
     let root = state("aside-last");
     let held = root.join("state");
     let store = held.join(STORE_DIR);

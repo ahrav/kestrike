@@ -6432,6 +6432,7 @@ fn a_second_stand_in_type_reader_on_one_thread_is_refused() {
 /// refuses.
 #[test]
 fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_its_lock_entry() {
+    let _live = super::fixture::Live::enter();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let state = crate::scratch::own_dir(&states(owner), "served-lock", 0o700);
     let meta = fs::metadata(&state).unwrap();

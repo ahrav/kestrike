@@ -3606,6 +3606,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     use super::super::cell::measure::UNSTOPPED;
     use super::super::cell::units::{Live, unit_name};
     use super::commands::{unused, wiped};
+    let _live = crate::bind::fixture::Live::enter();
     let cycle = custody::Cycle::new();
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let mappings = std::fs::read(dir.join("mappings")).unwrap();

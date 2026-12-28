@@ -77,6 +77,7 @@ fn a_read_that_fails_behind_the_open_is_no_absent_record() {
 /// The case rejects a start that goes on to its removal behind a failed read, a refusal that stands behind the sweep, and a link under `end` that a start still removes.
 #[test]
 fn a_start_whose_read_of_the_end_record_fails_is_refused_and_removes_nothing() {
+    let _live = Live::enter();
     let [(_, ready), (_, end)] = published_records();
     let held = String::from_utf8(end).unwrap();
     let held = held
