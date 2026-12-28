@@ -702,19 +702,37 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
     ] {
         refuses(&sealed(format), label, None, MetadataOutcome::OtherDevice);
     }
-    for label in [Pending(FORMAT), Committed(FORMAT)] {
+    for (label, held) in [
+        (Pending(FORMAT), false),
+        (Committed(FORMAT), false),
+        (Pending(FORMAT), true),
+        (Committed(FORMAT), true),
+    ] {
         let store = sealed(FORMAT);
+        let fill = b"\xA5NOBYTE\x5A".repeat(512);
+        if held {
+            store.borrow_mut()[12_288..16_384].copy_from_slice(&fill);
+        }
         let (outcome, commands) = attached(&store, label, None);
+        let candidates = || {
+            let reads = |start| 1 + usize::from(held && start == 12_288);
+            let each = super::sealed_sim_tests::CANDIDATES.into_iter();
+            each.flat_map(move |start| std::iter::repeat_n(start, reads(start)))
+        };
         let scanned = [0, 4096]
             .into_iter()
-            .chain(super::sealed_sim_tests::CANDIDATES)
-            .chain(super::sealed_sim_tests::CANDIDATES)
+            .chain(candidates())
+            .chain(candidates())
             .map(|start| (super::super::device::Operation::Read, start));
         let reset = [0, 4096].map(|start| (super::super::device::Operation::Write, start));
         assert_eq!(
             (outcome, commands),
             (MetadataOutcome::Open, scanned.chain(reset).collect()),
-            "{label:?}: the own roots reset behind two reads of each slot B candidate"
+            "{label:?}: the own roots reset behind two reads of each slot B candidate, and behind two more of a candidate that holds the fill of a first probe read ({held})"
+        );
+        assert!(
+            !held || store.borrow()[12_288..16_384] == fill[..],
+            "{label:?}: the candidate keeps its bytes"
         );
         let session = crate::storage::session_at(1, 7).get();
         let reset = Root {
@@ -748,6 +766,30 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
         Committed(FORMAT),
         Some(12_288),
         MetadataOutcome::SlotUnreadable { slot: Slot::B },
+    );
+    let (blank, mut unmoved) = (media(MEDIA), 0);
+    let ended = faulted(&blank, Committed(FORMAT), |_, start| {
+        use super::super::device::DeviceStatus;
+        let met = start == 12_288 && unmoved < 2;
+        unmoved += usize::from(met);
+        met.then_some(super::super::device::sim::Fault::Status(
+            DeviceStatus::Kernel(4096),
+        ))
+    });
+    let reads = [0, 4096, 8192, 12_288, 12_288];
+    assert_eq!(
+        ended,
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            reads
+                .map(|start| (super::super::device::Operation::Read, start))
+                .to_vec()
+        ),
+        "two reads of a candidate that report their whole length and move no byte end the open with no write"
+    );
+    assert!(
+        blank.borrow().iter().all(|&byte| byte == 0),
+        "the media is unchanged"
     );
 }
 
