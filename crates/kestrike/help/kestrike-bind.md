@@ -873,7 +873,7 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes, a release with no `--volume` that confirms under the owner lock that `mappings` is absent, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
+| 0 | go | A bind or a release that completes, a release with no `--volume` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
@@ -1423,7 +1423,9 @@ two lookups found neither entry, a release with no `--volume` prints
 `nothing to release: the state directory "<directory>" holds no mappings record`
 on standard output and exits 0, with the directory's bytes outside
 printable ASCII escaped between the quotes. The line shows that the
-directory recorded no binding at that read. It shows no device's driver:
+directory recorded no binding at that read. It shows no taken lock and no
+sweep of staging entries: the release that takes no lock prints the same
+line. It shows no device's driver:
 a device that a bind of another state directory moved stays where that
 bind left it. A link or any other entry at the record's name is refused
 with its `Mappings` line and exit 1, and a state directory that does not
@@ -1450,7 +1452,7 @@ override and no network state, leaves the directory's `bind.lock` and
 exits 0. The bind then runs in that directory as a first bind does. The
 release takes the state directory's lock, whose taking removes a whole or
 empty staging file of the directory's records as for every bind and
-release, and the lock of each recorded
+every release that takes the lock, and the lock of each recorded
 device, and refuses a device that the record of an `--other-state-dir`
 names, as every release does: on a host with other owners, give it their
 directories as the bind gives them. A release decides by the record it
@@ -1484,8 +1486,10 @@ ENI alone does, the release refuses with
 in the `vol-` form and the recorded volume as the record holds it, or
 `None`, keeps the record byte for byte, takes no device lock, reads
 no record of an `--other-state-dir`, writes no driver file and runs no
-command. Every release takes the state directory's lock ahead of its
-read, and the taking removes a whole or empty staging file of the
+command. Every release with `--volume` takes the state directory's lock
+ahead of its read, and so does every release with none in a directory
+that holds a `bind.lock` or an entry at `mappings`. The taking removes a
+whole or empty staging file of the
 directory's records whatever `--volume` names, so a release that then
 refuses has made that removal. When the named release's locked read
 finds no `mappings`, it refuses with `Mappings(Io(..))` of kind
