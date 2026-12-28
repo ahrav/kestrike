@@ -14,12 +14,13 @@ use crate::hardware_host::{self, BOOT_ID, Clocks, System};
 use crate::measure::input;
 use crate::measure::reader;
 use crate::measure::sha256;
-use crate::measure::workload::{Shape, Workload};
+use crate::measure::workload::Workload;
 use crate::process::{self, INTERRUPT};
 use crate::tools::measure_raw;
 
 const FILE_MAX_BYTES: u64 = 1 << 26;
 const IMAGE_MAX_BYTES: u64 = 1 << 30;
+const BEHIND_BYTES: u64 = 4096;
 const PAIRS_LEAST: u64 = 10;
 const PAIRS_MOST: u64 = 1_000;
 const BURST_S: u64 = 20;
@@ -210,11 +211,15 @@ struct Swept {
     condition: String,
 }
 
-fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept, String> {
+fn document(path: &Path) -> Result<(Vec<u8>, Doc), String> {
     let bytes = input::file(path, FILE_MAX_BYTES).map_err(|why| format!("{path:?}: {why}"))?;
     let value = reader::parse(&bytes).map_err(|fault| format!("{path:?}: {fault}"))?;
     let name = path.display().to_string();
-    let sweep = Doc { name, value };
+    Ok((bytes, Doc { name, value }))
+}
+
+fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept, String> {
+    let (bytes, sweep) = document(path)?;
     let (climb, per_s) = climb(metric, &sweep).map_err(|refusal| refusal.why)?;
     let rung = format!(
         "{climb}.rungs.{}",
@@ -245,6 +250,11 @@ fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept
     let span = sweep.number("drives.0.span_bytes")?;
     if span == 0 || span % (1 << 30) != 0 {
         return refused(format!("its span of {span} bytes is no whole count of GiB"));
+    }
+    if sweep.number("drives.0.bytes")? < span.saturating_add(BEHIND_BYTES) {
+        let why =
+            format!("its span leaves the owner under {BEHIND_BYTES} bytes of the drive behind it");
+        return refused(why);
     }
     let shape = [format!("{rung}.depth"), format!("{rung}.queues")];
     Ok(Swept {
@@ -287,9 +297,7 @@ fn worked(call: &Call, top: &Path) -> Result<Result<u8, String>, String> {
     let sizes =
         input::file(&top.join(&sizes), FILE_MAX_BYTES).map_err(|why| format!("{sizes}: {why}"))?;
     let kind = Workload::read(&sizes).map_err(|refusal| refusal.to_string())?;
-    let shape =
-        input::file(&call.shape, FILE_MAX_BYTES).map_err(|why| format!("--shape: {why}"))?;
-    let shape = Shape::read(&shape).map_err(|refusal| format!("--shape: {refusal}"))?;
+    let (_, shape) = document(&call.shape)?;
     let image = input::file(&call.measure, IMAGE_MAX_BYTES);
     let image = image.map_err(|why| format!("--measure: {why}"))?;
     let files = call.ceilings.iter().zip(&call.drives);
@@ -317,7 +325,7 @@ fn worked(call: &Call, top: &Path) -> Result<Result<u8, String>, String> {
         load: call.load,
         burst_s: call.burst_s,
         pairs: call.pairs,
-        read_ops: u64::from(shape.read_ops()),
+        read_ops: shape.number("read_ops")?,
     };
     let ceiling = Ceiling {
         per_s: least.per_s * swept.len() as f64,

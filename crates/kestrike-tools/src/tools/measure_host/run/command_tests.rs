@@ -44,7 +44,7 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
     let sizes = sha256::hex(b"sizes");
     let whole = format!(
         "{{\"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \"write_cache\": \"write through\", \
-         \"span_bytes\": 68719476736}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
+         \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
          \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \
@@ -63,6 +63,11 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
         ("write through", "write back", "reports write back"),
         ("fresh", "sustained", "under the condition sustained"),
         ("68719476736", "68719476737", "no whole count of GiB"),
+        (
+            "68719480832",
+            "68719480831",
+            "under 4096 bytes of the drive",
+        ),
         (sizes.as_str(), "0", "of another workload"),
         (
             "sequential-write",
