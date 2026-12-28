@@ -172,10 +172,12 @@ impl Journal {
             .saturating_mul(self.policy.paced_unit_ns().div_ceil(1_000));
         let shared_us = volume.unit_share_span(units.saturating_mul(2), fastest);
         let walks = (self.policy.n_max() as u64).div_ceil(u64::from(self.policy.walk_slots()));
-        let asked_us = walks
-            .saturating_mul(self.pace.turn_us)
-            .saturating_add(paced_us.max(shared_us));
-        let pass_us = u128::from(asked_us.max(self.pace.pass_us));
+        // The walk is estimated from the turn's length until a pass has been measured, as in the owner's duties.
+        let written_us = paced_us.max(shared_us);
+        let pass_us = u128::from(match self.pace.pass_us {
+            0 => (walks.saturating_mul(self.pace.turn_us)).saturating_add(written_us),
+            measured_us => measured_us.max(written_us),
+        });
         self.pace.lets = blocks_let_in(pass_us, seen).saturating_add(self.bounds.margin);
         let Store { possible, .. } = &self.store;
         let record = (true, cut);
