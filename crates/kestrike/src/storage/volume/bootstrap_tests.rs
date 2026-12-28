@@ -388,7 +388,14 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
         assert!(writes(&control).is_empty(), "{refused:?}");
         assert!(*store.borrow() == before, "{refused:?} left the media");
     }
-    // Two invalid slots under a label: `format` draws its own ID and returns the outcome, and `format_from` formats.
+}
+
+/// When both slots are invalid and the label state differs from `Labeled::Shared`, `format` is read-only and returns
+/// the bootstrap outcome. `format_from` formats the device with the caller-supplied ID.
+#[test]
+fn format_refuses_and_writes_nothing_under_a_label_state_other_than_shared_and_format_from_formats()
+{
+    let arena = arena();
     let store = media(MEDIA);
     let storage = plain(2);
     let (disk, control) = over(&store);
@@ -460,115 +467,138 @@ fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_re
 /// closes admission, installs and writes nothing, and a format request then refuses with that outcome: read 1 of the
 /// probe reads slot A, and read 2 reads slot B once read 1 succeeded. The probe with no failed read submits those two
 /// reads and waits unformatted, and the slots the refusals name across the sweep are the blocks of those reads, each
-/// once. A read that reports its whole length and moves no byte refuses as a read that reports a failure does: over
-/// zeroed media the bytes it leaves decode as an invalid slot, which would admit a format.
+/// once.
 #[test]
 fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() {
-    let arena = arena();
-    let probe = |(status, times): (DeviceStatus, usize), fault: Option<usize>| {
-        let store = media(MEDIA);
-        let before = store.borrow().clone();
-        let storage = plain(2);
-        let (disk, control) = over(&store);
-        let mut volume = attach(&storage, &arena, disk);
-        let mut faulted = Vec::new();
-        for _ in 0..64 {
-            if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
-                break;
-            }
-            let reads = submitted(&control, Operation::Read);
-            if let Some(n) = fault
-                && faulted.len() < times
-                && let Some(&(token, start)) = reads.get(n - 1 + faulted.len())
-            {
-                control.fault(token, Fault::Status(status));
-                faulted.push(start);
-            }
-            tick(&mut volume, &control);
-        }
-        let refuses = volume.metadata_outcome() != MetadataOutcome::Unformatted;
-        if refuses {
-            let refused = volume.metadata_outcome();
-            assert_eq!(
-                volume.readiness(),
-                State::Withheld,
-                "fault at read {fault:?}: the refusal withholds the attempt"
-            );
-            assert_eq!(
-                volume.format_from(fixture_format),
-                Err(refused),
-                "fault at read {fault:?}: a format refuses with the outcome"
-            );
-            for _ in 0..8 {
-                tick(&mut volume, &control);
-            }
-            assert_eq!(
-                owner_fixture::residents(&storage),
-                0,
-                "fault at read {fault:?}: nothing installed"
-            );
-        }
-        assert_eq!(
-            storage.is_closed(),
-            refuses,
-            "fault at read {fault:?}: a refused probe closes admission"
-        );
-        assert!(
-            writes(&control).is_empty(),
-            "fault at read {fault:?}: no write"
-        );
-        assert!(
-            *store.borrow() == before,
-            "fault at read {fault:?}: the media are unchanged"
-        );
-        (volume.metadata_outcome(), read_starts(&control), faulted)
-    };
-    let (failed, unmoved) = (DeviceStatus::Kernel(-5), DeviceStatus::Kernel(4096));
-    let (outcome, clean, _) = probe((failed, 1), None);
+    let (outcome, clean, _) = probe((FAILED, 1), None);
     assert_eq!(outcome, MetadataOutcome::Unformatted);
     assert_eq!(
-        clean,
-        [0, 4096, 0, 4096],
+        clean, CLEAN,
         "the clean probe reads slot A, then slot B, then each a second time"
     );
-    for n in 1..=clean.len() {
-        let (outcome, reads, fault) = probe((unmoved, 1), Some(n));
-        assert_eq!(fault, [clean[n - 1]], "read {n} alone moves no byte");
-        let mut again = clean.clone();
-        again.insert(n, clean[n - 1]);
+    refuses_at_each_position(FAILED, 1);
+}
+
+/// The probe retries once when a read reports its full length but leaves the buffer unchanged. If the retry fills the
+/// buffer, the probe resumes the clean read sequence. If the retry also leaves the buffer unchanged, the probe refuses
+/// `SlotUnreadable` as it does for a failed read: over zeroed media an unchanged buffer would decode as an invalid
+/// slot, which would admit a format.
+#[test]
+fn a_probe_read_that_moves_no_byte_is_read_once_more_and_refuses_slot_unreadable_where_that_read_moves_none()
+ {
+    for n in 1..=CLEAN.len() {
+        let (outcome, reads, fault) = probe((UNMOVED, 1), Some(n));
+        assert_eq!(fault, [CLEAN[n - 1]], "read {n} alone moves no byte");
+        let mut again = CLEAN.to_vec();
+        again.insert(n, CLEAN[n - 1]);
         assert_eq!(
             (outcome, reads),
             (MetadataOutcome::Unformatted, again),
             "read {n}: one further read of the range, which moves its bytes, and the probe goes on"
         );
     }
-    for (status, times) in [(failed, 1), (unmoved, 2)] {
-        let mut refused = Vec::new();
-        for (n, slot) in (1..=clean.len()).zip([Slot::A, Slot::B, Slot::A, Slot::B]) {
-            let (outcome, reads, fault) = probe((status, times), Some(n));
-            assert_eq!(
-                fault,
-                vec![clean[n - 1]; times],
-                "{status:?}, slot {slot:?}: its probe alone is faulted"
-            );
-            assert_eq!(
-                reads,
-                [&clean[..n], &fault[1..]].concat(),
-                "{status:?}, slot {slot:?}: no read of another range follows the failed probe"
-            );
-            let MetadataOutcome::SlotUnreadable { slot: named } = outcome else {
-                panic!(
-                    "{status:?}, slot {slot:?}: the probe refuses SlotUnreadable, not {outcome:?}"
-                );
-            };
-            assert_eq!(named, slot, "the refusal names the probed slot");
-            refused.push(named.block() * IO_UNIT as u64);
+    refuses_at_each_position(UNMOVED, 2);
+}
+
+/// `CLEAN` lists the read offsets in submission order for a successful probe.
+const CLEAN: [u64; 4] = [0, 4096, 0, 4096];
+const FAILED: DeviceStatus = DeviceStatus::Kernel(-5);
+/// A read of 4,096 bytes with this status reports its full length, and the simulated device leaves the buffer of a
+/// faulted read unchanged.
+const UNMOVED: DeviceStatus = DeviceStatus::Kernel(4096);
+
+/// `probe` attaches a blank device and applies `status` to up to `times` consecutive reads starting at the one-based
+/// read number `fault`. It returns the outcome, the start of each read and the starts of the faulted reads.
+fn probe(
+    (status, times): (DeviceStatus, usize),
+    fault: Option<usize>,
+) -> (MetadataOutcome, Vec<u64>, Vec<u64>) {
+    let arena = arena();
+    let store = media(MEDIA);
+    let before = store.borrow().clone();
+    let storage = plain(2);
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    let mut faulted = Vec::new();
+    for _ in 0..64 {
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+        let reads = submitted(&control, Operation::Read);
+        if let Some(n) = fault
+            && faulted.len() < times
+            && let Some(&(token, start)) = reads.get(n - 1 + faulted.len())
+        {
+            control.fault(token, Fault::Status(status));
+            faulted.push(start);
+        }
+        tick(&mut volume, &control);
+    }
+    let refuses = volume.metadata_outcome() != MetadataOutcome::Unformatted;
+    if refuses {
+        let refused = volume.metadata_outcome();
+        assert_eq!(
+            volume.readiness(),
+            State::Withheld,
+            "fault at read {fault:?}: the refusal withholds the attempt"
+        );
+        assert_eq!(
+            volume.format_from(fixture_format),
+            Err(refused),
+            "fault at read {fault:?}: a format refuses with the outcome"
+        );
+        for _ in 0..8 {
+            tick(&mut volume, &control);
         }
         assert_eq!(
-            refused, clean,
-            "{status:?}: the refusals name the slot of each read of the clean probe"
+            owner_fixture::residents(&storage),
+            0,
+            "fault at read {fault:?}: nothing installed"
         );
     }
+    assert_eq!(
+        storage.is_closed(),
+        refuses,
+        "fault at read {fault:?}: a refused probe closes admission"
+    );
+    assert!(
+        writes(&control).is_empty(),
+        "fault at read {fault:?}: no write"
+    );
+    assert!(
+        *store.borrow() == before,
+        "fault at read {fault:?}: the media are unchanged"
+    );
+    (volume.metadata_outcome(), read_starts(&control), faulted)
+}
+
+/// `refuses_at_each_position` runs a separate probe for each position in `CLEAN`, applying `status` to up to `times`
+/// consecutive reads starting at that position. Each probe refuses `SlotUnreadable` for the slot of that position and
+/// confines subsequent reads to the faulted range.
+fn refuses_at_each_position(status: DeviceStatus, times: usize) {
+    let mut refused = Vec::new();
+    for (n, slot) in (1..=CLEAN.len()).zip([Slot::A, Slot::B, Slot::A, Slot::B]) {
+        let (outcome, reads, fault) = probe((status, times), Some(n));
+        assert_eq!(
+            fault,
+            vec![CLEAN[n - 1]; times],
+            "{status:?}, slot {slot:?}: its probe alone is faulted"
+        );
+        assert_eq!(
+            reads,
+            [&CLEAN[..n], &fault[1..]].concat(),
+            "{status:?}, slot {slot:?}: no read of another range follows the failed probe"
+        );
+        let MetadataOutcome::SlotUnreadable { slot: named } = outcome else {
+            panic!("{status:?}, slot {slot:?}: the probe refuses SlotUnreadable, not {outcome:?}");
+        };
+        assert_eq!(named, slot, "the refusal names the probed slot");
+        refused.push(named.block() * IO_UNIT as u64);
+    }
+    assert_eq!(
+        refused, CLEAN,
+        "{status:?}: the refusals name the slot of each read of the clean probe"
+    );
 }
 
 #[test]
