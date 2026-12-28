@@ -3237,7 +3237,7 @@ fn a_body_older_than_the_floor_on_such_a_file_system_leaves_the_wait_open_until_
     assert!(reader.settled(&reading), "a start waits for no later trust");
 }
 
-/// A later write can share the segment's `ctime` within one coarse clock tick. Matching clock samples before the host opens and after `writer_stores_ordered` returns establish that the call ran within that tick.
+/// A later write can share the segment's `ctime` within one coarse clock tick. If the coarse clock matches `ctime` before the host opens and after `writer_stores_ordered` returns, the call ran within that tick and must return `false`. If `ctime` exceeds the initial clock sample, `writer_stores_ordered` must return `true` for the unchanged file and `false` after the next write.
 #[test]
 fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
     use std::os::unix::fs::MetadataExt;
@@ -3263,8 +3263,22 @@ fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
             assert!(reader.host_mut().writer_stores_ordered());
             return;
         }
+        if before < stamp {
+            assert!(
+                inside,
+                "the unchanged file keeps {stamp}, ahead of the coarse clock"
+            );
+            live.publish(2);
+            assert!(
+                !reader.host_mut().writer_stores_ordered(),
+                "a change behind the read of {stamp}, a time ahead of the coarse clock, carries another time"
+            );
+            return;
+        }
     }
-    panic!("premise: one round of 64 stands inside the coarse clock value that stamped its write");
+    panic!(
+        "premise: one round of 64 stands inside the coarse clock value that stamped its write, or carries a stamp ahead of that clock"
+    );
 }
 
 /// Unlinking or replacing `segment` changes the status-change time of the file the reader opened, so the next reading is `UnorderedWriter`. The reader's descriptor still gives generation 4, so each later reading is `NoWriterUpdate` while the path names generation 8.
