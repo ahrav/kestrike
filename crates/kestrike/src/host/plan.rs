@@ -120,13 +120,11 @@
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins, and for every sizing three blocks more, by which the root's unit
-//! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
-//! tenure publishes. With a one-nanosecond flush interval, the first poll after a block's first record seals the
+//! rounds the prefix up. With a one-nanosecond flush interval, the first poll after a block's first record seals the
 //! block: the records that one poll gathers, or that wait behind a journal write in flight, share a block, and
 //! one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
 //! eviction and an expiry are each a change, and each is recorded only behind the suffix's opening: the changes
-//! of a fresh tenure ahead of its first publication take no block. So the region bounds the blocks a tenure
-//! records and, for one client's changes behind the opening, their count. At the bound a PUT ends as failed for
+//! of a fresh tenure ahead of its first publication take no block. At the bound a PUT ends as failed for
 //! object pressure, and maintenance's removals are refused, until the tenure ends: by a roll, which is due 32
 //! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
 //! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
@@ -158,8 +156,6 @@
 //! - The plan rejects a sizing when the bound is zero. When the unit term is zero, one resident of `c` units
 //!   leaves fewer free units than the floor requires.
 //!   The check tests whether the free-unit floor holds with one maximum-size object resident.
-//! - The retired allowance is `2 * puts * largest + 1` units.
-//!   The allowance covers retired units until storage reclaims them.
 //! - An eviction's victim must fit the allowance
 //!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
 //!   the eviction's hand until storage reclaims the retired units.
@@ -193,7 +189,7 @@ use crate::net::{
 };
 
 use crate::storage::checkpoint::{
-    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS,
+    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
 };
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
@@ -241,14 +237,20 @@ const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
 /// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
 /// where one step fits the region.
 const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
-/// The changes of one tenure that the delta region is sized for, for each key of the configuration. A tenure's
-/// suffix holds at most the region's blocks from its own start, whatever it publishes, and under [`SUFFIX`] a
+/// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
+/// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
+/// low-unit mark on small volumes.
+const ALLOWANCE_SHARE: u64 = 128;
+/// Maintenance targets the greater of `slots - keys` and one free slot per `SLOT_SHARE` total slots, with the
+/// proportional target capped at `FREE_SLOTS_MOST`.
+const SLOT_SHARE: usize = 1024;
+const FREE_SLOTS_MOST: usize = 1024;
 const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grows with the entry \
     cap, `keys_max` and the spare slots, and with the units of `volume_bytes`, so fewer keys or a \
     smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner or a \
@@ -282,8 +284,7 @@ const ONE_LINK: usize = 14_336;
 /// The fewest buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it
 /// that the view keeps from data use. [`receive`] gives the pool's count.
 const RECEIVE: (u32, u32) = (1024, 600);
-/// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
-/// not named before, so the count bounds a tenure's publications.
+/// Checkpoint slots of the volume's layout, one above the format's least.
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
@@ -551,7 +552,7 @@ fn warm_terms(
     payload: usize,
     guard: usize,
     buffer_bytes: u32,
-    (side, backing): (usize, usize),
+    (side, backing, place): (usize, usize, usize),
 ) -> Option<usize> {
     let entries = layout.entries as usize;
     let limits = LoadLimits {
@@ -590,7 +591,8 @@ fn warm_terms(
         .and_then(|install| install.checked_add(read))
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
         .and_then(|sum| sum.checked_add(side))
-        .and_then(|sum| sum.checked_add(backing))?;
+        .and_then(|sum| sum.checked_add(backing))
+        .and_then(|sum| sum.checked_add(place))?;
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
@@ -737,14 +739,6 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
-/// The deployer sizes two storage terms from the PUT cap `puts`:
-///
-/// - The retired allowance is `2 * puts * largest + 1` units. Storage refuses every claim when retired units
-///   reach or exceed the allowance. With `2 * puts` maximum-size victims retired, a claim still meets the
-///   retired-unit limit.
-/// - The free-slot floor is the slots the keys do not take, so maintenance looks for a victim
-///   while occupied object slots exceed `keys`, counting `Filling` slots and slots with in-flight
-///   evictions as free.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
@@ -758,11 +752,15 @@ fn watermarked(
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
-    let retired = (u64::from(puts).checked_mul(2))
-        .and_then(|victims| victims.checked_mul(largest))
-        .and_then(|units| units.checked_add(1));
+    let payload = bare.geometry().payload_units();
+    let charges = |objects: u64| objects.checked_mul(2)?.checked_mul(largest)?.checked_add(1);
+    let retired = charges(u64::from(puts))
+        .zip(charges(removes_a_block()))
+        .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(requests) + 1).checked_mul(largest);
-    let free = config.volume.slot_count.checked_sub(keys);
+    let slots = config.volume.slot_count;
+    let free =
+        (slots.checked_sub(keys)).map(|spare| spare.max((slots / SLOT_SHARE).min(FREE_SLOTS_MOST)));
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -879,6 +877,8 @@ pub struct Plan {
     headroom: usize,
     budgets: u64,
     suffix: SuffixBounds,
+    /// The slots one walk turn of a capture pass visits.
+    walk_slots: u32,
 }
 
 impl Plan {
@@ -956,6 +956,7 @@ impl Plan {
             .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
         let shape = shaped.shape;
         let requests = Requests::of(&shaped, config.clients.len());
+        let walk_slots = AttachShape::walk_slots(kind);
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -1074,7 +1075,7 @@ impl Plan {
         let guard = storage.volume().recovery.input_bytes;
         // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
         // warm-start allowance.
-        let fixed = (side.used(), backing);
+        let fixed = (side.used(), backing, storage.place_bytes());
         let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
         let passes = pass_bytes(&layout);
         let (Some(allowance), Some(headroom)) = (
@@ -1117,6 +1118,7 @@ impl Plan {
             headroom,
             budgets,
             suffix,
+            walk_slots,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1193,6 +1195,10 @@ impl Plan {
         self.layout
     }
 
+    pub fn place_bytes(&self) -> usize {
+        self.storage.place_bytes()
+    }
+
     pub fn depth(&self) -> u16 {
         self.shaped.shape.table_depth
     }
@@ -1238,12 +1244,15 @@ impl Plan {
     }
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
-        let run_units = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
+        let pass = (
+            self.shaped.shape.buffer_bytes / IO_UNIT as u32,
+            self.walk_slots,
+        );
         Serving {
             plane: Some(plane),
             bounds: self.suffix,
             periods,
-            capture: Some((self.capture, EngineBudget::new(self.headroom), run_units)),
+            capture: Some((self.capture, EngineBudget::new(self.headroom), pass)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,

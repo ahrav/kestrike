@@ -564,6 +564,8 @@ mod ledger;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_deadline_oracle_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod place;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
 #[cfg(all(test, loom))]
 mod publication_model;
@@ -1156,6 +1158,8 @@ pub use coverage::{Advance, CoverageError, FeedContract, FeedError};
 pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::Native;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::WALK_SLOTS_MOST;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
