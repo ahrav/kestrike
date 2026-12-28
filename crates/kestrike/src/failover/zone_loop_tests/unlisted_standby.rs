@@ -829,6 +829,55 @@ enum Race {
     EndLandsLate,
 }
 
+fn end_planned(
+    cell: &mut Cell,
+    standby: Host,
+    successor: Host,
+    mut warm: impl FnMut(&mut Cell),
+) -> Survey {
+    use super::takeover_fence::nomination;
+    let record = cell.shard(1);
+    let (owner, active) = (record.owner, record.active);
+    let attaches = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == successor);
+    let ends =
+        |step: &Step| matches!(step, Step::End { host, fenced: true, .. } if *host == successor);
+    let designates =
+        |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
+    let named = instance(standby.get());
+    let mut withheld = false;
+    for _ in 0..240 {
+        let enrolled = cell.volume(1).enrolled(successor).is_some();
+        if enrolled && !cell.silent.contains(&owner.get()) {
+            cell.silent.push(owner.get());
+        }
+        if enrolled && !cell.listed(1).iter().any(|id| id == named.as_str()) {
+            cell.fixture.world.attach(active, named);
+        }
+        let entry = nomination(cell, None);
+        let mut mine = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        if mine.plan().steps.iter().any(ends) {
+            return mine;
+        }
+        warm(cell);
+        if !withheld && mine.plan().steps.iter().any(attaches) {
+            mine.edit().plan.steps.retain(|step| !attaches(step));
+            withheld = true;
+        }
+        if enrolled {
+            mine.edit().plan.steps.retain(|step| !designates(step));
+        }
+        cell.actuate(&mine);
+        cell.after_actuate();
+        if !enrolled {
+            cell.fixture.world.detach(active, named);
+        }
+    }
+    panic!("premise: a survey plans the fenced end of the reserved host's attach");
+}
+
 /// Two warmed loops over one history: the owner's own attach is ended, the listing shows the named standby, which
 /// restates its refusal with no age, and another host is reserved in its stead, enrolled and waiting. The first
 /// loop surveys while the owner's report is aged, reads the owner's host unknown and plans the fenced end of the
@@ -839,7 +888,7 @@ enum Race {
 /// ended is not the named standby.
 fn end_races_designation(race: Race) {
     use super::actuate::{After, Hook};
-    use super::takeover_fence::{nomination, verdict_of};
+    use super::takeover_fence::verdict_of;
     use super::world::World;
     use crate::failover::reconcile::StandbyGate;
     use crate::storage::store::sim::Arm;
@@ -857,56 +906,22 @@ fn end_races_designation(race: Race) {
         &cell.bounds,
     );
     let second = Rc::new(RefCell::new(other));
-    let attaches = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == successor);
     let ends =
         |step: &Step| matches!(step, Step::End { host, fenced: true, .. } if *host == successor);
     let designates =
         |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
-    let named = instance(standby.get());
     let gate = StandbyGate::qualified();
-    let (mut withheld, mut raced) = (false, None);
-    for _ in 0..240 {
-        let enrolled = cell.volume(1).enrolled(successor).is_some();
-        if enrolled && !cell.silent.contains(&owner.get()) {
-            cell.silent.push(owner.get());
-        }
-        if enrolled && !cell.listed(1).iter().any(|id| id == named.as_str()) {
-            cell.fixture.world.attach(active, named);
-        }
-        let entry = nomination(&cell, None);
-        let mut mine = cell.survey_of(|number| match number == standby.get() {
-            true => vec![entry],
-            false => Vec::new(),
-        });
-        if mine.plan().steps.iter().any(ends) {
-            cell.fixture.publish(owner.get(), &[]);
-            let directory = Ok(cell.fixture.directory());
-            let theirs =
-                (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
-            raced = Some((mine, theirs));
-            break;
-        }
+    let mut mine = end_planned(&mut cell, standby, successor, |cell| {
         let directory = Ok(cell.fixture.directory());
         let world = &mut cell.fixture.world;
         let mut warm = (second.borrow_mut()).survey(directory, world, cell.now_us);
         warm.edit().plan.steps.clear();
         let settled = (second.borrow_mut()).actuate(&gate, &warm, cell.now_us, world);
         assert_eq!(settled.unwrap(), [], "{race:?}");
-        if !withheld && mine.plan().steps.iter().any(attaches) {
-            mine.edit().plan.steps.retain(|step| !attaches(step));
-            withheld = true;
-        }
-        if enrolled {
-            mine.edit().plan.steps.retain(|step| !designates(step));
-        }
-        cell.actuate(&mine);
-        cell.after_actuate();
-        if !enrolled {
-            cell.fixture.world.detach(active, named);
-        }
-    }
-    let (mut mine, mut theirs) =
-        raced.expect("premise: a survey plans the fenced end of the reserved host's attach");
+    });
+    cell.fixture.publish(owner.get(), &[]);
+    let directory = Ok(cell.fixture.directory());
+    let mut theirs = (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
     assert_eq!(verdict_of(&mine, owner), HostEvidence::Unknown, "{race:?}");
     assert_eq!(verdict_of(&theirs, owner), HostEvidence::Live, "{race:?}");
     let spared = theirs.plan().steps.clone();
@@ -1029,4 +1044,83 @@ fn a_fenced_end_ahead_of_a_designation_s_shard_write_refuses_the_designation_of_
 #[test]
 fn a_fenced_end_that_lands_behind_a_designation_of_its_host_ends_no_attach() {
     end_races_designation(Race::EndLandsLate);
+}
+
+fn designation_behind_doubted_end(settles: bool) {
+    use super::takeover_fence::{nomination, verdict_of};
+    use crate::storage::store::sim::Arm;
+    let (mut cell, standby, successor) = stead();
+    let record = cell.shard(1);
+    let (owner, active) = (record.owner, record.active);
+    let ends =
+        |step: &Step| matches!(step, Step::End { host, fenced: true, .. } if *host == successor);
+    let designates =
+        |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
+    let mut ending = end_planned(&mut cell, standby, successor, |_| {});
+    assert_eq!(verdict_of(&ending, owner), HostEvidence::Unknown);
+    ending.edit().plan.steps.retain(ends);
+    let attach = cell.volume(1).live(successor);
+    assert!(attach.is_some(), "premise: the attach is live");
+    let before_volume_write = |cell: &Cell, arm: Arm| {
+        let store = cell.store().clone();
+        *cell.hook.borrow_mut() =
+            Some((Key::Volume(active), Box::new(move || store.schedule(arm))));
+    };
+    before_volume_write(&cell, Arm::Hold);
+    let ended = cell.actuate(&ending);
+    assert!(cell.hook.borrow().is_none(), "the end's volume write ran");
+    assert_eq!(verdicts(&ended), [Verdict::Wait(Reason::Unknown)]);
+    cell.silent.retain(|&number| number != owner.get());
+    let naming = |cell: &mut Cell| {
+        cell.now_us += 10 * S;
+        let entry = nomination(cell, None);
+        let mut naming = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert_eq!(verdict_of(&naming, owner), HostEvidence::Live);
+        let planned = naming.plan().steps.clone();
+        assert!(
+            planned.iter().any(designates) && !planned.iter().any(ends),
+            "premise: the survey designates the reserved host and plans no end: {planned:?}"
+        );
+        naming.edit().plan.steps.retain(designates);
+        naming
+    };
+    let waiting = naming(&mut cell);
+    before_volume_write(&cell, Arm::Unavailable);
+    let mut designated = cell.actuate(&waiting);
+    assert!(cell.hook.borrow().is_none(), "the write-back ran");
+    if settles {
+        assert_eq!(verdicts(&designated), [Verdict::Wait(Reason::Unknown)]);
+        let settled = naming(&mut cell);
+        designated = cell.actuate(&settled);
+    }
+    let landed = cell.store().release();
+    assert_eq!(
+        landed.len(),
+        1,
+        "the store held the end's write: {landed:?}"
+    );
+    let (live, names) = (cell.volume(1).live(successor), cell.shard(1).standby);
+    assert!(
+        live == attach || names != Some(successor),
+        "the end of the designated host's attach committed: {designated:?}"
+    );
+    let (verdict, kept) = match settles {
+        true => (Verdict::Advance, (attach, Some(successor))),
+        false => (Verdict::Wait(Reason::Unknown), (None, Some(standby))),
+    };
+    assert_eq!(verdicts(&designated), [verdict], "{settles}");
+    assert_eq!((live, names), kept, "{settles}");
+}
+
+#[test]
+fn a_designation_waits_while_the_fenced_end_of_its_volume_stands_in_doubt() {
+    designation_behind_doubted_end(false);
+}
+
+#[test]
+fn a_designation_that_waited_on_a_doubt_commits_on_the_tick_whose_write_back_commits() {
+    designation_behind_doubted_end(true);
 }
