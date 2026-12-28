@@ -6713,3 +6713,23 @@ fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_n
         },
     );
 }
+
+#[test]
+fn a_soak_run_under_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_may_move_a_page()
+{
+    use crate::native::{DmaObserved, OpenRoad, OpenRoads};
+    let area = OpenRoad::ContiguousMemory { bytes: 128 << 20 };
+    let open = DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+        movable: Some(OpenRoads(area, Some(OpenRoad::SoftOffline))),
+    };
+    let line = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    assert_eq!(super::bound::frames_held(open, true), Err(line.to_owned()));
+    assert_eq!(super::bound::frames_held(open, false), Ok(()));
+    let held = DmaObserved {
+        movable: None,
+        ..open
+    };
+    assert_eq!(super::bound::frames_held(held, true), Ok(()));
+}

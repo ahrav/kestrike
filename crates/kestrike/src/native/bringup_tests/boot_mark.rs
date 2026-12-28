@@ -8,15 +8,15 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script as Record, Scripted as
 const MARK: &str = "cell-unstopped";
 const REBOOT: &str = "reboot the host before the next start";
 
-struct State(PathBuf);
+pub(super) struct State(PathBuf);
 
 impl State {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let base = crate::bind::fixture::disk_temp_base();
         Self(crate::scratch::own_dir(&base, "bringup-mark", 0o700))
     }
 
-    fn process(&self) -> Process {
+    pub(super) fn process(&self) -> Process {
         let mut process = Process::new();
         let lock = OwnerLock::acquire(&self.0);
         process.lock = Some(lock.expect("the case's own directory locks"));
@@ -27,7 +27,7 @@ impl State {
         std::fs::write(self.0.join(MARK), held).expect("the case's own directory");
     }
 
-    fn mark(&self) -> Option<Vec<u8>> {
+    pub(super) fn mark(&self) -> Option<Vec<u8>> {
         match std::fs::read(self.0.join(MARK)) {
             Ok(held) => Some(held),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,

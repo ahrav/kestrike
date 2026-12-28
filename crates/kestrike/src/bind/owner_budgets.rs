@@ -389,6 +389,13 @@ fn free_pages(host: &Host, node: u32) -> Option<u64> {
 pub struct NodePages(BTreeMap<u32, u64>);
 
 impl NodePages {
+    pub fn total(&self) -> Option<u64> {
+        let sum = |counts: std::collections::btree_map::Values<u32, u64>| {
+            counts.fold(0_u64, |sum, count| sum.saturating_add(*count))
+        };
+        (!self.0.is_empty()).then(|| sum(self.0.values()))
+    }
+
     pub fn read(host: &Host) -> Self {
         let mut nodes = Vec::new();
         let directory = HeldDirectory::open(&host.sys.join("devices/system/node"));
