@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 use super::NAME;
 use super::member::{Member, Split, split};
 use super::tape::{self, Refusal, mutation};
-use super::third::{ACKED, Composed, Phase, REFUSED, WORDS};
+use super::third::{
+    ACKED, Composed, Fills, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
+};
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
-use crate::measure::samples::{LINE_MAX_BYTES, Op, Outcome, PhaseName, Samples, Taped};
-use crate::measure::tape::Tape;
+use crate::measure::reader::{self, Value};
+use crate::measure::samples::{LINE_MAX_BYTES, Op, Outcome, PhaseName, Row, Samples, Taped};
+use crate::measure::tape::{Tape, quoted};
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -23,9 +26,11 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const COMPOSED_MAX_BYTES: u64 = 1 << 31;
 const RECOVERED: &str = "first-recovered-hit";
+const RECORD_FORM: u64 = 1;
 
 pub const USAGE: &str = "usage: measure-composed tape --workload FILE --seed N
        measure-composed judge --workload FILE --samples FILE --composed FILE [--targets FILE]
+       measure-composed record --workload FILE --samples FILE --composed FILE --record FILE
 On the measurement road this tool stands behind measure-tape and ahead of measure-symbols:
 docs/agents/tools.md, section The measurement road.
 FILE of --workload is a composed workload file: a workload file as measure-tape reads it whose last member is
@@ -67,18 +72,42 @@ phases give a line for, or with --targets those of them that the file's rows nam
 acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no
 acknowledged fill or replace of their key ended ahead of, the span's seconds where none is left, and names the
 count of such replaces on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as
-revoked, it names both counts on standard error. A run is a run of a full volume where load, steady or
-saturation evicted an object and steady acknowledged a replace and an invalidation of a held key, each for a
-word whose share is above 0. A phase line counts as held the acknowledged invalidations whose lookup at the
-row's preparation took a lease, and as absent those whose lookup ended missing or expired; one whose lookup
-ended in another error is in neither count and shows no held key. For a run short of that, judge prints the
-lines all the same and names on standard error what the run is short of.
-A workload or targets file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to 2 GiB,
-of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge writes its
-lines once it has read its files.
-Exit 0 once the text is written whole. Exit 1 for a file refused or unread and for a seed outside the file's
-seeds, with standard output empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or
-aarch64. Exit 3 where a write to standard output or its duplication returns an error.";
+revoked, it names both counts on standard error. A phase line counts as held the acknowledged invalidations
+whose lookup at the row's preparation took a lease, and as absent those whose lookup ended missing or expired;
+one whose lookup ended in another error is in neither count and shows no held key.
+A composed file holds a phase of fills as one line with no row ahead of it: fills-load directly behind the
+load's phase line and fills-reads directly behind the saturation's, each once at most. Such a line holds the
+members of a phase line and fill_bytes, the summed body bytes of its acknowledged fills. Its open, rows,
+history, held and absent are 0, and it counts fills alone, each ended acked or refused. Both judge and record
+refuse a phase of fills left open, one that issued another count of fills than it ended, one whose refusals
+by cause sum otherwise than its refused fills and its restarted fills, one whose fill_bytes is below its
+count of acknowledged fills or above 0 with none, and one that names another cause than reserve CleanReserve
+(no clean reserve), reserve PayloadFull (no payload), reserve ObjectSlotsFull (no slot), reserve
+RetiredPressure (retired pressure) and unrepeated (the second ask of the fill passed).
+A run is void where load, steady and saturation together evicted nothing, where a phase of fills evicted
+nothing, where steady acknowledged no replace while replace_share is above 0, and where steady acknowledged no
+invalidation of a held key while invalidate_share is above 0. Both judge and record refuse a void run: they
+name each of these on standard error, print no line and exit 1.
+record reads the three files as judge reads them and the cell's record file cell-record, one JSON object. It
+takes a composed file of five closed phases, or of the three closed phases load, steady and saturation, each
+with or without its phases of fills, and holds the phases of the two files to each other and to the tape by
+judge's rules. It refuses a record that states another run, seed, kind or workload_sha256 than the composed
+file's run line, another samples_sha256 than the samples file's digest, a cut, other phases than the composed
+file's sampled phases, or commands of its member full for other phases than the composed file's phase lines,
+and one in which a member it reads is missing, of another form or named twice. It refuses a run in which gets
+ended mismatched, with their count. It then prints one line, a JSON object of the members form (1), kind, run,
+seed, workload_sha256, commit, executable_sha256, shape, compare, clock, journal, drive, boot, span_bytes,
+condition, marks, settings and phases. phases holds, for each phase line in the file's order, its phase, open,
+evicted, replaces (its acknowledged replaces), removals (its held keys), refused (the count of each cause by
+its name), read_commands and write_commands (the record's counts for the phase), hit_bytes and fill_bytes (the
+summed bytes of the phase's hit gets and of its acknowledged fills in the samples file; for a phase of fills 0
+and the line's fill_bytes) and elapsed_us.
+A workload, targets or record file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to
+2 GiB, of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge and
+record write theirs once they have read their files.
+Exit 0 once the text is written whole. Exit 1 for a file refused or unread, for a void run and for a seed
+outside the file's seeds, with standard output empty. Exit 2 for a usage fault or a target other than 64-bit
+Linux on x86-64 or aarch64. Exit 3 where a write to standard output or its duplication returns an error.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Word {
@@ -91,6 +120,12 @@ enum Word {
         samples: PathBuf,
         composed: PathBuf,
         targets: Option<PathBuf>,
+    },
+    Record {
+        workload: PathBuf,
+        samples: PathBuf,
+        composed: PathBuf,
+        record: PathBuf,
     },
 }
 
@@ -122,6 +157,16 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
                 targets: targets.map(PathBuf::from),
             })
         }
+        Some((word, rest)) if word == "record" => {
+            let names = ["--workload", "--samples", "--composed", "--record"];
+            let [workload, samples, composed, record] = input::flags(rest, names)?;
+            Ok(Word::Record {
+                workload: path("--workload", workload)?,
+                samples: path("--samples", samples)?,
+                composed: path("--composed", composed)?,
+                record: path("--record", record)?,
+            })
+        }
         Some((word, _)) => Err(format!("unknown word {word:?}")),
         None => Err("the word is missing".to_owned()),
     }
@@ -133,21 +178,35 @@ pub struct Judged {
     pub notes: Vec<String>,
 }
 
-fn short_of_full(phases: &[Phase], member: &Member) -> Vec<&'static str> {
-    let mut short = Vec::new();
-    if phases.iter().take(3).all(|phase| phase.evicted == 0) {
-        short.push("load, steady and saturation evicted nothing");
+fn void(third: &Composed, member: &Member) -> Vec<String> {
+    let mut parts = Vec::new();
+    if third.phases.iter().take(3).all(|phase| phase.evicted == 0) {
+        parts.push("load, steady and saturation evicted nothing".to_owned());
     }
-    let steady = phases.get(1);
+    for fills in third.fills.iter().filter(|fills| fills.evicted == 0) {
+        parts.push(format!("phase {} evicted nothing", fills.name.word()));
+    }
+    let steady = third.phases.get(1);
     let acked = |word: usize| steady.map_or(0, |phase| phase.ended[word][ACKED]);
     if member.replace_share.0 > 0 && acked(3) == 0 {
-        short.push("steady acknowledged no replace");
+        parts.push("steady acknowledged no replace".to_owned());
     }
     let held = steady.map_or(0, |phase| phase.held);
     if member.invalidate_share.0 > 0 && held == 0 {
-        short.push("steady acknowledged no invalidation of a held key");
+        parts.push("steady acknowledged no invalidation of a held key".to_owned());
     }
-    short
+    parts
+}
+
+fn unvoid(third: &Composed, member: &Member) -> Result<(), String> {
+    let parts = void(third, member);
+    match parts.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "the run is void and gives no figure: {}",
+            parts.join("; ")
+        )),
+    }
 }
 
 /// Tape mismatch diagnostics number rows as if the composed file followed the samples file. Subtract the samples file's line count from a composed row's reported line number to locate it.
@@ -180,12 +239,15 @@ fn on_tape(
     })
 }
 
-pub fn judged(
-    workload: &[u8],
-    samples: &mut [u8],
-    composed: &[u8],
-    targets: Option<&[u8]>,
-) -> Result<Judged, String> {
+struct Held {
+    read: Workload,
+    member: Member,
+    third: Composed,
+    sampled: Samples,
+}
+
+/// `held` requires all five sampled phases to be present and closed. When `short` is true, it also accepts exactly the first three closed phases: load, steady, and saturation.
+fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Result<Held, String> {
     let Split { plain, member } = split(workload).map_err(|why| format!("the workload: {why}"))?;
     let digest = sha256::hex(workload);
     let read = Workload::read(plain.as_bytes()).map_err(|why| format!("the workload: {why}"))?;
@@ -213,15 +275,18 @@ pub fn judged(
     if composition != (member.retired_units, member.attach_budget_bytes) {
         return stated("states another retired_units or attach_budget_bytes than the workload's");
     }
-    if third.phases.len() != 5 || third.phases.iter().any(|phase| phase.elapsed_us.is_none()) {
-        return stated("holds fewer than five closed phases");
+    let sampled_phases = third.phases.len();
+    let whole = sampled_phases == 5 || (short && sampled_phases == 3);
+    if !whole || third.phases.iter().any(|phase| phase.elapsed_us.is_none()) {
+        return stated(match short {
+            true => {
+                "holds other closed phases than load, steady and saturation, alone or with the restart and the refill"
+            }
+            false => "holds fewer than five closed phases",
+        });
     }
-    if third
-        .phases
-        .iter()
-        .map(|phase| phase.open)
-        .ne([0, 0, 0, 1, 2])
-    {
+    let opens = [0, 0, 0, 1, 2].into_iter().take(sampled_phases);
+    if third.phases.iter().map(|phase| phase.open).ne(opens) {
         return stated(
             "names other opens for its phases than the first for load, steady and saturation, the second for the restart and the third for the refill",
         );
@@ -358,7 +423,57 @@ pub fn judged(
             ));
         }
     }
+    for fills in &third.fills {
+        let word = fills.name.word();
+        if fills.elapsed_us.is_none() {
+            return stated(&format!("holds the phase {word} left open"));
+        }
+        let ended = fills.acked.checked_add(fills.refused);
+        let turned = fills.refused.checked_add(fills.restarted);
+        if ended != Some(fills.issued) || turned != Some(fills.caused) {
+            return stated(&format!(
+                "counts the issued fills or the refusals of phase {word} otherwise than its ended fills: a closed phase of fills ends each fill it issued acknowledged or refused, and its refusals by cause sum to its refused fills and its restarted fills"
+            ));
+        }
+        let known = |(cause, _): &&(String, u64)| PRESSURES.contains(&cause.as_str());
+        if let Some((cause, _)) = fills.causes.iter().find(|cause| !known(cause)) {
+            return stated(&format!(
+                "names the cause {cause:?} in phase {word}, and a phase of fills counts these causes alone: {}",
+                PRESSURES.join(", ")
+            ));
+        }
+        if fills.fill_bytes < fills.acked || (fills.acked == 0 && fills.fill_bytes > 0) {
+            return stated(&format!(
+                "states a fill_bytes for phase {word} below its count of acknowledged fills, or above 0 with none"
+            ));
+        }
+    }
+    if sampled.phases().len() != sampled_phases {
+        return Err(
+            "the samples file holds other phases than the composed file's sampled phases"
+                .to_owned(),
+        );
+    }
     on_tape(&read, &member, &sampled, &third)?;
+    drop(bytes);
+    Ok(Held {
+        read,
+        member,
+        third,
+        sampled,
+    })
+}
+
+pub fn judged(
+    workload: &[u8],
+    samples: &mut [u8],
+    composed: &[u8],
+    targets: Option<&[u8]>,
+) -> Result<Judged, String> {
+    let held = held(workload, samples, composed, false)?;
+    let (read, member, third, sampled) = (held.read, held.member, held.third, held.sampled);
+    unvoid(&third, &member)?;
+    let stated = |what: &str| Err(format!("the composed file {what}"));
     let verdict =
         judge::judge(&read, &sampled).map_err(|why| format!("the samples file: {why}"))?;
     let restart = third
@@ -435,14 +550,6 @@ pub fn judged(
         None => verdict,
     };
     let mut notes = verdict.notes().to_vec();
-    let short = short_of_full(&third.phases, &member);
-    if !short.is_empty() {
-        let short = short.join("; ");
-        notes.insert(
-            0,
-            format!("the run is no run of a full volume and enters no row: {short}"),
-        );
-    }
     for phase in &third.phases {
         if phase.writes_failed > 0 && phase.revoked > 0 {
             notes.push(format!(
@@ -455,6 +562,290 @@ pub fn judged(
     }
     let lines = verdict.text();
     Ok(Judged { lines, notes })
+}
+
+fn object(members: &[(&str, String)]) -> String {
+    let members: Vec<String> = members
+        .iter()
+        .map(|(key, value)| format!("{}:{value}", quoted(key)))
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+fn written(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Integer(number) => number.to_string(),
+        Value::Decimal(number) => number.clone(),
+        Value::Text(text) => quoted(text),
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(written).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(members) => {
+            let members: Vec<(&str, String)> = members
+                .iter()
+                .map(|(name, value)| (name.as_str(), written(value)))
+                .collect();
+            object(&members)
+        }
+    }
+}
+
+struct Full<'v> {
+    drive: String,
+    boot: &'v str,
+    span_bytes: u64,
+    condition: &'v str,
+    marks: &'v str,
+    settings: String,
+    commands: Vec<(&'v str, [u64; 2])>,
+}
+
+fn full(value: &Value) -> Option<Full<'_>> {
+    let keys = [
+        "drive",
+        "boot",
+        "span_bytes",
+        "condition",
+        "marks",
+        "settings",
+        "commands",
+    ];
+    let [
+        drive,
+        boot,
+        span_bytes,
+        condition,
+        marks,
+        settings,
+        commands,
+    ] = exactly(value, keys)?;
+    let [serial, namespace] = exactly(drive, ["serial", "namespace"])?;
+    let drive = [
+        ("serial", quoted(text(serial)?)),
+        ("namespace", quoted(text(namespace)?)),
+    ];
+    let keys = [
+        "ends",
+        "fills",
+        "fills_s",
+        "spare_slots",
+        "min_free_slots",
+        "retired_units",
+        "reserve_units",
+        "low_units",
+        "attach_budget_bytes",
+    ];
+    let [ends, fills, fills_s, units @ ..] = exactly(settings, keys)?;
+    let Value::Array(fills) = fills else {
+        return None;
+    };
+    let fills: Option<Vec<String>> = fills.iter().map(|fill| text(fill).map(quoted)).collect();
+    let fills_s = match fills_s {
+        Value::Null => "null".to_owned(),
+        seconds => number(seconds)?.to_string(),
+    };
+    let mut settings = vec![
+        ("ends", quoted(text(ends)?)),
+        ("fills", format!("[{}]", fills?.join(","))),
+        ("fills_s", fills_s),
+    ];
+    for (key, units) in keys[3..].iter().zip(units) {
+        settings.push((*key, number(units)?.to_string()));
+    }
+    let Value::Object(commands) = commands else {
+        return None;
+    };
+    let commands: Option<Vec<(&str, [u64; 2])>> = commands
+        .iter()
+        .map(|(phase, held)| Some((phase.as_str(), counts(held, ["reads", "writes"])?)))
+        .collect();
+    Some(Full {
+        drive: object(&drive),
+        boot: text(boot)?,
+        span_bytes: number(span_bytes)?,
+        condition: text(condition)?,
+        marks: text(marks)?,
+        settings: object(&settings),
+        commands: commands?,
+    })
+}
+
+pub fn recorded(
+    workload: &[u8],
+    samples: &mut [u8],
+    composed: &[u8],
+    record: &[u8],
+) -> Result<String, String> {
+    let held = held(workload, samples, composed, true)?;
+    let (member, third, sampled) = (held.member, held.third, held.sampled);
+    let record = reader::parse(record).map_err(|fault| format!("the record: {fault}"))?;
+    let Value::Object(members) = &record else {
+        return Err("the record is no JSON object".to_owned());
+    };
+    let field = |key: &str| {
+        let found = members.iter().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    };
+    let other = |key: &str| format!("the record: the member {key} is missing or of another form");
+    let texted = |key: &str| field(key).and_then(text).ok_or_else(|| other(key));
+    let optional = |key: &str| match field(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::Text(text)) => Ok(Some(text.as_str())),
+        _ => Err(other(key)),
+    };
+    let run = &third.run;
+    let seed = field("seed")
+        .and_then(number)
+        .ok_or_else(|| other("seed"))?;
+    for (key, same) in [
+        ("run", texted("run")? == run.run),
+        ("seed", seed == run.seed),
+        ("kind", texted("kind")? == run.kind),
+        (
+            "workload_sha256",
+            texted("workload_sha256")? == run.workload_sha256,
+        ),
+    ] {
+        if !same {
+            return Err(format!(
+                "the record states another {key} than the composed file's run line"
+            ));
+        }
+    }
+    if optional("samples_sha256")? != Some(third.sealed.samples_sha256.as_str()) {
+        let digest = "the record states another samples_sha256 than the samples file's digest";
+        return Err(digest.to_owned());
+    }
+    if let Some(cut) = optional("cut")? {
+        return Err(format!("the record states the cut {cut:?}"));
+    }
+    let closed = match field("phases") {
+        Some(Value::Array(phases)) => phases.iter().map(text).collect::<Option<Vec<&str>>>(),
+        _ => None,
+    };
+    let closed = closed.ok_or_else(|| other("phases"))?;
+    if !closed
+        .into_iter()
+        .eq(third.phases.iter().map(|phase| phase.name.word()))
+    {
+        return Err(
+            "the record's phases are other phases than the composed file's sampled phases"
+                .to_owned(),
+        );
+    }
+    let shape = match field("shape") {
+        Some(shape @ (Value::Null | Value::Object(_))) => written(shape),
+        _ => return Err(other("shape")),
+    };
+    let executable = optional("executable_sha256")?.map_or("null".to_owned(), quoted);
+    let full = field("full").and_then(full).ok_or_else(|| other("full"))?;
+    let lines = third.phases.len() + third.fills.len();
+    let unnamed = || {
+        "the record's full.commands names other phases than the composed file's phase lines"
+            .to_owned()
+    };
+    let commanded = |word: &str| {
+        let found = full.commands.iter().find(|(phase, _)| *phase == word);
+        found.map(|(_, counts)| *counts).ok_or_else(unnamed)
+    };
+    let mut phases = Vec::with_capacity(lines);
+    for phase in &third.phases {
+        let word = phase.name.word();
+        let held = sampled.phase(phase.name);
+        let rows = held.map_or(&[][..], |phase| phase.rows());
+        let summed = |op: Op, outcome: Outcome| {
+            let ended = |row: &&Row| row.op() == op && row.outcome() == outcome;
+            let mut bytes = rows.iter().filter(ended).map(|row| row.bytes());
+            let sum = bytes.try_fold(0u64, |sum, bytes| sum.checked_add(bytes));
+            sum.ok_or_else(|| format!("the bytes of phase {word} sum past 2^64 - 1"))
+        };
+        phases.push(entry(
+            word,
+            [phase.open, phase.evicted, phase.ended[3][ACKED], phase.held],
+            &phase.causes,
+            commanded(word)?,
+            [
+                summed(Op::Get, Outcome::Hit)?,
+                summed(Op::Fill, Outcome::Acked)?,
+            ],
+            phase.elapsed_us,
+        ));
+        let behind = |fills: &&Fills| fills.name.behind() == phase.name;
+        for fills in third.fills.iter().filter(behind) {
+            phases.push(entry(
+                fills.name.word(),
+                [0, fills.evicted, 0, 0],
+                &fills.causes,
+                commanded(fills.name.word())?,
+                [0, fills.fill_bytes],
+                fills.elapsed_us,
+            ));
+        }
+    }
+    if full.commands.len() != lines {
+        return Err(unnamed());
+    }
+    unvoid(&third, &member)?;
+    let gets = sampled.phases().iter().flat_map(|phase| phase.rows());
+    let mismatched = |row: &&Row| row.op() == Op::Get && row.outcome() == Outcome::Mismatched;
+    match gets.filter(mismatched).count() {
+        0 => {}
+        gets => return Err(format!("{gets} gets ended mismatched")),
+    }
+    let line = object(&[
+        ("form", RECORD_FORM.to_string()),
+        ("kind", quoted(&run.kind)),
+        ("run", quoted(&run.run)),
+        ("seed", run.seed.to_string()),
+        ("workload_sha256", quoted(&run.workload_sha256)),
+        ("commit", quoted(texted("commit")?)),
+        ("executable_sha256", executable),
+        ("shape", shape),
+        ("compare", quoted(texted("compare")?)),
+        ("clock", quoted(texted("clock")?)),
+        ("journal", quoted(texted("journal")?)),
+        ("drive", full.drive),
+        ("boot", quoted(full.boot)),
+        ("span_bytes", full.span_bytes.to_string()),
+        ("condition", quoted(full.condition)),
+        ("marks", quoted(full.marks)),
+        ("settings", full.settings),
+        ("phases", format!("[{}]", phases.join(","))),
+    ]);
+    Ok(line + "\n")
+}
+
+fn entry(
+    word: &str,
+    [open, evicted, replaces, removals]: [u64; 4],
+    causes: &[(String, u64)],
+    [reads, writes]: [u64; 2],
+    [hit_bytes, fill_bytes]: [u64; 2],
+    elapsed_us: Option<u64>,
+) -> String {
+    let causes: Vec<(&str, String)> = causes
+        .iter()
+        .map(|(cause, count)| (cause.as_str(), count.to_string()))
+        .collect();
+    object(&[
+        ("phase", quoted(word)),
+        ("open", open.to_string()),
+        ("evicted", evicted.to_string()),
+        ("replaces", replaces.to_string()),
+        ("removals", removals.to_string()),
+        ("refused", object(&causes)),
+        ("read_commands", reads.to_string()),
+        ("write_commands", writes.to_string()),
+        ("hit_bytes", hit_bytes.to_string()),
+        ("fill_bytes", fill_bytes.to_string()),
+        (
+            "elapsed_us",
+            elapsed_us.map_or("null".to_owned(), |us| us.to_string()),
+        ),
+    ])
 }
 
 fn printed(text: &[u8]) -> io::Result<()> {
@@ -520,6 +911,19 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
                 let _ = writeln!(err, "{NAME}: {note}");
             }
             Ok(judged.lines.into_bytes())
+        })(),
+        Word::Record {
+            workload,
+            samples,
+            composed,
+            record,
+        } => (|| {
+            let workload = read(workload, FILE_MAX_BYTES)?;
+            let composed = read(composed, COMPOSED_MAX_BYTES)?;
+            let record = read(record, FILE_MAX_BYTES)?;
+            let mut samples = read(samples, SAMPLES_MAX_BYTES)?;
+            let line = recorded(&workload, &mut samples, &composed, &record)?;
+            Ok(line.into_bytes())
         })(),
     };
     let text = match text {
