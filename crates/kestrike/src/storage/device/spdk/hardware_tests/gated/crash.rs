@@ -22,6 +22,12 @@
 //!   check's own refills, and open it no second time.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
+//! - INSTANT-IN-FLIGHT: the watcher of `fill` prints the instant only where it took [`Noted::word`]. It takes the
+//!   word only behind a request of an act that the fill wrote whole, for a record that it read ahead of the fill's
+//!   wait for the relay or inside the limit of that wait. The first call that ends with no acknowledgment and the
+//!   fill's own end, at the end of that wait or ahead of it, each close the word where it is open, and it is set
+//!   once. A connection vouches for the whole write where it runs the hook of [`Call::called`] behind that write
+//!   alone, as the cell's does.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
@@ -98,6 +104,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -120,6 +127,7 @@ use super::super::cell::ops::{Op, Request, key_bytes};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Event, Opening, follows, unwritten};
+use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed, hex};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
@@ -204,14 +212,18 @@ pub(super) fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
 type At<'a> = (&'a Path, &'a Base, u64);
 
 /// A command's clock and its pause: the wait between two refills of its stream and between two reads or two
-/// asks for the owner's record. The watcher of a fill and the fill's wait for that watcher's relay sleep on
-/// the host's clock: the watcher runs on a thread of its own, which the command's pause does not cross. `reuse`
-/// takes a clock and no pause: its limits are read from that clock, and its wait between two reads for the
-/// answer to an ask sleeps on the host's clock.
+/// asks for the owner's record. The watcher of a fill and the fill's wait for that watcher's relay take neither:
+/// the watcher runs on a thread of its own, which the command's clock and pause do not cross. The two sleep on the
+/// host's clock and read one [`Shared`] clock for the limit of that wait. `reuse` takes a clock and no pause: its
+/// limits are read from that clock, and its wait between two reads for the answer to an ask sleeps on the host's
+/// clock.
 pub(crate) type Timing<'t> = (
     &'t mut dyn FnMut() -> Option<u64>,
     &'t mut dyn FnMut(Duration),
 );
+
+/// The clock of a fill's wait for its relay, which the fill's thread and its watcher's both read.
+pub(super) type Shared<'t> = &'t (dyn Fn() -> Option<u64> + Sync);
 
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it, one
 /// `pause` of `WATCH` between two reads. It reads the clock behind each read of the record, and takes a record
@@ -254,18 +266,30 @@ fn answer(
     }
 }
 
+/// What a fill's word reads once it is no longer open.
+pub(super) enum Word {
+    /// The watcher took the word ahead of its first line: a call's error that finds it taken can be the cut.
+    Taken,
+    /// A call ended in an error or in a reply that is no acknowledgment, or the fill ended: the watcher prints no
+    /// line.
+    Closed,
+}
+
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
-/// and the first call error, paired with the value of `relayed` that [`Relay`] reads after the call returns.
-/// [`Relay`] raises `sent` before it calls the connection. The fill's watcher raises `relayed` after it wrote
-/// and flushed the `HELD` line and the `INSTANT` line, and the fill raises `lost` on the watcher's thread where
-/// the watcher ended with an error, behind which no relay can follow.
+/// and the first call error, paired with whether that call ran its hook. [`Relay`] raises `sent` where the
+/// connection runs the hook of a call. The cell's connection runs it behind a request that it wrote whole and
+/// ahead of the wait for that request's reply, so there `sent` says that the first request of an act was written.
+/// `word` is set once: the fill's watcher takes it ahead of its first write of a line, [`Relay`] closes it where
+/// a call ends in an error or in a reply that is no acknowledgment under the session, and [`Ended`] closes it
+/// where the fill ends. The fill raises `lost` on the watcher's thread where the watcher ended with an error,
+/// behind which no relay can follow.
 pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
     sent: AtomicBool,
-    relayed: AtomicBool,
+    pub(super) word: OnceLock<Word>,
     pub(super) lost: AtomicBool,
     failed: RefCell<Option<(String, bool)>>,
 }
@@ -278,7 +302,7 @@ impl<C> Noted<C> {
             under: RefCell::new(Some((pattern, Some(session)))),
             acked: Cell::new(0),
             sent: AtomicBool::new(false),
-            relayed: AtomicBool::new(false),
+            word: OnceLock::new(),
             lost: AtomicBool::new(false),
             failed: RefCell::new(None),
         }
@@ -298,9 +322,13 @@ impl<C> Noted<C> {
 /// standing fill refuses a reply of another session behind the call, so such a reply is no act of the fill's
 /// midpoint, and the fill then publishes no ask and relays no record for it.
 ///
-/// The fill's stream sends refills through `Relay`. `Relay` sets [`Noted::sent`] before calling the connection,
-/// so the flag is set while the first call awaits its reply. `Relay` records the first call error together with
-/// the value of [`Noted::relayed`] read after the call returns.
+/// The fill's stream sends refills through `Relay`. `Relay` calls the connection through [`Call::called`] and
+/// raises [`Noted::sent`] in the hook, so over the cell's connection the flag stands while the first act's request
+/// awaits its reply and stays down where the channel ended ahead of that request. A call that ends in an error
+/// closes [`Noted::word`] where it is open, and `Relay` records the first such error with whether the hook ran.
+/// An error that the channel held ahead of the watcher's take, and that `Relay` reads behind it, finds the word
+/// taken. A reply that is no acknowledgment under the session closes the word as well, since the standing fill and
+/// the stream each end at it, and `Relay` records no error for it: such a reply is no cut.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -317,8 +345,11 @@ impl<C: Call> Call for Relay<'_, C> {
                 .map_err(|error| format!("{name}: {:?}", error.kind()))?;
             self.claim = None;
         }
-        noted.sent.store(true, Ordering::Release);
-        let reply = call.call(request);
+        let mut written = false;
+        let reply = call.called(request, &mut || {
+            written = true;
+            noted.sent.store(true, Ordering::Release);
+        });
         let connected = noted.session().ok();
         match &reply {
             Ok(reply) if reply.replied == Replied::Acked && connected == Some(reply.session) => {
@@ -332,11 +363,13 @@ impl<C: Call> Call for Relay<'_, C> {
                     }
                 }
             }
-            Ok(_) => {}
+            Ok(_) => {
+                let _ = noted.word.set(Word::Closed);
+            }
             Err(why) => {
-                let behind = noted.relayed.load(Ordering::Acquire);
+                let _ = noted.word.set(Word::Closed);
                 let mut failed = noted.failed.borrow_mut();
-                failed.get_or_insert_with(|| (why.clone(), behind));
+                failed.get_or_insert_with(|| (why.clone(), written));
             }
         }
         reply
@@ -344,9 +377,10 @@ impl<C: Call> Call for Relay<'_, C> {
 }
 
 /// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit. The texts
-/// are those of `cell/channel.rs`: of `sent` and `unchecked` for a channel that ended, of `broken` for one that
-/// broke, and of `left` for a passed limit. Every other error of a call names a reply, a clock, or a failure of
-/// the channel ahead of the call, whose cause the call's error does not state.
+/// are those of `cell/channel.rs`: of `Remote::sent` and `Remote::unchecked` for a channel that ended, of `broken`
+/// for one that broke, and of `left` for a passed limit. `unanswered` takes no other error of a call as such a
+/// report: one that names a reply or a clock, among others, or a failure of the channel ahead of the call, whose
+/// cause the call's error does not state.
 fn unanswered(error: &str) -> bool {
     let texts = [
         "the channel ended",
@@ -355,33 +389,49 @@ fn unanswered(error: &str) -> bool {
     texts.contains(&error) || error.starts_with("the channel: ")
 }
 
-/// `Ended` raises its flag at its drop, so the watcher of a fill ends also where the fill's scope unwinds.
-struct Ended<'f>(&'f AtomicBool);
+/// `Ended` ends the watcher of a fill at its drop, also where the fill's scope unwinds: it closes the fill's word
+/// where that is open and then raises its flag, so the watcher's last read relays nothing.
+struct Ended<'f>(&'f AtomicBool, &'f OnceLock<Word>);
 
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
+        let _ = self.1.set(Word::Closed);
         self.0.store(true, Ordering::Release);
     }
 }
 
 /// `watched` reads for the owner's record of `instant` until it stands or `done` is raised, and relays it: `HELD`
-/// with the record, then `INSTANT` with the word on a line of its own. A held instant's record names the word;
-/// the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
-/// `watched` relays a matching record only when `session` is `Some(record.session)`.
+/// with the record, then `INSTANT` with the instant's word on a line of its own. A held instant's record names that
+/// word; the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
+/// `watched` relays a matching record only when `session` is `Some(record.session)`. For a point it reads the
+/// standing trip record in the place of the owner's record, which [`super::point::held`] holds to the fill's start
+/// and that point, and `limit` and `word` bind the relay of its line as they bind the owner's record's.
 ///
-/// `watched` sets `relayed` only after both `tagged` calls succeed. It requires `sent` before reading a record
-/// or writing either line.
-/// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill was
-/// refused ahead of its first request, whatever record stands for its start.
+/// `watched` requires `sent` before reading a record, and takes `word`, the fill's [`Noted::word`], before writing
+/// either line. It takes `word` for a matching record alone. Once `limit` holds the end of the fill's wait for the
+/// relay, a reading of the clock `now`, it reads `now` behind each matching record and relays none that it read at
+/// or behind the limit; a clock that gives no reading reads as behind it. It looks at the limit and takes the word
+/// under the lock of `limit`, which the fill holds from its reading of the wait's start until the limit stands: a
+/// record that finds no limit there was read ahead of that wait.
+/// Beside a held instant it refuses a matching record that counts fewer acknowledged acts than a watch over `keys`
+/// keys is armed behind, as [`halfway`] reads it, and beside `streaming` a matching record that names a range or
+/// counts fewer acts than the fill asked behind. It refuses a matching record of either that states another act in
+/// flight than [`flown`] admits. No owner writes one of these. It refuses such a record ahead of its look at the
+/// limit and of its take of the word.
+/// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill wrote no
+/// request of an act whole, whatever record stands for its start. It returns `Ok(false)` with no line written as
+/// well where it read a matching record behind the limit, and where that record finds `word` closed: by a call
+/// that ended with no acknowledgment, or by the fill's end.
 ///
 /// # Errors
 ///
 /// `watched` returns the refusal of the owner's record and the failure of a line's write.
-fn watched(
+pub(super) fn watched(
     (dir, base, ordinal): At<'_>,
-    (instant, session): (Instant, Option<u64>),
+    (instant, session, keys): (Instant, Option<u64>, u64),
     (asked, sent): (&AtomicU64, &AtomicBool),
-    (done, relayed): (&AtomicBool, &AtomicBool),
+    (done, word): (&AtomicBool, &OnceLock<Word>),
+    (limit, now): (&Mutex<Option<u64>>, Shared<'_>),
     out: &mut impl Write,
 ) -> Result<bool, String> {
     loop {
@@ -396,18 +446,39 @@ fn watched(
         };
         let read = match (sent.load(Ordering::Acquire), instant.point()) {
             (false, _) => None,
-            (true, None) => (Record::read(dir, base, ordinal)?.filter(fits))
-                .map(|record| instants::line(&record)),
+            (true, None) => match Record::read(dir, base, ordinal)?.filter(fits) {
+                None => None,
+                Some(record) => {
+                    flown(&record, ordinal)?;
+                    if instant.held() {
+                        halfway(&record, ordinal, keys)?;
+                    } else if !record.ranges.is_empty() || record.acked < asks_behind(keys) {
+                        return Err(format!(
+                            "{} answers the fill's ask with {} ranges behind {} acknowledged acts, and an owner \
+                             beside {} answers it with none, behind {} or more",
+                            record_name("instant", ordinal),
+                            record.ranges.len(),
+                            record.acked,
+                            instant.word(),
+                            asks_behind(keys)
+                        ));
+                    }
+                    Some(instants::line(&record))
+                }
+            },
             (true, Some(point)) => super::point::held(dir, (base, ordinal), point)?,
         };
         if let Some(record) = read {
+            let limit = limit.lock().unwrap();
+            let late = limit.is_some_and(|end| !inside(now(), end));
+            if late || word.set(Word::Taken).is_err() {
+                return Ok(false);
+            }
+            drop(limit);
             let written = tagged(out, "HELD", record.trim_end())
                 .and_then(|()| tagged(out, "INSTANT", instant.word()));
             return match written {
-                Ok(()) => {
-                    relayed.store(true, Ordering::Release);
-                    Ok(true)
-                }
+                Ok(()) => Ok(true),
                 Err(error) => Err(format!("standard output: {:?}", error.kind())),
             };
         }
@@ -416,6 +487,51 @@ fn watched(
         }
         std::thread::sleep(WATCH);
     }
+}
+
+/// `halfway` holds `record`, the owner's record of start `ordinal`, to the count of acknowledged acts at which a
+/// watch over `keys` keys is armed, half of them, as [`instants::Watch::armed`] reads it: a hold's record and a
+/// record that names a range are each written by an armed watch alone, on a turn that counts no fewer acknowledged
+/// acts than the turn that armed it.
+///
+/// # Errors
+///
+/// `halfway` returns an error where `record` counts fewer acknowledged acts than half of `keys`.
+fn halfway(record: &Record, ordinal: u64, keys: u64) -> Result<(), String> {
+    if record.acked >= keys / 2 {
+        return Ok(());
+    }
+    Err(format!(
+        "{} states a hold or names a range behind {} acknowledged acts, and a watch over {keys} keys is armed \
+         behind {}",
+        record_name("instant", ordinal),
+        record.acked,
+        keys / 2
+    ))
+}
+
+/// `flown` admits `record`, the owner's record of start `ordinal`, where it states no act in flight, a fill or an
+/// invalidation: the owner's wire counts those two in flight and no other act.
+///
+/// # Errors
+///
+/// `flown` returns an error for a record with another act in flight, which names the record and none of its text.
+fn flown(record: &Record, ordinal: u64) -> Result<(), String> {
+    let counted = [Op::Fill.word(), Op::Invalidate.word()];
+    match &record.in_flight {
+        Some(flight) if !counted.contains(&flight.op.as_str()) => Err(format!(
+            "{} states an act in flight that is neither a fill nor an invalidation, and an owner's record states \
+             one of those two alone",
+            record_name("instant", ordinal)
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The count of acknowledged acts behind which a streaming fill of `keys` keys asks for the owner's record. The
+/// owner counts an act ahead of its acknowledgment's reply, so its answer to that ask counts as many or more.
+fn asks_behind(keys: u64) -> u64 {
+    (keys / 2).max(1)
 }
 
 /// `refill` sends the fill of `key` at `version` and appends its ledger row behind the owner's acknowledgment.
@@ -573,19 +689,33 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// the last start's armed record or its open record is refused, where `given` is not what the last start was
 /// armed with, and where `given` holds a held instant and the last start stands behind an earlier start of the
 /// cycle, which arms no hold. With an instant it exits 0 where the instant was relayed and the fill sent every
-/// act or its call ended with no reply or at its limit, as [`unanswered`] reads the call's error, and 1
+/// act or was cut at the instant: its call ended with no reply or at its limit, as [`unanswered`] reads the
+/// call's error, and that error found [`Noted::word`] taken by the watcher. A kill on the flushed `INSTANT` line
+/// is such a cut wherever the watcher stands behind its flush, and so is an error that the channel held ahead of
+/// the take and that [`Relay`] read behind it. Where the call that the cut ended wrote no request whole, it lost
+/// no reply, and `filling` states that cut in one line of the error stream. It exits 1
 /// otherwise: also behind a relayed instant for another error of a call, such as a reply under another session
-/// or a clock that cannot be read, and where the owner's record is refused or stands under another session, the
-/// streaming ask could not be published, the relay's line cannot be written or the watcher ended in a panic.
+/// or a clock that cannot be read, and where the owner's record is refused, as a record that no owner beside the
+/// fill's instant writes is, or stands under another session, the streaming ask could not be published, the relay's
+/// line cannot be written or the watcher ended in a panic.
+/// A word that is closed ahead of the watcher's take keeps both lines out, whatever record the watcher sees
+/// afterwards, and decides no exit. The fill exits 1 behind a call's error, behind an act that failed though its
+/// call returned a reply, such as a refused act or an acknowledged one whose row cannot be written, and where its
+/// wait for the relay reached its limit. It exits 2 behind a refusal of the standing fill, which closes the word
+/// as every end of the fill does. The error stream's line of the standing fill's failure stands behind the close,
+/// so no watcher takes the word behind a failure that `filling` has told. Once the wait for the relay begins, its
+/// limit decides as well whether a record that the watcher has read is relayed. It bounds neither that read nor a
+/// write of the two lines: a standard output that takes no byte holds the fill at its join of the watcher.
 /// It exits 1 as well where the system gives the watcher no thread: the fill then ends ahead of the standing
 /// fill, connects to no owner and sends no act of the pattern.
 /// The call's error is told on the error stream in the channel's own words, so a reader of the fill's output
 /// tells a call that ended with no reply from one that ended at its limit. The two lines of standard output
-/// alone are ordered, `HELD` and then `INSTANT`: the error stream's line can stand ahead of them, where the call
-/// ends before the watcher's next read of the record.
-/// A call error counts as an unanswered call only if [`Relay`] records the error while [`Noted::relayed`] is
-/// set.
-/// A fill that is refused ahead of its first request prints neither line.
+/// alone are ordered, `HELD` and then `INSTANT`: the error stream's line can stand ahead of them, where the call's
+/// error finds the word taken and the two lines unwritten.
+/// A fill that wrote no request of an act whole prints neither line: one that is refused ahead of its connection,
+/// and one whose connection ends ahead of the pattern's first request. This, and the cut that wrote no request,
+/// rest on a connection that runs the hook of [`Call::called`] behind the whole write alone, as the cell's does,
+/// which the command `fill` takes; one with the provided body runs it as the call begins.
 /// With none it exits as the standing fill, and 1 at once where the clock cannot be read, where an ask cannot be
 /// published and where the owner's record is refused or answers the ask under another session, and 1 at its
 /// limit where no record answers the ask inside it or the acts are not owed.
@@ -597,8 +727,17 @@ pub(crate) fn filling<C: Call>(
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
 ) -> i32 {
-    let system: Spawner = |scope, watcher| std::thread::Builder::new().spawn_scoped(scope, watcher);
-    filling_with(exercise, owner, given, connect, (clock, pause), out, system)
+    filling_with(
+        exercise,
+        owner,
+        given,
+        connect,
+        (clock, pause),
+        out,
+        (&clock_us, |scope, watcher| {
+            std::thread::Builder::new().spawn_scoped(scope, watcher)
+        }),
+    )
 }
 
 fn worded(given: &Given, armed: Option<&Armed>) -> String {
@@ -631,14 +770,11 @@ pub(super) fn armed_as(given: &Given, armed: Option<&Armed>) -> Result<(), Strin
     Err(format!("{name}: the last start was armed with {other}"))
 }
 
-/// `Spawner` starts the fill's watcher on a thread of the fill's scope, or returns the system's refusal.
-type Spawner =
-    for<'s> fn(
-        &'s std::thread::Scope<'s, '_>,
-        Box<dyn FnOnce() -> Result<bool, String> + Send + 's>,
-    ) -> std::io::Result<std::thread::ScopedJoinHandle<'s, Result<bool, String>>>;
-
-/// `filling_with` is [`filling`] with the spawner handed in: it calls `spawn` once, where the watcher starts.
+/// `filling_with` is [`filling`] with what its watcher shares or starts by handed in. `now` is the clock of the
+/// fill's wait for the relay: the fill reads the start and the end of that wait from it, and the watcher reads it
+/// behind a record, so one limit on one clock binds both. [`filling`] hands the host's. `filling_with` calls
+/// `spawn` once, where the watcher starts, to start it on a thread of the fill's scope or to return the system's
+/// refusal.
 pub(super) fn filling_with<C: Call>(
     exercise: &Exercise,
     owner: u32,
@@ -646,7 +782,14 @@ pub(super) fn filling_with<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
-    spawn: Spawner,
+    (now, spawn): (
+        Shared<'_>,
+        impl for<'s> FnOnce(
+            &'s std::thread::Scope<'s, '_>,
+            Box<dyn FnOnce() -> Result<bool, String> + Send + 's>,
+        )
+            -> std::io::Result<std::thread::ScopedJoinHandle<'s, Result<bool, String>>>,
+    ),
 ) -> i32 {
     let hold = {
         let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
@@ -687,16 +830,17 @@ pub(super) fn filling_with<C: Call>(
         under: RefCell::new(None),
         acked: Cell::new(0),
         sent: AtomicBool::new(false),
-        relayed: AtomicBool::new(false),
+        word: OnceLock::new(),
         lost: AtomicBool::new(false),
         failed: RefCell::new(None),
     };
     let at: At<'_> = (dir, base, last);
     let (asked, finished) = (AtomicU64::new(0), AtomicBool::new(false));
     let (asking, done) = (&asked, &finished);
-    let (sent, flushed) = (&noted.sent, &noted.relayed);
+    let (sent, word) = (&noted.sent, &noted.word);
+    let limit = &Mutex::new(None);
     let unrelayed = &noted.lost;
-    let half = (exercise.keys / 2).max(1);
+    let half = asks_behind(exercise.keys);
     let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let any_launch = Base {
         launch: None,
@@ -771,11 +915,15 @@ pub(super) fn filling_with<C: Call>(
         })
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
-        let ended = Ended(done);
+        // The standing fill tells its own failure, and that write can block. Its lines are held until `ended` has
+        // closed the word, also where the scope unwinds, so no watcher takes the word behind a failure that is told.
+        let held = Deferred::begin();
+        let ended = Ended(done, word);
         let watcher = (given.instant).map(|instant| {
-            let (asks, ends) = ((asking, sent), (done, flushed));
+            let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
-                let relayed = watched(at, (instant, session), asks, ends, out);
+                let of = (instant, session, exercise.keys);
+                let relayed = watched(at, of, asks, ends, (limit, now), out);
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })
@@ -801,15 +949,17 @@ pub(super) fn filling_with<C: Call>(
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
         };
-        let awaited =
-            given.instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
-        if let (0, Ok(()), Some(watcher), true) = (standing, &behind, &watcher, awaited) {
-            let limit_us = window(clock, base.limit_s).unwrap_or(0);
-            while !watcher.is_finished() && inside(clock(), limit_us) {
+        if let (0, Ok(()), Some(watcher)) = (standing, &behind, &watcher) {
+            let end = {
+                let mut limit = limit.lock().unwrap();
+                *limit.insert(window(&mut || now(), base.limit_s).unwrap_or(0))
+            };
+            while !watcher.is_finished() && inside(now(), end) {
                 std::thread::sleep(WATCH);
             }
         }
         drop(ended);
+        drop(held);
         let relayed = watcher.map_or(Ok(false), |watcher| {
             let joined = watcher.join();
             joined.unwrap_or_else(|_| Err("the fill's watcher ended in a panic".to_owned()))
@@ -821,21 +971,27 @@ pub(super) fn filling_with<C: Call>(
         Ok(relayed) => relayed,
         Err(why) => return failed(&why),
     };
-    let cut =
-        (noted.failed.borrow().as_ref()).is_some_and(|(why, behind)| *behind && unanswered(why));
+    // The watcher relays only where it took the word, and a call's error closes the word where it is open: beside
+    // a relayed instant each error of a call found the word taken.
+    let cut = (noted.failed.into_inner()).filter(|(why, _)| unanswered(why));
     match (given.instant, standing, behind) {
         (None, 0, Err(why)) => failed(&why),
         (None, exit, _) => exit,
         (Some(_), 0, Ok(())) if relayed => 0,
-        (Some(_), 0 | 1, behind) if relayed && cut => {
+        (Some(_), 0 | 1, behind) if relayed && cut.is_some() => {
             if let Err(why) = behind {
                 told(format_args!("{why}"));
+            }
+            if cut.is_some_and(|(_, written)| !written) {
+                told(format_args!(
+                    "the fill was cut behind its instant and ahead of a request: that call lost no reply"
+                ));
             }
             0
         }
         (Some(_), 0, Err(why)) => failed(&why),
         (Some(_), 0, Ok(())) => {
-            failed("the fill sent every act and the owner stated no record of the instant")
+            failed("the fill sent every act and relayed no record of the instant inside its limit")
         }
         (Some(_), exit, _) => exit,
     }
@@ -904,15 +1060,8 @@ impl Interrupted {
         }
         let armed = Armed::read(dir, base, ordinal)?;
         let name = record_name("instant", ordinal);
-        // The owner's wire counts a fill or an invalidation in flight and no other act.
-        let flown = record.as_ref().and_then(|record| record.in_flight.as_ref());
-        if let Some(flight) = flown
-            && ![Op::Fill.word(), Op::Invalidate.word()].contains(&flight.op.as_str())
-        {
-            return Err(format!(
-                "{name} states an act in flight that is neither a fill nor an invalidation, and an owner's \
-                 record states one of those two alone"
-            ));
+        if let Some(record) = &record {
+            flown(record, ordinal)?;
         }
         let hold = record.as_ref().filter(|record| record.ask.is_none());
         if let Some(hold) = hold {
@@ -1026,29 +1175,18 @@ impl Interrupted {
         self.armed.as_ref().map(|armed| armed.instant)
     }
 
-    /// `halved` holds the start's record to the count of acknowledged acts at which a watch over `keys` keys is
-    /// armed, half of them, as [`instants::Watch::armed`] reads it: a hold's record and a record that names a
-    /// range are each written by an armed watch alone, on a turn that counts no fewer acknowledged acts than
-    /// the turn that armed it. `reuse` and `check` call it with their exercise's count of keys, which the
-    /// owner's command hands its watch, for each interrupted start whose record they read.
+    /// `halved` holds the start's record to [`halfway`] of `keys` keys where it is a hold's record or names a range.
+    /// `reuse` and `check` call it with their exercise's count of keys, which the owner's command hands its watch,
+    /// for each interrupted start whose record they read. The watcher of a fill holds a hold's record to the same
+    /// count ahead of its relay.
     ///
     /// # Errors
     ///
-    /// `halved` returns an error for a hold's record and for a record that names a range where the record
-    /// counts fewer acknowledged acts than half of `keys`.
+    /// `halved` returns the error of [`halfway`] for such a record.
     fn halved(&self, keys: u64) -> Result<(), String> {
         let claims = |record: &&Record| record.ask.is_none() || !record.ranges.is_empty();
-        let early = |record: &&Record| record.acked < keys / 2;
-        match self.record.as_ref().filter(claims).filter(early) {
-            None => Ok(()),
-            Some(record) => Err(format!(
-                "{} states a hold or names a range behind {} acknowledged acts, and a watch over {keys} keys \
-                 is armed behind {}",
-                record_name("instant", self.ordinal),
-                record.acked,
-                keys / 2
-            )),
-        }
+        let claim = self.record.as_ref().filter(claims);
+        claim.map_or(Ok(()), |record| halfway(record, self.ordinal, keys))
     }
 
     /// The count of the ranges that the start's hold names: 0 for a start whose record is an answer to an ask,
@@ -2784,7 +2922,7 @@ fn printed_verdict(name: &str, printed: &str) -> Result<(Value, String), String>
 ///
 /// `the cycle holds no ledger` where no entry stands under the name, and the kind of every other error of
 /// the lookup.
-fn ledger_named(dir: &Path) -> Result<(), String> {
+pub(crate) fn ledger_named(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir.join(LEDGER)) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -3516,7 +3654,7 @@ pub(crate) fn released_into(
 /// # Errors
 ///
 /// `identified` returns the read's error for an identity record that stands and does not read as the cycle's:
-/// one that cannot be read, is malformed or is of another run, cycle, size or device.
+/// one that cannot be read, is malformed or is of another run, cycle or size.
 fn identified(state: &Path, base: &Base) -> Result<Option<String>, String> {
     match super::super::cell::exercise::identity_serial(state, base) {
         Ok(serial) => Ok(Some(serial)),

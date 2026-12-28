@@ -333,16 +333,47 @@ pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
 pub(super) const KEYS: u64 = 12;
 pub(super) const LIMIT_S: u64 = 60;
 
-/// The largest advance between two consecutive readings of [`Paced`], in microseconds.
+/// The largest advance between two consecutive readings of a clock under [`Pace`], in microseconds.
 pub(super) const PACE_US: u64 = 10_000;
 
-/// A serving clock over the boot clock. The first reading is the boot clock's. Each later reading adds to
-/// the previous reading the elapsed boot time, capped at [`PACE_US`].
+/// [`Pace::read`] returns `clock` on the first call. Each later call adds the capped advance to the previous
+/// reading, saturating at `u64::MAX`. One thread calls `read`. [`Pace::spent`] returns the saturating sum of the
+/// capped advances and the advance of `clock` since the last `read`, and 0 ahead of the first `read`. A concurrent
+/// call to `spent` can observe `last` and `counted` from different stages of a `read`.
+#[derive(Default)]
+pub(super) struct Pace {
+    begun: AtomicBool,
+    first: AtomicU64,
+    last: AtomicU64,
+    counted: AtomicU64,
+}
+
+impl Pace {
+    pub(super) fn read(&self, clock: u64, cap: u64) -> u64 {
+        if !self.begun.swap(true, Ordering::AcqRel) {
+            self.first.store(clock, Ordering::Release);
+            self.last.store(clock, Ordering::Release);
+        }
+        let was = self.last.swap(clock, Ordering::AcqRel);
+        let counted = self.counted.load(Ordering::Acquire);
+        let counted = counted.saturating_add(clock.saturating_sub(was).min(cap));
+        self.counted.store(counted, Ordering::Release);
+        (self.first.load(Ordering::Acquire)).saturating_add(counted)
+    }
+
+    pub(super) fn spent(&self, clock: u64) -> u64 {
+        if !self.begun.load(Ordering::Acquire) {
+            return 0;
+        }
+        let since = clock.saturating_sub(self.last.load(Ordering::Acquire));
+        (self.counted.load(Ordering::Acquire)).saturating_add(since)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Paced {
     boot: BootClock,
-    /// The boot clock's last reading and the reading given for it.
-    last: Cell<Option<(u64, u64)>>,
+    pace: Pace,
 }
 
 impl Paced {
@@ -351,10 +382,22 @@ impl Paced {
     }
 
     fn paced(&self, boot: u64) -> u64 {
-        let (was, gave) = self.last.get().unwrap_or((boot, boot));
-        let now = gave.saturating_add(boot.saturating_sub(was).min(PACE_US));
-        self.last.set(Some((boot, now)));
-        now
+        self.pace.read(boot, PACE_US)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PacedTicks(Pace);
+
+impl PacedTicks {
+    pub(super) fn read(&self) -> Option<u64> {
+        boot_ticks().map(|boot| self.0.read(boot, PACE_US * 1_000))
+    }
+
+    pub(super) fn spent(&self) -> Duration {
+        boot_ticks().map_or(Duration::MAX, |boot| {
+            Duration::from_nanos(self.0.spent(boot))
+        })
     }
 }
 
@@ -430,11 +473,20 @@ where
         shape: &shape,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
+    // and the whole span since the last call.
+    let (started, turned) = (Instant::now(), Pace::default());
+    let at_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    turned.read(0, PACE_US);
+    let turn = run.ticks_ns;
+    let ticks = || {
+        turned.read(at_us(), PACE_US);
+        turn()
+    };
     let tenured = std::thread::scope(|threads| {
         threads.spawn(|| {
-            let started = Instant::now();
             while !done.load(Ordering::Acquire) {
-                if started.elapsed() > WATCHDOG {
+                if Duration::from_micros(turned.spent(at_us())) > WATCHDOG {
                     fired.store(true, Ordering::Release);
                     requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
@@ -463,7 +515,7 @@ where
                 ceiling_ns: run.ceiling_ns,
                 opened: &opened,
                 intake: run.intake,
-                ticks_ns: run.ticks_ns,
+                ticks_ns: &ticks,
                 serving_clock: run.serving_clock,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
@@ -602,6 +654,18 @@ fn a_paced_reading_adds_the_boot_clock_s_advance_up_to_the_pace() {
     );
 }
 
+#[test]
+fn a_pace_spends_its_capped_advances_and_the_whole_span_since_its_last_reading() {
+    let pace = Pace::default();
+    assert_eq!(pace.spent(900), 0, "ahead of the first reading");
+    assert_eq!(pace.read(1_000, 10), 1_000, "the first reading");
+    assert_eq!(pace.spent(1_250), 250, "the span since the last reading");
+    assert_eq!(pace.read(1_250, 10), 1_010, "a reading caps that span");
+    assert_eq!((pace.spent(1_250), pace.spent(1_254)), (10, 14));
+    assert_eq!(pace.spent(1_200), 10, "a clock below the last reading");
+    assert_eq!(pace.read(1_254, 10), 1_014, "an advance below the cap");
+}
+
 struct Counted(BootClock, Rc<Cell<u32>>);
 
 impl ServingClock for Counted {
@@ -717,7 +781,9 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
             .filter(|run| run.contains("200_000"))
             .collect();
         assert_eq!(runs.len(), 1, "{name}: {runs:?}");
-        let paced = runs[0].contains("\n            serving_clock: &Paced::open,\n");
+        let paced = runs[0].contains(
+            "\n            serving_clock: &Paced::open,\n            ticks_ns: &|| turns.read(),\n",
+        );
         assert!(paced, "{name}: {}", runs[0]);
     }
 }
@@ -1945,6 +2011,8 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        tick: shape().tick(),
+        bounded: shape().bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -2025,6 +2093,11 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
     assert!(
         refused.is_err_and(|why| why.starts_with("mappings ")),
         "no mappings behind the lock"
+    );
+    let single = direct().single(&rig, &local);
+    assert!(
+        single.is_err_and(|why| why.starts_with("mappings ")),
+        "the single-reach read of mappings that do not read is an error, where `Ok(None)` names a shared volume"
     );
 }
 
@@ -5116,6 +5189,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         "the session slots within the serve slots",
         (wider(config.caps.slots), wider(config.serve.slots)),
         (40, 40),
+    );
+    within(
+        "a reply for each of the peer's 32 PUTs, a PARKED answer for 2 parked GETs and 2 answers for 6 reading GETs within the reply ring",
+        (32 + 2 + 2, wider(config.serve.replies)),
+        (36, 40),
     );
     let response = arena.config().pool(PoolKind::ReadResponse).count;
     within(

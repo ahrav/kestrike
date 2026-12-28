@@ -338,8 +338,8 @@ use crate::net::ownership::Shard;
 use crate::storage::Session;
 use crate::storage::page_coverage::{Fencing, Limits, well_formed};
 use crate::storage::store::{
-    Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, Version,
-    WatermarkLog,
+    Alarm, Client, Flipped, Key, Read, Refusal, Resends, Store, StoreError, Tally, Tracked,
+    Version, WatermarkLog,
 };
 
 const CONFLICT: ReconcileError = ReconcileError::Conflict;
@@ -561,6 +561,7 @@ pub struct Displacement {
     volume: VolumeId,
     spare: (VolumeId, Host),
     entries: Vec<BoundEntry>,
+    attached: Vec<Host>,
     looked_up: Vec<(Host, u32, InstanceId)>,
     contradicted: Vec<(InstanceId, bool, Option<InstanceId>)>,
     /// The version of the shard record read this witness was made from, or the version the barrier's write-back
@@ -601,6 +602,14 @@ impl Displacement {
 
     pub fn entries(&self) -> &[BoundEntry] {
         &self.entries
+    }
+
+    pub(crate) fn attached(&self, host: Host) -> bool {
+        self.attached.contains(&host)
+    }
+
+    pub(crate) fn hosts(&self) -> &[Host] {
+        &self.attached
     }
 
     pub(crate) fn shard_version(&self) -> Version {
@@ -674,6 +683,7 @@ impl Displacement {
             attempt,
             volume,
             spare,
+            attached: entries.iter().map(|entry| entry.0).collect(),
             entries,
             looked_up: Vec::new(),
             contradicted: Vec::new(),
@@ -1337,7 +1347,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     pub(crate) fn read_resent<R: Tracked>(
         &mut self,
         key: Key,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<R>, StoreError> {
         self.client.read_resent(key, resends)
     }
@@ -1345,13 +1355,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The reconciler supplies its cached census to `Client::read_census` as the decoding memo and replaces the cache
     /// only on success.
     pub(crate) fn read_census(&mut self, zone: Zone) -> Result<Read<Census>, StoreError> {
-        self.read_census_resent(zone, &mut 0)
+        self.read_census_resent(zone, &mut Resends::none())
     }
 
     pub(crate) fn read_census_resent(
         &mut self,
         zone: Zone,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<Census>, StoreError> {
         let key = Key::Standbys(zone);
         let read = (self.client).read_census_resent(key, &self.census, resends)?;
@@ -1783,7 +1793,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// key of a number at or above `next` is one a later attach derives.
     ///
     /// The binding write records another host's attach, which needs a free live slot. At `MAX_ATTACHED` live
-    /// attaches an unbound entry therefore keeps its slot until another live attach of the volume ends.
+    /// attaches an unbound entry therefore keeps its slot until another live attach of the volume ends or
+    /// [`Reconciler::end_attach_bound`] ends the entry with its instance.
     ///
     /// # Errors
     ///
@@ -2268,21 +2279,57 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         stated: &[Peer],
     ) -> Result<Displacement, Unwitnessed> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        let (record, shard_version) = (*read.value(), read.version());
-        shared(&record)?;
-        if Target::of(&record) != target {
+        shared(read.value())?;
+        if Target::of(read.value()) != target {
             return Err(Unwitnessed::Stale {
-                active: record.active,
+                active: read.value().active,
             });
         }
-        if record.spare != Some(spare) {
+        if read.value().spare != Some(spare) {
             return Err(ReconcileError::Conflict.into());
         }
+        self.witnessed(&read, spare, (peers, stated), true)
+            .map(|(witness, _)| witness)
+    }
+
+    pub(crate) fn pending_witness(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+        (peers, stated): (&[Peer], &[Peer]),
+        listed: impl Fn(VolumeId) -> bool,
+    ) -> Result<Option<(Displacement, Option<HoldId>)>, Unwitnessed> {
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(read.value())?;
+        let Some(spare) = read.value().spare else {
+            return Ok(None);
+        };
+        if !listed(read.value().active) {
+            let held = |receipt: &Read<Receipt>| {
+                receipt.value().held && receipt.value().phase == Phase::Created(spare.0)
+            };
+            if !self.receipt(shard)?.as_ref().is_some_and(held) {
+                return Ok(None);
+            }
+        }
+        self.witnessed(&read, spare, (peers, stated), false)
+            .map(Some)
+    }
+
+    fn witnessed(
+        &mut self,
+        read: &Read<ShardRecord>,
+        spare: (VolumeId, Host),
+        (peers, stated): (&[Peer], &[Peer]),
+        made: bool,
+    ) -> Result<(Displacement, Option<HoldId>), Unwitnessed> {
+        let (record, shard_version) = (*read.value(), read.version());
+        let (shard, target) = (record.shard, Target::of(&record));
         let receipt = self.receipt(shard)?.ok_or(ReconcileError::Conflict)?;
         let receipt_version = receipt.version();
         let receipt = receipt.value();
         let created = receipt.phase == Phase::Created(spare.0);
-        if created && receipt.held {
+        if created && receipt.held && made {
             return Err(ReconcileError::Held.into());
         }
         if !created || !next_generation(&record, receipt.request) {
@@ -2304,13 +2351,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let held = read.value();
         nameable(held, shard)?;
-        let made = self.client.read::<VolumeRecord>(Key::Volume(spare.0))?;
-        if !unused(made.value(), spare.1) {
-            return Err(ReconcileError::Conflict.into());
+        if made {
+            let made = self.client.read::<VolumeRecord>(Key::Volume(spare.0))?;
+            if !unused(made.value(), spare.1) {
+                return Err(ReconcileError::Conflict.into());
+            }
+            belongs(made.value(), shard)?;
         }
-        belongs(made.value(), shard)?;
         let (looked_up, contradicted) = contradicted_rows(held, peers, stated);
-        Ok(Displacement {
+        let witness = Displacement {
             shard,
             target,
             request,
@@ -2318,13 +2367,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             volume,
             spare,
             entries: bound_entries(held),
+            attached: attached_hosts(held),
             looked_up,
             contradicted,
             shard_version,
             receipt_version,
             displaced_version: read.version(),
             deposed: held.deposed(target.owner).is_some(),
-        })
+        };
+        Ok((witness, receipt.held.then(|| HoldId::from(receipt))))
     }
 
     /// SHARD-BARRIER: writes the shard record, then the unheld receipt, back unchanged, each by an exact-version
@@ -2410,6 +2461,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let ended = (self.client.replace(&read, next)).map_err(written_back)?;
         Ok(EndsRecorded(Displacement {
             entries: bound_entries(ended.value()),
+            attached: attached_hosts(ended.value()),
             displaced_version: ended.version(),
             ..barred.clone()
         }))
@@ -2900,6 +2952,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         held: Entry,
         lost: impl Fn(&ShardRecord, &VolumeRecord, Host) -> bool,
+        relisted: impl Fn(&ShardRecord, &VolumeRecord, Host) -> bool,
     ) -> Result<bool, ReconcileError> {
         let census = match self.client.read_census(Key::Standbys(zone), &self.census) {
             Err(StoreError::Absent) => return Ok(false),
@@ -2915,8 +2968,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
+        let exits = foreign(volume.value(), shard)
+            && relisted(record.value(), volume.value(), held.host)
+            && match self.entry_exits(zone, shard, volume.value(), held.host) {
+                Ok(()) => true,
+                Err(ReconcileError::ForeignVolume) => false,
+                Err(error) => return Err(error),
+            };
         let live = |host| {
             exit_awaits(volume.value(), shard, host)
+                || (exits && host == held.host)
                 || (!lost(record.value(), volume.value(), host)
                     && volume.value().live(host).is_some())
         };
@@ -3110,7 +3171,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 Some(read) if read.value().request == request => {
                     let current = read.value();
                     let latch = hold && !current.released && !current.held;
-                    let latch = latch && current.cause == cause && self.holdable(current)?;
+                    let latch = latch
+                        && current.cause == cause
+                        && self.holdable(current, cause == Cause::Loss)?;
                     if !latch {
                         if current.layout != layout {
                             return Err(ReconcileError::Conflict);
@@ -3196,8 +3259,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// receipt already held keeps its version, and `latch` repeats HOLD-BARRIER for it. A receipt the operator
     /// released retains its version. The caller must have observed the
     /// shard's active volume lost alongside another impaired or lost volume in the same AZ (CORRELATED-HOLD).
-    /// Over a receipt of the exit, `latch` writes the hold behind PAGE-BARRIER. It returns such a receipt unheld,
-    /// at the version it read, where page 0 reads sealed or fenced.
     ///
     /// # Errors
     ///
@@ -3208,6 +3269,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         gate: &StandbyGate,
         request: impl Into<HoldId>,
+    ) -> Result<Read<Receipt>, ReconcileError> {
+        self.latch_over(gate, request, true)
+    }
+
+    pub(crate) fn latch_over(
+        &mut self,
+        gate: &StandbyGate,
+        request: impl Into<HoldId>,
+        lost: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let hold: HoldId = request.into();
         let request = hold.request;
@@ -3225,7 +3295,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             true => read,
             false if current.judged.is_some() => return Err(ReconcileError::SingleReach),
             false => {
-                if !self.holdable(current)? {
+                if !self.holdable(current, lost)? {
                     return Ok(read);
                 }
                 let next = Receipt {
@@ -3239,15 +3309,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(latched)
     }
 
-    fn holdable(&mut self, current: &Receipt) -> Result<bool, ReconcileError> {
+    fn holdable(&mut self, current: &Receipt, lost: bool) -> Result<bool, ReconcileError> {
         if current.cause == Cause::Loss {
             return Ok(true);
         }
         let shard = current.request.shard;
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if !current.cause.names(tenure.value()) {
+            return Ok(lost);
+        }
         match self.page_zero(shard, tenure.value(), true)? {
             PageZero::Unfenced => Ok(true),
-            PageZero::Sealed | PageZero::Fenced => Ok(false),
+            PageZero::Fenced => Ok(lost),
+            PageZero::Sealed => Ok(false),
             PageZero::Unjudged => Err(ReconcileError::Conflict),
         }
     }
@@ -3280,15 +3354,24 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(receipt.cause.names(record) && read == PageZero::Sealed)
     }
 
-    /// HOLD-BARRIER: `Ok` means the shard version advanced after the barrier read: `Ok(true)` when the write-back
-    /// committed, `Ok(false)` when a competing commit refused it.
+    /// HOLD-BARRIER: `Some` identifies the barrier version: the version the write-back committed, or `left` where
+    /// the read found that version. `None` means a competing commit refused the write-back, or the read names
+    /// another active volume than `displaced`.
     pub(crate) fn hold_barrier(
         &mut self,
         gate: &StandbyGate,
         shard: Shard,
-    ) -> Result<bool, ReconcileError> {
+        displaced: VolumeId,
+        left: Option<Version>,
+    ) -> Result<Option<Version>, ReconcileError> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         shared(read.value())?;
+        if read.value().active != displaced {
+            return Ok(None);
+        }
+        if left == Some(read.version()) {
+            return Ok(left);
+        }
         self.write_back(gate, &read)
     }
 
@@ -3318,7 +3401,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
             drives(held, read.value())?;
             *wrote = true;
-            if self.write_back(gate, &read)? {
+            if self.write_back(gate, &read)?.is_some() {
                 return Ok(());
             }
         }
@@ -3329,10 +3412,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         _gate: &StandbyGate,
         read: &Read<ShardRecord>,
-    ) -> Result<bool, ReconcileError> {
+    ) -> Result<Option<Version>, ReconcileError> {
         match self.client.replace(read, *read.value()) {
-            Ok(_) => Ok(true),
-            Err(StoreError::Refused(Refusal::Condition)) => Ok(false),
+            Ok(written) => Ok(Some(written.version())),
+            Err(StoreError::Refused(Refusal::Condition)) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -3393,7 +3476,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         provider: &mut impl Provider,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        let record = self.create_at(gate, shard, others, None, provider, &mut false)?;
+        let record = self.create_at(gate, shard, (others, false), None, provider, &mut false)?;
         let volume = record.value();
         let listed = (provider.read_volume(volume.volume)).map_err(|_| ReconcileError::Unlisted)?;
         (volume.layout.check_listed(listed.units, listed.layout))
@@ -3427,8 +3510,23 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         provider: &mut impl Provider,
     ) -> (Result<Read<VolumeRecord>, ReconcileError>, bool) {
         let mut wrote = false;
-        let admitted = Some((request, attempt));
-        let created = self.create_at(gate, request.shard, others, admitted, provider, &mut wrote);
+        let admitted = Some((request, attempt, None));
+        let beside = (others, false);
+        let created = self.create_at(gate, request.shard, beside, admitted, provider, &mut wrote);
+        (created, wrote)
+    }
+
+    pub(crate) fn create_planned(
+        &mut self,
+        gate: &StandbyGate,
+        planned: &Receipt,
+        beside: (usize, bool),
+        provider: &mut impl Provider,
+    ) -> (Result<Read<VolumeRecord>, ReconcileError>, bool) {
+        let mut wrote = false;
+        let (request, attempt) = (planned.request, planned.attempt);
+        let admitted = Some((request, attempt, Some(planned.cause)));
+        let created = self.create_at(gate, request.shard, beside, admitted, provider, &mut wrote);
         (created, wrote)
     }
 
@@ -3436,14 +3534,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         gate: &StandbyGate,
         shard: Shard,
-        others: usize,
-        admitted: Option<(Request, u32)>,
+        (others, lost): (usize, bool),
+        admitted: Option<(Request, u32, Option<Cause>)>,
         provider: &mut impl Provider,
         wrote: &mut bool,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
         let read = self.client.read::<Receipt>(Key::Replacement(shard))?;
         let current = read.value();
-        if admitted.is_some_and(|admitted| admitted != (current.request, current.attempt)) {
+        let planned = |(request, attempt, cause): (Request, u32, Option<Cause>)| {
+            (request, attempt) == (current.request, current.attempt)
+                && cause.is_none_or(|cause| cause == current.cause)
+        };
+        if admitted.is_some_and(|admitted| !planned(admitted)) {
             return Err(ReconcileError::Stale);
         }
         let marked = match current.judged {
@@ -3463,7 +3565,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             self.bar_created(gate, current, wrote)?;
             return Err(ReconcileError::Held);
         }
-        if others > 0 && !current.released && self.holdable(current)? {
+        if others > 0 && !current.released && self.holdable(current, lost)? {
             *wrote = true;
             let next = Receipt {
                 held: true,
@@ -3493,11 +3595,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .layout
             .check_floor()
             .map_err(ReconcileError::Layout)?;
-        let refused =
-            current.phase == Phase::Issued && settles_by_read(&*provider, &current.layout);
+        let ended = current.cause != Cause::Loss && !current.cause.names(record.value());
+        let refused = current.phase == Phase::Issued
+            && (ended || settles_by_read(&*provider, &current.layout));
         let read = match current.phase {
             Phase::Issued => read,
-            _ if !due => return Err(ReconcileError::Stale),
+            _ if !due || ended => return Err(ReconcileError::Stale),
             _ => {
                 current
                     .layout
@@ -3596,6 +3699,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         observed: &Receipt,
         retired: &Retired,
         others: usize,
+        hold: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let created = Phase::Created(retired.volume);
         if retired.shard != shard || observed.held || observed.phase != created {
@@ -3640,7 +3744,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let next = next_attempt(current, beside)?;
         let next = match ended {
             true => Receipt {
-                held: false,
+                held: hold && current.released,
                 released: false,
                 cause: Cause::Loss,
                 ..next
@@ -3656,6 +3760,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         observed: &Receipt,
         lost: bool,
+        hold: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let read = self.client.read::<Receipt>(Key::Replacement(shard))?;
         let current = read.value();
@@ -3678,6 +3783,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let next = Receipt {
+            held: hold,
             released: false,
             cause: Cause::Loss,
             ..current.clone()
@@ -5585,6 +5691,8 @@ pub(crate) fn exit_slot(census: &Census, shard: Shard, named: Shard, host: Host)
     slot(shard) == Some(host) && slot(named) != Some(host)
 }
 
+/// The HOLD-UNDER-NAMED-SHARD exit uses `host`'s latest entry in `held` when that entry binds an instance and
+/// `host` is unpaired in `held`.
 pub(crate) fn exit_entry(held: &VolumeRecord, host: Host) -> Option<&AttachmentEvent> {
     let paired = held.pairs.iter().any(|recorded| recorded.host == host);
     let (_, entry) = held.latest_entry(host).filter(|_| !paired)?;
@@ -6167,6 +6275,17 @@ fn moved(held: &VolumeRecord, seq: u32, kind: EventKind) -> Option<VolumeRecord>
 fn bound_entries(held: &VolumeRecord) -> Vec<BoundEntry> {
     let entry = |event: &AttachmentEvent| (event.host, event.seq, event.instance);
     held.events.iter().map(entry).collect()
+}
+
+fn attached_hosts(held: &VolumeRecord) -> Vec<Host> {
+    let attachment = |event: &&AttachmentEvent| {
+        matches!(
+            event.kind,
+            EventKind::Attach | EventKind::Ended | EventKind::Gone
+        )
+    };
+    let entries = held.events.iter().filter(attachment);
+    entries.map(|event| event.host).collect()
 }
 
 fn settled(timing: Settle, first: u64, second: u64) -> bool {

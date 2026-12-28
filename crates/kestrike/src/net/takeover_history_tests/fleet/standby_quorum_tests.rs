@@ -80,3 +80,72 @@ fn a_lost_owner_whose_standby_needs_a_silent_host_s_partition_reads_quorum_unrea
         unreachable_behind("H4 silent, then H0 lost", root, Action::Pause);
     }
 }
+
+const SILENT_ROOT: u64 = 1;
+const PAUSED: u64 = 31;
+const SILENCE_US: u64 = 1_000_000;
+const SILENCE: u64 = SILENCE_US / super::super::ROUND_US;
+const CONTROL_LOSS: u64 = PAUSED + SILENCE + 200;
+
+fn silent_then_lost(owner_lost: Trigger) -> Report {
+    let lost = Episode {
+        trigger: owner_lost,
+        scope: vec![2],
+        action: Action::Crash,
+        heal: None,
+    };
+    let script = vec![at(5, PAUSED, Action::Pause), lost];
+    let horizon = SILENCE + 10_000;
+    let config = Config::impaired_reread(SILENT_ROOT);
+    crate::failover::zone_loop::WAITS_US.set(Some(SILENCE_US));
+    let played = super::host_tests::played_over(&config, script, |fleet| fleet.horizon = horizon);
+    crate::failover::zone_loop::WAITS_US.set(None);
+    played.expect("a run inside the limits")
+}
+
+fn unserved(report: &Report) -> Vec<u32> {
+    let rows = report.evidence.settled.iter();
+    let unserved = rows.filter(|settled| !settled.served);
+    unserved.map(|settled| settled.shard.get()).collect()
+}
+
+#[test]
+fn a_shard_whose_standby_s_host_is_silent_beside_a_healthy_instance_is_served_by_its_successor() {
+    let designated: fn(&Fleet<'_>) -> bool = |fleet| {
+        let mut named = fleet.recon.designations.iter();
+        named.any(|named| named.shard == S5)
+    };
+    let report = silent_then_lost(Trigger::When(designated));
+    let case = report.summary();
+    let named = report.recon.designations.iter().find(|d| d.shard == S5);
+    let named = named.map(|named| (named.host, named.round));
+    let (host, round) = named.expect("a designation of s5");
+    assert_eq!(host, H0, "{case}");
+    assert!(
+        PAUSED + SILENCE < round && round < CONTROL_LOSS,
+        "{case}: s5's successor is named in round {round}, behind the bound of the silence and ahead of \
+         the round at which the control loses the owner"
+    );
+    let fired = [Some(PAUSED), Some(round + 1)];
+    assert_eq!(report.hosts.fired, fired, "{case}: the owner's loss");
+    assert_eq!(taken(&report), [(S5, H0)], "{case}");
+    assert_eq!(report.failures().next(), None, "{case}");
+    assert!(unserved(&report).is_empty(), "{case}");
+}
+
+#[test]
+fn control_with_the_silent_host_s_rule_taken_out_the_lost_owner_s_shard_is_taken_over_by_no_host() {
+    crate::failover::zone_loop::UNQUIET.set(true);
+    let report = silent_then_lost(Trigger::AtTime(CONTROL_LOSS));
+    crate::failover::zone_loop::UNQUIET.set(false);
+    let case = report.summary();
+    let fired = [Some(PAUSED), Some(CONTROL_LOSS)];
+    assert_eq!(report.hosts.fired, fired, "{case}: the owner's loss");
+    assert!(report.recon.designations.is_empty(), "{case}");
+    assert!(taken(&report).is_empty(), "{case}");
+    assert_eq!(
+        unserved(&report),
+        [S3, S5],
+        "{case}: s3 keeps its owner beside the paused standby, and s5 has neither"
+    );
+}

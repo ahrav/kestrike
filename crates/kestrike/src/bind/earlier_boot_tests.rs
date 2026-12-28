@@ -823,6 +823,36 @@ fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
 }
 
 #[test]
+fn a_detached_release_keeps_an_earlier_boot_s_record_of_each_kind_whose_controller_stands_at_another_address()
+ {
+    for (case, fixture, device, ..) in admitted() {
+        let binder = new_binder(&fixture);
+        let manifest = Fixture::manifest_of(&binder.host);
+        binder.bind(&volume(device, &manifest)).expect(case);
+        let stale = record(&binder).expect(case);
+        binder.release(&[]).expect(case);
+        put_back(&binder, &stale);
+        boot_id(&fixture, LATER_BOOT);
+        let stale = recorded_at(&binder, EMPTY_BDF);
+        let logs = kernel_logs(&binder);
+        let refused = binder.release_expecting(&[], VOLUME, true).0;
+        let at_another = EarlierBoot::Serial {
+            bdf: EMPTY_BDF.to_owned(),
+            found: Ok(BDF.to_owned()),
+        };
+        assert!(
+            matches!(&refused, Err(BindError::EarlierBoot(unmet)) if *unmet == at_another),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(
+            (record(&binder), kernel_logs(&binder)),
+            (Some(stale), logs),
+            "{case}: the record and the kernel's logs"
+        );
+    }
+}
+
+#[test]
 fn a_command_with_no_serial_or_with_another_volume_id_binds_nothing_over_a_record_of_a_stated_serial()
  {
     let mut stated = 0;

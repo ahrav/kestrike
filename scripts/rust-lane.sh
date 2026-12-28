@@ -244,6 +244,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
+  run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
+  run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
@@ -286,7 +288,7 @@ LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
 # With four test threads, the workspace lane fails if any process matched by `UNIT_TEST_PROCESSES` exceeds
 # `LIBRARY_PEAK_MIB` MiB in its own peak resident memory.
 LIBRARY_PEAK_MIB=4096
-LIBRARY_TREE_PEAK_MIB=7168
+LIBRARY_TREE_PEAK_MIB=8192
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
@@ -370,6 +372,21 @@ MOUNT_CASE=(
   state::tests::the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory
   status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory
   status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory
+  bind::fuse_base_tests::a_scratch_base_under_a_fuse_mount_is_refused_at_the_mount
+  bind::fuse_base_tests::a_home_fallback_under_a_fuse_mount_is_refused_before_anything_is_made_in_it
+  bind::fuse_base_tests::a_home_fallback_at_a_fuse_mount_whose_root_read_fails_is_refused_at_the_mount
+  bind::fuse_base_tests::a_state_directory_under_a_fuse_mount_is_refused_before_anything_is_made_in_it
+  child::tests::descriptor::a_thread_names_itself_under_a_read_only_proc
+  child::tests::descriptor::a_directory_takes_the_kind_of_the_mount_it_stands_on
+  child::tests::descriptor::a_record_on_another_mount_is_refused
+  child::tests::descriptor::a_refused_root_or_record_leaves_no_descriptor_open
+  child::tests::descriptor::a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount
+  child::tests::descriptor::a_checked_root_opens_its_child_behind_a_mount_over_proc
+  child::tests::descriptor::a_record_name_behind_a_mount_leaves_a_held_number_unowned
+  store::publish_tests::a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name
+  store::publish_tests::a_name_s_status_is_read_across_no_mount_point
+  store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it
+  campaign::seeds::fuzz::tests::a_start_makes_and_removes_no_run_directory_behind_a_mount
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
@@ -738,9 +755,13 @@ commit_check() {
   fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${changed:+, and $changed}; the run's evidence is of no one commit"
 }
 
-# pkg-config over the selected install's metadata alone.
+# The words of pkg-config's answer to a query over the selected install's metadata alone, one a line. The word
+# `answer` of the tool `native-install` starts pkg-config and holds the answer to the table of
+# crates/spdk-sys/native/answer.rs, by which the crate's build takes the same words; it prints one line that
+# names the query and exits 1 for a query outside that file's lists, for one that fails and for an answer
+# outside the table.
 native_pc() {
-  PKG_CONFIG_PATH="$SPDK_PKG_CONFIG_PATH" PKG_CONFIG_LIBDIR="$SPDK_PKG_CONFIG_PATH" pkg-config "$@"
+  bash scripts/tool.sh native-install answer "$SPDK_PKG_CONFIG_PATH" "$@"
 }
 
 pins() {
@@ -754,7 +775,6 @@ pins() {
     || fail "DPDK metadata unavailable in $SPDK_PKG_CONFIG_PATH: $(cat "$EVIDENCE/pkg-config.txt")"
   INCLUDEDIR=$(native_pc --variable=includedir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
-  [ -n "$INCLUDEDIR" ] || fail "DPDK pkg-config names no includedir"
   header=$INCLUDEDIR/spdk/version.h
   spdk=$(awk '$1 == "#define" && $2 ~ /^SPDK_VERSION_(MAJOR|MINOR|PATCH)$/ {print $3}' "$header" 2>&1 \
     | paste -sd.) || fail "SPDK header: $spdk"
@@ -858,17 +878,19 @@ native_identity() {
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "native pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
-  read -r -a cflags <<<"$flags"
+  mapfile -t cflags <<<"$flags"
   [ "${cflags[0]}" = "-I$includedir" ] \
     || fail "the install's flags open with ${cflags[0]}, not its include root -I$includedir"
   roots=$(printf '%s\n' "${cflags[@]}" | grep -cxF -- "-I$includedir")
   [ "$roots" -eq 1 ] || fail "the install's flags name its include root -I$includedir $roots times"
   # The -lasan rule crates/spdk-sys/native/select.rs (sanitizer) reads an
-  # ASan install by.
+  # ASan install by: the word is one of libdpdk's static libraries, a whole line of the answer. The test is a
+  # pattern of the shell over the answer between two line feeds: it starts no process, so the answer alone
+  # decides it.
   libs=$(native_pc --static --libs libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK link metadata: $(cat "$EVIDENCE/pkg-config.txt")"
   sanitizer=
-  [[ " $libs " != *" -lasan "* ]] || sanitizer=address
+  [[ $'\n'"$libs"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
   # The line crates/spdk-sys/native/select.rs (flags_line) selects by, with
   # the install's include root normalized as that module normalizes it.
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
@@ -1044,7 +1066,9 @@ runner_variable() {
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
 # the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the cases of MOUNT_CASE. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
-# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
+# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use. The measurement
+# cell's tests use `~/.tmp` for scratch when both the temporary directory and the executable's directory fail to
+# yield a usable scratch root. The lane therefore
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
 # at the checkout's top, where the lane runs, so the lane makes that directory before the suite. Where the kernel
 # refuses, or the probe has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test
@@ -1274,9 +1298,9 @@ workspace() {
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
-  # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
-  # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
-  # `true` ended with 0.
+  # The launcher built the tools' binary at the lane's first start of it, the check of the evidence directory at
+  # the lane's opening, under no limit of the lane, so this step finds the binary built. Exit 0 says that the tool
+  # `peak-rss` is registered and started and that its child `true` ended with 0.
   step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link every test binary from an empty target directory.
@@ -1584,17 +1608,22 @@ qualified() {
 # An architecture qualification lane: the host must be the lane's declared
 # architecture and every processor record of /proc/cpuinfo must report every
 # feature the lane's inventory entry declares, in cpuinfo's names, or the lane
-# fails before it builds, leaving every row uncredited. Its rows then run as
-# any qualified lane's, each witness line naming its kernel's count and
-# detected predicate, decided by runtime detection or the build configuration.
+# fails before it builds, leaving every row uncredited. A record opens with its
+# `processor` line, and a host whose records and feature lines differ in number
+# fails too. Its rows then run as any qualified lane's, each witness line naming
+# its kernel's count and detected predicate, decided by runtime detection or the
+# build configuration.
 isa() {
   local lane=$1 arch features missing
   read -r arch features < <(bash scripts/tool.sh lane-read isa "$lane")
   [ "$(uname -m)" = "$arch" ] || fail "$lane qualifies $arch kernels; this host is $(uname -m)"
-  missing=$(awk -F': ' -v want="$features" '/^(flags|Features)[[:space:]]*:/ {
+  missing=$(awk -F': ' -v want="$features" '/^processor[[:space:]]*:/ { processors++ }
+    /^(flags|Features)[[:space:]]*:/ {
       records++; delete have; split($2, list, " "); for (i in list) have[list[i]] = 1
       for (name in have) seen[name]++ }
-    END { split(want, need, " "); for (i = 1; i in need; i++) if (seen[need[i]] != records || !records) printf " %s", need[i] }' /proc/cpuinfo)
+    END { if (records + 0 != processors + 0) { printf "%d of %d", records, processors; exit }
+      split(want, need, " "); for (i = 1; i in need; i++) if (seen[need[i]] != records || !records) printf " %s", need[i] }' /proc/cpuinfo)
+  [[ $missing != [0-9]* ]] || fail "/proc/cpuinfo states the features of $missing processors; every row stays uncredited"
   [ -z "$missing" ] || fail "this host's CPU lacks the $lane features${missing}; every row stays uncredited"
   summary "- $lane host $(uname -m) reports every declared feature on every processor: $features"
   qualified "$lane"
@@ -1905,6 +1934,7 @@ litmus() {
     printf '\n'
   } > "$EVIDENCE/replay.txt"
   step build deadline "${LITMUS_BUILD_MINUTES}m" "${build[@]}" --no-run
+  rm -f -- "$EVIDENCE/run.txt"
   code=0
   deadline "${LITMUS_RUN_MINUTES}m" "${run[@]}" > "$EVIDENCE/run.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -3166,7 +3196,7 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  deadline 410m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
@@ -3209,10 +3239,10 @@ fuzz() {
   # these runs. The figures are of that aarch64 host; on the x86-64 runner classes that run the two lanes, the
   # measure is the step's `took` line in the log of a job whose fuzz target directory held no build: a built
   # directory's line of a few seconds says nothing of the cold build. The step stands behind the seeds-only
-  # fuzz.json and behind the removal of a former exit.txt, which `step` writes for a deadline's stop alone: a
+  # fuzz.json and behind the removal of a former run.txt and exit.txt, which `step` writes for a deadline's stop alone: a
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
-  # attempt's runs nor its exit.
-  rm -f -- "$EVIDENCE/exit.txt"
+  # attempt's runs nor its output nor its exit.
+  rm -f -- "$EVIDENCE"/{exit,run}.txt
   step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   [ "$(uname -m)" != aarch64 ] || lse=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse")

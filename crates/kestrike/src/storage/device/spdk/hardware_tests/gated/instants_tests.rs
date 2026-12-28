@@ -22,7 +22,7 @@ use super::instants::{
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Paced, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -382,6 +382,7 @@ fn first_armed<T: Send>(
             let filled = fill(&mut remote, &dir, (&header(), session), &acts);
             Ok(after(&mut remote, filled))
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern: super::commands::counted(&acts),
             stop: Some(&stop),
@@ -394,6 +395,7 @@ fn first_armed<T: Send>(
                 _ => 10_000_000,
             },
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -1183,14 +1185,7 @@ fn the_lookup_of_an_earlier_start_at_the_last_ordinal_reads_the_open_records_tha
 fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
-    let path = std::env::temp_dir().join(format!("kestrike-hold-{}", std::process::id()));
-    let opened = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path);
-    let mut sink = opened.unwrap();
-    std::fs::remove_file(&path).unwrap();
+    let mut sink = super::instant_tests::unnamed_sink();
     let deferred = super::super::cell::said::Deferred::begin();
     let ran = crate::exact_child::on_standard_error(sink.as_fd(), body);
     let mut written = String::new();

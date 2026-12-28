@@ -3800,6 +3800,132 @@ fn a_restart_that_a_rebuild_ended_is_read_once_for_its_host_s_takeover() {
 }
 
 #[test]
+fn a_restart_that_resumed_in_place_and_that_a_rebuild_ended_is_read_once_for_its_host_s_takeover() {
+    use super::complete::crowded;
+    for refused_first in [false, true] {
+        let (mut replaced, mut world, extra) = crowded();
+        let canary = replaced.unreleased().next().copied().unwrap();
+        world.later(1);
+        world.entry(1).exit = exit(canary.id, resumed());
+        let held = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(
+            read(&held),
+            (State::Held, Some(Reason::Resumed)),
+            "refused first {refused_first}: tick 2, host 1 reports the exit of its restart of shard 1 resumed in \
+             place"
+        );
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(
+            read(&halted),
+            ALARMED,
+            "refused first {refused_first}: tick 3, the store alarm latches"
+        );
+        world.inputs.store_alarm = false;
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
+        assert_eq!(
+            gate.unreleased().count(),
+            0,
+            "the rebuild ended the restart"
+        );
+        taken_by_its_owner(&mut world, 1);
+        if refused_first {
+            world.omitted.clone_from(&extra);
+            world.later(1);
+            let over = tick(&mut gate, &mut world, vec![resumption()]);
+            assert_eq!(
+                (read(&over), over.decisions),
+                (ALARMED, vec![Decision::Refused(Reason::Inventory)]),
+                "a tick refused at the bound reads the takeover under the store halt and refuses the resume"
+            );
+            world.omitted.clear();
+        }
+        world.later(1);
+        let first = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (read(&first), first.decisions, first.admitted.len()),
+            (TAKEOVER, vec![Decision::Accepted], 0),
+            "refused first {refused_first}: the first fitting tick behind the rebuild. The record names host 1 \
+             owner of shard 1 one attempt higher and host 1 reports that tenure's recovery as a takeover. A \
+             resume ends the store halt, and the takeover of the ended restart latches behind it with nothing \
+             admitted"
+        );
+        world.later(1);
+        let again = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (again.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "refused first {refused_first}: one further resume ends that halt, with the report unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_takeover_by_the_target_of_a_handoff_that_resumed_in_place_halts_once_behind_a_rebuild_and_a_refused_tick()
+ {
+    use super::complete::{crowd, run};
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let extra = crowd(&mut world);
+    let mut replaced = rebuilt(pair());
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut replaced, &mut world, vec![command]).admitted;
+    assert_eq!(
+        pairs(&moved),
+        [(1, 1)],
+        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted and sent"
+    );
+    world.later(1);
+    world.entry(1).exit = exit(moved[0].id, resumed());
+    let held = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, replaced.halt()),
+        (State::Held, None),
+        "tick 2: host 1 reports the exit of the handoff resumed in place"
+    );
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+    let taken = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        read(&taken),
+        TAKEOVER,
+        "tick 3, a fitting tick: the record names host 3, the handoff's target, owner one attempt higher"
+    );
+    let mut gate = Gate::succeeding(pair(), &replaced);
+    assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
+    assert_eq!(
+        (gate.unreleased().count(), gate.halt()),
+        (0, Some(Reason::Takeover)),
+        "the rebuild ends the handoff and keeps the halt"
+    );
+    world.later(1);
+    world.omitted.clone_from(&extra);
+    let record = world.records[&shard(1)];
+    world.entries.insert(shard(1), serving_entry(&record));
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&over),
+        TAKEOVER,
+        "tick 4, refused at the bound: host 3 reports that it serves at that attempt"
+    );
+    world.omitted.clear();
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+    assert_eq!(
+        (resumed.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "tick 5: one resume ends the halt of the one takeover"
+    );
+    let (reads, _) = run(&mut gate, &mut world, Vec::new(), 2);
+    assert!(!reads.contains(&TAKEOVER), "{reads:?}");
+}
+
+#[test]
 fn a_gate_built_anew_counts_an_omitted_shard_under_the_host_its_predecessor_read_by_a_takeover() {
     let mut world = World::new();
     world.records.remove(&shard(3));
@@ -4026,35 +4152,41 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
         (
             4,
             true,
-            [false, true],
+            [false, true, false],
             "a third host takes shard 1 and host 1 takes it back",
         ),
         (
             3,
             true,
-            [false, true],
+            [false, true, false],
             "the handoff's target takes shard 1 and host 1 takes it back",
         ),
         (
             3,
+            true,
+            [false, true, true],
+            "the handoff's target takes shard 1 and host 1 takes it back ahead of a second refused tick",
+        ),
+        (
+            3,
             false,
-            [false, true],
+            [false, true, false],
             "the handoff's target takes shard 1 and keeps it",
         ),
         (
             3,
             false,
-            [true, true],
+            [true, true, false],
             "a refused tick reads host 1, then the handoff's target takes shard 1 and keeps it",
         ),
         (
             3,
             false,
-            [true, false],
+            [true, false, false],
             "a refused tick reads host 1, then the handoff's target takes shard 1 ahead of the fitting tick",
         ),
     ];
-    for (taker, back, [ahead, behind], arm) in rows {
+    for (taker, back, [ahead, behind, returned], arm) in rows {
         let mut world = World::new();
         world.records.remove(&shard(5));
         let extra = crowd(&mut world);
@@ -4109,6 +4241,16 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
             record.owner = host(1);
             record.attempts += 1;
         }
+        if returned {
+            world.omitted.clone_from(&extra);
+            world.later(1);
+            let over = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                (read(&over), gate.halt()),
+                (inventory, None),
+                "{arm}: a second tick refused at the bound reads host 1 again and halts for nothing"
+            );
+        }
         world.omitted.clear();
         world.later(1);
         let fitting = tick(&mut gate, &mut world, Vec::new());
@@ -4116,12 +4258,75 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
             (read(&fitting) == TAKEOVER, gate.halt()),
             (back, back.then_some(Reason::Takeover)),
             "{arm}: the first fitting tick. An owner that a refused tick read and that left the shard, which no \
-             step of the ended handoff explains, reads `Takeover`. The handoff's one step from the recorded \
+             step of the ended handoff explains, reads `Takeover`, also where a later refused tick read the \
+             return, so that the fitting tick reads the recorded owner and the owner read last alike. The \
+             handoff's one step from the recorded \
              owner, read complete, halts for nothing, whichever tick reads the target first and behind a \
              refused tick that read the recorded owner as well: {:?}",
             read(&fitting)
         );
     }
+}
+
+#[test]
+fn a_removed_shard_listed_again_under_another_owner_halts_nothing_for_the_owner_a_refused_tick_read()
+ {
+    use super::complete::{crowd, gone, removal};
+    use crate::failover::records::VolumeState;
+    let inventory = (State::Held, Some(Reason::Inventory));
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let extra = crowd(&mut world);
+    let mut replaced = rebuilt(pair());
+    let command = handoff(&world, 1, 7);
+    let first = tick(&mut replaced, &mut world, vec![command]).admitted;
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let second = tick(&mut replaced, &mut world, vec![command]).admitted;
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    let mut gate = Gate::succeeding(pair(), &replaced);
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(gate.rebuild([second[0]], [], None, world.now_us), Ok(()));
+    completed(&mut world, &first[0], ExitStatus::Withdrawn);
+    world.later(20);
+    world.omitted.clone_from(&extra);
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&over), gate.halt()),
+        (inventory, None),
+        "a tick refused at the bound reads the ended handoff's target as the owner of shard 1"
+    );
+    gone(&mut world, 1);
+    for (_, left) in &mut world.departed {
+        left.volume_state = Some(VolumeState::Retired);
+    }
+    world.omitted.push(shard(1));
+    world.later(1);
+    let command = removal(&world, 1);
+    let removed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        removed.decisions,
+        [Decision::Accepted],
+        "the view omits shard 1 and every report reads its volume retired"
+    );
+    world.omitted.clear();
+    world.put(shard_record(1, 4, None));
+    world.later(1);
+    let fitting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&fitting) == TAKEOVER, gate.halt()),
+        (false, None),
+        "the first fitting tick lists the number 1 again, under host 4. The gate accepted the removal of \
+         shard 1, so the owner that a refused tick read for the removed shard is no baseline of the shard \
+         that now carries its number: {:?}",
+        read(&fitting)
+    );
 }
 
 #[test]

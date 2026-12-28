@@ -87,16 +87,19 @@ pub(crate) fn evidenced(root: &Path) {
 }
 
 /// The `scripts/tool.sh` stand-in delegates selected calls to Cargo's test build of
-/// `kestrike-tools`: `lane-read evidence`, and `lane-supervise` unless `launcher` contains the
-/// substring `lane-supervise`. The added lines follow a leading `#!` line.
+/// `kestrike-tools`: `lane-read evidence`, the tool `native-install`, through whose word `answer`
+/// the lane asks `pkg-config`, and, unless `launcher` contains the substring `lane-supervise`, the
+/// tool `lane-supervise`. The added lines follow a leading `#!` line.
 pub(crate) fn supervising(launcher: &str) -> String {
-    let mut lines = evidence_line();
-    if !launcher.contains("lane-supervise") {
-        lines.push_str(&format!(
-            "[ \"${{1-}}\" != lane-supervise ] || exec {} . \"$@\"\n",
-            shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
-        ));
-    }
+    let served = match launcher.contains("lane-supervise") {
+        true => "native-install",
+        false => "lane-supervise | native-install",
+    };
+    let lines = format!(
+        "{}case \"${{1-}}\" in {served}) exec {} . \"$@\" ;; esac\n",
+        evidence_line(),
+        shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+    );
     match launcher.split_once('\n') {
         Some((first, rest)) if first.starts_with("#!") => format!("{first}\n{lines}{rest}"),
         _ => format!("{lines}{launcher}"),

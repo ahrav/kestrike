@@ -374,8 +374,13 @@ fn words(line: &Text) -> Vec<String> {
 #[test]
 fn the_litmus_step_runs_each_loop_by_exact_id_and_reports_its_line() {
     let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    new_file(&kept, b"kept\n");
+    fs::create_dir_all(lane.path("evidence")).expect("the evidence directory is made");
+    symlink(&kept, lane.path("evidence/run.txt")).expect("the link is made");
     let (step, calls) = litmus_lane(&lane, &CLEAN);
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
+    assert_eq!(read_text(&kept), "kept\n", "the run wrote through the link");
     let flags =
         r"RUSTFLAGS=unset \| encoded=unset \| opt=1 \| debug=line-tables-only \| target=([^\n]+)";
     let build = found(
@@ -823,7 +828,13 @@ fn an_isa_lane_refuses_another_architecture_or_a_missing_feature_before_building
             "isa-aarch64",
             "processor\t: 0\n".to_owned(),
             "aarch64",
-            Some("lacks the isa-aarch64 features asimd crc32 aes pmull sha1 sha2 sha3 atomics;"),
+            Some("cpuinfo states the features of 0 of 1 processors;"),
+        ),
+        (
+            "isa-aarch64",
+            two(arm, ""),
+            "aarch64",
+            Some("cpuinfo states the features of 1 of 2 processors;"),
         ),
         ("isa-x86-64", one(x86), "x86_64", None),
         ("isa-aarch64", two(arm, arm), "aarch64", None),

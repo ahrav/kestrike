@@ -39,7 +39,9 @@ use super::hold::{
 use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
-use super::owner_tests::{Doubled, Paced, Run, rig, shape, shard_record, tenured_by, widened};
+use super::owner_tests::{
+    Doubled, Paced, PacedTicks, Run, rig, shape, shard_record, tenured_by, widened,
+};
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
     Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
@@ -6649,6 +6651,18 @@ fn a_start_behind_an_entered_tenure_with_no_writes_record_begins_none() {
         refused.contains(lost) && refused.ends_with(super::instant::WORDS),
         "{refused}"
     );
+    for (armed, variable) in [
+        (first, "KESTRIKE_CELL_INSTANT"),
+        (Armed::Pointed(HELD), "KESTRIKE_CELL_POINT"),
+    ] {
+        let base = base(dir);
+        let by_owner = super::commands::earlier(armed, &base, 2);
+        for refused in [by_owner, super::commands::written(armed, &base)] {
+            let refused = refused.expect_err("behind an entered tenure");
+            let named = format!("{variable}: {lost}");
+            assert!(refused.starts_with(&named), "{variable}: {refused}");
+        }
+    }
     assert_eq!(by_owner(1), Ok(first), "the cycle's first start itself");
     let elsewhere = Base {
         cycle: CYCLE + 1,
@@ -8536,12 +8550,14 @@ fn hung_by(
                 fill(&mut remote, &dir, (&ledger, session), &acts)
             })
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern,
             stop: Some(&stop),
             stops_at_open: instant.opens(),
             patience_us: 200_000,
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(1)
         };
         let tenured = {
@@ -11576,5 +11592,29 @@ fn the_check_of_the_reading_and_a_later_start_take_a_cycle_by_the_variable_that_
         assert_eq!(own, later, "armed by a point: {pointed}");
         let refused = other.unwrap_err();
         assert!(refused.contains("both starts of a cycle"), "{refused}");
+        let (armer, command) = match pointed {
+            true => ("KESTRIKE_CELL_POINT", "KESTRIKE_CELL_INSTANT"),
+            false => ("KESTRIKE_CELL_INSTANT", "KESTRIKE_CELL_POINT"),
+        };
+        assert!(
+            refused.starts_with(&format!("{command}: ")),
+            "the variable this command names: {refused}"
+        );
+        let (armed, base) = (Armed::Later(instant, 1), base(dir));
+        let read = super::commands::read_first(armed, &base, 2);
+        assert_eq!(read, Ok(armed), "control: the report of the start 2");
+        let held = super::commands::written(armed, &base);
+        assert_eq!(held, Ok(armed), "control: both records of the start 1");
+        let unread = super::commands::read_first(armed, &base, 3);
+        std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
+        let by_owner = super::commands::earlier(armed, &base, 2);
+        for refused in [unread, by_owner, super::commands::written(armed, &base)] {
+            let refused =
+                refused.expect_err("no report of the start 3, no tenure record of the start 1");
+            assert!(
+                refused.starts_with(&format!("{armer}: ")),
+                "armed by a point: {pointed}: {refused}"
+            );
+        }
     }
 }
