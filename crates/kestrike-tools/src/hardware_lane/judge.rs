@@ -268,7 +268,11 @@ const OPTIONS: [Opt; 5] = [
 /// records under `start`, or the case's two observations of the released record, one of each name
 /// with the recorded digest, the selection behind that start event and ahead of the release and
 /// both ahead of that exit event, or transcripts of the case that do not print the line of each
-/// of the two observations once with the recorded digest. Behind the reads of every receipt, two
+/// of the two observations once with the recorded digest; and, behind a receipt's recorded cases,
+/// a log that holds no event of kind `end` of the receipt's episode, profile and role behind the
+/// exit event its last case records, one that holds a start event of the role between the two,
+/// or one whose first such `end` event holds another `status` than the integer 0, the code by
+/// which the lane ends a role it credits. Behind the reads of every receipt, two
 /// or more receipts whose files left no defect are held to one run, and each has at most one
 /// more reason, which names its role: a case of its own whose recorded exit event holds no text
 /// `host` or no `monotonic_ns` that is an integer of 64 unsigned bits, which the lane's observer
