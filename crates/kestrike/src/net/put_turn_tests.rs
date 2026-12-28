@@ -3,7 +3,7 @@
 use super::frame::{Header, Kind};
 use super::owner::{OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
-use super::put::PutConfig;
+use super::put::{PutConfig, take_fill_reads};
 use super::put_tests::{Scene, lending_storage, prepare, request, scene_roomy, scene_roomy_over};
 use super::serve::ServeConfig;
 
@@ -238,4 +238,34 @@ fn both_answers_of_lends_ahead_publish_the_same_object_with_the_same_writes() {
     }
     assert_eq!(ends[0].0, 1, "the held road publishes once");
     assert_eq!(ends[0], ends[1], "both roads end alike");
+}
+
+#[test]
+fn a_turn_with_no_fill_at_work_runs_no_fill_step_and_reads_no_fill() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(4096, 4206);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        for index in 0..count {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.turns(4);
+        }
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.live(), 0, "no upload is live");
+        take_fill_reads();
+        record();
+        let stored = scene.fetch(5);
+        let steps = recorded();
+        assert_eq!(stored, object);
+        assert!(steps.len() >= 4, "the hit took a turn: {steps:?}");
+        assert!(
+            steps.iter().all(|step| matches!(
+                step,
+                Step::Turn | Step::Received | Step::Hits | Step::Progress
+            )),
+            "{steps:?}"
+        );
+        assert_eq!(take_fill_reads(), 0, "a turn with no fill reads none");
+    });
 }
