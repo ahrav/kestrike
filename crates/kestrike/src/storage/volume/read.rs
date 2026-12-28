@@ -379,17 +379,8 @@ pub(super) struct Sequence {
     /// The object whose block names the extents.
     pub(super) id: AllocationId,
     pub(super) count: u32,
-    /// The extents after the current one that a command ahead was planned into, nearest first and filled from the first entry: entry `i` is the extent `i + 1` past the current one. A read holds at most [`MAX_READ_AHEAD`] commands ahead and plans into an extent only after a command in every extent before it, so the entries hold every extent its commands ahead reach.
-    pub(super) next: [Option<Extent>; MAX_READ_AHEAD as usize],
     /// The current extent's locator is still to be read from the block: set at admission and when the read moves to an extent no command was planned into.
     pub(super) locate: bool,
-}
-
-impl Sequence {
-    /// The extent `ahead` extents past the current one, `ahead >= 1`, once a command ahead was planned into it.
-    pub(super) fn planned(&self, ahead: u32) -> Option<Extent> {
-        self.next.get(ahead as usize - 1).copied().flatten()
-    }
 }
 
 /// Where one extent of a read lies: its first unit, the bytes from its record's start the read covers, and its units.
@@ -414,16 +405,55 @@ impl Extent {
 /// Commands one read may hold ahead of its current command.
 pub const MAX_READ_AHEAD: u8 = 7;
 
-/// A read's commands submitted ahead of its current one, oldest first, at most [`MAX_READ_AHEAD`], held inline so a read allocates nothing.
-pub(super) struct Aheads<'a> {
+/// A read borrows `Places` to keep its commands ahead together with the sequence extents they reach.
+pub(super) struct Places<'a> {
     slots: [Option<Ahead<'a>>; MAX_READ_AHEAD as usize],
+    /// Entry `i` identifies the extent `i + 1` past the current extent. Each new extent reached requires a command ahead in that extent, so [`MAX_READ_AHEAD`] entries cover the full reach.
+    next: [Option<Extent>; MAX_READ_AHEAD as usize],
+}
+
+impl Places<'_> {
+    pub(super) fn new() -> Box<Self> {
+        Box::new(Self {
+            slots: [const { None }; MAX_READ_AHEAD as usize],
+            next: [None; MAX_READ_AHEAD as usize],
+        })
+    }
+}
+
+/// `Slots` exposes an empty slice until the read borrows its places.
+struct Slots<'a>(Option<Box<Places<'a>>>);
+
+impl<'a> std::ops::Deref for Slots<'a> {
+    type Target = [Option<Ahead<'a>>];
+
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            Some(places) => &places.slots,
+            None => &[],
+        }
+    }
+}
+
+impl std::ops::DerefMut for Slots<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.0 {
+            Some(places) => &mut places.slots,
+            None => &mut [],
+        }
+    }
+}
+
+/// `Aheads` stores up to [`MAX_READ_AHEAD`] submitted commands in borrowed places, oldest first.
+pub(super) struct Aheads<'a> {
+    slots: Slots<'a>,
     len: u8,
 }
 
 impl<'a> Aheads<'a> {
     pub(super) const fn new() -> Self {
         Self {
-            slots: [const { None }; MAX_READ_AHEAD as usize],
+            slots: Slots(None),
             len: 0,
         }
     }
@@ -432,8 +462,50 @@ impl<'a> Aheads<'a> {
         self.len
     }
 
+    pub(super) fn placed(&self) -> bool {
+        self.slots.0.is_some()
+    }
+
+    pub(super) fn lend(&mut self, places: Box<Places<'a>>) {
+        debug_assert!(!self.placed(), "a read borrows its places once");
+        self.slots.0 = Some(places);
+    }
+
+    /// `give_back` drops the commands ahead the places still hold and returns the emptied places for reuse.
+    pub(super) fn give_back(&mut self) -> Option<Box<Places<'a>>> {
+        let mut places = self.slots.0.take()?;
+        places.slots = [const { None }; MAX_READ_AHEAD as usize];
+        places.next = [None; MAX_READ_AHEAD as usize];
+        self.len = 0;
+        Some(places)
+    }
+
+    /// The extent `ahead` extents past the current one, `ahead >= 1`, once a command ahead was planned into it.
+    pub(super) fn planned(&self, ahead: u32) -> Option<Extent> {
+        let places = self.slots.0.as_ref()?;
+        places.next.get(ahead as usize - 1).copied().flatten()
+    }
+
+    pub(super) fn plan(&mut self, reach: u32, extent: Extent) {
+        let Some(places) = self.slots.0.as_mut() else {
+            unreachable!("a read plans a command ahead in the places it borrowed")
+        };
+        places.next[reach as usize] = Some(extent);
+    }
+
+    pub(super) fn advance(&mut self) -> Option<Extent> {
+        let places = self.slots.0.as_mut()?;
+        let next = places.next[0].take();
+        places.next.rotate_left(1);
+        next
+    }
+
     /// Appends the newest command ahead. Precondition: fewer than [`MAX_READ_AHEAD`] are held.
     pub(super) fn push(&mut self, ahead: Ahead<'a>) {
+        debug_assert!(
+            self.placed(),
+            "a command ahead stands in the places its read borrowed"
+        );
         debug_assert!(
             self.len < MAX_READ_AHEAD,
             "a read holds at most MAX_READ_AHEAD commands ahead"
@@ -570,7 +642,7 @@ impl ReadRecord<'_> {
         if newest.extent == current {
             return self.more_in_current() || self.extent_follows();
         }
-        sequence
+        self.ahead
             .planned(newest.extent - current)
             .is_some_and(|extent| newest.leaves(extent.end))
             || newest.extent + 1 < sequence.count
@@ -583,7 +655,7 @@ impl ReadRecord<'_> {
         match self.sequence.as_ref() {
             Some(sequence) if newest.extent > current => {
                 let reach = newest.extent - current;
-                sequence
+                self.ahead
                     .planned(reach)
                     .is_some_and(|extent| newest.leaves(extent.end))
                     || (newest.extent + 1 < sequence.count && reach < u32::from(MAX_READ_AHEAD))
@@ -637,8 +709,7 @@ impl ReadRecord<'_> {
         let Some(sequence) = self.sequence.as_mut() else {
             unreachable!("only a sequence has a next extent")
         };
-        let next = sequence.next[0].take();
-        sequence.next.rotate_left(1);
+        let next = self.ahead.advance();
         sequence.locate = next.is_none();
         let position = &mut self.expected.position;
         position.offset += layout.payload_len();

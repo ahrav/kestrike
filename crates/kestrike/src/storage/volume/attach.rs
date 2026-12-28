@@ -37,8 +37,8 @@ use super::helpers::contain;
 use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_area_len};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
-    KeyReadError, MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan,
-    ReadStatus, Sequence, Stage, ValidatedChunk,
+    KeyReadError, MAX_READ_AHEAD, Places, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused,
+    ReadSpan, ReadStatus, Sequence, Stage, ValidatedChunk,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -374,6 +374,12 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Units of the largest admissible extent; a read of a longer locator is refused.
     pub(super) max_units: u32,
     pub(super) reads: Records<ReadRecord<'a>>,
+    /// This pool lends `Places` to reads that submit a command ahead.
+    #[expect(
+        clippy::vec_box,
+        reason = "a read borrows its places as the box, so a lend moves one pointer"
+    )]
+    pub(super) places: Vec<Box<Places<'a>>>,
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
     /// `read_free` equals `read_commands` minus the number of occupied read slots. Each read command, including the following read, occupies one slot under a mapped token from submission acceptance through terminal application.
@@ -694,6 +700,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             max_chunks,
             max_units,
             reads: Records::new(read_ops),
+            places: (0..places_of(read_ops, composed.read_ahead))
+                .map(|_| Places::new())
+                .collect(),
             read_commands: composed.read_commands,
             read_free: composed.read_commands,
             read_ahead: composed.read_ahead,
@@ -959,6 +968,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
+            (places_of(read_ops, composed.read_ahead) as usize)
+                .saturating_mul(size_of::<Places<'a>>() + size_of::<Box<Places<'a>>>()),
             SlotSet::metadata_bytes(read_ops).saturating_add(WaitingSet::metadata_bytes(read_ops)),
             (read_ops as usize)
                 .saturating_mul(max_chunks as usize)
@@ -1532,7 +1543,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some(Held::Sequence { count, .. }) => Some(Sequence {
                 id: right.expect("a read of a sequence holds its object's right"),
                 count,
-                next: [None; MAX_READ_AHEAD as usize],
                 locate: true,
             }),
             _ => None,
@@ -1630,6 +1640,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if let Some(id) = record.right {
                 release_right(self.storage, id);
             }
+            if let Some(places) = record.ahead.give_back() {
+                self.places.push(places);
+            }
         }
         self.reads.remove(slot);
         self.ready.set(slot, false);
@@ -1719,6 +1732,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return Err(Refusal::Closed.into());
         };
+        if ahead && !record.ahead.placed() {
+            let Some(places) = self.places.pop() else {
+                unreachable!("a volume that reads ahead keeps places for each read operation")
+            };
+            record.ahead.lend(places);
+        }
         let (chunk_len, windows) = (self.record.chunk_len(), self.read_windows);
         // Planning inside the current extent stays inline, so the command stays in registers; only a sequence's extent boundary calls out of line.
         let command = if record.plans_in_current(ahead) {
@@ -2200,13 +2219,13 @@ fn plan_in_sequence<P: Platform>(
     if !ahead || (newest.extent == current && record.more_in_current()) {
         return Some(record.plan_current(ahead, chunk_len, windows));
     }
-    let Some(sequence) = record.sequence.as_mut() else {
+    let Some(sequence) = record.sequence else {
         unreachable!("only a sequence read plans in its sequence")
     };
     // Extents past the current one that the newest command reaches.
     let reach = newest.extent - current;
     if reach > 0 {
-        let Some(extent) = sequence.planned(reach) else {
+        let Some(extent) = record.ahead.planned(reach) else {
             unreachable!("a command ahead past the current extent planned its extent")
         };
         // A later command of the newest command's extent.
@@ -2215,7 +2234,7 @@ fn plan_in_sequence<P: Platform>(
         }
     }
     // The first command of the extent after the newest command's; `plans_ahead` keeps it within the entries.
-    let next = match sequence.planned(reach + 1) {
+    let next = match record.ahead.planned(reach + 1) {
         Some(next) => next,
         None => {
             let next = Extent::of(
@@ -2223,7 +2242,7 @@ fn plan_in_sequence<P: Platform>(
                 block,
                 whole_unit,
             );
-            sequence.next[reach as usize] = Some(next);
+            record.ahead.plan(reach, next);
             next
         }
     };
@@ -2251,6 +2270,11 @@ fn byte_bound(locator: ExtentLocator, last: impl FnOnce(u32) -> Option<ExtentLoc
         }
         _ => locator.record_end(),
     }
+}
+
+/// When `read_ahead` is positive, `places_of` counts one `Places` per read operation.
+fn places_of(read_ops: u32, read_ahead: u8) -> u32 {
+    if read_ahead > 0 { read_ops } else { 0 }
 }
 
 /// For extents longer than one unit, `read_end` rounds the record end up to a `block` boundary and caps the result at the extent length.
