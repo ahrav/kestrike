@@ -471,6 +471,57 @@ fn a_survey_sends_a_read_lost_in_its_last_second_again_and_is_discarded_once_pas
     );
 }
 
+fn first_record(key: &Key) -> bool {
+    *key == shard_record(1)
+}
+
+#[test]
+fn a_record_lost_at_both_sends_is_sent_again_only_inside_the_period_of_each_later_tick() {
+    const SHARDS: u32 = 2;
+    let gate = StandbyGate::qualified();
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(S);
+    script.borrow_mut().every = Some((first_record, Fault::Transport));
+    let census = Key::Standbys(ZONE);
+    let mut ticked = |now_us: u64, census_us: u64| {
+        script.borrow_mut().spent_us = 0;
+        script.borrow_mut().timed.insert(census, census_us);
+        let directory = Ok(fixture.directory());
+        let mut sources = Clocked {
+            world: &mut fixture.world,
+            script: Rc::clone(&script),
+        };
+        let survey = zone.survey(directory, &mut sources, now_us);
+        let spent_us = script.borrow().spent_us;
+        let admitted = zone.actuate(&gate, &survey, now_us + spent_us, &mut fixture.world);
+        let observation = survey.observation();
+        let unread = (failed(observation, 0), failed(observation, 1));
+        (zone.resent(), spent_us, unread, admitted.map(|_| ()))
+    };
+    let unread = (Some(UNAVAILABLE), None);
+    assert_eq!(
+        ticked(START, 17 * S / 2),
+        (1, 21 * S / 2, unread, Err(Discard::Overrun)),
+        "the census answers in 8.5 s and both sends of shard 1's record run to their deadline of 1 s: the survey \
+         ends at 10.5 s of a tick of 10 s and its acts are discarded"
+    );
+    for tick in 1..3 {
+        assert_eq!(
+            ticked(START + tick * 11 * S, 17 * S / 2),
+            (0, 19 * S / 2, unread, Ok(())),
+            "tick {tick}: the record's first send is lost at 9.5 s and a second send would end at 10.5 s, so the \
+             survey ends inside its period with shard 1 unread and acts for shard 2"
+        );
+    }
+    assert_eq!(
+        ticked(START + 33 * S, 0),
+        (1, 2 * S, unread, Ok(())),
+        "the census answers at once and the record's first send is lost at 1 s: its second send ends at 2 s, \
+         inside the period, and is made"
+    );
+}
+
 const IMPAIRED: VolumeCondition = VolumeCondition {
     state: ListedVolumeState::InUse,
     status: VolumeStatus::Impaired,

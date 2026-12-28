@@ -1300,6 +1300,15 @@ read at each send's start and at its end, so a standstill of the loop
 ahead of a send adds nothing to the sum. The count and the sum are a
 second send's two bounds at every time of its tick: a read lost in the
 last second ahead of `tick_us`, or past it, is sent again as any other.
+One record takes a third bound. A record whose read ended lost in the tick
+before, at a second send or behind a second send that this bound held
+back, is sent again only where a second send as long as its first ends
+ahead of `tick_us`, counted from the tick's start, or where its first send
+ended past `tick_us` already. A record that stays unreadable so carries
+one tick past its period by its second send and no later one: each later
+tick ends without that send, the record's shard unread, and the record
+takes both sends again once a read of it is answered (`Relost` in
+`crates/kestrike/src/storage/store/client.rs`).
 Where each lost read
 runs to its deadline of 1 s at both sends, a tick of 10 s makes three
 second sends, since the third such read brings the sum to 6 s, where the

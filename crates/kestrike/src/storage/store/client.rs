@@ -251,8 +251,23 @@ pub(crate) struct Resends<'a> {
     left: u32,
     took_us: u64,
     bound_us: u64,
+    tick_us: u64,
+    relost: Option<&'a mut Relost>,
     /// The caller supplies clock readings in microseconds.
     clock: Option<&'a mut dyn FnMut() -> Option<u64>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Relost {
+    before: BTreeSet<Key>,
+    now: BTreeSet<Key>,
+}
+
+impl Relost {
+    /// Starts a tick: `now` becomes `before`.
+    pub(crate) fn turn(&mut self) {
+        self.before = std::mem::take(&mut self.now);
+    }
 }
 
 impl<'a> Resends<'a> {
@@ -261,6 +276,8 @@ impl<'a> Resends<'a> {
             left: 0,
             took_us: 0,
             bound_us: 0,
+            tick_us: 0,
+            relost: None,
             clock: None,
         }
     }
@@ -274,8 +291,15 @@ impl<'a> Resends<'a> {
             left,
             took_us,
             bound_us: tick_us / 2,
+            tick_us,
+            relost: None,
             clock: Some(clock),
         }
+    }
+
+    pub(crate) fn over(mut self, relost: &'a mut Relost) -> Self {
+        self.relost = Some(relost);
+        self
     }
 
     pub(crate) fn left(&self) -> u32 {
@@ -286,10 +310,26 @@ impl<'a> Resends<'a> {
         self.took_us
     }
 
-    fn take(&mut self) -> bool {
+    fn take(&mut self, key: &Key, sends: Option<(u64, u64)>) -> bool {
+        let held = (self.relost.as_ref()).is_some_and(|relost| relost.before.contains(key));
+        let late = sends.is_some_and(|(first_us, second_us)| {
+            let first_took_us = second_us.saturating_sub(first_us);
+            second_us < self.tick_us && second_us.saturating_add(first_took_us) >= self.tick_us
+        });
+        if held && late {
+            return false;
+        }
         let left = self.left.checked_sub(1);
         let left = left.filter(|_| self.took_us < self.bound_us);
         left.map(|left| self.left = left).is_some()
+    }
+
+    fn lost(&mut self, key: &Key, resent: bool) {
+        if let Some(relost) = self.relost.as_mut()
+            && (resent || relost.before.contains(key))
+        {
+            relost.now.insert(*key);
+        }
     }
 
     fn now_us(&mut self) -> Option<u64> {
@@ -1855,7 +1895,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             return read.map_err(|_| Unavailable);
         }
         let second_us = resends.now_us();
-        if resends.take() {
+        let resent = resends.take(key, first_us.zip(second_us));
+        if resent {
             self.tally.add(key, Tallied::Unavailable);
             read = self.store.read_cause(key);
             // A read lost at both sends adds the time of both to `took_us`; any other second send adds its own.
@@ -1867,6 +1908,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 let took_us = after_us.saturating_sub(from_us);
                 resends.took_us = resends.took_us.saturating_add(took_us);
             }
+        }
+        if read == Err(ReadFailure::Lost) {
+            resends.lost(key, resent);
         }
         read.map_err(|_| Unavailable)
     }

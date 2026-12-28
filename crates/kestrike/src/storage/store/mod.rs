@@ -19,7 +19,6 @@ mod watermark;
 mod watermark_tests;
 
 pub(crate) use client::Naming;
-pub(crate) use client::Resends;
 #[cfg(test)]
 pub(crate) use client::plant;
 #[cfg(test)]
@@ -28,6 +27,7 @@ pub use client::{
     Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
     Tally, Tracked, Transferred, Watch,
 };
+pub(crate) use client::{Relost, Resends};
 pub use contract::{
     AT_ONCE, ITEM_LIMIT, Instance, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable,
     Version, Write,
