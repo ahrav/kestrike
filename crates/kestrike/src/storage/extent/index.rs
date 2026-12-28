@@ -309,7 +309,7 @@ impl ExtentAllocator<'_> {
         self.long_fit(n)
     }
 
-    /// The lookup of a volume of several parts. For `n < 256` units with a nonempty exact tree at or above `n`, it reads that tree's first leaf, one visit, and [`fewest_out`](Self::fewest_out) chooses among the leaf's runs. Otherwise it reads tree 0, `None` when that tree is empty. Where the volume holds a run of at least [`SATURATED`] units, whose key holds no length, such runs take turns by part: the lookup takes the lowest such run at or after the first unit of [`turn`](Self::turn)'s part, within the best fit's `3h + 1` visits for `h` inner levels. With no such run there, and on a volume that holds none, it reads the tree's last leaf, which holds its largest keys, for `h + 1` visits, and `fewest_out` chooses among that leaf's runs. A reservation whose limit is below its span's bound reads the last leaf alone.
+    /// The lookup of a volume of several parts. For `n < 256` units with a nonempty exact tree at or above `n`, it reads that tree's first leaf, one visit, and [`fewest_out`](Self::fewest_out) chooses among the leaf's runs. Otherwise it reads tree 0, `None` when that tree is empty or the run it reaches is shorter than `n`. Where the volume holds a run of at least [`SATURATED`] units, whose key holds no length, such runs take turns by part: the lookup takes the lowest such run at or after the first unit of [`turn`](Self::turn)'s part, within the best fit's `3h + 1` visits for `h` inner levels. With no such run there, and on a volume that holds none, it reads the tree's last leaf, which holds its largest keys, for `h + 1` visits, and `fewest_out` chooses among that leaf's runs. A reservation whose limit is below its span's bound reads the last leaf alone.
     #[inline(always)]
     pub(super) fn index_part_fit(&mut self, n: u64) -> Option<Found> {
         let mask = &self.root.index.mask;
@@ -318,7 +318,7 @@ impl ExtentAllocator<'_> {
         {
             self.work += 1;
             let leaf = self.root.index.firsts[tree];
-            return Some(self.fewest_out(tree, leaf, n));
+            return self.fewest_out(tree, leaf, n);
         }
         if mask[0] & 1 == 0 {
             return None;
@@ -338,22 +338,11 @@ impl ExtentAllocator<'_> {
                 });
             }
             // Past the tree's last leaf the path still leads to that leaf.
-            let next = self.next_leaf(0);
-            return Some(next.unwrap_or_else(|| self.fewest_out(0, leaf, n)));
+            return self.next_leaf(0).or_else(|| self.fewest_out(0, leaf, n));
         }
-        let height = usize::from(self.root.index.heights[0]);
-        let mut node = self.root.index.roots[0];
-        for step in &mut self.path[..height] {
-            let inner = &self.nodes[node as usize];
-            let child = inner.children() - 1;
-            *step = Step {
-                node,
-                child: child as u32,
-            };
-            node = inner.child(child);
-        }
-        self.work += height + 1;
-        Some(self.fewest_out(0, node, n))
+        // Every key lies below the last key value, so its descent ends in the tree's last leaf.
+        let leaf = self.descend(0, EMPTY - 1);
+        self.fewest_out(0, leaf, n)
     }
 
     /// The part whose runs of at least [`SATURATED`] units take the next record: among the parts with the fewest records out, the first at or after the part that the volume's free units name, one part on for each full-extent charge of units placed. The choice reads the root alone.
@@ -369,9 +358,9 @@ impl ExtentAllocator<'_> {
             .unwrap_or(first)
     }
 
-    /// The run of `leaf`, a leaf of `tree` that [`index_part_fit`](Self::index_part_fit) read, for a new record of `n` units: among the leaf's runs that hold `n` units, the run whose part has the fewest records out, then the leaf's own order, the lowest start in an exact tree and the largest key in tree 0, which is the longest run. Where no run of the leaf holds `n` units, which only tree 0 allows, the result is the leaf's largest key. With no record out, and outside a reservation whose limit funds its span's bound (`by_count`), the leaf's own order alone decides. The choice reads no node and counts no visit.
+    /// The run of `leaf`, a leaf of `tree` that [`index_part_fit`](Self::index_part_fit) read, for a new record of `n` units: among the leaf's runs that hold `n` units, the run whose part has the fewest records out, then the leaf's own order, the lowest start in an exact tree and the largest key in tree 0, which is the longest run. Where no run of the leaf holds `n` units, which only tree 0 allows, the result is `None`. With no record out, and outside a reservation whose limit funds its span's bound (`by_count`), the leaf's own order alone decides. The choice reads no node and counts no visit.
     #[inline(always)]
-    fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Found {
+    fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Option<Found> {
         let keys = &self.nodes[leaf as usize];
         let last = keys.len() - 1;
         let mut at = if tree == 0 { last } else { 0 };
@@ -390,12 +379,13 @@ impl ExtentAllocator<'_> {
                 }
             }
         }
-        Found {
-            key: keys.0[at],
+        let key = keys.0[at];
+        (key_run(key).1 >= n).then_some(Found {
+            key,
             tree,
             leaf,
             traced: tree == 0,
-        }
+        })
     }
 
     /// `index_longest` uses tree 0's largest key when that tree is nonempty; otherwise it uses the first key of the highest-numbered nonempty exact tree. The lookup preserves the visit count.

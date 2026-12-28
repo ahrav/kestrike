@@ -887,32 +887,30 @@ impl<'t> ExtentAllocator<'t> {
     /// When the index yields no fit and `root.drops > 0`, `part_fit` reads the bitmap's runs of at least `n` units in address order and returns the lowest part-local segment that holds `n` units. A run whose segments are all shorter lies across a part's edge, so at most one run an edge is passed over. The search ends with `None` behind the last such run, and where its visits pass the share of the reservation's bound that [`bounds`] leaves the searches.
     #[inline(never)]
     fn part_fit(&mut self, n: u64) -> Option<Fit> {
+        // The lookup returns a run that holds `n` units; a key of `SATURATED` units names a run of at least that many, which holds every extent.
         if let Some(found) = self.index_part_fit(n) {
             let (start, keyed) = key_run(found.key);
-            // A key of `SATURATED` units names a run of at least that many, which holds every extent.
-            if keyed >= n {
-                let (part_low, part_high) = self.part_of(start);
-                let (len, top) = if keyed == SATURATED {
-                    let top = start + self.free_after(start);
-                    (top.min(part_high) - start, top)
-                } else if start + keyed == part_high {
-                    (keyed, part_high + self.free_after(part_high))
-                } else {
-                    (keyed, start + keyed)
-                };
-                let before = if start == part_low {
-                    self.free_before(start)
-                } else {
-                    0
-                };
-                return Some(Fit::Indexed {
-                    found,
-                    start,
-                    len,
-                    low: start - before,
-                    top,
-                });
-            }
+            let (part_low, part_high) = self.part_of(start);
+            let (len, top) = if keyed == SATURATED {
+                let top = start + self.free_after(start);
+                (top.min(part_high) - start, top)
+            } else if start + keyed == part_high {
+                (keyed, part_high + self.free_after(part_high))
+            } else {
+                (keyed, start + keyed)
+            };
+            let before = if start == part_low {
+                self.free_before(start)
+            } else {
+                0
+            };
+            return Some(Fit::Indexed {
+                found,
+                start,
+                len,
+                low: start - before,
+                top,
+            });
         }
         if self.root.drops == 0 {
             return None;
@@ -1241,6 +1239,7 @@ impl ExtentRoot {
         self.places
     }
 
+    /// The address-order cursor. The caller holds a volume whose `places` is nonzero; on a volume of several parts the word holds the parts' counts of records out.
     pub(crate) fn cursor(&self) -> u64 {
         self.cursor
     }
