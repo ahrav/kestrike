@@ -95,6 +95,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if self.lost {
             self.halt_metadata();
         }
+        self.return_ended_lent();
         self.flush_runs();
         if spare(out) >= 2 {
             self.mark_waiting_at_full_share();
@@ -244,6 +245,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+        self.return_ended_lent();
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;

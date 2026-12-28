@@ -2088,7 +2088,7 @@ fn commands_of(len: usize) -> usize {
 }
 
 #[test]
-fn an_aborted_fill_returns_its_own_references_at_once_and_the_drive_s_at_the_terminal() {
+fn an_ended_fill_s_references_return_at_the_volume_s_next_poll_and_the_drive_s_at_the_terminal() {
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
@@ -2116,10 +2116,12 @@ fn an_aborted_fill_returns_its_own_references_at_once_and_the_drive_s_at_the_ter
         "premise: the second segment's two chunks are at the drive, chunk 1 waits with the header's segment, and chunk 0 was copied"
     );
     fill.abort();
+    let mut out = Vec::with_capacity(16);
+    let _ = dev.volume.poll_storage(0, &mut out);
     assert_eq!(
         held(&lent),
         [false, false, true, true],
-        "the fill's end returns the reference it still held, and the drive keeps its two"
+        "the volume's poll returns the reference the ended fill left with it, and the drive keeps its two"
     );
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
@@ -2128,6 +2130,59 @@ fn an_aborted_fill_returns_its_own_references_at_once_and_the_drive_s_at_the_ter
         "the write's terminal returns the drive's references"
     );
     drop(lent);
+    service(&storage);
+}
+
+#[test]
+fn a_fill_lends_while_ended_fills_still_hold_every_run_of_the_volume() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(16, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let crc = Crc32c::detect();
+    let mut ended = Vec::new();
+    for n in 0..2 {
+        let payload = bytes(len, 96 + n);
+        let mut fill = reserve(&storage, &key(n as u8 + 1), 0, len).unwrap();
+        let first = fill.lends(&dev.volume).unwrap();
+        for range in cut(len, first).into_iter().take(2) {
+            let fragment = &payload[range];
+            let placed = (IO_UNIT, crc.checksum(fragment));
+            ended.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+        }
+        fill.abort();
+    }
+    assert!(
+        ended[1].device_held() && ended[3].device_held(),
+        "premise: each ended fill left one reference with the volume, in the volume's two pairs of runs"
+    );
+    service(&storage);
+    let (k, payload) = (key(3), bytes(len, 98));
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let mut lent = Vec::new();
+    for range in cut(len, first).into_iter().take(2) {
+        let fragment = &payload[range];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    }
+    assert!(
+        lent[1].device_held() && !ended[1].device_held() && !ended[3].device_held(),
+        "the third fill's chunk is lent, in a pair an ended fill held, and the ended fills' references returned"
+    );
+    for range in cut(len, first).into_iter().skip(2) {
+        let fragment = &payload[range];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    }
+    super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+        None
+    );
+    fill.abort();
+    drop((lent, ended));
     service(&storage);
 }
 

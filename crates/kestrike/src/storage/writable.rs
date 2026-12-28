@@ -103,7 +103,7 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::attempt::{AttemptRecord, CacheVersion, FillAttempt, FillHold, depart_word};
 use super::budget::{BudgetExhausted, BudgetShort, WorkBudget, WorkKind};
 use super::builder::{Builder, PromiseError};
-use super::device::{Buffer, Disk, IO_UNIT, LIST_HOLDS, NicHold, RefusalReason, SubmitRefusal};
+use super::device::{Buffer, Disk, IO_UNIT, NicHold, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::{self, FillSerial, Record};
 use super::layout::{AllocationLayout, LayoutError, ObjectGeometry, object_geometry};
@@ -117,7 +117,7 @@ use super::record::{
 };
 use super::reserve::ReserveError;
 use super::row::FillFailure;
-use super::volume::{Listed, Volume, WriteProgress, WriteSet};
+use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
 /// Refusals of [`FillAttempt::reserve_storage`]; every variant consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed.
@@ -329,23 +329,13 @@ struct Staging<'a> {
     /// The payload byte where `chunk` ends; unchanged once every chunk is folded.
     chunk_end: u64,
     running: RunningCrc,
-    lent: [Lent<'a>; 2],
+    lent: [Run; 2],
 }
 
-struct Lent<'a> {
-    holds: Vec<NicHold<'a>>,
+#[derive(Clone, Copy, Default)]
+struct Run {
     at: u32,
     len: u32,
-}
-
-impl Lent<'_> {
-    const fn none() -> Self {
-        Self {
-            holds: Vec::new(),
-            at: 0,
-            len: 0,
-        }
-    }
 }
 
 impl<'a> Staging<'a> {
@@ -367,7 +357,7 @@ impl<'a> Staging<'a> {
             chunk: 0,
             chunk_end: layout.chunk(0).map_or(0, |range| range.end),
             running: crc.start(),
-            lent: [Lent::none(), Lent::none()],
+            lent: [Run::default(); 2],
         }
     }
 }
@@ -962,10 +952,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             index += 1;
         }
         let within = (at - index * segment) as u32;
-        let run = &staging.lent[usize::from(index > 0)];
-        let joins =
-            run.holds.is_empty() || (run.at + run.len == within && run.holds.len() < LIST_HOLDS);
-        if !joins {
+        let kind = usize::from(index > 0);
+        let (set, run) = (staging.set, staging.lent[kind]);
+        if run.len > 0 && run.at + run.len != within {
             return self.copy_lent(volume, piece, checksum, budget);
         }
         if index > 0 && staging.current.is_none() {
@@ -975,6 +964,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
         }
         staging.index = index;
+        if let Err(piece) = volume.lend(set, kind, piece) {
+            return self.copy_lent(volume, piece, checksum, budget);
+        }
+        let Some(staging) = self.staging.as_mut() else {
+            unreachable!("the first fragment staged the fill")
+        };
         let First::Filling(first) = &mut staging.first else {
             unreachable!("the first segment is staged until the whole payload arrived");
         };
@@ -983,12 +978,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if let Some(range) = layout.chunk(staging.chunk) {
             staging.chunk_end = range.end;
         }
-        let run = &mut staging.lent[usize::from(index > 0)];
-        if run.holds.is_empty() {
-            (run.at, run.len) = (within, 0);
-            run.holds.reserve_exact(LIST_HOLDS);
+        let run = &mut staging.lent[kind];
+        if run.len == 0 {
+            run.at = within;
         }
-        run.holds.push(piece);
         run.len += span;
         self.received += len as u64;
         let received = self.received - extent.offset;
@@ -1305,7 +1298,7 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     reservation: &mut ExtentReservation<'s, P>,
     volume: &mut Volume<'s, 'a, P, D>,
     layout: &RecordLayout,
-    (mut buffer, lent): (Buffer<'a>, &mut Lent<'a>),
+    (mut buffer, lent, kind): (Buffer<'a>, &mut Run, usize),
     index: u64,
     budget: &mut WorkBudget,
 ) -> Result<(), (Buffer<'a>, ReceiveError)> {
@@ -1321,19 +1314,15 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     let offset = (start / unit) as u32;
     let submitted = if layout.payload_len() == 0 {
         volume.write_empty_record(set, buffer)
-    } else if lent.holds.is_empty() {
+    } else if lent.len == 0 {
         volume.write_at(set, buffer, offset)
     } else {
         let (behind, len) = (lent.at + lent.len, (end - start) as u32);
         let tail = if behind < len { behind..len } else { 0..0 };
-        let listed = Listed {
-            head: lent.at,
-            holds: &mut lent.holds,
-            tail,
-        };
-        match volume.write_list(set, buffer, offset, listed) {
+        match volume.write_list(set, buffer, offset, (kind, lent.at, tail)) {
             Err((mut buffer, refusal)) if unlisted(refusal) => {
-                unlend(&mut buffer, lent);
+                volume.unlend(set, kind, &mut buffer, lent.at as usize);
+                lent.len = 0;
                 volume.write_at(set, buffer, offset)
             }
             submitted => submitted,
@@ -1360,16 +1349,6 @@ fn unlisted(refusal: super::device::Refusal) -> bool {
                 ..
             })
     )
-}
-
-fn unlend(buffer: &mut Buffer<'_>, lent: &mut Lent<'_>) {
-    let mut at = lent.at as usize;
-    for hold in lent.holds.drain(..) {
-        let bytes = hold.bytes();
-        buffer.bytes_mut()[at..at + bytes.len()].copy_from_slice(bytes);
-        at += bytes.len();
-    }
-    lent.len = 0;
 }
 
 /// `fold` copies `piece` into segment `index`'s buffer at byte `offset`, updates chunk checksums, and writes each completed chunk's crc32c to the first buffer's chunk table. `received` is the payload byte offset where `piece` begins.
@@ -1512,7 +1491,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
             reservation,
             volume,
             layout,
-            (current, &mut staging.lent[1]),
+            (current, &mut staging.lent[1], 1),
             staging.index,
             budget,
         )
@@ -1546,7 +1525,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
         reservation,
         volume,
         layout,
-        (first, &mut staging.lent[0]),
+        (first, &mut staging.lent[0], 0),
         0,
         budget,
     ) {

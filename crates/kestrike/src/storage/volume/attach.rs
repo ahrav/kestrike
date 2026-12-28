@@ -113,6 +113,8 @@ pub(super) struct Plan {
     read_share: ReadShare,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
+    /// `Lending::bytes` and `Lending::new` use the same pair: total fill records across all index shards, then piece count.
+    lending: (usize, usize),
 }
 
 impl Plan {
@@ -389,6 +391,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Each read-response buffer's row of the verified checksums of the windows its chunk spans, `read_windows` entries per buffer, written when the chunk is handed off and read through [`chunk_crcs`](Self::chunk_crcs) while the chunk lives.
     pub(super) window_crcs: Box<[u32]>,
     pub(super) writes: Records<WriteRecord<'s>>,
+    pub(super) lending: super::write::Lending<'a>,
     pub(super) write_join: u32,
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
@@ -558,6 +561,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             order,
             following,
+            lending,
         } = match checked() {
             Ok(plan) => plan,
             Err(error) => return Err((error, disk)),
@@ -686,6 +690,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ]
             .into_boxed_slice(),
             writes: Records::new(write_sets),
+            lending: super::write::Lending::new(write_sets, lending.0, lending.1),
             write_join: storage.write_join,
             runs: (0..run_records(storage.write_join, depth))
                 .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
@@ -911,8 +916,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
         let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
         let unit_copy = run_units * UNIT_LEN;
+        let lending = (
+            composed.fill_records,
+            super::write::Lending::pieces(write_max, chunk_len, write_join),
+        );
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
+            super::write::Lending::bytes(write_sets, lending.0, lending.1),
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
             SlotSet::metadata_bytes(read_ops).saturating_add(WaitingSet::metadata_bytes(read_ops)),
             (read_ops as usize)
@@ -1018,6 +1028,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share: facts.read_share,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
+            lending,
         })
     }
 
