@@ -47,13 +47,13 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"e01b3dd9a4b4c44b0cea8d5bcd8b36c103a6462b"
+        "quint/suffix.qnt":"6aed0c80bb5f02c16512cf460752eb007c915e70"
     },
     "again":{
-        "commit":"7c392c61168bcb473df4fa07374b60e6b0ee7203",
+        "commit":"b6b915af8f7808a1fce40eea26d7e78536db16e4",
         "paths":["quint/suffix.qnt"],
         "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the bound, the depth or the trace length and the digests of case.qnt and of quint.log of suffix-run-damagedTombReused, suffix-run-removedAgain, the reach twin of each and suffix-mutant-forgets-damaged-tombstone",
-        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, and blobs names the blob of the model's first module there; the probes of the five cases print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
+        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the model also holds the steps of a tenure whose ring turns, and blobs names the blob of the model's first module there; the probes of the five cases print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
     }
 }"#;
 const ROSTER_LEN: usize = 120;

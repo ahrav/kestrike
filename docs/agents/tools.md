@@ -843,6 +843,15 @@ whose three further mutants replace other text;
 each digest of the model's copy in `suffix_run_recorded.json`, with the probes and results of the five
 cases of other recipes in its roster; and the two pins, the typecheck rows and the rows of the join of capture with
 suffix in `join_recorded.json` and `join_cli_recorded.json`.
+The same rows took their digests once more at the commit that gives the model the steps of a tenure
+whose ring turns, with the `quint/joins.qnt` that carries its eight further variables, and the `again`
+of each recording names that commit: each digest of the model's copy, of `joins.qnt` and of the nine
+cases' `case.qnt`, the `case.qnt` of the three refusal rows of the join's stray case, and the two rows of
+`suffix_recorded.json` whose replacement no declared case makes, `pure val J = 4` by `pure val J = 3`
+and by `pure val J = 5`, which took the SHA-256 of the model's first module behind it. `blobs` of the
+two suffix heads names the blob of that module, and `PROVENANCE` of `tests/quint_suffix.rs` holds the
+second head whole. The tool `suffix_fixtures` wrote the 36 replay traces again at that commit. The
+family's 23 cases of the ring stand in `added_cases.json` and take no row of these recordings.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

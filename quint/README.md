@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,109 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,131 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -4536,14 +4536,18 @@ checkpoint, and `witnessColdAgain` reaches the second cold open of a cold
 tenure that acknowledged an entry and was lost before its first publish,
 with no entry loaded and none live.
 
-Capacity follows barrier-gated reuse (see the Preservation model): a tenure's
-LSNs lie below `min(floor, start) + J`, where `floor` is the settled cut, so LSN
-`L` reuses the unit of `L - J`, a block below the cut that an earlier tenure
-wrote and the tenure's fence ended, the barrier that frees it. A settled
-publish raises the floor; the capacity never passes `start + J`, because no
-in-tenure barrier ends the tenure's own attempts. A tenure therefore writes at
-most `J` blocks, and a successor of a tenure that used every block admits
-mutations after its first publish.
+Capacity follows barrier-gated reuse (see the Preservation model). `floor` is
+the settled cut and `origin` the tenure's first LSN. A tenure whose ring is
+`once` keeps its LSNs below `min(floor, origin) + J`, so LSN `L` reuses the
+unit of `L - J`, a block below the cut that an earlier tenure wrote and the
+tenure's fence ended, the barrier that frees it. Such a tenure writes at most
+`J` blocks, and a successor of a tenure that used every block admits mutations
+after its first publish. A tenure whose ring `turns` keeps its LSNs below
+`floor + J` ([The ring of a tenure of single reach](#the-ring-of-a-tenure-of-single-reach)):
+LSN `L` then reuses the unit of a block that the same tenure wrote, below the
+cut of a publication that landed. In both the capacity stays at or below
+`start + J`, where `start` is the start of the tenure's suffix in the stored
+record, which a ring that turns moves to the cut of each landed publication.
 
 Replay checks each block before any record applies: a unit holding a block of
 another LSN or session, a damaged block or an empty unit is a hole, and a
@@ -4569,14 +4573,15 @@ follows.
 | `ColdOpenIsEmpty` | A cold open loads no entry and leaves none live. `cold-open-reloads-durable`, whose cold open loads the lost cold tenure's durable entries while the base and the chain stay empty, breaks it at the second cold open of `run-coldAgain`, where `DroppedNeverReturns` and `UnnamedHoldsNothing` hold. |
 | `NoConflict` | No two entries of one level claim a unit. |
 | `HistoryNotReused` | A landing replaces only a block below the cut (P7). |
-| `InTenureCapacity` | The head and the reserved end stay at or below the capacity, and the capacity at or below `start + J`; `HistoryNotReused` covers the floor. |
+| `InTenureCapacity` | The head and the reserved end stay at or below the capacity, and the capacity at or below `start + J`, where `start` is the start of the tenure's suffix in the stored record: the tenure's first LSN while its ring is `once`, and the cut of the last landed publication once its ring `turns`. `HistoryNotReused` covers the floor. |
+| `AttemptsApart` | No pending block shares its unit with a stray or hidden attempt of another block, which may still land. |
 | `RefusalChangesNothing` | A refused append leaves the live set, the held units, the open block, the head and the reserved end unchanged. |
 | `UncertifiedBounded` | The head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay could count as an unflushed tail stay bounded (P7, R9). |
 | `HandoffCutIsExact` | The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head, unless a fault damaged a block from the cut to the head and the replay reports damage (failover-completion FP-HAND-06, END). `prior`, the state the recovery started from, holds that membership and that head, which the transfer fixed. `transfer-before-certify`, `transfer-below-head`, whose transfer needs the certified end only at the durable end, and `transfer-unsealed`, whose mutations stop with a REMOVE in the open block, break it; so do `transfer-before-certify-reports-damage`, whose recovery reports damage where no fault damaged a block, and `handoff-damage-unreported`, whose recovery reports none after a fault damaged X's REMOVE. |
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 170 cases, nine of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 190 cases, nine of them
 over the second module, `suffixClosed`, and sixteen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
@@ -4728,6 +4733,85 @@ that one exception. The model's `recover` computes its load whatever the
 damage and installs none of it over a damaged history, and the Rust `SuffixReport::installable` is false for a load with a
 damage hole, so `Retained` and the `RecoveredIntact` exception describe the
 entries a replay computes.
+
+### The ring of a tenure of single reach
+
+A tenure whose shard only its own host reaches takes a journal unit again
+inside the tenure. `turnOn` moves `ring` from `once` to `turns`. It stands in a
+scheduler of its own, `ringStep`; the free scheduler `step` and every recorded
+recipe leave `ring` at `once`. So every case outside this section states a
+tenure that writes each unit once, which is what a tenure on a volume that a
+second host can reach does.
+
+While `ring` is `turns`, an answered publication at a cut above `start` moves
+`start`, the start of the tenure's suffix in the stored record, to the cut and
+raises the capacity to the cut plus `J` (`publish`, `publishPass`). `origin`
+keeps the tenure's first LSN. Block `L` then lands on the unit of block
+`L - J`, which lies below the cut.
+
+Three faults have their own steps:
+
+- A write ends with a completion that the driver made up. `abandon(b)` ends the
+  lowest pending write so: the attempt joins `stray` and may still land
+  (`landStray`), the block stays pending for its retry, `ring` reads `ended`,
+  and the reserved end and the capacity fall to the tenure's first `J` blocks
+  or to the blocks already admitted, whichever is more. From then on no
+  publication moves `start`, and none raises the capacity past `origin + J`
+  (`allowed`).
+- The device holds a second attempt of a pending block's write that the tenure
+  never sees. `hide(b)` makes it, `landHidden(b)` lands it, and the posted
+  completion of the write (`complete`) ends it: COMPLETED-LANDS-NO-LATER of
+  `docs/storage-assumptions.md`, which the model takes as a premise.
+- The store leaves a Publish unanswered. `sendPass` sends the pass's Publish
+  and changes nothing of the writer's view. `landAsked` is the store's commit
+  of it: the record takes the pass's cut and snapshot, `start` follows the cut
+  where the Publish raises it, and the end of the suffix before the tenure's
+  closes as at an answered publication. `settle` is the tenure's later sight of
+  the record: a Publish that landed raises the capacity to what the record's
+  floor allows, and one that did not can land no more. No capture starts or
+  publishes while a Publish is unanswered.
+
+A load and a fallback open a tenure whose ring is `once`, with no stray or
+hidden attempt and no Publish in flight: the successor's fence ends each
+attempt, and a Publish that had not landed is dropped. `land` keeps the rule
+of the closed end, that a later block on the unit ends a pending attempt, so
+`displaced` meets a unit that holds the landing block already only at a
+`complete` and at the two late landings.
+
+`AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
+`ringStep` for seven free turns behind a root of fourteen steps, at which a
+turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
+through its capacity of 5: 160,858 distinct states. Its two witnesses, each
+behind that root, reach a `complete` of a turning tenure on a unit that the
+tenure wrote (`witnessTurned`) and a `settle` that raises the capacity past
+the tenure's first `J` blocks (`witnessSettledRaise`). No case searches the
+ring from the initial state, and the search behind the root is seven steps
+deep. That bound hid a fault of an earlier text of the model, in which an
+answered publication of an ended ring raised the capacity again. The free
+search reached that rise inside its seven steps, 162,742 distinct states with
+it, and no violation: the first one lies 21 steps from the initial state,
+behind another root. `run-endedRingRaisesNothing` and
+`mutant-ended-ring-raises-at-a-publication` hold the rule. The model has no
+checkpoint slots, so it states nothing of a slot's second stage.
+
+Each run is a recipe checked with `safety` and its outcome, beside its reach
+case, and each mutant breaks its property first at the last step of its
+recipe, as in the tables above.
+
+| Case | Outcome |
+|---|---|
+| `run-ringTurns` | Block 4 completes on the unit of block 0, below the cut 1, and a takeover loads the last fill alone, with no damage. |
+| `run-strayEndsTheRing` | The write of block 0 ends with a made-up completion and its retry completes: the publish at cut 1 moves neither the start nor the capacity, and the stray attempt is still out. |
+| `run-hiddenAttemptEndsAtItsCompletion` | The posted completion of block 0's write ends its hidden attempt. |
+| `run-unansweredPublishLandsAndSettles` | The Publish of a pass that cut at 1 lands unanswered, and the tenure's sight of the record raises the start to 1 and the capacity to 5. |
+| `run-unansweredPublishRaisesNothing` | The Publish did not land: the tenure's sight of the record leaves the cut, the start and the capacity. |
+| `run-takeoverBehindALandedPublish` | The host is lost behind the commit of the unanswered Publish: the successor loads from cut 1. |
+| `run-takeoverAheadOfThePublish` | The host is lost ahead of that commit: the successor loads from cut 0. |
+| `run-endedRingRaisesNothing` | A turning tenure publishes at cut 1 over the pending block 0, that block's write ends with a made-up completion, blocks 0 to 3 complete and the tenure publishes at cut 4: the capacity stays at 4, the tenure's first `J` blocks. |
+| `mutant-stray-keeps-the-ring` | Breaks `HistoryNotReused`: a made-up completion leaves the ring turning, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
+| `mutant-reuse-ahead-of-the-publication` | Breaks `HistoryNotReused`: a sent Publish raises the start and the capacity as an answered one does, and block 4 lands on the unit of block 0 while the record's cut is 0. |
+| `mutant-completed-lands-later` | Breaks `HistoryNotReused`: the posted completion leaves the hidden attempt of block 0, which lands over block 4. |
+| `mutant-ended-ring-raises-at-a-publication` | Breaks `HistoryNotReused`: the publish at cut 4 of the ended ring raises the capacity to 5, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
 
 ### Closed end of an earlier suffix
 
@@ -4933,7 +5017,8 @@ suffix model's own cases. No trace ties the module to the code.
 
 `crates/kestrike/src/storage/suffix_replay_fixtures` holds 36 directed
 traces of the unchanged model, 429 steps together: the recipe of each
-run of the two tables above, the four planned-exit runs among them. The
+run of the two tables ahead of the ring's section, the four planned-exit
+runs among them. The ring's eight runs have no trace. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
