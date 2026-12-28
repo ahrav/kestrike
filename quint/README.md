@@ -2195,7 +2195,7 @@ decided preempt takes effect behind the end of its issuer's custody.
 STOPPED-ENDS-LANDING, stated there for a write with no observed completion,
 and END-foreign, under which the stale Preempt-and-Abort of the issuer's key
 would end the attempts that registration submitted before it. That record
-lists END as not established, and the waits establish neither. The no-move
+lists END-foreign as not established, and the waits establish neither. The no-move
 clause holds under that premise: for this clause "however late it lands"
 reaches to the issuer host's next ready step or Register and no further.
 
@@ -3679,6 +3679,8 @@ lineage registrant set, which C reads from tenure arithmetic:
   followed by a Report showing the issuer as the sole registrant, ends every
   attempt of every command that registration submitted before it,
   guest-invisible attempts included. The in-tenure barrier uses it.
+  On `io2` volumes with one host attached it was measured false, and
+  production runs no such barrier.
 - END-foreign: a successful Preempt-and-Abort naming the registrations of
   other keys of the lineage, followed by such a Report, ends every attempt
   those registrations submitted before it. The successor's fence uses it.
@@ -3700,6 +3702,19 @@ lineage registrant set, which C reads from tenure arithmetic:
 - RESTORE: a store rollback is detected, no write continues through the old
   store instance, and the reopen restores a tenure floor at the highest
   issued tenure, the latest record and complete coverage.
+
+For a start of production, `END` is a premise about the whole start sequence
+and not about its preempt: at the fencing boundary every attempt of an
+earlier tenure has ended, by the step of that start's road. At a same-host
+restart the step is the disable of the controller in the connect, ahead of
+the preempt. At a takeover of a lost host it is the detach and two complete
+listings ahead of the takeover's write, with END-foreign beside them. At a
+planned transfer, and behind another host's recorded holder that is still
+attached, it is the preempt of that host's key, END-foreign alone. The
+section on END in `docs/storage-assumptions.md` names the premise of each
+road. The model's `fence` stands for all of them. The nine blocked
+preservation runs keep their reason: no provider contract gives END, and the
+production preempt names the holder's key alone.
 
 `END` in the model is END-self and END-foreign together. Six controls set
 `END = false`. `barrier-no-end` breaks `Retained` in six steps: a fill, an
@@ -3863,8 +3878,8 @@ whose owner is the landing write. `barrier` ends the issuing tenure's
 attempts, which are every pending attempt, before it moves the quarantine to
 free; this uses END-self and admission closed for the whole step. `takeover`
 bumps the record version, so no earlier Publish commits. `fence` ends every
-attempt of the lineage before recovery, which uses END-foreign, so no attempt
-remains while `srv` is 0. `recover` assigns owners from intact media, holds
+attempt of the lineage before recovery, which uses `END` as the premise about
+a start, so no attempt remains while `srv` is 0. `recover` assigns owners from intact media, holds
 the tombstone blocks at or above the cut and leaves no attempt on a free
 unit. `corrupt` changes only damaged units. `rollback`, enabled only after
 host loss, closes takeover and Publish application, and `reopen` restores the
@@ -4324,8 +4339,8 @@ These preservation runs have no witness:
 
 | Runs | Reason |
 |---|---|
-| `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
-| `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
+| `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit, and END-self was measured false on `io2` with one host attached. |
+| `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
 | `replaceRefused`, `releaseReuse`, `journalWrap`, `logFull`, `payloadFull`, `exhaustedTakeover` | Each needs the owner's suffix and capture writer; no witness of these runs is read from a tenure that runs it, and the saturation tests check slot and log limits at the library seams. `releaseReuse` and `journalWrap` also need the in-tenure barrier, which is absent on this base. The refusal of `replaceRefused`, a refill under a pending tombstone of its key, has no Rust counterpart. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
@@ -4463,6 +4478,9 @@ the model or of the code. It lifts no run that the registry blocks.
 The architecture decision U0 requests, an EBS provider contract for END-self,
 END-foreign and NEW-EXCLUSION or the independent-copy architecture, and the
 obligations the model hands to U1 through U13 are tracked in the provider-contract handoff.
+END-self was measured false on `io2` with one host attached, so no contract
+for it can hold there. A same-host restart takes `END` from the disable in
+its connect.
 
 ## Suffix model
 
@@ -12192,8 +12210,8 @@ and the device lock. It can issue one command and send one naming read.
   device lock and checks the PCI pair before the connect resets the controller.
   The former process uses its own stop proof during cleanup. At a same-device
   restart I3 rests on `STOPPED-ENDS-LANDING` in
-  [the storage assumptions](../docs/storage-assumptions.md): the connect reset
-  ends the landing window of the killed process's commands. The lock alone
+  [the storage assumptions](../docs/storage-assumptions.md): the disable in the
+  connect ends the landing window of the killed process's commands. The lock alone
   establishes process custody. The measuring build can take a second route
   under the lock: `quiet::admitted` certifies that the controller is quiet.
 - The reopener gets an acknowledged exact-version bump before it crosses the
