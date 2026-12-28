@@ -486,6 +486,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         halves[0], halves[1], halves[2]
     ));
     page.states(&format!(
+        "took 200 changes a second, a block each, through {}, {} and {} blocks with no change refused and no roll",
+        grouped(8 * few),
+        grouped(3 * least),
+        grouped(lab + 2_000)
+    ));
+    page.states(&format!(
         "The agent gives a restart {} seconds.",
         crate::host::agent::RESTART_GRACE_US / 1_000_000
     ));

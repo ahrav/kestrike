@@ -117,6 +117,8 @@ pub struct PossiblyNamed {
     highest: Option<(u64, u32)>,
     /// The slot named at the tenure's start while it stays in the set.
     fenced: Option<u32>,
+    drains: bool,
+    strayed: bool,
 }
 
 /// Why [`StagedCheckpoint::new`] reserved no slot. A refusal changes nothing.
@@ -151,7 +153,22 @@ impl PossiblyNamed {
             reserved: None,
             highest: named.map(|ck| (ck.session, ck.capture)),
             fenced: named.map(|ck| ck.slot),
+            drains: false,
+            strayed: false,
         }
+    }
+
+    pub fn drained(mut self, drains: bool) -> Self {
+        self.drains = drains;
+        self
+    }
+
+    pub fn stray(&mut self) {
+        self.strayed = true;
+    }
+
+    pub fn reuses(&self) -> bool {
+        self.drains && !self.strayed
     }
 
     fn holds(&self, record: &ShardRecord, own: Target) -> bool {
@@ -193,7 +210,10 @@ impl PossiblyNamed {
     pub fn unresolved(&self) -> (u64, u64) {
         let unsettled = self.pending.iter().filter_map(|p| p.slot);
         let mut slots: Vec<u32> = unsettled.filter(|&slot| self.named != Some(slot)).collect();
-        slots.extend(&self.quarantined);
+        if !self.reuses() {
+            let left = |slot: &&u32| !self.contains(**slot);
+            slots.extend(self.quarantined.iter().filter(left));
+        }
         slots.sort_unstable();
         slots.dedup();
         (slots.len() as u64, u64::from(self.layout.slots))
@@ -208,7 +228,9 @@ impl PossiblyNamed {
     /// The slots no new reservation may take: the set and the quarantine.
     fn unavailable(&self) -> Vec<u32> {
         let mut slots = self.slots();
-        slots.extend(&self.quarantined);
+        if !self.reuses() {
+            slots.extend(&self.quarantined);
+        }
         slots
     }
 
@@ -303,6 +325,11 @@ impl PossiblyNamed {
     /// Whether a checkpoint-unit write of `staged` is admitted: the set holds the reservation for its slot and
     /// checkpoint.
     pub fn admits(&self, staged: &StagedCheckpoint) -> bool {
+        let left = self.quarantined.contains(&staged.slot);
+        self.holds_stage(staged) && (self.reuses() || !left)
+    }
+
+    fn holds_stage(&self, staged: &StagedCheckpoint) -> bool {
         self.reserved == Some((staged.slot, staged.checkpoint))
     }
 
@@ -330,14 +357,14 @@ impl PossiblyNamed {
     /// Ends `staged`'s reservation as its Publish is submitted; the Publish enters the slot into the set. A retry of a
     /// stage whose first Publish already ended its reservation leaves a later stage's reservation in place.
     fn consume(&mut self, staged: &StagedCheckpoint) {
-        if self.admits(staged) {
+        if self.holds_stage(staged) {
             self.reserved = None;
         }
     }
 
     /// Ends `staged`'s reservation when the set holds it, quarantining its slot when a unit write exposed it.
     fn release_stage(&mut self, staged: &StagedCheckpoint) {
-        if self.admits(staged) {
+        if self.holds_stage(staged) {
             self.reserved = None;
             if staged.exposed {
                 self.quarantine(staged.slot);
@@ -805,13 +832,22 @@ pub fn publish<S: Store, L: WatermarkLog>(
     if cut.cut() < record.cut.max(first) {
         return Err(WriteRefused::Chain);
     }
-    let kept: Vec<Suffix> = record
+    let raises = possible.reuses() && cut.cut() > record.cut;
+    let mut kept: Vec<Suffix> = record
         .ancestry
         .as_slice()
         .iter()
         .copied()
         .skip_while(|suffix| suffix.end <= cut.cut())
         .collect();
+    if raises
+        && let Some(last) = kept.last_mut()
+        && last.session == session
+        && last.start < cut.cut()
+    {
+        last.start = cut.cut();
+        last.certified = last.certified.max(last.start);
+    }
     let next = ShardRecord {
         checkpoint: Some(staged.named()),
         cut: cut.cut(),
@@ -1246,6 +1282,10 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     let last = own_last(read.value(), session);
     let opened = match (settled_floor(possible, read.value()), last) {
         (Some(floor), Some(suffix)) => {
+            if storage.strayed() {
+                possible.stray();
+            }
+            let reuses = possible.reuses();
             let open = (bounds.limits, possible.layout());
             let inherited = inherited(read.value(), session);
             let tenure = possible.tenure;
@@ -1261,7 +1301,11 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
                     return Err(WriteRefused::Manifest);
                 }
                 log.inherits(inherited);
-                Ok(log.open((Crc32c::detect(), shard), open, suffix, floor))
+                let opened = log.open((Crc32c::detect(), shard), open, suffix, floor);
+                if reuses {
+                    log.turns();
+                }
+                Ok(opened)
             });
             count_lost(&mut lost.open, &opened);
             opened.unwrap_or(Ok(false))?
@@ -1407,6 +1451,10 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
     let tenure = possible.tenure;
+    if storage.strayed() {
+        possible.stray();
+    }
+    let reuses = held && possible.reuses();
     // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
     let update = held.then(|| {
         let floor = settled_floor(possible, read.value());
@@ -1438,6 +1486,11 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         // Behind both tests, an unused log packs under the verdict of the storage its tenure is attached to.
         log.seals(write);
+        match storage.strayed() {
+            true => log.strayed(),
+            false if reuses => log.turns(),
+            false => {}
+        }
         if let Some((inherited, floor)) = update {
             log.inherits(inherited);
             if let Some(floor) = floor {

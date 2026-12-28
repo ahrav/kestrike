@@ -203,7 +203,7 @@ use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -760,6 +760,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publish(owner, now, true);
                 return Some(exit);
             }
+        }
+        if let Set::Here(set) = &mut self.possible
+            && owner.storage().strayed()
+        {
+            set.stray();
         }
         if !matches!(self.open, Open::Opened | Open::Stopped) {
             self.advance(owner, now);
@@ -1472,7 +1477,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let session = owner.tenure().get();
             let named = record.checkpoint;
             let tenure = (owner.tenure().shard(), session);
-            self.possible = Set::Here(PossiblyNamed::new(tenure, layout, named));
+            let alone = record.reach != Reach::Shared;
+            let set = PossiblyNamed::new(tenure, layout, named).drained(alone);
+            self.possible = Set::Here(set);
         }
         self.read = Some(shard);
         self.open = Open::Confirming;

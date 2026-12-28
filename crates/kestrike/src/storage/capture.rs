@@ -783,6 +783,18 @@ impl<P: Platform> Storage<P> {
         self.live_pool()?.journal_words().attachment()?.1
     }
 
+    pub(crate) fn strayed(&self) -> bool {
+        self.live_pool()
+            .is_none_or(|pool| pool.journal_words().strayed())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stray(&self) {
+        if let Some(pool) = self.live_pool() {
+            pool.journal_words().stray();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_attached_pair(
         &self,

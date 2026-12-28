@@ -426,6 +426,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// refuses appends once the stall bound passes.
     pub(super) fn fail_unmapped_unit(&mut self) {
         let unwound = std::mem::take(&mut self.metadata.unit_unwound);
+        if unwound {
+            self.journal_words.stray();
+        }
         let ends = unwound
             || self.metadata.commands[JOURNAL]
                 .as_ref()
@@ -518,6 +521,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut capture = found.settle();
         let log = &mut capture.suffix;
+        if self.journal_words.strayed() {
+            log.strayed();
+        }
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {

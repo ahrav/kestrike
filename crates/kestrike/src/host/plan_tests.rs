@@ -1339,6 +1339,10 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
 }
 
+thread_local! {
+    static MAINTAIN_TIMES: Cell<usize> = const { Cell::new(1) };
+}
+
 fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>>(
     duties: &mut Duties<'_, S, L, TestPlatform>,
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
@@ -1722,6 +1726,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let caps = plan
         .owner(storage)
         .expect("the plan's caps over its own storage");
+    let caps = crate::net::OwnerConfig {
+        maintain_work: caps.maintain_work * MAINTAIN_TIMES.get(),
+        ..caps
+    };
     let endpoint = Endpoint {
         config: caps,
         keys: Keys {
@@ -2010,6 +2018,16 @@ fn single_reach_tenure(
     volume: &Volume,
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
+    single_reach_serving(plan, bytes, volume, (2, None), script)
+}
+
+fn single_reach_serving(
+    plan: &Plan,
+    bytes: u64,
+    volume: &Volume,
+    serving: (usize, Option<Stepping>),
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> Exit {
     let _assumed = assume_label(DeviceKind::Nvme);
     let (storage, arena) = initialized(plan, Role::Fresh);
     let sim = SimConfig {
@@ -2047,7 +2065,7 @@ fn single_reach_tenure(
         plan,
         &storage,
         acquired,
-        (2, None),
+        serving,
         script,
         |_, _, storage| {
             let client = StoreClient::open(volume.store.clone(), MemLog::default());
@@ -2565,6 +2583,9 @@ fn at_its_journals_bound(keys_max: u64) {
 
 #[path = "plan_roll_tests.rs"]
 mod roll;
+
+#[path = "plan_ring_tests.rs"]
+mod ring;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
