@@ -985,8 +985,7 @@ pub(crate) fn nominated(
 }
 
 /// `fence_ends` returns `true` when the named standby's nomination permits the takeover fence to end `host`'s attach
-/// ([`nominated`]). The takeover fence preserves `host`'s attach when [`displaced`] identifies `host` as the census
-/// slot's host that displaces the standby.
+/// ([`nominated`]).
 pub(crate) fn fence_ends(
     bounds: &ZoneBounds,
     zone: &ZoneView,
@@ -995,10 +994,26 @@ pub(crate) fn fence_ends(
     host: Host,
     elapsed_us: u64,
 ) -> bool {
+    let record = &records.record;
     let census = zone.census.as_ref().ok();
-    let slot = census.and_then(|census| census.slot(records.record.shard));
-    displaced(zone, records, slot, silent) != Some(host)
-        && nominated(bounds, view, records, host, elapsed_us)
+    let slot = census.and_then(|census| census.slot(record.shard));
+    let spared = || {
+        let owner = |seen: &HostView| seen.entry.host == record.owner;
+        let live = |seen: &HostView| owner(seen) && seen.verdict == HostEvidence::Live;
+        let holds = nominated(bounds, view, records, record.owner, elapsed_us)
+            && omits(zone, record, view.entry.host) != Some(true);
+        zone.hosts.iter().any(live) && !holds
+    };
+    nominated(bounds, view, records, host, elapsed_us)
+        && !(displaced(zone, records, slot, silent) == Some(host) && spared())
+}
+
+/// `omits` returns `Some(true)` when the survey's listing of the record's active volume lacks the directory instance
+/// of `host`, and `None` when the survey lacks that listing or the directory lacks the host's row.
+fn omits(view: &ZoneView, record: &ShardRecord, host: Host) -> Option<bool> {
+    let entry = view.directory.host(host)?;
+    let ids = view.listing(record.active)?;
+    Some(ids.iter().all(|id| id != entry.instance.as_str()))
 }
 
 /// `takes_over` returns `true` when the owner's active-volume attach has ended and `waits` is true, or when the
@@ -1150,11 +1165,7 @@ pub(super) fn unlisted_standby(
     let fencing = since_us <= takeover_us
         && seen(host).is_some_and(|seen| nominated(bounds, seen, records, record.owner, 0));
     let waits = fencing || taking;
-    let omitted = view.directory.host(host).and_then(|entry| {
-        let ids = view.listing(record.active)?;
-        Some(ids.iter().all(|id| id != entry.instance.as_str()))
-    });
-    live && !waits && omitted == Some(true)
+    live && !waits && omits(view, record, host) == Some(true)
 }
 
 fn end_deferred(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {

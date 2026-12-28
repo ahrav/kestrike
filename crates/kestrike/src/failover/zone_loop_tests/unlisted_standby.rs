@@ -621,8 +621,7 @@ fn a_standby_that_enrolls_on_its_own_slot_under_an_unread_listing_counts_from_th
 /// and one tick holds the successor's attach step back. The successor's attach is recorded, requested and
 /// enrolled, and the successor is designated, with no end of its attach on any tick. A fence that reads the
 /// refusal's shape alone ends the successor's attach on the tick behind its record.
-#[test]
-fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserved_in_its_stead() {
+fn reserved_in_stead(restated: Option<u64>) {
     use super::takeover_fence::{FRESH_US, nominated_tick, nomination};
     let (mut cell, standby) = protected(6);
     let record = cell.shard(1);
@@ -660,7 +659,7 @@ fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserv
         if cell.shard(1).standby == Some(successor) {
             break;
         }
-        let entry = nomination(&cell, None);
+        let entry = nomination(&cell, restated);
         let mut survey = cell.survey_of(|number| match number == standby.get() {
             true => vec![entry],
             false => Vec::new(),
@@ -679,4 +678,10 @@ fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserv
     assert!(withheld, "premise: one tick held the attach step back");
     assert_eq!(cell.shard(1).standby, Some(successor));
     assert!(cell.volume(1).enrolled(successor).is_some());
+}
+
+#[test]
+fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserved_in_its_stead() {
+    reserved_in_stead(None);
+    reserved_in_stead(super::takeover_fence::FRESH_US);
 }
