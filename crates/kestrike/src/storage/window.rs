@@ -84,6 +84,9 @@ pub(super) struct Window {
     tried: u32,
     rotor: u64,
     rest: u64,
+    origin: (u32, u32),
+    spared: bool,
+    yielding: bool,
 }
 
 impl Window {
@@ -106,24 +109,29 @@ impl Window {
             tried: 0,
             rotor: 0,
             rest: 0,
+            origin: (0, 0),
+            spared: false,
+            yielding: false,
         }
     }
 
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;
+        (self.spared, self.yielding) = (false, false);
     }
 
     pub(super) fn refuse(&mut self, slots: usize) {
         self.victims = 0;
         self.chosen = 0;
-        self.pass_over(slots);
+        self.rest(slots);
     }
 }
 
 impl Window {
     fn span(&mut self, start: u64, len: u32) {
         (self.start, self.len) = (start, len);
+        self.origin = (0, 0);
         self.class = [UNNAMED; SPAN];
         (self.count, self.cursor) = (0, 0);
         self.phase = Phase::Pass;
@@ -132,6 +140,7 @@ impl Window {
     fn rest(&mut self, slots: usize) {
         self.phase = Phase::Rest;
         self.tried = 0;
+        (self.spared, self.yielding) = (false, false);
         self.rest = REST_PASSES.saturating_mul(slots as u64);
     }
 
@@ -149,11 +158,18 @@ impl Window {
         let start = (at + run).saturating_sub(wide);
         let last = at.min(payload - wide);
         self.span(start, (last + wide - start) as u32);
+        let low = (at - start) as u32;
+        self.origin = (low, low + run as u32);
     }
 
-    fn pass_over(&mut self, slots: usize) {
+    fn pass_over(&mut self, tables: &mut Tables<'_>, slots: usize) {
         self.tried += 1;
         if self.tried >= ROUND {
+            if self.spared && !self.yielding {
+                (self.spared, self.yielding) = (false, true);
+                self.open(tables, slots, self.units);
+                return;
+            }
             self.rest(slots);
             return;
         }
@@ -209,13 +225,30 @@ impl Window {
 }
 
 impl Window {
-    fn decide(&mut self, tables: &mut Tables<'_>, live: &Pool) {
-        let records = live.records();
+    fn decide(
+        &mut self,
+        tables: &mut Tables<'_>,
+        live: &Pool,
+        (met, barred): (u64, &dyn Fn(u64) -> bool),
+    ) {
+        let (records, steps) = (live.records(), live.steps());
         let free = tables.extents().free_in(self.start, self.len);
         let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
+        let (mut newest, mut spared) = (0u128, false);
         for (index, holder) in self.holders[..self.count].iter().enumerate() {
-            let current = records[holder.slot as usize].ident.load(Ordering::Relaxed);
+            let slot = holder.slot as usize;
+            let record = &records[slot];
+            let current = record.ident.load(Ordering::Relaxed);
             match standing(current, holder.incarnation) {
+                Standing::Evictable if barred(record.fingerprint()) => {}
+                Standing::Evictable if steps[slot].load(Ordering::Relaxed) > met => {
+                    if self.yielding {
+                        evictable |= 1 << index;
+                        newest |= 1 << index;
+                    } else {
+                        spared = true;
+                    }
+                }
                 Standing::Evictable => evictable |= 1 << index,
                 Standing::InFlight => in_flight |= 1 << index,
                 Standing::Held | Standing::Gone => {}
@@ -224,8 +257,9 @@ impl Window {
                 read |= 1 << index;
             }
         }
+        self.spared |= spared;
         let wide = self.units as usize;
-        let mut best: Option<((u32, u32, usize), u128)> = None;
+        let mut best: Option<((u32, u32, u32, usize), u128)> = None;
         for position in 0..=self.len as usize - wide {
             let mut holders = 0u128;
             let fixed = (position..position + wide).any(|unit| {
@@ -244,6 +278,7 @@ impl Window {
             }
             let victims = holders & evictable;
             let cost = (
+                (victims & newest).count_ones(),
                 victims.count_ones(),
                 (victims & read).count_ones(),
                 position,
@@ -253,7 +288,7 @@ impl Window {
             }
         }
         let Some((_, holders)) = best else {
-            self.pass_over(records.len());
+            self.pass_over(tables, records.len());
             return;
         };
         (self.chosen, self.victims, self.tried) = (holders, holders & evictable, 0);
@@ -264,6 +299,24 @@ impl Window {
         };
     }
 
+    fn nearest(&self) -> u32 {
+        let (low, high) = (self.origin.0 as usize, self.origin.1 as usize);
+        let len = self.len as usize;
+        let victim = |unit: usize| {
+            let class = usize::from(self.class[unit]);
+            (class < SPAN && self.victims >> class & 1 == 1).then_some(class as u32)
+        };
+        (0..len)
+            .flat_map(|step| {
+                let below = low.checked_sub(step + 1);
+                let above = Some(high + step).filter(|&unit| unit < len);
+                [below, above]
+            })
+            .flatten()
+            .find_map(victim)
+            .unwrap_or_else(|| self.victims.trailing_zeros())
+    }
+
     fn name(
         &mut self,
         tables: &mut Tables<'_>,
@@ -271,7 +324,7 @@ impl Window {
     ) -> Option<(Stepped, Option<(Victim, u32)>)> {
         let records = live.records();
         while self.victims != 0 {
-            let index = self.victims.trailing_zeros();
+            let index = self.nearest();
             let holder = self.holders[index as usize];
             let slot = holder.slot as usize;
             let current = records[slot].ident.load(Ordering::Relaxed);
@@ -311,6 +364,7 @@ impl Window {
         live: &Pool,
         units: u32,
         steps: usize,
+        held: (u64, &dyn Fn(u64) -> bool),
     ) -> (Stepped, usize, Option<(Victim, u32)>) {
         let slots = live.records().len();
         if self.units != units {
@@ -327,7 +381,7 @@ impl Window {
                     if self.cursor < slots {
                         return (Stepped::Passing, scanned, None);
                     }
-                    self.decide(tables, live);
+                    self.decide(tables, live, held);
                 }
                 Phase::Commit => {
                     if let Some((stepped, named)) = self.name(tables, live) {
