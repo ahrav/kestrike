@@ -1946,7 +1946,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 49] = [
+    let edits: [(&str, Edit); 50] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -2033,6 +2033,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         }),
         ("a role change", |log| log.role_changes.push((1, 1, H0))),
         ("a stale refusal", |log| log.stale_refusals.push((1, H0, 1))),
+        ("a GET no watch judges", |log| log.left_out.beside += 1),
         ("a held entry's volume", |log| {
             let volume = crate::failover::records::VolumeId::new("vol-0f000000000000bbb");
             log.held_volume.push(volume.expect("a volume ID"))
@@ -16658,6 +16659,7 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     let flight = |bytes: Vec<u8>| Flight {
         at,
         purpose: Purpose::Background,
+        taken: false,
         pages: Vec::new(),
         loss: None,
         get: super::super::record_of(n, tenure, bytes),
@@ -16739,6 +16741,7 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
     let flight = |bytes: Vec<u8>| Flight {
         at,
         purpose: Purpose::Background,
+        taken: false,
         pages: vec![1],
         loss: None,
         get: super::super::record_of(n, tenure, bytes),
@@ -16819,7 +16822,7 @@ fn cut_behind_its_data(
     Ok((tenure, pages))
 }
 
-fn flight_to(
+pub(super) fn flight_to(
     fleet: &Fleet<'_>,
     serving: &Serving<'_>,
     (at, n): (usize, u8),
@@ -16829,13 +16832,14 @@ fn flight_to(
     Flight {
         at,
         purpose,
+        taken: false,
         pages: fleet.page_counts(at),
         loss: None,
         get: GetRecord::new(id, (n, &[super::super::first(n)]), serving),
     }
 }
 
-fn land_by_hand(
+pub(super) fn land_by_hand(
     fleet: &mut Fleet<'_>,
     mut flight: Flight,
     (outcome, decided_by): (Fetched, crate::net::fetch::Decider),

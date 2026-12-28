@@ -77,6 +77,21 @@ fn a_window_over_a_sweep_that_is_gone_at_the_next_serves_every_retained_entry() 
 }
 
 #[test]
+fn a_sweep_s_get_that_ends_by_its_client_s_wait_in_a_window_of_errors_is_not_sent_again() {
+    const LONG_US: u64 = 30_000_000;
+    const SHORT_US: u64 = 200;
+    let report = played((53, 6), |fleet| {
+        let boots = fleet.cells.len();
+        fleet.sweep_waits = vec![(3, LONG_US); boots];
+        fleet.sweep_waits.push((3, SHORT_US));
+    });
+    assert!(report.volumes.errored > 0, "the window failed a command");
+    assert_eq!(sweeps(&report).last(), Some(&Some((7, 6))));
+    let verdict = oracles::retained_set(&report);
+    assert!(matches!(verdict, Credit::Fail(..)), "{verdict:?}");
+}
+
+#[test]
 fn a_load_that_opens_one_entry_short_beside_a_failed_read_fails_the_retained_set() {
     let report = played((LOST, 16), |fleet| fleet.opens_short = true);
     crate::storage::checkpoint::PLANT.set(None);

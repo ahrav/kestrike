@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::super::super::client_tests::routes;
 use super::super::{Answer, BODY, Event, Interval, METADATA, publish};
 use super::faults::{Action, Episode, Faults, Trigger};
-use super::host_tests::{hosted_unstarted, taken};
+use super::host_tests::{flight_to, hosted_unstarted, land_by_hand, taken};
 use super::*;
 use crate::failover::fresh::tests::registrant;
 use crate::oracle::Label;
@@ -40,9 +40,11 @@ struct Skips {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Asked {
+    at: usize,
     kind: Kind,
     report_age_us: Option<u64>,
     commands: u64,
+    commits: usize,
     answered: bool,
 }
 
@@ -224,6 +226,14 @@ impl Fleet<'_> {
                 table.borrow_mut().entries = vec![registrant(serving.own, 1, true)];
             }
             let before = accepted_by(&serving.control);
+            let commits = || {
+                let store = self.store.0.borrow();
+                store
+                    .keys()
+                    .map(|key| store.commit_count(key))
+                    .sum::<usize>()
+            };
+            let committed = commits();
             let report_age_us = serving.owner.authority_report().report_age_us;
             let answered = match kind {
                 Kind::Get => {
@@ -249,9 +259,11 @@ impl Fleet<'_> {
             };
             table.borrow_mut().entries = stands;
             asks.asked.push(Asked {
+                at,
                 kind,
                 report_age_us,
                 commands: accepted_by(&serving.control) - before,
+                commits: commits() - committed,
                 answered,
             });
             let rows = from..world.events.len();
@@ -274,21 +286,20 @@ impl Fleet<'_> {
 fn played(
     config: &Config,
     script: Vec<Episode>,
-    asks: Option<Asks>,
-) -> (Report, Vec<Asked>, (usize, usize)) {
+    change: impl FnOnce(&mut Fleet<'_>),
+) -> Result<(Report, Vec<Asked>), Stopped> {
     let (mut fleet, draws) = hosted_unstarted(config);
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
-    fleet.asks = asks;
+    change(&mut fleet);
     let _guards = super::guards(config);
-    let (mut asked, mut left_out) = (Vec::new(), (0, 0));
+    let mut asked = Vec::new();
     let ran = fleet.play_script_with(draws, |fleet, live, slots| {
         fleet.run_hosts(live, slots)?;
         asked = fleet.asks.take().map_or(Vec::new(), |asks| asks.asked);
-        left_out = fleet.left_out;
         Ok(())
     });
-    (ran.expect("a run inside the limits"), asked, left_out)
+    Ok((ran?, asked))
 }
 
 fn owner_paused((after, first): (u64, usize), skips: Skips) -> (Report, Vec<Asked>) {
@@ -299,8 +310,10 @@ fn owner_paused((after, first): (u64, usize), skips: Skips) -> (Report, Vec<Aske
         ..Asks::default()
     };
     let script = hosts::Scenario::OwnerPause.episodes(false);
-    let (report, asked, _) = played(&Config::owner_pause(1), script, Some(asks));
-    (report, asked)
+    let ran = played(&Config::owner_pause(1), script, |fleet| {
+        fleet.asks = Some(asks)
+    });
+    ran.expect("a run inside the limits")
 }
 
 #[test]
@@ -313,7 +326,8 @@ fn a_deposed_owner_whose_host_runs_on_answers_no_request_of_an_object_its_succes
             for ask in &asked {
                 let paused = Some(hosts::PAUSE_ROUNDS * ROUND_US);
                 assert!(ask.report_age_us > paused, "{ask:?}");
-                assert_eq!((ask.commands, ask.answered), (0, false), "{ask:?}");
+                let did = (ask.commands, ask.commits, ask.answered);
+                assert_eq!(did, (0, 0, false), "{ask:?}");
             }
             assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
             let withdrawn = report.hosts.withdrawals.len();
@@ -344,52 +358,146 @@ fn control_a_deposed_owner_with_no_bound_and_no_fence_breaks_the_history_by_each
     }
 }
 
-fn crash_then(
-    (crashed, hit): (usize, usize),
-    (at, action, heal): (u64, Action, Option<u64>),
-) -> Vec<Episode> {
-    let episode = |at, member, action, heal| Episode {
+fn hit(at: u64, member: usize, action: Action, heal: Option<u64>) -> Episode {
+    Episode {
         trigger: Trigger::AtTime(at),
         scope: vec![member],
         action,
         heal,
-    };
+    }
+}
+
+fn crash_then(
+    (crashed, member): (usize, usize),
+    (at, action, heal): (u64, Action, Option<u64>),
+) -> Vec<Episode> {
     vec![
-        episode(31, crashed, Action::Crash, None),
-        episode(at, hit, action, heal),
+        hit(31, crashed, Action::Crash, None),
+        hit(at, member, action, heal),
     ]
 }
 
-fn behind_a_crash(
-    (crashed, hit): (usize, usize),
-    (at, action, heal): (u64, Action, Option<u64>),
-) -> (Report, (usize, usize)) {
-    let row = format!("H{hit} is hit in round {at} for {heal:?}");
-    let script = crash_then((crashed, hit), (at, action, heal));
-    let (report, _, left_out) = played(&Config::impaired_reread(1), script, None);
+fn impaired(script: Vec<Episode>, change: impl FnOnce(&mut Fleet<'_>)) -> Report {
+    let ran = played(&Config::impaired_reread(1), script, change);
+    ran.expect("a run inside the limits").0
+}
+
+fn behind_a_crash(hosts: (usize, usize), (at, action, heal): (u64, Action, Option<u64>)) -> Report {
+    let row = format!("H{} is hit in round {at} for {heal:?}", hosts.1);
+    let report = impaired(crash_then(hosts, (at, action, heal)), |_| {});
     let failed = report.failures().next();
     assert_eq!(failed, None, "{row}: {}", report.summary());
     assert_eq!(report.verdicts.untouched, Verdict::Pass, "{row}");
-    (report, left_out)
+    report
 }
 
-fn beside_a_crash(hosts: (usize, usize), (at, rounds): (u64, u64)) -> (Report, (usize, usize)) {
+fn beside_a_crash(hosts: (usize, usize), (at, rounds): (u64, u64)) -> Report {
     behind_a_crash(hosts, (at, Action::Pause, Some(rounds)))
 }
 
 #[test]
 fn a_loss_s_watch_leaves_out_the_shards_of_a_host_that_pauses_behind_it() {
     for pause in [(32, 20), (32, 150), (33, 30)] {
-        let (_, left_out) = beside_a_crash((3, 0), pause);
-        assert!(left_out.0 > 0, "a drawn GET to a shard of the paused host");
+        let left_out = beside_a_crash((3, 0), pause).hosts.left_out;
+        assert!(
+            left_out.drawn > 0,
+            "a drawn GET to a shard of the paused host"
+        );
     }
 }
 
 #[test]
 fn a_host_that_loads_a_shard_behind_its_pause_is_asked_no_get_its_lapsed_owners_refuse() {
     for pause in [(41, 20), (57, 50)] {
-        let (report, _) = beside_a_crash((3, 0), pause);
+        let report = beside_a_crash((3, 0), pause);
         assert!(taken(&report).contains(&(4, 1001)), "{:?}", taken(&report));
+        let left_out = report.hosts.left_out;
+        assert!(left_out.beside > 0, "a GET of a lapsed owner");
+    }
+}
+
+#[test]
+fn an_owner_that_sends_no_report_beside_a_load_fails_the_untouched_shards() {
+    const S1: usize = 0;
+    let crash = || hit(31, 3, Action::Crash, None);
+    let paused = || vec![crash(), hit(36, 0, Action::Pause, Some(20))];
+    for (script, resumed) in [
+        (vec![crash()], None),
+        (paused(), None),
+        (paused(), Some(56)),
+    ] {
+        let sound = impaired(script.clone(), |_| {});
+        assert_eq!(sound.failures().next(), None, "{}", sound.summary());
+        let mut takeovers = sound.hosts.takeovers.iter();
+        let load = takeovers.find(|of| (of.shard, &of.refused) == (4, &None));
+        let load = load.expect("H0's load of s4").round;
+        let muted = resumed.unwrap_or(load - 12)..load + 2;
+        let report = impaired(script, |fleet| fleet.muted = Some((S1, muted)));
+        let failed = report.verdicts.untouched.rule();
+        assert_eq!(failed, Some(oracles::REFUSED), "{resumed:?}");
+    }
+}
+
+#[test]
+fn a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed() {
+    for (rounds, taken) in [(5, 0), (20, 1), (240, 1)] {
+        let left_out = beside_a_crash((3, 0), (34, rounds)).hosts.left_out;
+        assert_eq!((left_out.drawn, left_out.taken), (0, taken), "{rounds}");
+    }
+
+    let config = Config::host_loss(1);
+    let judged = |lapsed: bool| {
+        let (fleet, draws) = hosted_unstarted(&config);
+        let _guards = super::guards(&config);
+        let mut judged = None;
+        let ran = fleet.play_script_with(draws, |fleet, live, _| {
+            let serving = live[0].as_ref().expect("the boot tenure");
+            let mut flight = flight_to(fleet, serving, (0, 2), Purpose::Neighbour);
+            flight.taken = true;
+            fleet.cells[0].paused = Some(PausedTenure {
+                tenure: serving.tenure,
+                resumed: Some(fleet.round),
+                lapsed,
+            });
+            let refused = Fetched::Failed(crate::net::frame::Status::OwnerUnavailable);
+            land_by_hand(fleet, flight, (refused, Decider::Owner));
+            let unserved = fleet.judged_neighbours(&[]).len();
+            judged = Some((unserved, fleet.log.left_out.taken));
+            Ok(())
+        });
+        drop(ran);
+        judged.expect("a GET landed")
+    };
+    assert_eq!(judged(false), (1, 0));
+    assert_eq!(judged(true), (0, 1));
+}
+
+#[test]
+fn a_loss_s_watch_keeps_the_shards_of_a_host_that_is_cut_off_behind_it() {
+    let cut = || (33, Action::Partition, None);
+    let sound = behind_a_crash((3, 0), cut());
+    assert_eq!(sound.hosts.left_out, hosts::LeftOut::default());
+    let mut script = crash_then((3, 0), cut());
+    script.push(Episode {
+        scope: Vec::new(),
+        ..hit(33, 0, Action::DeviceError(2), Some(3))
+    });
+    let report = impaired(script, |_| {});
+    let failed = report.verdicts.untouched.rule();
+    assert_eq!(failed, Some(oracles::REFUSED), "{}", report.summary());
+}
+
+#[test]
+fn a_crash_in_the_round_of_a_pause_waits_for_no_get_of_the_paused_host() {
+    for crashed in [1, 2] {
+        let mut script = crash_then((3, 0), (34, Action::Pause, Some(20)));
+        script.push(hit(34, crashed, Action::Crash, None));
+        let report = impaired(script, |_| {});
+        assert_eq!(report.failures().next(), None, "{}", report.summary());
+        assert!(
+            report.hosts.left_out.taken > 0,
+            "a GET in flight at the pause"
+        );
     }
 }
 
@@ -404,13 +512,19 @@ fn a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_i
             ..Asks::default()
         };
         let script = crash_then((3, 0), (57, Action::Pause, Some(50)));
-        let (report, asked, _) = played(&Config::impaired_reread(1), script, Some(asks));
+        let ran = played(&Config::impaired_reread(1), script, |fleet| {
+            fleet.asks = Some(asks)
+        });
+        let (report, asked) = ran.expect("a run inside the limits");
         assert_eq!(asked.first().map(|ask| ask.kind), Some(KINDS[first]));
         for ask in &asked {
             let windowed = ask.report_age_us.is_some_and(|age| age < WINDOW);
             assert_eq!((windowed, ask.answered), (true, hidden), "{ask:?}");
+            let passes = report.shards[ask.at].judged == Judged::Passed;
+            assert_eq!(passes, !hidden || ask.kind == Kind::Get, "{ask:?}");
         }
         if !hidden {
+            assert!(asked.iter().all(|ask| ask.commits == 0), "{asked:?}");
             assert_eq!(report.failures().next(), None, "{}", report.summary());
         }
     }
@@ -419,8 +533,9 @@ fn a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_i
 #[test]
 fn a_takeover_passes_a_get_its_stopped_owner_holds() {
     for pause in [(34, 240), (92, 20), (92, 240)] {
-        let (report, left_out) = beside_a_crash((3, 0), pause);
-        assert!(left_out.1 > 0, "a GET in flight at the pause");
+        let report = beside_a_crash((3, 0), pause);
+        let left_out = report.hosts.left_out;
+        assert!(left_out.taken > 0, "a GET in flight at the pause");
         assert!(taken(&report).contains(&(3, 1006)), "{:?}", taken(&report));
     }
 }
@@ -428,8 +543,9 @@ fn a_takeover_passes_a_get_its_stopped_owner_holds() {
 #[test]
 fn a_recovery_s_sweep_passes_a_get_another_shard_s_stopped_owner_holds() {
     for rounds in [20, 240] {
-        let (report, left_out) = beside_a_crash((0, 3), (92, rounds));
-        assert!(left_out.1 > 0, "a GET in flight at the pause");
+        let report = beside_a_crash((0, 3), (92, rounds));
+        let left_out = report.hosts.left_out;
+        assert!(left_out.taken > 0, "a GET in flight at the pause");
         let last = |shard: &ShardReport| shard.recoveries.last()?.sweep;
         let swept = |shard| last(shard).is_some_and(|(of, served)| of > 0 && of == served);
         assert!(report.shards.iter().all(swept), "{}", report.summary());
@@ -443,7 +559,7 @@ fn a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names() 
         ((0, 5), (48, Action::Partition, None), 1),
         ((0, 5), (88, Action::Partition, None), 1),
     ] {
-        let volumes = behind_a_crash(hosts, hit).0.evidence.volumes;
+        let volumes = behind_a_crash(hosts, hit).evidence.volumes;
         assert_eq!((volumes.flip_requests, volumes.void_requests), (0, void));
     }
 

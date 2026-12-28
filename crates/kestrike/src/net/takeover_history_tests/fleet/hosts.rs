@@ -1513,6 +1513,17 @@ impl HostActor {
     }
 }
 
+/// `LeftOut` counts the GETs that the watches exclude because a pause of the shard's host permits a refusal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    /// GETs drawn for a shard of the host and still unsent when it paused.
+    pub(crate) drawn: u32,
+    /// GETs in flight at the pause whose owner was deposed or lost its Report window before their outcome.
+    pub(crate) taken: u32,
+    /// GETs a loading host withheld from a shard whose owner has yet to serve since the resume.
+    pub(crate) beside: u32,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct HostLog {
     /// The nominations the agents' detectors published, read from each detector's publication count.
@@ -1647,6 +1658,7 @@ pub(crate) struct HostLog {
     pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
     /// `held_volume[i]` identifies the volume of `held[i]`.
     pub(crate) held_volume: Vec<VolumeId>,
+    pub(crate) left_out: LeftOut,
 }
 
 /// The derived form less [`HostLog::dropped_targets`]: no report line and no digest reads that list, and a
@@ -1705,6 +1717,7 @@ impl core::fmt::Debug for HostLog {
             dropped_targets: _,
             stale_refusals,
             held_volume,
+            left_out,
         } = self;
         f.debug_struct("HostLog")
             .field("nominations", nominations)
@@ -1755,6 +1768,7 @@ impl core::fmt::Debug for HostLog {
             .field("parks", parks)
             .field("parked_published", parked_published)
             .field("role_changes", role_changes)
+            .field("left_out", left_out)
             .finish()
     }
 }
@@ -5419,6 +5433,10 @@ impl<'c> Fleet<'c> {
                     self.change_deposed(live, member);
                     self.hosts[member].up = Up::Running;
                     self.resumed.push((member, self.round));
+                    let cells = self.cells.iter_mut().filter(|cell| cell.holder == member);
+                    for paused in cells.filter_map(|cell| cell.paused.as_mut()) {
+                        paused.resumed = Some(self.round);
+                    }
                     self.close_losses(live, false);
                     self.read_records(member);
                     self.sync(member);
@@ -5479,6 +5497,9 @@ impl<'c> Fleet<'c> {
                     !own && fleet.awaited(live, flight)
                 })
             })?,
+        }
+        if up == Up::Paused {
+            self.pause_watches(live, member);
         }
         let mut lost = Vec::new();
         // A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
@@ -5600,6 +5621,35 @@ impl<'c> Fleet<'c> {
         Ok(lost)
     }
 
+    /// `pause_watches` takes the GETs of `member`'s shards out of the open watches as the host pauses, and records
+    /// each tenure that serves there. A crash in the same round then waits only for GETs that a running host can
+    /// answer.
+    fn pause_watches(&mut self, live: &Live<'_>, member: usize) {
+        for at in 0..self.cells.len() {
+            if self.cells[at].holder != member {
+                continue;
+            }
+            for open in &mut self.losses {
+                let drawn = open.episode.due.len();
+                open.episode.due.retain(|due| due.at != at);
+                self.log.left_out.drawn += (drawn - open.episode.due.len()) as u32;
+            }
+            for flight in self.flights.iter_mut().filter(|flight| flight.at == at) {
+                flight.taken |= matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside);
+            }
+            let tenure = live[at].as_ref().map(|serving| serving.tenure);
+            let earlier = self.cells[at].paused.filter(|of| Some(of.tenure) == tenure);
+            let lapsed = earlier.is_some_and(|paused| paused.lapsed);
+            let served = earlier.is_some() || self.serves(live, at);
+            let paused = tenure.filter(|_| served).map(|tenure| super::PausedTenure {
+                tenure,
+                resumed: None,
+                lapsed,
+            });
+            self.cells[at].paused = paused;
+        }
+    }
+
     pub(super) fn open_loss(
         &mut self,
         live: &mut Live<'_>,
@@ -5638,16 +5688,6 @@ impl<'c> Fleet<'c> {
             open.episode
                 .before
                 .retain(|sampled| !lost.contains(&sampled.at));
-            let drawn = open.episode.due.len();
-            open.episode.due.retain(|due| !lost.contains(&due.at));
-            self.left_out.0 += drawn - open.episode.due.len();
-        }
-        for flight in &mut self.flights {
-            let watch = matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside);
-            if watch && lost.contains(&flight.at) {
-                flight.purpose = Purpose::Taken;
-                self.left_out.1 += 1;
-            }
         }
         for due in &due {
             let shard = self.cells[due.at].placement.shard.get();
@@ -6466,10 +6506,6 @@ impl<'c> Fleet<'c> {
         Some((key.0, key.1, after_loss))
     }
 
-    /// A live tenure that a takeover or another member's incarnation is about to depose serves those GETs
-    /// meanwhile, so each settles under the tenure it was sent to: the fleet settles a GET against the tenure in
-    /// its cell's slot, which a deposition moves.
-    ///
     /// # Errors
     ///
     /// `Stopped::Stalled`, naming the cell's shard and the GET's outcome, when a GET is still in flight after the
@@ -6903,7 +6939,8 @@ impl<'c> Fleet<'c> {
             let cell = &self.cells[at];
             cell.holder == member
                 && cell.placement.owner == member
-                && self.serves(live, at)
+                && live[at].is_some()
+                && !self.lapsed(live, at)
                 && !self.rising_at(at)
         })
     }
@@ -6917,14 +6954,17 @@ impl<'c> Fleet<'c> {
             let cell = &self.cells[other];
             let idle = self.flights.iter().all(|flight| flight.at != other);
             let rising = self.rising_at(other);
-            if other == at || cell.holder != member || !self.serves(live, other) || !idle || rising
-            {
+            if other == at || cell.holder != member || live[other].is_none() || !idle || rising {
                 continue;
             }
             let objects = 1..=self.config.shape.objects;
             let Some(n) = objects.into_iter().find(|n| !cell.invalidated.contains(n)) else {
                 continue;
             };
+            if self.lapsed(live, other) {
+                self.log.left_out.beside += 1;
+                continue;
+            }
             let taken = (self.losses.iter()).any(|loss| loss.lost.contains(&other));
             let purpose = if taken {
                 Purpose::Beside
@@ -7047,7 +7087,7 @@ impl<'c> Fleet<'c> {
                 let counted = (n <= retained || (filled && n == fill) || captured)
                     && !cell.excludes(tenure, n);
                 eligible += u32::from(counted && !again);
-                let errored = self.cells[at].errored;
+                let (errored, failed) = (self.cells[at].errored, self.swept_failed);
                 let (before, missing) = (self.swept, self.swept_missing);
                 let whole = self.swept_whole;
                 self.send(live, at, n, Purpose::Sweep);
@@ -7076,8 +7116,8 @@ impl<'c> Fleet<'c> {
                         self.swept = before;
                     }
                 } else if self.swept == before {
-                    let answered = self.swept_missing > missing || self.swept_whole > whole;
-                    match !answered && !again && self.cells[at].errored > errored {
+                    let window = self.cells[at].errored > errored;
+                    match !again && window && self.swept_failed > failed {
                         true => sends.push_back((n, true)),
                         false => self.cells[at].unserved.push((tenure, n)),
                     }

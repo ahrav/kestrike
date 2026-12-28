@@ -1614,7 +1614,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart";
+    b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart-and-each-get-no-watch-judges-counts";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2164,7 +2164,7 @@ impl Report {
         if self.config.scenario.hosted() {
             let log = &self.hosts;
             lines.push(format!(
-                "fleet: {id} hosts nominations {} addressed {} vetoes {} contested {} stale-replies {} unmatched-probes {} repair-demands {} host-losses {} lapsed {} lapsed-acted {} overlapped {} unslotted {} rerun-dropped {} rerun-pending {} rerun-displaced {} refused-reruns {} gray-readings {} reports {} refused {} exempt {:?} loads-beside-service {} served-beside-load {} twins {} withdrawals {:?} unwithdrawn {} stale-hits {} headrooms {:?} stores {:?} takeovers {:?} handoffs {:?} parks {:?} role-changes {:?} boot {:?} fired {:?} arrivals {:?}",
+                "fleet: {id} hosts nominations {} addressed {} vetoes {} contested {} stale-replies {} unmatched-probes {} repair-demands {} host-losses {} lapsed {} lapsed-acted {} overlapped {} unslotted {} rerun-dropped {} rerun-pending {} rerun-displaced {} refused-reruns {} gray-readings {} reports {} refused {} exempt {:?} loads-beside-service {} served-beside-load {} twins {} withdrawals {:?} unwithdrawn {} stale-hits {} headrooms {:?} stores {:?} takeovers {:?} handoffs {:?} parks {:?} role-changes {:?} boot {:?} fired {:?} arrivals {:?} left-out {:?}",
                 log.nominations,
                 log.addressed,
                 log.vetoes,
@@ -2200,6 +2200,7 @@ impl Report {
                 log.boot,
                 log.fired,
                 log.arrivals,
+                log.left_out,
             ));
         }
         if self.config.scenario.repairs() {
@@ -3073,6 +3074,7 @@ struct Cell {
     /// The windows of device errors in force on the cell's volume ([`Fleet::device_errors`]).
     erroring: Vec<u64>,
     errored: u32,
+    paused: Option<PausedTenure>,
     /// Whether the cell's volume keeps one command of the next recovery fencer whose table is built there
     /// (`faults::Action::KeepCommand`); that recovery takes the flag.
     keeps: std::cell::Cell<bool>,
@@ -3347,6 +3349,7 @@ impl Cell {
             device_holds: BTreeSet::new(),
             erroring: Vec::new(),
             errored: 0,
+            paused: None,
             keeps: std::cell::Cell::new(false),
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
@@ -3883,17 +3886,28 @@ enum Purpose {
     Degraded,
     /// A GET of the drawn cycles' background workload (`cycles::Work`).
     Background,
-    /// A watch's GET that was in flight to a tenure when a later fault took its host.
-    Taken,
 }
 
 pub(super) struct Flight {
     at: usize,
     purpose: Purpose,
+    /// `taken` marks a watch GET that was in flight when its shard's host paused.
+    taken: bool,
     pages: Vec<usize>,
     /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
     loss: Option<usize>,
     get: GetRecord,
+}
+
+/// `PausedTenure` tracks a tenure that was serving when its host paused until the tenure serves again after the host
+/// resumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PausedTenure {
+    tenure: Tenure,
+    /// The round of the resume; `None` while the host is paused.
+    resumed: Option<u64>,
+    /// `lapsed` records whether the host pause ended the tenure's Report window.
+    lapsed: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3901,6 +3915,7 @@ struct Got {
     served: bool,
     missing: bool,
     whole: bool,
+    failed: bool,
 }
 
 impl Flight {
@@ -4141,6 +4156,7 @@ struct Fleet<'c> {
     /// The exact-byte GETs of the sweep in progress.
     swept: u32,
     swept_missing: u32,
+    swept_failed: u32,
     /// The sweep snapshots `swept_whole` before sending each GET for `n`. `stale_hit` counts a stale hit when `n`
     /// is invalidated and `swept_whole` exceeds that snapshot.
     swept_whole: u32,
@@ -4333,7 +4349,7 @@ struct Fleet<'c> {
     refuse_sweep: Option<u8>,
     opens_short: bool,
     asks: Option<stopped_tests::Asks>,
-    left_out: (usize, usize),
+    muted: Option<(usize, std::ops::Range<u64>)>,
     sweep_waits: Vec<(u8, u64)>,
     /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
     /// GET.
@@ -4603,6 +4619,7 @@ impl<'c> Fleet<'c> {
             flights: Vec::new(),
             swept: 0,
             swept_missing: 0,
+            swept_failed: 0,
             swept_whole: 0,
             neighbours: Vec::new(),
             window: false,
@@ -4689,7 +4706,7 @@ impl<'c> Fleet<'c> {
             refuse_sweep: None,
             opens_short: false,
             asks: None,
-            left_out: (0, 0),
+            muted: None,
             sweep_waits: Vec::new(),
             fence_sweep: None,
             clock_clear: None,
@@ -5328,6 +5345,7 @@ impl<'c> Fleet<'c> {
         self.stall_watch(live);
         self.ended_round(live);
         self.device_errors(live);
+        self.mute(live);
         self.ask_deposed(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving {
@@ -5370,6 +5388,7 @@ impl<'c> Fleet<'c> {
         if !self.deposed.is_empty() {
             self.withdraw(live);
         }
+        self.note_lapses(live);
         self.round += 1;
         self.note_rises(live);
         let recovered = match self.hosts.is_empty() {
@@ -5406,21 +5425,31 @@ impl<'c> Fleet<'c> {
     }
 
     fn land(&mut self, flight: Flight, ended: GetEnd) {
+        use super::super::frame::Status::DeviceError;
         let whole = flight.whole();
         let got = Got {
             served: ended.outcome == Fetched::Complete && whole,
             missing: ended.outcome == Fetched::Missing,
             whole,
+            failed: matches!(
+                ended.outcome,
+                Fetched::Failed(DeviceError) | Fetched::Incomplete(DeviceError)
+            ),
         };
         let Flight {
             at,
             purpose,
+            taken,
             pages,
             loss,
             get,
         } = flight;
         if whole {
             self.admit(at, get.tenure, oracles::Admitted::Hit, pages);
+        }
+        if taken && self.cells[at].paused.is_some_and(|paused| paused.lapsed) {
+            self.log.left_out.taken += 1;
+            return;
         }
         self.settle(at, (purpose, loss), got);
     }
@@ -5531,10 +5560,7 @@ impl<'c> Fleet<'c> {
                 let tenure = live[at].as_ref().expect("the ended tenure").tenure;
                 let (_, since) = *(self.exit_waits.entry(at)).or_insert((tenure, self.round));
                 let watch = |flight: &Flight| {
-                    matches!(
-                        flight.purpose,
-                        Purpose::Neighbour | Purpose::Beside | Purpose::Taken
-                    )
+                    matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside)
                 };
                 let mut here = self.flights.iter().filter(|flight| flight.at == at);
                 if !here.all(watch) || self.round < since.saturating_add(EXIT_GET_ROUNDS) {
@@ -5617,6 +5643,7 @@ impl<'c> Fleet<'c> {
             served,
             missing,
             whole,
+            failed,
         } = got;
         assert!(
             whole || !served,
@@ -5628,10 +5655,10 @@ impl<'c> Fleet<'c> {
                 self.swept += u32::from(served);
                 self.swept_missing += u32::from(missing);
                 self.swept_whole += u32::from(whole);
+                self.swept_failed += u32::from(failed);
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
-            Purpose::Taken => {}
             Purpose::Neighbour | Purpose::Beside => {
                 let rising = self.rises.iter().any(|rise| {
                     rise.at != at
@@ -5679,6 +5706,7 @@ impl<'c> Fleet<'c> {
             Ok(id) => self.flights.push(Flight {
                 at,
                 purpose,
+                taken: false,
                 pages,
                 loss: self.watching,
                 get: GetRecord::new(id, (n, &labels), serving),
@@ -5778,7 +5806,53 @@ impl<'c> Fleet<'c> {
     }
 
     fn awaited(&self, live: &Live<'_>, flight: &Flight) -> bool {
-        flight.purpose != Purpose::Taken || self.answers(live, flight.at)
+        !flight.taken || self.answers(live, flight.at)
+    }
+
+    /// `lapsed` returns true from the resume until the tenure of cell `at` serves again, when a pause of its host
+    /// ended its Report window. The owner may refuse a GET in that span.
+    fn lapsed(&self, live: &Live<'_>, at: usize) -> bool {
+        let (Some(serving), Some(paused)) = (&live[at], self.cells[at].paused) else {
+            return false;
+        };
+        let state = serving.owner.authority_state();
+        let withdrew = state == State::Withdrawn && self.attach_ended(at);
+        let renews = |round: u64| self.round - round <= RENEW_ROUNDS;
+        paused.lapsed
+            && paused.tenure == serving.tenure
+            && paused
+                .resumed
+                .is_some_and(|round| renews(round) || withdrew)
+            && !self.serves(live, at)
+    }
+
+    fn note_lapses(&mut self, live: &Live<'_>) {
+        for at in 0..self.cells.len() {
+            let Some(mut paused) = self.cells[at].paused else {
+                continue;
+            };
+            let serving = live[at].as_ref();
+            let Some(serving) = serving.filter(|serving| serving.tenure == paused.tenure) else {
+                self.cells[at].paused = None;
+                continue;
+            };
+            let stopped = paused.resumed.is_none_or(|round| round == self.round);
+            paused.lapsed |= stopped && !in_window(serving);
+            let mut held = self.flights.iter().filter(|flight| flight.taken);
+            let held = held.any(|flight| flight.at == at);
+            let over = paused.resumed.is_some() && !held && self.serves(live, at);
+            self.cells[at].paused = (!over).then_some(paused);
+        }
+    }
+
+    fn mute(&self, live: &Live<'_>) {
+        if let Some((at, rounds)) = &self.muted
+            && let Some(serving) = &live[*at]
+        {
+            let muted = rounds.contains(&(self.round - self.host_start));
+            let full = crate::storage::device::RefusalReason::QueueFull;
+            serving.registry.borrow_mut().refuse = muted.then_some(full);
+        }
     }
 
     /// [`Fleet::drain`] of every GET but the drawn cycles' background ones.
@@ -7254,19 +7328,22 @@ fn serves(cell: &Cell, serving: &Serving<'_>, record: &ShardRecord) -> bool {
         a: u64::from(record.attempts) * 2,
     };
     let route = cell.world.routes.route(cell.placement.shard);
-    let authority = serving.owner.authority_report();
-    let windowed = match authority.basis {
-        Some(crate::storage::Basis::Record) => authority.refusal.is_none(),
-        _ => authority.report_age_us.is_some_and(|age| age < WINDOW),
-    };
     serving.tenure == named
         && serving.duty_exit.is_none()
-        && authority.state == State::Serving
-        && windowed
+        && serving.owner.authority_state() == State::Serving
+        && in_window(serving)
         && serving.owner.readiness() == Readiness::Live
         && serving.client.state() == SessionState::Active
         && matches!(route, Some(HighWater::Bound(_)))
         && cell.world.high_water() == Some(named)
+}
+
+fn in_window(serving: &Serving<'_>) -> bool {
+    let authority = serving.owner.authority_report();
+    match authority.basis {
+        Some(crate::storage::Basis::Record) => authority.refusal.is_none(),
+        _ => authority.report_age_us.is_some_and(|age| age < WINDOW),
+    }
 }
 
 fn owner_changes(history: &[ShardRecord]) -> u32 {
@@ -7282,6 +7359,9 @@ fn drop_from_ram(serving: &mut Serving<'_>, n: u8, turn: Turn<'_>) -> bool {
 
 /// The rounds [`duties_opened`] steps a tenure for its duties' open.
 const OPEN_ROUNDS: u32 = 64;
+
+/// The renewal window includes the resume round and the next two rounds.
+const RENEW_ROUNDS: u64 = 2;
 
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until the duties' tenure open ends, and
 /// returns whether it ended `Opened`, read after the last step as well: the duties viewed the records, confirmed the
