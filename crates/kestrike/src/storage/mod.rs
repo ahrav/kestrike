@@ -652,6 +652,8 @@ mod departed_record_tests;
 mod depth_bound_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod device;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod doorkeeper;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod drain_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1194,6 +1196,8 @@ pub use device::{
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use doorkeeper::{Doorkeeper, DoorkeeperError, Sighting};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use extent::{
     ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError, RawPartition,
