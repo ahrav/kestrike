@@ -468,26 +468,29 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
             ],
         );
     }
-    refused("doubled", THIRD, "that of the unit vol0a1", |case| {
-        case.third(2, 0)
-    });
-    let reason = "its owner processor is that of the unit vol0b2";
-    refused("doubled", THIRD, reason, |case| {
-        case.third(5, 0);
-        set(&mut case.units[2].identity, "namespace", "\"nvme9n1\"");
-        set(&mut case.units[2].record, "class", "\"noise\"");
-    });
-    let reason = "its namespace is that of the unit vol0b2";
-    refused("doubled", THIRD, reason, |case| {
-        case.third(7, 0);
-        set(&mut case.units[2].identity, "namespace", "\"nvme5n1\"");
-    });
-    let reason = "its serial is that of the unit vol0b2";
-    refused("doubled", "vol-0b2", reason, |case| {
-        case.third(7, 0);
-        case.units[2].named = "vol-0b2".to_owned();
-        set(&mut case.units[2].identity, "serial", "\"vol-0b2\"");
-    });
+    for (name, cpu) in [(FIRST, 2), (SECOND, 5)] {
+        let node = format!("\"nvme{cpu}n1\"");
+        let hyphened = name.replace("vol", "vol-");
+        let reason = |what: &str| format!("its {what} is that of the unit {name}");
+        refused("doubled", THIRD, &reason("owner processor"), |case| {
+            case.third(cpu, 0);
+            set(&mut case.units[2].identity, "namespace", "\"nvme9n1\"");
+            set(&mut case.units[2].record, "class", "\"noise\"");
+        });
+        refused("doubled", THIRD, &reason("namespace"), |case| {
+            case.third(7, 0);
+            set(&mut case.units[2].identity, "namespace", &node);
+        });
+        refused("doubled", &hyphened, &reason("serial"), |case| {
+            case.third(7, 0);
+            case.units[2].named = hyphened.clone();
+            set(
+                &mut case.units[2].identity,
+                "serial",
+                &format!("\"{hyphened}\""),
+            );
+        });
+    }
     for (at, name) in [(0, FIRST), (1, SECOND)] {
         let mut case = Case::new();
         case.third(7, 0);
@@ -942,6 +945,11 @@ fn a_refill_s_cap_counts_from_its_command_and_not_from_its_begin() {
     let slow = moved(&samples("ebs"), 12_400_040, 999_000);
     assert!(slow.contains("\"begin_us\":12400000,\"command_us\":13399040"));
     case.units[1].samples = slow;
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let mut case = Case::new();
+    case.units[1].samples = samples("ebs").replace("12403360", "13400039");
     case.write();
     let (code, _, err, _) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
