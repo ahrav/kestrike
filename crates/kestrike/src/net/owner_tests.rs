@@ -4755,7 +4755,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     );
 }
 
-/// Three hardware harnesses read [`MEASURED_OWNER`]: the gated exercises' client takes its caps, and the owners of the ignored cases `host_pair_tests::the_owner_serves_the_volume` and `ena_hardware_tests::the_owner_serves` start under it. The case states each of its values by a literal, so that a change of [`OWNER`] or of [`CAPS`] reaches none of the three without failing here: a session slot cap of four in a window of four, four request slots of which a peer's share is two, and each other value the standard owner has. The run wait and the copy budget of nine fragments are the standard owner's since a PUT of one extent gained its wait for a free run, and a figure of the two ignored hardware cases taken before that ran under 65,536 bytes and no wait.
+/// Three hardware harnesses read [`MEASURED_OWNER`]: the gated exercises' client takes its caps, and the owners of the ignored cases `host_pair_tests::the_owner_serves_the_volume` and `ena_hardware_tests::the_owner_serves` start under it. The case states each of its values by a literal, so that a change of [`OWNER`] or of [`CAPS`] reaches none of the three without failing here: a session slot cap of four in a window of four, four request slots of which a peer's share is two, and each other value the standard owner has. The run wait and the copy budget of nine fragments are the standard owner's since a PUT of one extent gained its wait for a free run, and a figure of the two ignored hardware cases taken before that ran under a copy budget of 65,536 bytes, with no such wait for a PUT of one extent.
 #[test]
 fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
     let measured = OwnerConfig {
