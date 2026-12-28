@@ -251,6 +251,8 @@ pub(crate) struct Mux<'a> {
     pub(super) calls: Option<Vec<Call>>,
     /// While `Some`, the count of `send` calls the multiplexer still passes to its links. At zero it answers each call [`DatagramError::RecoveryDue`] with no link offered a datagram, as a transport does behind a post whose frame its device may hold, until its next reclaim.
     pub(super) due_behind: Option<usize>,
+    /// `Some(n)` limits the multiplexer to `n` more datagrams across all links. A `send` that starts with `Some(0)` returns `Ok(0)`, modeling a full device ring.
+    pub(super) room: Option<usize>,
     reclaimed: bool,
     /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
     recovered: bool,
@@ -271,6 +273,7 @@ impl<'a> Mux<'a> {
             egress_reads: 0,
             calls: None,
             due_behind: None,
+            room: None,
             reclaimed: false,
             recovered: false,
             swallow: Swallow::Unset,
@@ -428,6 +431,9 @@ impl<'a> Mux<'a> {
         self.largest_batch = self.largest_batch.max(batch.len());
         let mut sent = 0;
         for datagram in batch {
+            if self.room == Some(0) {
+                break;
+            }
             let Some(end) = self.ends.get_mut(usize::from(datagram.peer.0)) else {
                 break;
             };
@@ -448,6 +454,9 @@ impl<'a> Mux<'a> {
                 break;
             }
             sent += 1;
+            if let Some(room) = &mut self.room {
+                *room -= 1;
+            }
         }
         Ok(sent)
     }

@@ -1189,3 +1189,155 @@ fn a_ready_of_a_session_that_ended_at_a_spent_sequence_leaves_with_it() {
         );
     }
 }
+
+/// Client `peer` reopens and sends HELLO to the owner. `challenge_to` returns `(CHALLENGE, epoch, echo)`, where `epoch` is one more than the last epoch the owner issued to `peer` and `echo` is the HELLO sequence.
+fn challenge_to(scene: &mut Scene<'_, '_>, peer: usize) -> (Kind, u64, u64) {
+    let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+    (Kind::Challenge, issued + 1, hello(scene, peer).sequence)
+}
+
+/// `calls_of_a_batch` runs one send batch at the scene's time and returns the transport's log of the batch's send calls.
+fn calls_of_a_batch(scene: &mut Scene<'_, '_>) -> Vec<Call> {
+    scene.owner.transport.calls = Some(Vec::new());
+    scene.owner.send_batch(scene.turn * 100);
+    scene.owner.transport.calls.take().unwrap_or_default()
+}
+
+/// When the transport refuses peer 1's CHALLENGE as recovery due, the next bootstrap round retries that reply in full before offering peer 0's new CHALLENGE.
+#[test]
+fn a_bootstrap_reply_refused_as_recovery_due_starts_the_next_bootstrap_round() {
+    let challenge = Some(Kind::Challenge);
+    let config = OwnerConfig { batch: 4, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let _p = challenge_to(&mut scene, 0);
+        let q = challenge_to(&mut scene, 1);
+        receive(&mut scene);
+        scene.owner.reply_cursor = 0;
+        scene.owner.transport.due_behind = Some(1);
+        assert_eq!(
+            calls_of_a_batch(&mut scene),
+            [
+                (0, challenge, 1, Answered::Took(1)),
+                (1, challenge, 1, Answered::Due)
+            ],
+            "premise: the first batch sends P, and Q is refused as recovery due"
+        );
+        let _ = left_toward(&mut scene, 0);
+        let again = challenge_to(&mut scene, 0);
+        receive(&mut scene);
+        assert_eq!(
+            [0, 1].map(|peer| slots(&scene).of(peer)),
+            [vec![again], vec![q]],
+            "premise: P' waits for peer 0 beside Q"
+        );
+        scene.owner.transport.due_behind = Some(1);
+        let calls = calls_of_a_batch(&mut scene);
+        assert_eq!(
+            (
+                calls,
+                of_kind(&left_toward(&mut scene, 1), Kind::Challenge),
+                slots(&scene).of(0)
+            ),
+            (
+                vec![
+                    (1, challenge, 1, Answered::Took(1)),
+                    (0, challenge, 1, Answered::Due)
+                ],
+                vec![q],
+                vec![again]
+            ),
+            "the second batch starts at Q, which leaves whole, and P' is the reply refused"
+        );
+    });
+}
+
+/// When the transport refuses the HOLDER to peer 0 as recovery due, the next batch's ownership reply is that HOLDER again, ahead of peer 1's.
+#[test]
+fn an_ownership_reply_refused_as_recovery_due_is_the_next_its_queue_sends() {
+    let holder = Some(Kind::Holder);
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        asks(&mut scene, 0, Kind::WhoHolds);
+        let other = asks(&mut scene, 1, Kind::WhoHolds);
+        receive(&mut scene);
+        let waited = slots(&scene);
+        assert_eq!(waited.queued, 2, "premise: a HOLDER waits for each peer");
+        scene.owner.ownership_cursor = 0;
+        scene.owner.ownership_leads = false;
+        scene.owner.transport.due_behind = Some(0);
+        assert_eq!(
+            (calls_of_a_batch(&mut scene), slots(&scene)),
+            (vec![(0, holder, 1, Answered::Due)], waited),
+            "premise: the HOLDER to peer 0 leads, is refused as recovery due and waits whole"
+        );
+        scene.owner.ownership_leads = false;
+        scene.owner.transport.due_behind = None;
+        assert_eq!(
+            (calls_of_a_batch(&mut scene), slots(&scene).of(1)),
+            (
+                vec![(0, holder, 1, Answered::Took(1))],
+                vec![(Kind::Holder, other.epoch, other.sequence)]
+            ),
+            "the second batch's ownership reply is the HOLDER to peer 0, and peer 1's waits"
+        );
+    });
+}
+
+/// When a link blocks the send of peer 1's CHALLENGE, the next bootstrap round starts at peer 0 and sends the CHALLENGE that arrived there since.
+#[test]
+fn a_reply_whose_send_was_blocked_yields_the_next_round_to_a_reply_behind_it() {
+    let config = OwnerConfig { batch: 2, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let q = challenge_to(&mut scene, 1);
+        receive(&mut scene);
+        scene.owner.reply_cursor = 0;
+        set_refusing(&scene, 1, true);
+        let offered = refused(&scene, 1);
+        scene.owner.send_batch(scene.turn * 100);
+        assert_eq!(
+            (refused(&scene, 1) - offered, slots(&scene).of(1)),
+            (1, vec![q]),
+            "premise: the first batch's one credit goes to Q, whose link blocks the send"
+        );
+        let p = challenge_to(&mut scene, 0);
+        receive(&mut scene);
+        scene.owner.send_batch(scene.turn * 100);
+        let toward = left_toward(&mut scene, 0);
+        assert_eq!(
+            (
+                of_kind(&toward, Kind::Challenge),
+                refused(&scene, 1) - offered,
+                slots(&scene).of(1)
+            ),
+            (vec![p], 1, vec![q]),
+            "the second batch starts behind Q: P leaves, and Q was offered once"
+        );
+    });
+}
+
+/// When a HOLDER uses the turn's only datagram and the data round sends zero frames, the data round leads the next turn. Across six such one-datagram turns, the transport sends three HOLDERs and three INVALIDATEDs.
+#[test]
+fn control_replies_and_the_data_round_share_a_transport_that_takes_one_datagram_a_turn() {
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let (_covered, asked) = acknowledged_answers(&mut scene, 3);
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        let mut toward = [Vec::new(), Vec::new()];
+        for _ in 0..6 {
+            asks(&mut scene, 0, Kind::WhoHolds);
+            scene.owner.transport.room = Some(1);
+            scene.turns(1);
+            for peer in [0, 1] {
+                toward[peer].extend(left_toward(&mut scene, peer));
+            }
+        }
+        assert_eq!(
+            (
+                of_kind(&toward[0], Kind::Holder).len(),
+                invalidated(&toward[1])
+            ),
+            (3, asked),
+            "six turns of one datagram each send three HOLDERs and the three INVALIDATED in order"
+        );
+    });
+}
