@@ -112,15 +112,15 @@ impl Listing {
 /// `<top>/quint` whose name ends in one of [`ENDINGS`], of any kind, sorted by name, and then what
 /// [`compiled_sources`] lists: the workspace manifest and both crate manifests, followed by the
 /// tracked paths under `crates/kestrike` and `crates/spdk-sys` and those matching the pathspecs in
-/// [`WRITER`]. A `quint` that is absent, no directory, a link loop or a
-/// directory that may not be listed gives no entry.
+/// [`WRITER`]. When `quint` is missing, resolves to a non-directory entry, or triggers a
+/// symbolic-link loop, `model_files` returns the paths of [`compiled_sources`] alone.
 ///
 /// # Errors
 ///
 /// `model_files` returns the refusal of [`compiled_sources`] as it stands, ahead of the listing of
 /// `quint`. It returns [`Error::Os`] for lookup errors of `quint` other than `ENOENT`, `ENOTDIR`,
-/// `EBADF` or `ELOOP`, for `read_dir` errors other than `PermissionDenied`, and for every error
-/// met while iterating the directory's entries.
+/// `EBADF` or `ELOOP`, and for all errors from `read_dir` or from iterating the directory's
+/// entries.
 pub fn model_files(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
     let sources = compiled_sources(top, environ, &WRITER)?;
     let mut names = quint_names(top)?;
@@ -141,13 +141,8 @@ fn quint_names(top: &Path) -> Result<Vec<OsString>, Error> {
         Err(error) if ignored(&error) => return Ok(Vec::new()),
         Err(error) => return Err(Error::Os(error)),
     }
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
-        Err(error) => return Err(Error::Os(error)),
-    };
     let mut names = Vec::new();
-    for entry in entries {
+    for entry in fs::read_dir(&directory).map_err(Error::Os)? {
         let name = entry.map_err(Error::Os)?.file_name();
         if ENDINGS
             .iter()

@@ -19,8 +19,22 @@
 //! THE RELEASE'S RECORD: a successful release reports, to its caller inside
 //! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
 //! it decoded under the owner lock, taken in the call that decoded them, and
-//! of no earlier and no later read of the record. `release`, `release_kept`
-//! and `kestrike-bind` report no digest.
+//! of no earlier and no later read of the record. `release`, `release_kept`,
+//! `release_expecting` and `kestrike-bind` report no digest.
+//!
+//! A caller inside the crate can give that call the digest of the record it
+//! expects. The release compares it with the digest of its locked read
+//! directly behind that read. Where the two differ, the release returns
+//! `BindError::RecordChanged` with its own state directory, ahead of every
+//! device lock, driver write, network restore and the record's unlink: a
+//! release that is given an expected digest changes no driver, network
+//! state or record unless the record it decoded under the owner lock has
+//! that digest. `release`, `release_kept`, `release_expecting` and
+//! `kestrike-bind` give no expected digest. `release`, `release_kept` and a
+//! `kestrike-bind` release with no `--volume` release the record their
+//! state directory holds at the locked read, while `release_expecting` and
+//! `kestrike-bind --release --volume` release it only where it names the
+//! volume the call names.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -35,16 +49,17 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use super::behind_open::Opened;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, link_index, parse_mac, replay_order,
+    NetState, Sighting, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
 use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
-use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
+use super::identity::{Controller, IdentityError, IdentityRow, LINKS_FOLLOWED, Mounts, SerialRule};
 use super::kind::DeviceRequest;
 use super::listing;
 use super::local_fs;
@@ -56,7 +71,8 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
-/// The link listing ahead of a restore's first command: every device of the
+/// A link listing of a restore, run ahead of its first command and again
+/// behind the route listings of its route read: every device of the
 /// host, each a JSON object with its interface index, its name and its
 /// alternative names. `ip link show` reads no `if<N>` word as an index, so
 /// the listing names no device.
@@ -88,6 +104,14 @@ type Recorded<'m> = (&'m String, &'m String, &'static str, &'m [(u16, u16)]);
 /// the batch of the routes.
 const NETDEV_RETURN: u32 = 50;
 const NETDEV_INTERVAL: Duration = Duration::from_millis(100);
+
+/// A bind with an ENI calls [`Metadata::cover`] with the kernel's clock
+/// plus `SESSION_SPAN` before its first driver write.
+pub const SESSION_SPAN: Duration = Duration::from_secs(300);
+
+/// [`EniError::Metadata`] carries `SESSION_PATH` when [`Metadata::cover`]
+/// returns an error.
+const SESSION_PATH: &str = "api/token";
 
 /// The dataplane ENI a bind moves, the peers whose next hops it records,
 /// and the metadata service that resolves it.
@@ -140,19 +164,29 @@ pub struct DeviceState {
 /// digest, as 64 lowercase hexadecimal digits, of exactly the bytes the
 /// release decoded under the owner lock, taken in the call that decoded
 /// them, and of no earlier and no later read of the record. `release_kept`
-/// returns the outcome without the digest, and `release` returns neither.
+/// and `release_expecting` return the outcome without the digest, and
+/// `release` returns neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
-    /// Each recorded device present on the host has its recorded driver
-    /// and override, and the ENI holds its recorded network state. The
-    /// restore skips a recorded controller whose PCI function has left the
-    /// host.
+    /// A device passed the release's check at each recorded address, and
+    /// each such device has its recorded driver and override. If the record
+    /// names an ENI, that ENI has its recorded network state.
     Restored,
+    /// The restore skipped the recorded controller at `bdf` because
+    /// [`Host::function_left`] returned `true` for that address. The restore
+    /// skipped all driver-file writes at `bdf`. If the record names an ENI,
+    /// that ENI has its recorded driver, override and network state.
+    Skipped {
+        /// The recorded controller's PCI address.
+        bdf: String,
+    },
     Cleared {
         /// The boot ID the record held.
         boot: String,
     },
 }
+
+type ReleaseRead = Result<(Released, String), io::Error>;
 
 /// `EarlierBoot` identifies the condition that prevented the release from
 /// clearing a record from an earlier boot of this instance. [`BindError`]
@@ -213,6 +247,15 @@ pub enum BindError {
     /// The first or the confirming lookup of another owner's mappings record
     /// finds an entry, and the read returns `NotFound`. `state_dir` is the
     /// path supplied in `others`.
+    ///
+    /// A release that its caller inside the crate gave an expected digest
+    /// (`Binder::release_digested`) also returns it, with the binder's own
+    /// state directory as `state_dir`, where the record it decoded under the
+    /// owner lock has another SHA-256 (THE RELEASE'S RECORD). That release
+    /// took no device lock, wrote no driver file, restored no network state
+    /// and kept the record. No public call gives an expected digest, so
+    /// `release`, `release_kept`, `release_expecting` and `kestrike-bind`
+    /// return the variant for another owner's record alone.
     RecordChanged {
         state_dir: PathBuf,
     },
@@ -239,7 +282,9 @@ pub enum BindError {
     /// device is off its kernel driver; when the controller, its driver or
     /// its override differs between the two checks; or when the ENI, its
     /// driver state or its network configuration differs from its first
-    /// check. A release's restore returns `Changed` when the device sits
+    /// check. A bind also returns `Changed` when the device answers the
+    /// count with a logical block size or a size in bytes other than the
+    /// resolved controller's. A release's restore returns `Changed` when the device sits
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
@@ -267,6 +312,17 @@ pub enum BindError {
     NotRecorded(DeviceState),
     EarlierBoot(EarlierBoot),
     EarlierRecord(EarlierRecord),
+    /// A release that named the volume it expects
+    /// ([`Binder::release_expecting`]) read a record that names another
+    /// volume, or none, as the record of an ENI alone does. `expected` is
+    /// the volume the release named, in its `vol-` form where it has one,
+    /// and `recorded` the volume the record names. The refusal follows the
+    /// checks of the record's instance and boot and precedes every device
+    /// lock, driver write and command, and it keeps the record.
+    OtherVolume {
+        expected: String,
+        recorded: Option<String>,
+    },
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
     /// A bind failed with the first error, and restoring the devices it moved failed with the second; the record stays for `--release`.
@@ -314,20 +370,26 @@ impl fmt::Display for BindError {
                  partitions that the check's readings did not show"
             ),
             Self::Identity(error) => write!(f, "identity: {error}"),
-            Self::Lock(error) => write!(f, "Lock({error:?})"),
+            Self::Lock(error) => write!(f, "Lock({error:?}): {error}"),
             Self::OtherOwner { bdf, state_dir } => {
-                write!(f, "OtherOwner {{ bdf: {bdf:?}, state_dir: {state_dir:?} }}")
+                let state_dir = escaped_path(state_dir);
+                write!(
+                    f,
+                    "OtherOwner {{ bdf: {bdf:?}, state_dir: \"{state_dir}\" }}"
+                )
             }
             Self::RecordChanged { state_dir } => {
-                write!(f, "RecordChanged {{ state_dir: {state_dir:?} }}")
+                let state_dir = escaped_path(state_dir);
+                write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
             } => {
+                let state_dir = escaped_path(state_dir);
                 write!(
                     f,
-                    "AlreadyBound: a mappings record exists in {state_dir:?}; the requested bind"
+                    "AlreadyBound: a mappings record exists in \"{state_dir}\"; the requested bind"
                 )?;
                 if let Some(volume) = requested_volume {
                     write!(f, " of volume {volume:?}")?;
@@ -341,10 +403,17 @@ impl fmt::Display for BindError {
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),
             Self::Host => f.write_str("Host"),
+            Self::Mappings(MappingsError::Io(error)) => {
+                write!(f, "Mappings(Io({error:?})): {error}")
+            }
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::EarlierBoot(_) => f.write_str("Mappings(Boot)"),
             Self::EarlierRecord(unmet) => write!(f, "EarlierRecord({unmet:?})"),
+            Self::OtherVolume { expected, recorded } => write!(
+                f,
+                "OtherVolume {{ expected: {expected:?}, recorded: {recorded:?} }}"
+            ),
             Self::Network(state) => write!(f, "Network({state:?})"),
             Self::Unrestored(pair) => write!(f, "Unrestored({pair:?})"),
             Self::VfioInUse => f.write_str("VfioInUse"),
@@ -370,8 +439,10 @@ impl From<GroupError> for BindError {
 #[derive(Clone, Copy)]
 enum VfioUnbind<'g> {
     /// Any: a failed bind restores the devices it moved itself, under the
-    /// device locks it still holds.
-    Moved,
+    /// device locks it still holds. Given a `HeldDirectory` for a device,
+    /// each write of the restore requires that the device's address still
+    /// names that directory, and the restore returns `Changed` otherwise.
+    Moved(&'g HeldDirectory),
     /// The devices whose VFIO group guard release holds.
     Guarded(&'g [&'g String]),
 }
@@ -380,7 +451,7 @@ impl VfioUnbind<'_> {
     fn allows(self, bdf: &str, driver: &str) -> bool {
         driver == VFIO
             && match self {
-                Self::Moved => true,
+                Self::Moved(_) => true,
                 Self::Guarded(guarded) => guarded.iter().any(|held| *held == bdf),
             }
     }
@@ -406,6 +477,11 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
     state_dir.join(MAPPINGS_NAME)
 }
 
+pub fn escaped_path(path: &Path) -> impl fmt::Display + '_ {
+    use std::os::unix::ffi::OsStrExt as _;
+    path.as_os_str().as_bytes().escape_ascii()
+}
+
 pub fn shell_word(path: &Path) -> Option<String> {
     let plain = |text: &str| {
         !text.is_empty()
@@ -413,7 +489,7 @@ pub fn shell_word(path: &Path) -> Option<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
     };
     let text = path.to_str()?;
-    if text.chars().any(char::is_control) {
+    if !text.is_ascii() || text.chars().any(char::is_control) {
         return None;
     }
     Some(match plain(text) {
@@ -433,6 +509,16 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// that the caller's user namespace leaves unmapped as the overflow user ID
 /// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
 /// reads as that ID even when the ID equals root or `owner`.
+///
+/// Each of those entries must also stand on a file system of a type that
+/// [`PathFault::FileSystem`] lists, read through the entry's own descriptor.
+/// A link is judged by the file system of the directory that holds it.
+///
+/// # Errors
+///
+/// Returns the path of the entry that fails the check, and `state_dir`
+/// itself where its resolution cannot be completed or the overflow user ID
+/// cannot be read.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -449,6 +535,7 @@ pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf,
 
 /// The walk applies [`private_canonical`]'s checks to `state_dir`.
 /// If it encounters a path at or below `/proc`, it returns that path as an error before checking its owner or mode.
+#[cfg(any(test, kestrike_lab))]
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
@@ -500,15 +587,11 @@ impl Trusted {
     /// names `component`, a symlink included, so both checks examine the same object even if the
     /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
     /// file system of the directory that holds the link.
-    fn private(self, component: &Path, opened: Option<&Entry>) -> Result<(), Untrusted> {
+    fn private(self, component: &Path, opened: Result<&Entry, Untrusted>) -> Result<(), Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        let Some(Entry { meta, kind, .. }) = opened else {
-            return Err(refused(PathFault::Unread));
-        };
-        match kind {
-            Ok(kind) if local_fs::local(*kind) => {}
-            Ok(kind) => return Err(refused(PathFault::FileSystem(*kind))),
-            Err(_) => return Err(refused(PathFault::Unread)),
+        let Entry { meta, kind, .. } = opened?;
+        if !local_fs::local(*kind) {
+            return Err(refused(PathFault::FileSystem(*kind)));
         }
         let uid = meta.uid();
         if !self.admits(uid) {
@@ -526,6 +609,13 @@ impl Trusted {
     pub(crate) fn admits(self, uid: u32) -> bool {
         uid != self.overflow && (uid == 0 || uid == self.owner)
     }
+}
+
+/// Whether `entry` is an entry that an owner the caller trusts owns and
+/// that no other user can write: `trusted` admits its owner, and neither
+/// its group nor others hold a write bit of it.
+pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
+    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }
 
 /// `PathFault` names the check an entry on the way to a state directory
@@ -563,6 +653,9 @@ pub enum PathFault {
 pub(crate) struct Untrusted {
     pub(crate) path: PathBuf,
     pub(crate) fault: PathFault,
+    /// `cause` holds the error of the call that failed to examine `path`.
+    /// It is `None` when `path` fails a rule.
+    pub(crate) cause: Option<io::Error>,
 }
 
 impl Untrusted {
@@ -570,6 +663,15 @@ impl Untrusted {
         Self {
             path: path.to_owned(),
             fault,
+            cause: None,
+        }
+    }
+
+    fn unexamined(path: &Path, fault: PathFault, error: io::Error) -> Self {
+        Self {
+            path: path.to_owned(),
+            fault,
+            cause: Some(error),
         }
     }
 }
@@ -578,6 +680,7 @@ impl Untrusted {
 #[derive(Debug)]
 pub enum StateDirFault {
     Untrusted(PathFault),
+    Unexamined(PathFault, io::Error),
     Create(io::Error),
 }
 
@@ -616,8 +719,9 @@ impl fmt::Display for StateDirRefusal {
             StateDirFault::Untrusted(_) => write!(
                 f,
                 "{} must be root's or the owner's, writable by them alone, on a local file system type",
-                self.path.display()
+                escaped_path(&self.path)
             ),
+            StateDirFault::Unexamined(_, error) => write!(f, "{}: {error}", self.path.display()),
             StateDirFault::Create(error) => write!(f, "{error}"),
         }
     }
@@ -627,7 +731,7 @@ impl std::error::Error for StateDirRefusal {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.fault {
             StateDirFault::Untrusted(_) => None,
-            StateDirFault::Create(error) => Some(error),
+            StateDirFault::Unexamined(_, error) | StateDirFault::Create(error) => Some(error),
         }
     }
 }
@@ -636,7 +740,7 @@ impl From<StateDirRefusal> for io::Error {
     fn from(refusal: StateDirRefusal) -> Self {
         let kind = match &refusal.fault {
             StateDirFault::Untrusted(_) => io::ErrorKind::PermissionDenied,
-            StateDirFault::Create(error) => error.kind(),
+            StateDirFault::Unexamined(_, error) | StateDirFault::Create(error) => error.kind(),
         };
         io::Error::new(kind, refusal)
     }
@@ -652,11 +756,11 @@ thread_local! {
 pub(crate) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
 
 #[cfg(test)]
-type Opened = Box<dyn FnMut(&Path)>;
+type EntryHook = Box<dyn FnMut(&Path)>;
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static OPENED: std::cell::RefCell<Option<Opened>> =
+    pub(crate) static OPENED: std::cell::RefCell<Option<EntryHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -670,13 +774,33 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
     local_fs::type_of(held)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `EIO_AFTER` counts the calls that [`examined`] passes on this test thread before one answers `EIO`.
+    pub(crate) static EIO_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// `examined` returns `answer`. On a test thread with [`EIO_AFTER`] at zero, `examined` clears it and returns `EIO`.
+fn examined<T>(answer: io::Result<T>) -> io::Result<T> {
+    #[cfg(test)]
+    match EIO_AFTER.get() {
+        Some(0) => {
+            EIO_AFTER.set(None);
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Some(left) => EIO_AFTER.set(Some(left - 1)),
+        None => {}
+    }
+    answer
+}
+
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
 /// reads `meta` and `kind` from the descriptor it opened for the entry. For a link, the walk reads `target` from
 /// that same descriptor.
 struct Entry {
     path: PathBuf,
     meta: fs::Metadata,
-    kind: io::Result<local_fs::Magic>,
+    kind: local_fs::Magic,
     target: Option<io::Result<PathBuf>>,
 }
 
@@ -701,7 +825,7 @@ impl Resolution {
                 let path = PathBuf::from("/");
                 self.current = None;
                 self.chain.clear();
-                let held = opened_path(&path, pin | libc::O_DIRECTORY, 0)?;
+                let held = examined(opened_path(&path, pin | libc::O_DIRECTORY, 0))?;
                 return self.enter(path, held);
             }
             Some(Component::Normal(name)) => {
@@ -709,11 +833,11 @@ impl Resolution {
                 // `O_DIRECTORY` makes the kernel trigger an automount at the entry, as it does for a name
                 // with more of the path behind it. On `ENOTDIR` or `ELOOP`, `take` retries with `pin` so it
                 // can open a non-directory child, including a symlink.
-                let held = match entry_of(above, name, pin | libc::O_DIRECTORY) {
+                let held = match examined(entry_of(above, name, pin | libc::O_DIRECTORY)) {
                     Err(error)
                         if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) =>
                     {
-                        entry_of(above, name, pin)?
+                        examined(entry_of(above, name, pin))?
                     }
                     opened => opened?,
                 };
@@ -728,8 +852,9 @@ impl Resolution {
                 if let (Component::ParentDir, [.., above, _]) = (parent, &self.chain[..]) {
                     let above = &self.opened[*above];
                     let below = self.current.as_ref().ok_or_else(not_a_directory)?;
-                    let held = parent_of(below)?;
-                    let reached = held.metadata()?;
+                    let held = examined(parent_of(below))?;
+                    let opened = Opened::Named(above.path.as_os_str());
+                    let reached = examined(opened.read("fstat", || held.metadata()))?;
                     // `..` must reach the inode the walk descended through, whose ancestors `chain` holds.
                     if (reached.dev(), reached.ino()) != (above.meta.dev(), above.meta.ino()) {
                         return Err(io::Error::from_raw_os_error(libc::ESTALE));
@@ -745,16 +870,17 @@ impl Resolution {
     }
 
     fn enter(&mut self, path: PathBuf, held: File) -> io::Result<usize> {
-        let meta = held.metadata()?;
+        let opened = Opened::Named(path.as_os_str());
+        let meta = examined(opened.read("fstat", || held.metadata()))?;
         #[cfg(test)]
         OPENED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
-        let kind = file_system_type(held.as_fd());
+        let kind = examined(opened.read("fstatfs", || file_system_type(held.as_fd())))?;
         let mut target = None;
         if meta.file_type().is_symlink() {
             self.links += 1;
             target = Some(match self.links > LINKS_FOLLOWED {
                 true => Err(io::Error::from_raw_os_error(libc::ELOOP)),
-                false => link_target(&held),
+                false => examined(opened.read("readlink", || link_target(&held))),
             });
         } else {
             self.chain.push(self.opened.len());
@@ -778,13 +904,14 @@ impl Resolution {
 /// entry, so the returned descriptor ends the chain `check` admitted.
 fn canonical_where(
     state_dir: &Path,
-    check: impl Fn(&Path, Option<&Entry>) -> Result<(), Untrusted>,
+    check: impl Fn(&Path, Result<&Entry, Untrusted>) -> Result<(), Untrusted>,
 ) -> Result<(PathBuf, File), Untrusted> {
     fn unfollowed(path: &Path) -> impl Iterator<Item = (OsString, bool)> + '_ {
         let components = path.components().rev();
         components.map(|component| (component.as_os_str().to_owned(), false))
     }
     let unresolved = || Untrusted::at(state_dir, PathFault::Unresolved);
+    let unexamined = |fault, error| Untrusted::unexamined(state_dir, fault, error);
     let spelled: Vec<&OsStr> = state_dir.components().map(Component::as_os_str).collect();
     let last = spelled.last().ok_or_else(unresolved)?;
     let trailing = !state_dir.as_os_str().as_bytes().ends_with(last.as_bytes());
@@ -792,22 +919,30 @@ fn canonical_where(
     pending.extend(trailing.then(|| (OsString::from("."), true)));
     pending.extend(spelled.iter().rev().map(|name| ((*name).to_owned(), true)));
     if state_dir.is_relative() {
-        let start = std::env::current_dir().map_err(|_| unresolved())?;
+        let start = examined(std::env::current_dir())
+            .map_err(|error| unexamined(PathFault::Unresolved, error))?;
         pending.extend(unfollowed(&start));
     }
     let mut walk = Resolution::default();
     let mut named = Vec::with_capacity(pending.len());
-    let mut followed = true;
+    let mut stopped = None;
     while let Some((name, marked)) = pending.pop() {
-        let Ok(at) = walk.take(&name) else {
-            followed = false;
-            break;
+        let at = match walk.take(&name) {
+            Ok(at) => at,
+            Err(error) => {
+                let fault = match marked {
+                    true => PathFault::Unread,
+                    false => PathFault::Unresolved,
+                };
+                stopped = Some(unexamined(fault, error));
+                break;
+            }
         };
         named.extend(marked.then_some(at));
         match walk.opened[at].target.take() {
             Some(Ok(target)) => pending.extend(unfollowed(&target)),
-            Some(Err(_)) => {
-                followed = false;
+            Some(Err(error)) => {
+                stopped = Some(unexamined(PathFault::Unresolved, error));
                 break;
             }
             None => {}
@@ -815,8 +950,10 @@ fn canonical_where(
     }
     let count = spelled.len() + usize::from(trailing);
     let (true, Some(own)) = (named.len() == count, named.last().copied()) else {
-        let unread = Untrusted::at(state_dir, PathFault::Unread);
-        return Err(check(state_dir, None).err().unwrap_or(unread));
+        let stopped = stopped.unwrap_or_else(unresolved);
+        return Err(check(state_dir, Err(stopped))
+            .err()
+            .unwrap_or_else(unresolved));
     };
     let mut judged = vec![false; walk.opened.len()];
     let mut judge = |path: Option<&Path>, at: usize| {
@@ -825,15 +962,15 @@ fn canonical_where(
         if path == entry.path && std::mem::replace(&mut judged[at], true) {
             return Ok(());
         }
-        check(path, Some(entry))
+        check(path, Ok(entry))
     };
     judge(Some(state_dir), own)?;
     let above = state_dir.ancestors().skip(1);
     for ancestor in above.filter(|ancestor| !ancestor.as_os_str().is_empty()) {
         judge(Some(ancestor), named[ancestor.components().count() - 1])?;
     }
-    if !followed {
-        return Err(unresolved());
+    if let Some(stopped) = stopped {
+        return Err(stopped);
     }
     for at in walk.chain.iter().rev().copied().chain(0..walk.opened.len()) {
         judge(None, at)?;
@@ -844,16 +981,16 @@ fn canonical_where(
     Ok((walk.opened.swap_remove(*end).path, held))
 }
 
-pub(super) fn pinned(path: &Path) -> Option<(PathBuf, File)> {
-    let opened = |entry: &Path, opened: Option<&Entry>| match opened {
-        Some(_) => Ok(()),
-        None => Err(Untrusted::at(entry, PathFault::Unread)),
-    };
-    canonical_where(path, opened).ok()
+pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
+    let opened = |_: &Path, opened: Result<&Entry, Untrusted>| opened.map(drop);
+    canonical_where(path, opened).map_err(|refused| {
+        let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
+        refused.cause.unwrap_or_else(unnamed)
+    })
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
-/// `owner` can reach or write it: the nearest existing ancestor passes
+/// `owner` can write `state_dir` or any of its ancestors: the nearest existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, each missing
 /// directory is created with mode `0o700`, top level first, only after the
 /// path above it passes [`private_state_dir`], and the whole path passes
@@ -865,19 +1002,16 @@ pub(super) fn pinned(path: &Path) -> Option<(PathBuf, File)> {
 ///
 /// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
 /// creating any directory. Every other error carries a [`StateDirRefusal`],
-/// which identifies the refused path. A failed path check returns a
-/// `PermissionDenied` error with the [`PathFault`] of that check; a failed
-/// directory creation returns an error of the creation error's kind that
-/// holds the creation error.
-/// For a failed path check, the message states the rule's owner, write-bit
-/// and file system type requirements for the failing component.
+/// which identifies the refused path. A path that fails a rule returns a
+/// `PermissionDenied` error with the [`PathFault`] of that rule, and its
+/// message states the rule's owner, write-bit and file system type
+/// requirements for the failing component. A failed directory creation
+/// returns an error of the creation error's kind that holds the creation
+/// error.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
-    let shared = |refused: Untrusted| {
-        let fault = StateDirFault::Untrusted(refused.fault);
-        io::Error::from(StateDirRefusal::new(refused.path, fault))
-    };
+    let shared = level_refused;
     let unmade = |path: &Path, error: io::Error| {
         io::Error::from(StateDirRefusal::new(
             path.to_owned(),
@@ -895,10 +1029,20 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             }
         })
         .collect();
-    let missing = levels
-        .iter()
-        .take_while(|level| fs::symlink_metadata(level).is_err())
-        .count();
+    let mut missing = 0;
+    for level in &levels {
+        match examined(fs::symlink_metadata(level)) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing += 1,
+            Err(error) => {
+                return Err(shared(Untrusted::unexamined(
+                    level,
+                    PathFault::Unread,
+                    error,
+                )));
+            }
+        }
+    }
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
     private(existing)?;
     if missing == 0 {
@@ -921,6 +1065,62 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         }
     }
     private(state_dir)
+}
+
+pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
+    private_to(Trusted::read(owner)?, state_dir)?;
+    match fs::metadata(state_dir) {
+        Ok(found) if found.is_dir() => Ok(()),
+        Ok(_) => {
+            let fault = StateDirFault::Create(io::ErrorKind::AlreadyExists.into());
+            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
+        }
+        Err(error) => {
+            let fault = StateDirFault::Unexamined(PathFault::Unread, error);
+            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
+        }
+    }
+}
+
+pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let trusted = Trusted::read(owner)?;
+    let above = match state_dir.parent() {
+        Some(above) if above.as_os_str().is_empty() => Path::new("."),
+        Some(above) => above,
+        None => state_dir,
+    };
+    private_to(trusted, above)?;
+    if let Err(error) = examined(fs::symlink_metadata(state_dir))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(level_refused(Untrusted::unexamined(
+            state_dir,
+            PathFault::Unread,
+            error,
+        )));
+    }
+    match fs::DirBuilder::new().mode(0o700).create(state_dir) {
+        Ok(()) => {}
+        Err(_) if state_dir.is_dir() => {}
+        Err(error) => {
+            let fault = StateDirFault::Create(error);
+            return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
+        }
+    }
+    private_to(trusted, state_dir)
+}
+
+fn private_to(trusted: Trusted, path: &Path) -> io::Result<()> {
+    trusted.canonical(path).map(drop).map_err(level_refused)
+}
+
+fn level_refused(refused: Untrusted) -> io::Error {
+    let fault = match refused.cause {
+        Some(error) => StateDirFault::Unexamined(refused.fault, error),
+        None => StateDirFault::Untrusted(refused.fault),
+    };
+    io::Error::from(StateDirRefusal::new(refused.path, fault))
 }
 
 impl<K: Kernel> Binder<K> {
@@ -1034,13 +1234,23 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         closing: bool,
         asked: &RefCell<Vec<&'static str>>,
-    ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
+    ) -> Result<(Controller, DeviceState, File, Box<Path>, HeldDirectory), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
-        let pause = |span| self.kernel.settle(span);
+        let pause = |span| {
+            let ends = self.kernel.now().checked_add(span);
+            self.kernel.settle(span);
+            ends.is_some_and(|ends| self.kernel.now() >= ends)
+        };
         let (claim, node) = self
             .host
             .check_unused_through(&controller.namespace, closing, asked, &pause)
             .map_err(BindError::Identity)?;
+        let function = self
+            .function(&controller.bdf)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => BindError::Identity(IdentityError::NotFound),
+                _ => BindError::Identity(IdentityError::Attribute("device")),
+            })?;
         // A device event can fall inside a granted check, so the request
         // must still resolve to the same controller while the claim is held.
         if self.host.resolve(device).map_err(BindError::Identity)? != controller {
@@ -1055,7 +1265,7 @@ impl<K: Kernel> Binder<K> {
         if original.driver.as_deref() != Some(KERNEL_DRIVER) {
             return Err(BindError::Changed);
         }
-        Ok((controller, original, claim, node))
+        Ok((controller, original, claim, node, function))
     }
 
     /// Callers run ENI checks early and repeat them with the first `Sighting`
@@ -1096,6 +1306,32 @@ impl<K: Kernel> Binder<K> {
     /// read to start its own pair and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel).ok()
+    }
+
+    fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
+        let address = self.host.pci(bdf);
+        self.host.kernel(&address).and_then(HeldDirectory::open)
+    }
+
+    fn names(&self, bdf: &str, function: &HeldDirectory) -> bool {
+        fs::metadata(self.host.pci(bdf)).is_ok_and(|now| function.is(&now).unwrap_or(false))
+    }
+
+    /// # Errors
+    ///
+    /// `Eni(Metadata(SESSION_PATH))` when [`Metadata::cover`] returns an
+    /// error or the clock cannot represent the end of [`SESSION_SPAN`].
+    fn cover_session(&self, eni: Option<&EniRequest<'_>>) -> Result<(), BindError> {
+        let Some(eni) = eni else {
+            return Ok(());
+        };
+        let covered = (self.kernel.now().checked_add(SESSION_SPAN))
+            .is_some_and(|until| eni.metadata.cover(until).is_ok());
+        if covered {
+            Ok(())
+        } else {
+            Err(BindError::Eni(EniError::Metadata(SESSION_PATH.to_owned())))
+        }
     }
 
     /// Reads the version of the host's `ip` through a listing run of
@@ -1372,9 +1608,9 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<Mappings, BindError> {
         let unread = |error| BindError::Mappings(MappingsError::Io(error));
         let owner = lock.directory().metadata().map_err(unread)?.uid();
-        let trusted = Trusted::read(owner).map_err(unread)?;
         let record = checkpoint::step("readRecord", "", || {
-            lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+            let trusted = Trusted::read(owner).map_err(MappingsError::Io)?;
+            lock.mappings_where(|entry| owned(entry, trusted))
         })
         .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
@@ -1383,7 +1619,7 @@ impl<K: Kernel> Binder<K> {
             Err(MappingsError::Boot) => {}
             Err(error) => return Err(BindError::Mappings(error)),
         }
-        if !names(&record, request) {
+        if !names(&record, request, &self.host.identity_rows()) {
             return Err(BindError::EarlierRecord(EarlierRecord::Devices));
         }
         if !(formed_boot_id(&record.boot) && formed_boot_id(&boot)) {
@@ -1430,7 +1666,7 @@ impl<K: Kernel> Binder<K> {
                     .device
                     .map(|device| {
                         self.preflight(&device, request.posture, false, asked).map(
-                            |(controller, original, claim, _)| {
+                            |(controller, original, claim, ..)| {
                                 (device, controller, original, claim)
                             },
                         )
@@ -1609,12 +1845,18 @@ impl<K: Kernel> Binder<K> {
     /// whatever device the route stands, and refuses such a route from
     /// then on. A route of another owner's replay that names
     /// such a source therefore stands at the capture, which refuses the
-    /// bind with the ENI unmoved where its listing shows the route
-    /// ([`HostRoutes`] states what a listing can leave out), or is asked of
+    /// bind with the ENI unmoved where its listings show the route
+    /// ([`HostRoutes`] states what two listings that agree can still leave
+    /// out), or is asked of
     /// the kernel behind the detach, which refuses it, so that the replay
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
-    /// routes: a route that the capture's listing leaves out, and a route
+    /// routes. The capture reads its listings again until two runs in a row
+    /// agree and hold each line of the runs before them
+    /// ([`Kernel::start_settled_listing`]), so no one change of the
+    /// route table between two of the kernel's replies hides a route from
+    /// both, and a route that leaves the table during the read refuses the
+    /// bind with `"ip"`: a route that every run of the read leaves out, and a route
     /// that another program writes, pass the capture. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`
@@ -1624,13 +1866,14 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
-        moved: &mut Vec<String>,
+        moved: &mut Vec<(String, HeldDirectory)>,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(), BindError> {
+        let session = eni.as_ref().map(|(eni, _)| eni);
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
-            let (again, state, claim, node) =
+            let (again, state, claim, node, function) =
                 checkpoint::step("secondCapture", &controller.bdf, || {
                     self.preflight(&device, request.posture, true, asked)
                 })?;
@@ -1640,6 +1883,7 @@ impl<K: Kernel> Binder<K> {
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
+            self.cover_session(session)?;
             // The walk's readings can miss an open file that no table
             // shows as they read it. The kernel's own count misses none
             // that exists from the count's set of the size to the claim's
@@ -1648,23 +1892,39 @@ impl<K: Kernel> Binder<K> {
             // before the device is noted as moved and before its first
             // driver write. The count opens the node the check claimed, by
             // the path the check opened.
-            let claim = recount(&self.kernel, &node, &controller.namespace, claim)
+            let (claim, geometry) = recount(&self.kernel, &node, &controller.namespace, claim)
                 .map_err(BindError::Identity)?;
-            moved.push(controller.bdf.clone());
-            self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;
+            if geometry != (controller.sector_size, controller.capacity) {
+                return Err(BindError::Changed);
+            }
+            moved.push((controller.bdf.clone(), function));
+            if let Some((bdf, held)) = moved.last() {
+                self.move_to_vfio(bdf, KERNEL_DRIVER, Some(claim), held)?;
+            }
+        } else {
+            self.cover_session(session)?;
         }
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
             // ROUTE-STEP: held from here to the end of this block, for the invariant this function's doc states.
             let _route_step = self.route_step(&bdf)?.unlocked_at_drop();
+            let function = self.function(&bdf).map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => BindError::Eni(EniError::NotFound),
+                _ => BindError::Eni(EniError::Attribute("device")),
+            })?;
             checkpoint::step("secondCapture", &bdf, || {
                 self.eni_second_check(&eni, request.posture, checked, read)
             })?;
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
-            moved.push(bdf.clone());
-            self.move_to_vfio(&bdf, ENA_DRIVER, None)?;
+            moved.push((bdf, function));
+            if let Some((bdf, held)) = moved.last() {
+                self.move_to_vfio(bdf, ENA_DRIVER, None, held)?;
+            }
+        }
+        if moved.iter().any(|(bdf, held)| !self.names(bdf, held)) {
+            return Err(BindError::Changed);
         }
         Ok(())
     }
@@ -1790,35 +2050,46 @@ impl<K: Kernel> Binder<K> {
     /// own [unbind file](Host::unbind_file), which the kernel refuses with
     /// `ENODEV` when another driver holds the device as the write arrives,
     /// so a device moved before then gets no unbind.
-    fn move_to_vfio(&self, bdf: &str, driver: &str, claim: Option<File>) -> Result<(), BindError> {
-        self.write(
-            "override",
-            bdf,
-            self.host.pci(bdf).join("driver_override"),
-            VFIO,
-        )?;
+    fn move_to_vfio(
+        &self,
+        bdf: &str,
+        driver: &str,
+        claim: Option<File>,
+        function: &HeldDirectory,
+    ) -> Result<(), BindError> {
+        let attribute = function.anchored();
+        self.write("override", bdf, attribute.join("driver_override"), VFIO)?;
         self.write("unbind", bdf, self.host.unbind_file(driver), bdf)?;
         drop(claim);
         self.write("bind", bdf, self.host.bind_file(VFIO), bdf)?;
-        self.expect("bind", bdf, VFIO, Some(VFIO))
+        self.expect("bind", bdf, VFIO, Some(VFIO))?;
+        if self.names(bdf, function) {
+            Ok(())
+        } else {
+            Err(BindError::Changed)
+        }
     }
 
     /// Restores the recorded devices whose address is in `moved`, under the
     /// device locks the bind holds, the ENI with its network state.
-    fn restore_moved(&self, mappings: &Mappings, moved: &[String]) -> Result<(), BindError> {
-        let nvme = mappings
-            .nvme
-            .as_ref()
-            .filter(|n| moved.contains(&n.bdf))
-            .map_or(Ok(()), |n| {
+    fn restore_moved(
+        &self,
+        mappings: &Mappings,
+        moved: &[(String, HeldDirectory)],
+    ) -> Result<(), BindError> {
+        let held = |bdf: &String| {
+            let found = moved.iter().find(|(moved, _)| moved == bdf);
+            found.map(|(_, held)| VfioUnbind::Moved(held))
+        };
+        let nvme = (mappings.nvme.as_ref())
+            .and_then(|n| Some((n, held(&n.bdf)?)))
+            .map_or(Ok(()), |(n, unbind)| {
                 let (driver, original) = (&n.original_driver, n.original_override.as_deref());
-                self.restore(&n.bdf, driver, original, VfioUnbind::Moved)
+                self.restore(&n.bdf, driver, original, unbind)
             });
-        let eni = mappings
-            .eni
-            .as_ref()
-            .filter(|e| moved.contains(&e.eni.bdf))
-            .map_or(Ok(()), |e| self.restore_eni(e, VfioUnbind::Moved));
+        let eni = (mappings.eni.as_ref())
+            .and_then(|e| Some((e, held(&e.eni.bdf)?)))
+            .map_or(Ok(()), |(e, unbind)| self.restore_eni(e, unbind));
         nvme.and(eni)
     }
 
@@ -1930,8 +2201,7 @@ impl<K: Kernel> Binder<K> {
                     .ok()?
                     .into_iter()
                     .filter(|netdev| {
-                        self.host.netdev_function(netdev).as_deref()
-                            == Some(binding.eni.bdf.as_str())
+                        (self.host).netdev_carries_on(netdev, binding.eni.mac, &binding.eni.bdf)
                     })
                     .collect();
                 <[String; 1]>::try_from(found).ok().map(|[one]| one)
@@ -1977,11 +2247,43 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
+    /// Lists the host's links (`ip LINKS`) and holds the listing to what a
+    /// replay needs of it: the closed form, one device at `index` whose
+    /// word `if<index>` no other device holds ([`listing::device_at`]), and
+    /// that device an Ethernet device with the recorded MAC
+    /// ([`listing::Link::holds_mac`]). Returns the device's name where no
+    /// other device of the listing carries it
+    /// ([`listing::sole_name`]).
+    ///
+    /// # Errors
+    ///
+    /// The `network` step's failure: with the run's error for a failed
+    /// listing run, `InvalidData` for a listing outside the form and for a
+    /// device at the index that lacks its type or its address, and
+    /// `NotFound` for no device or two at an index, for a word another
+    /// device holds and for another type or MAC than the recorded one.
+    fn listed_eni(&self, binding: &EniBinding, index: u32) -> Result<Option<String>, BindError> {
+        let failed = |error| self.network_failed(binding, error);
+        let listing = self.kernel.list("ip", &LINKS, "").map_err(failed)?;
+        // The closed form refuses the listing whole ahead of any reading of it.
+        let refused = |refusal: listing::Refusal| failed(refusal.into());
+        let [devices] = listing::arrays(&listing).map_err(refused)?;
+        let links = listing::links(&devices).map_err(refused)?;
+        let own = listing::device_at(&links, index).map_err(refused)?;
+        if !own.holds_mac(binding.eni.mac).map_err(refused)? {
+            let text = "the link at the interface index holds another MAC than the recorded one";
+            return Err(failed(io::Error::new(io::ErrorKind::NotFound, text)));
+        }
+        Ok(listing::sole_name(&links, own).map(str::to_owned))
+    }
+
     /// Restores the recorded MTU, link state, addresses and routes on the
     /// device at interface index `index`. Every command that writes names
     /// the device as `if<index>`. One `ip -batch` sets the MTU, the link
-    /// state and the addresses; one `ip IP_SHOW` then reads the host's IPv4
-    /// routes ([`HostRoutes`]), the device's own by the same word; and one
+    /// state and the addresses; a settled listing run of `ip IP_SHOW` then
+    /// reads the host's IPv4
+    /// routes ([`HostRoutes`]), the device's own by the same word, and one
+    /// `ip LINKS` behind it lists the host's links again; and one
     /// more `ip -batch` writes the routes, where a route needs a command. Either
     /// batch runs as several, each continuing where the one before ended,
     /// when one `ip` process would misread a word as
@@ -1996,35 +2298,38 @@ impl<K: Kernel> Binder<K> {
     /// listing already holds it, and `route append` where it does not, which
     /// adds it behind the other route. A failed read of the routes, a read
     /// beside which `ip` wrote to its standard error among them, a
-    /// line of either route listing the reader cannot read, a read with a
-    /// line behind its first link line that no index leads or with two lines led by `index`,
-    /// a read that lists no device at `index` and one that lists another
-    /// device holding `if<index>` fail the step
-    /// behind the addresses and ahead of every route command. The read's
-    /// run captures up to [`HostRoutes::STDOUT`] bytes of output, twice the
-    /// bound of every other run, since it prints the host's link lines
-    /// beside its routes. A failed
+    /// line of either route listing the reader cannot read, and a link
+    /// listing behind them that the first listing's rule refuses fail the step
+    /// behind the addresses and ahead of every route command. A failed
     /// bind's rollback restores through this function as a release does.
     ///
     /// `ip` reads a device word as a name or altname before it reads `if<N>`
-    /// as an index, so the word counts only when the first listing, the
+    /// as an index, so the word counts only when a link listing, the
     /// JSON of `ip -json -details link show` read in the binder's closed
     /// form ([`listing`]), shows one device at the index and no other
     /// device holding the word as its name or among its alternative names
-    /// ([`listing::device_at`]), and the route read judges its own link
-    /// lines for the same. A device that takes the word behind the first
+    /// ([`listing::device_at`]). The replay lists the links twice
+    /// ([`Self::listed_eni`]): ahead of its first command, and behind the
+    /// route listings of its route read. A
+    /// device that takes the word behind the first
     /// listing takes the commands ahead of the route read, and one that
-    /// takes it behind the read's link lines takes the route commands. A
-    /// word another device holds at the first listing, and a first listing
+    /// takes it behind the second takes the route commands. A
+    /// word another device holds at a listing, and a listing
     /// with no device at the index or with two at one index, fail the step as
-    /// `NotFound` before any command runs, and a first listing outside the
-    /// closed form fails it as `InvalidData`. A first listing beside which
+    /// `NotFound`, and a listing outside the
+    /// closed form fails it as `InvalidData`: before any command runs at
+    /// the first listing, and ahead of every route command at the second.
+    /// A listing beside which
     /// `ip` wrote to its standard error, as it does for a dump the kernel
     /// flagged as interrupted and for a reply that reached it cut short,
     /// may lack the device that holds the word, and fails the
-    /// step as a failed read before any command runs; so does such a route
-    /// read, ahead of every route command. Both are listing
-    /// runs ([`Kernel::list`]); the batches that write are not, and no
+    /// step as a failed read; so does such a read of the routes. Each link
+    /// listing is a listing run ([`Kernel::list`]). The route read is a
+    /// settled one ([`Kernel::start_settled_listing`]): `ip` runs again
+    /// until two runs in a row agree and hold each line of the runs before
+    /// them, six runs at the
+    /// most, and a read of which none do fails the step as a failed read.
+    /// The batches that write are neither, and no
     /// text on their standard error fails them.
     ///
     /// `ip` looks the word `all` up among the host's table names before it
@@ -2036,29 +2341,25 @@ impl<K: Kernel> Binder<K> {
     ///
     /// The index names the ENI while the ENI stays registered in its
     /// network namespace, and the kernel gives a freed index to another
-    /// device. The first listing and the route read's link lines each show
+    /// device. Each of the two link listings shows
     /// the device at `index` with its hardware address: an object of
     /// `index` whose `link_type` and `address` do not read `ether` and the
-    /// recorded MAC ([`listing::Link::holds_mac`]), and a line of `index`
-    /// that names another address than the recorded MAC
-    /// ([`index_holds_mac`]), fail the step as `NotFound`, before any
+    /// recorded MAC ([`listing::Link::holds_mac`]) fails the step as `NotFound`, before any
     /// command at the first listing and ahead of every route command at the
-    /// route read. An object of `index` that lacks one of the two members,
+    /// second. An object of `index` that lacks one of the two members,
     /// or holds one that is no string, fails the step as `InvalidData`. A
     /// rename keeps the index and the address and fails
-    /// neither. A device that takes the index behind the route read, or
+    /// neither. A device that takes the index behind the second listing, or
     /// an Ethernet device given the recorded MAC, takes the commands that follow.
-    ///
-    /// The route read's check compares the recorded MAC with the hardware
-    /// address following `link/ether` in the link-type field. A `link/ipip` or
-    /// `link/none` line fails the MAC check, whatever its alias reads.
     ///
     /// ROUTE-STEP: behind the addresses the replay takes the host's
     /// route-step lock ([`Self::route_step`], which states the lock's
     /// order, its wait and its refusal) and holds it from ahead of the
     /// route read to its return, behind its last route command, and starts
     /// each route batch holding the lock's open file, which that `ip`
-    /// keeps to its exit. So no replay of another owner on the host makes
+    /// keeps to its exit. The route listings and the link listing behind
+    /// them run while the replay holds the lock. So no replay of another
+    /// owner on the host makes
     /// its route read or runs a route command, and no bind of another
     /// owner makes its last capture of an ENI or moves it
     /// ([`Self::move_recorded`]), until this replay has returned and each
@@ -2068,22 +2369,10 @@ impl<K: Kernel> Binder<K> {
         let failed = |error| self.network_failed(binding, error);
         let device = format!("if{index}");
         let netdev = device.as_str();
-        let listing = self.kernel.list("ip", &LINKS, "").map_err(failed)?;
-        // The closed form refuses the listing whole ahead of any reading of it.
-        let refused = |refusal: listing::Refusal| failed(refusal.into());
-        let [devices] = listing::arrays(&listing).map_err(refused)?;
-        let links = listing::links(&devices).map_err(refused)?;
-        let own = listing::device_at(&links, index).map_err(refused)?;
         // The index names the ENI only while the ENI stays registered. The lookup found the ENI at this
         // index by its MAC and function; a device that took the index behind the ENI's leave shows another
-        // MAC in the index's object, or the one line the index leads in the route read.
-        let another = || {
-            let text = "the link at the interface index holds another MAC than the recorded one";
-            failed(io::Error::new(io::ErrorKind::NotFound, text))
-        };
-        if !own.holds_mac(binding.eni.mac).map_err(refused)? {
-            return Err(another());
-        }
+        // MAC in the index's object, here or in the listing of the route read.
+        self.listed_eni(binding, index)?;
         let NetState {
             mtu,
             up,
@@ -2133,17 +2422,17 @@ impl<K: Kernel> Binder<K> {
         // that waited here then reads the routes this replay wrote. This replay's addresses stand by then:
         // the address batch above runs ahead of the lock.
         let route_step = self.route_step(&binding.eni.bdf)?;
-        // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
-        let shown = self
-            .kernel
-            .list_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
+        // The kernel flags no route listing whose table changed between two of its replies, so the
+        // read is a settled one: `ip` runs again until two runs in a row agree and hold each line of
+        // the runs before them.
+        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW))
+            .and_then(|read| read.feed(&shows).finish())
             .map_err(failed)?;
-        let host = HostRoutes::read(&shown, index).map_err(failed)?;
-        // The read's link lines show the device at the index again, behind the addresses: it is held to
-        // the recorded MAC as the first listing's was, ahead of every route command.
-        if !index_holds_mac(&shown, index, binding.eni.mac) {
-            return Err(another());
-        }
+        // The link listing behind the route listings shows the device at the index again, behind the
+        // addresses: it is held to the first listing's rule and to the recorded MAC ahead of every
+        // route command, and gives the device's name as it then stands.
+        let name = self.listed_eni(binding, index)?;
+        let host = HostRoutes::read(&shown, index, name.as_deref()).map_err(failed)?;
         // A record with no route runs no route command, so the judgment of the tables is not asked of
         // its listings. Its release still runs the route read, and fails where the read fails.
         if ordered.is_empty() {
@@ -2200,15 +2489,27 @@ impl<K: Kernel> Binder<K> {
         original_override: Option<&str>,
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
-        let override_file = self.host.pci(bdf).join("driver_override");
+        let held = match unbind {
+            VfioUnbind::Moved(held) => Some(held),
+            VfioUnbind::Guarded(_) => None,
+        };
+        let override_file = held.map_or_else(
+            || self.host.pci(bdf).join("driver_override"),
+            |held| held.anchored().join("driver_override"),
+        );
+        let written = |step, path, value: &str| {
+            if held.is_some_and(|held| !self.names(bdf, held)) {
+                return Err(BindError::Changed);
+            }
+            self.write(step, bdf, path, value)
+        };
         let refuse = || {
             // A failed bind's own `vfio-pci` override goes back to the recorded one before the refusal.
-            if matches!(unbind, VfioUnbind::Moved)
+            if matches!(unbind, VfioUnbind::Moved(_))
                 && self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
             {
-                self.write(
+                written(
                     "override",
-                    bdf,
                     override_file.clone(),
                     original_override.unwrap_or("\n"),
                 )?;
@@ -2222,19 +2523,19 @@ impl<K: Kernel> Binder<K> {
             if !unbind.allows(bdf, &driver) {
                 return refuse();
             }
-            self.write("unbind", bdf, self.host.unbind_file(&driver), bdf)?;
+            written("unbind", self.host.unbind_file(&driver), bdf)?;
         }
         match self.host.driver_link(bdf) {
             Some(None) => {
-                self.write("override", bdf, override_file.clone(), original_driver)?;
-                self.write("bind", bdf, self.host.bind_file(original_driver), bdf)?;
+                written("override", override_file.clone(), original_driver)?;
+                written("bind", self.host.bind_file(original_driver), bdf)?;
             }
             Some(Some(driver)) if driver == original_driver => {}
             // Another actor bound the device after the unbind, or its driver cannot be read.
             _ => return refuse(),
         }
         let recorded = original_override.unwrap_or("\n");
-        self.write("override", bdf, override_file, recorded)?;
+        written("override", override_file, recorded)?;
         self.expect("restore", bdf, original_driver, original_override)
     }
 
@@ -2283,6 +2584,9 @@ impl<K: Kernel> Binder<K> {
     /// from another instance, and for one of `others` that is not
     /// a readable directory or holds an unreadable, malformed or
     /// other-version file;
+    /// `EarlierBoot` for a record of an earlier boot of this instance,
+    /// where the recorded boot ID or the host's boot ID is not in the
+    /// kernel's form or a recorded device fails the clear's device rule;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
@@ -2297,7 +2601,7 @@ impl<K: Kernel> Binder<K> {
     /// `vfio-pci` without a guard or any third driver, which then writes
     /// nothing for it; `Network` when the ENI's device does not
     /// return; or the failed step with the device's actual state. The
-    /// unlink runs only once every recorded device is restored. Every
+    /// unlink runs only after the restore or the clear returns `Ok`. Every
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
@@ -2339,29 +2643,117 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
-        let (released, kept) = self.release_digested(others);
+        let (released, kept) = self.release_digested(others, None);
+        (released.map(|(released, _)| released), kept)
+    }
+
+    /// [`release_kept`](Self::release_kept) for a caller that names the volume it expects the record to
+    /// name. Behind the checks of the record's instance and boot and ahead of every device lock, the
+    /// release compares `volume`, in its `vol-` form, with the volume the record names, and goes on as
+    /// `release_kept` does only where the two are one: it restores a record of the running boot and
+    /// clears a record of an earlier boot.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`release`](Self::release), and `OtherVolume` where the record names another volume
+    /// than `volume`, or none, as the record of an ENI alone does, and where `volume` is no volume ID.
+    /// `OtherVolume` follows a refusal of the owner lock, of the record's read, of the host's instance or
+    /// boot ID and of the record's instance or boot, and precedes every device lock. It keeps the
+    /// record, takes no device lock, reads no other owner's record, writes no driver file and runs no
+    /// command.
+    pub fn release_expecting(
+        &self,
+        others: &[PathBuf],
+        volume: &str,
+    ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
+        let (released, kept) = self.release_naming(others, None, Some(volume));
         (released.map(|(released, _)| released), kept)
     }
 
     /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
-    /// outcome. Every release runs through this call, and a caller that wants no digest drops it.
+    /// outcome, for the record of the digest `expected` alone where the caller gives one. `release_kept`
+    /// calls this with no expected digest and drops the returned digest.
     ///
     /// THE RELEASE'S RECORD: the digest of a successful release is the SHA-256, as 64 lowercase hexadecimal
     /// digits, of exactly the bytes that its one read of the record decoded under the owner lock, taken in
     /// the call that decoded them. The release reads the record for the digest at no other time, ahead of
     /// the lock or behind that read. A caller that read the record ahead of the release holds the digest of
     /// its own read, and the two are equal only where the release consumed the bytes that caller read.
+    ///
+    /// A caller that gives the digest of its own read as `expected` has the release hold the two equal:
+    /// the release compares `expected` with the digest of its locked read directly behind that read, ahead
+    /// of the host's instance and boot, of every device lock, driver write and network restore and of the
+    /// record's unlink. Where they differ it returns `RecordChanged` with this binder's state directory and
+    /// leaves each driver, the network state and the record as they were, so it restores or clears no
+    /// record but the one its caller read. The owner lock's sweep of staging entries stands ahead of that
+    /// read, as for every release, so a release that refuses here has made it.
     pub(crate) fn release_digested(
         &self,
         others: &[PathBuf],
+        expected: Option<&str>,
     ) -> (
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
+        self.release_naming(others, expected, None)
+    }
+
+    /// `release_found` returns `Ok(None)` when the read of the mappings record and `link_metadata` on
+    /// `MAPPINGS_NAME` both return `NotFound` under the owner lock.
+    pub fn release_found(
+        &self,
+        others: &[PathBuf],
+    ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
+        if OwnerLock::vacant(&self.state_dir) {
+            return (Ok(None), Vec::new());
+        }
+        let (ended, kept) = self.release_read(others, None, None);
+        let found = ended.map(|found| found.ok().map(|(released, _)| released));
+        (found, kept)
+    }
+
+    fn release_naming(
+        &self,
+        others: &[PathBuf],
+        expected: Option<&str>,
+        volume: Option<&str>,
+    ) -> (
+        Result<(Released, String), BindError>,
+        Vec<super::KeptStaging>,
+    ) {
+        let (ended, kept) = self.release_read(others, expected, volume);
+        let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
+        (ended.and_then(|found| found.map_err(absent)), kept)
+    }
+
+    /// The one release behind every entry: it takes the owner lock and releases under it, and compares
+    /// the digest `expected` and the volume `volume`, where the caller names one, as
+    /// [`release_digested`](Self::release_digested) and [`release_expecting`](Self::release_expecting)
+    /// state.
+    fn release_read(
+        &self,
+        others: &[PathBuf],
+        expected: Option<&str>,
+        volume: Option<&str>,
+    ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.released(others, lock), kept)
+                let read = checkpoint::step("readRecord", "", || lock.mappings_digested());
+                let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
+                let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+                let ended = match read {
+                    Ok((mappings, digest)) => self
+                        .released(others, expected, volume, lock, mappings, digest)
+                        .map(Ok),
+                    Err(MappingsError::Io(absent))
+                        if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
+                    {
+                        Ok(Err(absent))
+                    }
+                    Err(error) => Err(BindError::Mappings(error)),
+                };
+                (ended, kept)
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
@@ -2370,11 +2762,17 @@ impl<K: Kernel> Binder<K> {
     fn released(
         &self,
         others: &[PathBuf],
+        expected: Option<&str>,
+        volume: Option<&str>,
         lock: OwnerLock,
+        mappings: Mappings,
+        record_sha256: String,
     ) -> Result<(Released, String), BindError> {
-        let (mappings, record_sha256) =
-            checkpoint::step("readRecord", "", || lock.mappings_digested())
-                .map_err(BindError::Mappings)?;
+        if expected.is_some_and(|expected| expected != record_sha256) {
+            return Err(BindError::RecordChanged {
+                state_dir: self.state_dir.clone(),
+            });
+        }
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let earlier = match mappings.check_current(&instance, &boot) {
             Ok(()) => false,
@@ -2383,6 +2781,16 @@ impl<K: Kernel> Binder<K> {
         };
         if earlier && !(formed_boot_id(&mappings.boot) && formed_boot_id(&boot)) {
             return Err(BindError::EarlierBoot(EarlierBoot::BootId));
+        }
+        if let Some(volume) = volume {
+            let given = volume_id_of(volume);
+            let recorded = mappings.nvme.as_ref().map(|n| &n.volume);
+            if given.is_none() || given.as_ref() != recorded {
+                return Err(BindError::OtherVolume {
+                    expected: given.unwrap_or_else(|| volume.to_owned()),
+                    recorded: recorded.cloned(),
+                });
+            }
         }
         if !earlier {
             self.host
@@ -2422,10 +2830,12 @@ impl<K: Kernel> Binder<K> {
                 let boot = mappings.boot.clone();
                 Released::Cleared { boot }
             }
-            false => {
-                self.restore_checked(&mappings, &devices)?;
-                Released::Restored
-            }
+            false => match (self.restore_checked(&mappings, &devices)?, &mappings.nvme) {
+                (true, Some(nvme)) => Released::Skipped {
+                    bdf: nvme.bdf.clone(),
+                },
+                _ => Released::Restored,
+            },
         };
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
@@ -2463,9 +2873,14 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks. If the recorded controller fails the device check
-    /// and [`Host::function_left`] returns `true` for its address, the
-    /// restore skips that address. For a record that holds an ENI it reads
+    /// the device locks. If the recorded controller fails the device check,
+    /// its `ids` contain at least one PCI pair, and [`Host::function_left`]
+    /// returns `true` for its address, the restore skips that address. The
+    /// return value indicates whether the restore skipped an address. A
+    /// recorded ENI bound to its recorded driver must show a network device
+    /// with the recorded MAC ([`Self::returned_netdev`]); otherwise the
+    /// restore returns `Network` before it opens a guard or writes a driver
+    /// file. For a record that holds an ENI it reads
     /// the version of the host's `ip` ([`Self::admit_ip`]) behind its checks
     /// of the recorded devices and its guards and ahead of the first
     /// restore: a host below the closed form's floor fails the `network`
@@ -2474,15 +2889,17 @@ impl<K: Kernel> Binder<K> {
         &self,
         mappings: &Mappings,
         devices: &[Recorded<'_>],
-    ) -> Result<(), BindError> {
+    ) -> Result<bool, BindError> {
         if mappings.eni.is_some() {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
         }
         let mut on_vfio = Vec::new();
         let mut left = false;
         for &(bdf, original, _, ids) in devices {
-            let state = self.state(bdf);
-            let driver_ok = self.host.driver_link(bdf).is_some_and(|driver| {
+            // Reusing `link` keeps `driver_ok`, `on_vfio`, and the ENI MAC check consistent if the driver
+            // changes during release.
+            let link = self.host.driver_link(bdf);
+            let driver_ok = link.as_ref().is_some_and(|driver| {
                 matches!(driver.as_deref(), None | Some(VFIO)) || driver.as_ref() == Some(original)
             });
             if !self.host.pci_id(bdf).is_some_and(|id| ids.contains(&id)) || !driver_ok {
@@ -2491,10 +2908,17 @@ impl<K: Kernel> Binder<K> {
                     left = true;
                     continue;
                 }
-                return Err(BindError::NotRecorded(state));
+                return Err(BindError::NotRecorded(self.state(bdf)));
             }
-            if state.driver.as_deref() == Some(VFIO) {
+            let driver = link.flatten();
+            if driver.as_deref() == Some(VFIO) {
                 on_vfio.push(bdf);
+            }
+            let eni = (mappings.eni.as_ref()).filter(|binding| &binding.eni.bdf == bdf);
+            if let Some(binding) = eni
+                && driver.as_ref() == Some(original)
+            {
+                self.returned_netdev(binding)?;
             }
         }
         let guards = on_vfio
@@ -2507,7 +2931,7 @@ impl<K: Kernel> Binder<K> {
         }
         self.restore_recorded(mappings, &on_vfio, left)?;
         drop(guards);
-        Ok(())
+        Ok(left)
     }
 }
 
@@ -2549,14 +2973,22 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
     processes.into_iter().map(batch).collect()
 }
 
-fn names(record: &Mappings, request: &BindRequest<'_>) -> bool {
+fn names(record: &Mappings, request: &BindRequest<'_>, rows: &[IdentityRow]) -> bool {
     let volume = match (&record.nvme, request.device) {
         (None, None) => true,
         (Some(nvme), Some(device)) => {
             let looked_up = (device.serial.map(str::to_owned)).or_else(|| serial_of(device.volume));
+            let source = match device.serial {
+                Some(_) => SerialRule::Stated,
+                None => SerialRule::VolumeId,
+            };
+            let recorded = (rows.iter())
+                .find(|row| row.kind == nvme.kind && row.identity.pci == nvme.pci)
+                .map(|row| row.serial);
             volume_id_of(device.volume).as_deref() == Some(nvme.volume.as_str())
                 && device.kind == nvme.kind
                 && looked_up.as_deref() == Some(nvme.serial.as_str())
+                && recorded == Some(source)
         }
         _ => false,
     };
@@ -2566,31 +2998,4 @@ fn names(record: &Mappings, request: &BindRequest<'_>) -> bool {
         _ => false,
     };
     volume && eni
-}
-
-/// Whether a line of `listing`, the output of `ip -o link show` or of a
-/// run that printed it beside route lines, that the interface index
-/// `index` leads names `mac` as its device's hardware address, behind the
-/// word `link/ether`: `3: d1: <BROADCAST> ...\    link/ether
-/// 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff`. The kernel gives an index to
-/// another device only once the device that held it has left the network
-/// namespace, so the line of a device that took the ENI's index names
-/// another address, unless that device was given the ENI's.
-///
-/// The parser recognizes `link/ether` only in the line's link-type field,
-/// which `ip -o` prints after the backslash that separates the link
-/// header from the address fields, with the MAC as the next word.
-/// `ip` prints a link's alias after the link-layer address information.
-pub(super) fn index_holds_mac(listing: &str, index: u32, mac: [u8; 6]) -> bool {
-    listing.lines().any(|line| {
-        let mut words = line.split_ascii_whitespace();
-        let mut separated = false;
-        words.next().and_then(link_index) == Some(index)
-            && words.find(|word| {
-                let field = separated && word.starts_with("link/");
-                separated = word.ends_with('\\');
-                field
-            }) == Some("link/ether")
-            && words.next().and_then(parse_mac) == Some(mac)
-    })
 }

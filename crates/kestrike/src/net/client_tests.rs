@@ -1493,6 +1493,10 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
         self.end.reclaim();
     }
 
+    fn recovered(&self) -> bool {
+        self.end.recovered()
+    }
+
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         let lengths = batch.iter().map(Outgoing::len).collect();
         self.limits.offered.borrow_mut().push(lengths);
@@ -4120,6 +4124,7 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
 
 mod accepted;
 mod conforming_replies;
+mod first_send;
 mod packed;
 mod policy_items;
 mod request_numbers;

@@ -94,7 +94,7 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
     }
     assert_eq!(
         read(Some("events"), Some("segment-write")),
-        Err("KESTRIKE_CELL_ARM".to_owned())
+        Err("KESTRIKE_CELL_ARM: events: event or control".to_owned())
     );
     let raw = |name: &str| {
         use std::os::unix::ffi::OsStringExt;
@@ -374,11 +374,23 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 .chain(Instant::ALL.map(|instant| instant.name().to_owned()))
                 .collect();
             let one_refusal = |who: &str, told: &str| {
-                let line = "KESTRIKE_CELL_INSTANT: it admits one of ";
+                let line = "cell: KESTRIKE_CELL_INSTANT: it admits one of ";
+                let closing = "cell: refused with 2: KESTRIKE_CELL_INSTANT: it admits one of ";
                 let usage = super::super::cell::exercise::USAGE;
-                for (what, text) in [("line", line), ("words", WORDS), ("usage", usage)] {
+                let texts = [
+                    ("line", line),
+                    ("closing line", closing),
+                    ("words", WORDS),
+                    ("usage", usage),
+                ];
+                for (what, text) in texts {
                     assert_eq!(told.matches(text).count(), 1, "{who}: the {what}: {told}");
                 }
+                let last = told.lines().last().unwrap_or_default();
+                assert!(
+                    told.starts_with(line) && last.starts_with(closing),
+                    "{who}: {told}"
+                );
                 for word in &admitted {
                     assert!(told.contains(word.as_str()), "{who}: {word}: {told}");
                 }
@@ -406,6 +418,31 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 assert_eq!(owned, Some(2), "{arm:?}: {told}");
                 assert!(log.borrow().is_empty(), "{arm:?}: no custody step");
                 one_refusal("the owner", &told);
+            }
+        },
+    );
+}
+
+/// Readers who see only the final line of a status-2 refusal get the first line of `why`.
+#[test]
+fn a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason",
+        std::time::Duration::from_secs(120),
+        || {
+            let usage = super::super::cell::exercise::USAGE;
+            let refusals = [
+                ("KESTRIKE_CELL_STATE", "KESTRIKE_CELL_STATE"),
+                (
+                    "KESTRIKE_CELL_INSTANCE: its rule\nthe case's inputs\non two lines",
+                    "KESTRIKE_CELL_INSTANCE: its rule",
+                ),
+            ];
+            for (why, reason) in refusals {
+                let (status, told) = heard(|| super::commands::usage(why));
+                assert_eq!(status, Some(2), "{told}");
+                let whole = format!("cell: {why}\n{usage}\ncell: refused with 2: {reason}\n");
+                assert_eq!(told, whole);
             }
         },
     );
@@ -506,7 +543,8 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
                    no command or owner still uses the state directory and the device of an earlier cycle is \
                    confirmed handed back, by a stop of the cell that ended with 0 or by a directory that \
                    holds no mappings record; a custody mark of this boot is no wipe's to clear, and the \
-                   cell answers it with a reboot";
+                   cell answers it with a reboot or with a start whose owner makes the proof of a quiet \
+                   controller";
     let refusals = [
         (
             words(None, Some("header-landed")),
@@ -756,6 +794,15 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     let command = &source[source.find("\npub(crate) fn start_with(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
+    assert_eq!(command.matches("    hosted(var, |").count(), 1, "{command}");
+    let hosted = &source[source.find("\npub(super) fn hosted(").unwrap()..];
+    let hosted = &hosted[..hosted.find("\n}\n").unwrap()];
+    let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
+    let wrapped = hosted
+        .find(once)
+        .expect("the start's one reading of its variables");
+    assert!(wrapped < hosted.find("    start(\n").unwrap(), "{hosted}");
+    assert_eq!(hosted.matches("let var").count(), 1, "{hosted}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
@@ -1078,6 +1125,7 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_refuses_its_instant_ahead_of_every_custody_step",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             cycle.started(1);
@@ -1111,6 +1159,11 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
                 (exit, steps.as_slice()),
                 (1, &["admitted", "bound", "release"].map(String::from)[..])
             );
+            assert_eq!(
+                custody::opened(&cycle.state, 1)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the arena is refused by the case's own refusal of its hugepages"
+            );
             assert!(
                 !cycle.state.join(WRITES).exists(),
                 "a tenure refused at the arena begins no record"
@@ -1135,6 +1188,7 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_no_report_of_its_start",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             worded_as(&mut cycle, None, Some("segment-write"));
@@ -1232,6 +1286,17 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
         both.starts_with("KESTRIKE_CELL_POINT: it admits no word beside a state"),
         "{both}"
     );
+    for (arm, word) in [(Some("control"), "segment-write"), (None, "streaming")] {
+        let worded = pointing("suffix-landed", Some(word));
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+            name => worded(name),
+        };
+        let refused = arms(&var, dir, own).unwrap_err();
+        let beside =
+            "KESTRIKE_CELL_POINT: it admits no word beside a word of KESTRIKE_CELL_INSTANT";
+        assert!(refused.starts_with(beside), "{arm:?} and {word}: {refused}");
+    }
     for word in ["root-slot-write", "root-slot-landed", "activation-write"] {
         let refused = arms(&pointing(word, None), dir, own).unwrap_err();
         assert!(
@@ -1251,6 +1316,16 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
     assert_eq!(own, [&word], "the unit is handed the point alone");
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
     assert_eq!(arms(&point, dir, own_cycle()), Ok(Armed::Later(held, 1)));
+    let other = arms(&pointing("header-write", None), dir, own_cycle()).unwrap_err();
+    assert!(
+        other.starts_with("KESTRIKE_CELL_POINT: cell-writes states the instant suffix-landed")
+            && other.ends_with(WORDS),
+        "{other}"
+    );
+    assert!(
+        WORDS.contains("\n  KESTRIKE_CELL_POINT "),
+        "the text names the point"
+    );
     let later = Worded(
         Cased(binder(), given),
         Armed::Later(held, 1),

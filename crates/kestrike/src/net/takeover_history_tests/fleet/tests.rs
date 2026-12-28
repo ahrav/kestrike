@@ -12,7 +12,7 @@ pub(super) fn passing(config: &Config) -> Report {
     report
 }
 
-fn assert_two_swept_recoveries(report: &Report, objects: u32) {
+pub(super) fn assert_two_swept_recoveries(report: &Report, objects: u32) {
     for shard in &report.shards {
         assert!(shard.blockers.is_empty());
         let order: Vec<bool> = shard.recoveries.iter().map(|r| r.after_crash).collect();
@@ -335,6 +335,11 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place",
         b"fleet-v116-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-each-activation-names-how-its-bring-up-ended-no-silent-suspect-heard-again-is-nominated-and-a-returning-cell-s-witness-is-held-by-its-store-outage",
         b"fleet-v117-each-hold-publishes-the-status-the-product-builds-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place-and-no-silent-suspect-heard-again-is-nominated-while-a-returning-cell-s-witness-is-held-by-its-store-outage",
+        b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record",
+        b"fleet-v119-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
+        b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
+        b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held",
+        b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -490,24 +495,24 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_and_118_to_121()
  {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
-            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 45, 50, 68, 69, 70, 71,
-            72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100,
-            101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49,
-            60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88,
-            89, 106, 90, 107, 108
+            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 68, 69, 70,
+            71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
+            100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
+            49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
+            88, 89, 106, 90, 107, 108, 120, 121
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 91);
+    assert_eq!(identities.len(), 94);
 }
 
 #[test]
@@ -2587,6 +2592,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             other: 0,
             writes: 0,
             drops: 0,
+            moved: 0,
             rounds: 9,
             faulted: 0,
             splits: 0,
@@ -2701,7 +2707,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         oracles::untouched(&neither, &served, 1),
         Verdict::Unrun(idle)
     );
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     let read_with = |views: oracles::Views| {
         let watch = Watched { views, ..watch };
         oracles::untouched(&[watch], &served, 1)
@@ -2715,6 +2721,45 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         once_more,
         Verdict::Fail(reads, at),
         "one shard-record read past its volume read"
+    );
+    let behind_a_version = read_with(oracles::Views {
+        shard: 4,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        behind_a_version,
+        Verdict::Pass,
+        "one shard-record read more behind one new version of the volume record"
+    );
+    let kept_pair = read_with(oracles::Views {
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        kept_pair.rule(),
+        Some(reads),
+        "a view that kept its pair's shard read behind a new version of the volume record"
+    );
+    let twice_behind = read_with(oracles::Views {
+        shard: 5,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        twice_behind.rule(),
+        Some(reads),
+        "two shard-record reads more behind one new version"
+    );
+    let fewer = read_with(oracles::Views {
+        shard: 2,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        fewer.rule(),
+        Some(reads),
+        "a volume-record read with no shard-record read"
     );
     let another = read_with(oracles::Views {
         other: 1,
@@ -3030,7 +3075,7 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let log = crate::storage::store::sim::MemLog::default();
     let mut client =
         crate::storage::store::Client::open(store, log).expect("a host's store client");
-    let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()));
+    let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()), cell.hold.clone());
     let mut plane = crate::failover::fresh::tests::plane();
     let mut refusals = crate::failover::fresh::Refusals::default();
     let _ = owners::incarnate(
@@ -3145,6 +3190,48 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     fleet.settle(1, (Purpose::Neighbour, None), got);
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
+}
+
+#[test]
+fn a_neighbour_get_counts_inside_a_recovery_only_while_another_cell_s_rise_is_in_progress() {
+    let config = Config::six(1);
+    let mut fleet = seeded(&config);
+    let got = Got {
+        served: true,
+        whole: true,
+        ..Got::default()
+    };
+    let member = fleet.cells[1].holder;
+    let rise = |active_at| owners::Rise {
+        at: 1,
+        tenure: Tenure { g: 1, a: 4 },
+        member,
+        since: 0,
+        opened: true,
+        booted_at: Some(0),
+        active_at,
+        then: owners::Then::Fresh { lost_at: 0 },
+    };
+    let inside = |fleet: &mut Fleet<'_>, at: usize| {
+        fleet.settle(at, (Purpose::Neighbour, None), got);
+        fleet.neighbours.last().expect("the settled GET").inside
+    };
+    assert!(!fleet.window, "the loss window is closed");
+    assert!(!inside(&mut fleet, 0), "no rise listed");
+    fleet.rises.push(rise(None));
+    assert!(inside(&mut fleet, 0), "another cell's rise in progress");
+    fleet.rises[0] = rise(Some(fleet.round));
+    assert!(
+        !inside(&mut fleet, 0),
+        "a listed rise whose session read active"
+    );
+    fleet.rises[0] = rise(None);
+    assert!(!inside(&mut fleet, 1), "the rise of the GET's own cell");
+    fleet.cells[1].holder = (member + 1) % fleet.topology.members.len();
+    assert!(
+        !inside(&mut fleet, 0),
+        "a rise whose cell another member has taken"
+    );
 }
 
 #[test]
@@ -3449,6 +3536,7 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         "unordered",
         "kept-order",
         "early-credit",
+        "unmarked",
     ];
     for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
@@ -3473,6 +3561,9 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         refused.contains("LOST_PROBERS_COUNTED is armed"),
         "{refused}"
     );
+    let unshown = |on| crate::failover::zone_loop::UNSHOWN.set(on);
+    let refused = refused_under(&unshown, &|| run(&config));
+    assert!(refused.contains("UNSHOWN is armed"), "{refused}");
     let ignore = |on| crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(on));
     let refused = refused_under(&ignore, &|| run(&config));
     assert!(
@@ -4653,7 +4744,7 @@ fn a_fresh_activation_retries_only_over_the_replacement_and_owner_it_installed()
 }
 
 /// Commits `record` as the next version of its shard's stored record.
-fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
+pub(super) fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     let key = Key::Shard(record.shard);
     let stored = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored record");
     let write = Write::Exact {

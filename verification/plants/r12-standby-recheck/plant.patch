@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/failover/reconcile.rs b/crates/kestrike/src/failover/reconcile.rs
-index 28384ab696..523d12e460 100644
+index c48396212a..8bc9e4d533 100644
 --- a/crates/kestrike/src/failover/reconcile.rs
 +++ b/crates/kestrike/src/failover/reconcile.rs
-@@ -1065,19 +1065,8 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
+@@ -1121,19 +1121,8 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
      let enrolled = (read.value())
          .enroll(holder.host, pair, bounds)
          .map_err(StandbyRefusal::Enrollment)?;
@@ -24,8 +24,8 @@ index 28384ab696..523d12e460 100644
      }
      Ok(pair)
  }
-@@ -1602,9 +1591,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
-             let again = standby_successor(held, host, era, binding, owner).ok();
+@@ -1676,9 +1665,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
+             let again = standby_successor(held, fence, host, era, binding).ok();
              again.is_none_or(|(next, _)| !bindings_hold(&next))
          };
 -        let written = (self.client.replace(&read, next))

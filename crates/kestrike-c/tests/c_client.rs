@@ -9,10 +9,11 @@
 //! through `dlopen`.
 //!
 //! No case starts a runtime: each holds what a process shows without one,
-//! as its own comment states. The ready line's case runs a `serve` to its
-//! end over `c_client/scripted.c`, a stand-in for the library whose start
-//! answers with no runtime behind it. The service's loop, its steps and its
-//! threads run against a started runtime alone, on the lab's host pair.
+//! as its own comment states. The ready line's case and the signals' case
+//! each run a `serve` to its end over `c_client/scripted.c`, a stand-in for
+//! the library whose start answers with no runtime behind it. The service's
+//! loop, its steps and its threads run against a started runtime alone, on
+//! the lab's host pair.
 //!
 //! The cases need `cc`, `readelf`, `/bin/sh` with `flock`, `kill` and `sleep`
 //! on its default path, a procfs at `/proc`, and the native install, and a
@@ -146,15 +147,32 @@ const TURN: Duration = Duration::from_millis(50);
 /// How long a `serve` over the stand-in has to end.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// The three signals a write of the service can raise, each with its number
+/// in Linux's generic signal table, which AArch64 and x86-64 use.
+const WRITE_SIGNALS: [(&str, u32); 3] = [("SIGPIPE", 13), ("SIGTTOU", 22), ("SIGXFSZ", 25)];
+
 /// What a `serve` over the stand-in left: its status, the lines of its
-/// standard output that hold a byte, its error stream, and each datagram
-/// that reached the notify socket.
+/// standard output that hold a byte, its error stream, each datagram that
+/// reached the notify socket, and the signals it ignored where the first
+/// datagram arrived, which a run that told nothing leaves unread.
 #[derive(Debug)]
 struct Served {
     status: Option<i32>,
     lines: Vec<String>,
     err: String,
     told: Vec<String>,
+    ignored: Option<u64>,
+}
+
+/// The signals the process `id` ignores, as the kernel records them: the
+/// `SigIgn` line of the process's `status` under `/proc`, in which bit
+/// `n - 1` stands for the signal of number `n`.
+fn ignores(id: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{id}/status"));
+    let status = status.expect("the process's status is read");
+    let set = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    let set = set.expect("the status holds its SigIgn line");
+    u64::from_str_radix(set.trim(), 16).expect("the set is hexadecimal")
 }
 
 /// Sends the process `id` the service manager's stop, SIGTERM, through the
@@ -170,8 +188,11 @@ fn stopped(id: u32) {
 /// this call's own, under the first free name of the abstract namespace
 /// among those of this process's id and a count, its standard output is a
 /// pipe that this call reads to its end, and the first datagram is answered
-/// with the stop. A run that told nothing is waited for with no stop: a
-/// start whose ready went unreported ends by itself.
+/// with the stop. The service's ignored signals are read at that datagram,
+/// ahead of the stop: the service sends it behind its signal setup and its
+/// `READY` line and stays up until the stop. A run that told nothing is
+/// waited for with no stop: a start whose ready went unreported ends by
+/// itself.
 ///
 /// Without `late`, the run's script is `inside`: the stand-in holds back
 /// its answer that standard output has room for a tenth of a second and
@@ -236,8 +257,10 @@ fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
         told.push(String::from_utf8_lossy(&datagram[..length]).into_owned());
         Some(told.len())
     };
+    let mut ignored = None;
     let status = loop {
         if heard(&manager) == Some(1) {
+            ignored = Some(ignores(unit.id()));
             stopped(unit.id());
         }
         let ended = unit.try_wait().expect("the service is waited for");
@@ -266,6 +289,7 @@ fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
         lines: lines.map(str::to_owned).collect(),
         err,
         told,
+        ignored,
     }
 }
 
@@ -347,16 +371,16 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// text and evaluates no expression of either language. The rows hold each
 /// constant's declaration and, for a member of the record, its use.
 const STATED: &str = "\
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: #define WINDOW 4
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->window = WINDOW;
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->fetch_window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
 native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
 net/session.rs :: pub const CONFIRM_REPEATS: u32 = 2; :: c_words.h :: #define CONFIRM_REPEATS 2
 native/hosted.rs :: const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2; :: c_words.h :: #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
 native/hosted.rs :: const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US; :: c_words.h :: #define BACKOFF_CEILING_US (4 * (BOOTSTRAP_ATTEMPTS + 1) * BOOTSTRAP_RETRY_US)
-native/hosted.rs :: const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US; :: c_words.h :: #define SILENCE_FLOOR_US UPLOAD_RETRY_US
+native/hosted.rs :: pub(crate) const SILENCE_FLOOR_US: u64 = 150_000; :: c_words.h :: #define SILENCE_FLOOR_US 150000
 net/driver/mod.rs :: pub(crate) const INVALIDATED_INBOX: u32 = 64; :: c_words.h :: #define INVALIDATED_INBOX 64
 host/keys.rs :: pub const EPOCH: u32 = 1; :: c_words.h :: #define EPOCH 1
 host/config.rs :: pub const FILE_BYTES: u64 = 64 << 10; :: c_words.h :: #define FILE_BYTES (64 << 10)
@@ -462,8 +486,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, bound, client, entries, keyed, probed,
-        ran, reload, scripted, served, shipped, symlink, valued,
+        OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound, client, entries,
+        keyed, probed, ran, reload, scripted, served, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -595,6 +619,9 @@ mod program {
         let up = ended("a hosted service holds the state directory's lock");
         assert_eq!(ran(client(), &words), up);
         scene.kept(&["bind.lock", "end"], "a hosted service is up");
+        // If a child inherits the open file description, `hosted.unlock()` releases the shared lock
+        // even while the child holds its descriptor.
+        hosted.unlock().expect("the lock is given back");
         drop(hosted);
         let all = ["bind.lock", "c_client.lock", "end", "ready", "requests"];
         fs::write(scene.state.join("ready"), "a record\n").expect("a record stands");
@@ -704,6 +731,36 @@ mod program {
         assert!(lined(&late), "the late line: {late:?}");
         assert!(recorded("ready=false"), "the late start's record: {late:?}");
         assert_eq!((late.status, late.err.as_str()), (Some(1), ""));
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A `serve` that is up ignores the three signals a write of its can
+    /// raise: SIGPIPE and SIGXFSZ, whose default action ends the process,
+    /// and SIGTTOU, whose default action stops it. The kernel's record of
+    /// the service is read where the service manager is told ready, behind
+    /// the service's signal setup and its `READY` line and ahead of the
+    /// stop. The stand-in set the three to their default actions at its
+    /// load, so the record shows what the service set. A service that
+    /// ignores SIGPIPE and SIGXFSZ alone shows SIGTTOU at its default
+    /// action there: its `READY` line, written from the background of a
+    /// terminal that has `TOSTOP` set, would stop it with the port held and
+    /// the service manager not told ready.
+    #[test]
+    fn a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let run = served(&scene, &service, None);
+        assert_eq!(
+            run.told,
+            ["READY=1"],
+            "premise: the service came up: {run:?}"
+        );
+        let ignored = run.ignored.expect("the read at the first datagram");
+        let left = WRITE_SIGNALS
+            .iter()
+            .filter(|(_, number)| ignored & (1 << (number - 1)) == 0);
+        let left: Vec<&str> = left.map(|(name, _)| *name).collect();
+        assert_eq!(left, [""; 0], "not ignored, of a SigIgn of {ignored:#x}");
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

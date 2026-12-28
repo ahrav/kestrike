@@ -334,6 +334,69 @@ fn a_start_reads_its_key_file_in_the_directory_its_walk_judged() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_start_reads_no_key_file_where_its_walk_holds_no_directory() {
+    let root = private_scratch("key-unheld");
+    let key = |path: &Path| {
+        let changed = [("--key-file", path.to_str().unwrap())];
+        let start = start_with("serve", &root.join("state"), ROUTED, &changed).1;
+        let loaded = credential_of(&start).map(|loaded| *loaded.key.bytes());
+        WALKED.set(None);
+        loaded
+    };
+    let unopened = Err("--key-file: File(Open)".to_owned());
+
+    let (keys, other) = (root.join("keys"), root.join("other"));
+    private_dir(&other);
+    key_file(&other, &format!("3089={}\n", "6c".repeat(32)));
+    let mut plain = std::fs::OpenOptions::new();
+    plain.write(true).create_new(true).mode(0o600);
+    plain.open(&keys).unwrap();
+    let path = keys.join("principal.key");
+    let spelled = |name: &str| PathBuf::from(format!("{}/{name}", keys.display()));
+    assert_eq!(key(&path), unopened, "a file where the directory stands");
+    let past = spelled("principal.key/");
+    assert_eq!(
+        key(&past),
+        unopened,
+        "a file there, and a name spelled past"
+    );
+    let (from, to, aside) = (other.clone(), keys.clone(), root.join("aside"));
+    behind_the_walk_of(&keys, move || {
+        std::fs::rename(&to, &aside).unwrap();
+        std::fs::rename(&from, &to).unwrap();
+    });
+    assert_eq!(key(&path), unopened, "a directory in the file's place");
+
+    for declined in [path.clone(), spelled("")] {
+        UNFOLLOWED.set(Some(libc::ELOOP));
+        assert_eq!(key(&declined), unopened, "{declined:?}: a declined lookup");
+        assert_eq!(UNFOLLOWED.take(), None, "the start made its lookup");
+    }
+    assert_eq!(key(&path), Ok([0x6C; 32]), "the path's own key");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_key_file_path_spelled_past_its_name_names_no_regular_file() {
+    let root = private_scratch("key-spelled");
+    let keys = root.join("keys");
+    private_dir(&keys);
+    let path = key_file(&keys, &format!("3089={}\n", "6b".repeat(32)));
+    let key = |path: &Path| {
+        let changed = [("--key-file", path.to_str().unwrap())];
+        let start = start_with("serve", &root.join("state"), ROUTED, &changed).1;
+        credential_of(&start).map(|loaded| *loaded.key.bytes())
+    };
+    for name in ["principal.key/", "principal.key/.", "absent/", "..", ""] {
+        let spelled = PathBuf::from(format!("{}/{name}", keys.display()));
+        let refused = Err("--key-file: File(Kind)".to_owned());
+        assert_eq!(key(&spelled), refused, "{spelled:?}");
+    }
+    assert_eq!(key(&path), Ok([0x6B; 32]), "the file by its name");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn heard_by<T>(step: impl FnOnce() -> T) -> (T, Vec<String>) {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let listener = Rc::clone(&heard);
@@ -704,7 +767,14 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
         let entry = client.bound.join("mappings");
         let inventory = mappings(false);
         inventory.write(&entry).unwrap();
-        let admit = || super::super::hosted::admitted_on(&Host::system(), &client.start, TRIES);
+        let admit = || {
+            super::super::hosted::admitted_on(
+                &Host::system(),
+                &client.start,
+                TRIES,
+                &mut Vec::new(),
+            )
+        };
         let stood = files(&client.state);
         assert!(!stood.is_empty(), "premise: an earlier start's records");
         let locks = || [&client.state, &client.bound].map(|held| held.join("bind.lock").exists());

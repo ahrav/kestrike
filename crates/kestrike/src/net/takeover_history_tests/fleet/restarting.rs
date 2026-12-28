@@ -285,6 +285,7 @@ pub(crate) struct RestartLog {
     /// around each run of an owner process, so the two agree when every request of an owner actor lies inside a
     /// logged incarnation.
     pub(crate) totals: Vec<((u32, Key), Sent)>,
+    pub(crate) last_dispatch: u64,
 }
 
 /// The recovery check and the store class a restart's report names for `refusal`.
@@ -754,6 +755,14 @@ impl Fleet<'_> {
         {
             let since = self.round - self.host_start;
             self.degraded.restarts.boots.push(since);
+        }
+    }
+
+    /// In a restart cell, `RestartLog::last_dispatch` records when the host loop last checked for a due rerun, in
+    /// rounds since `host_start`.
+    pub(super) fn restart_looked(&mut self) {
+        if self.config.scenario.restart_cell().is_some() {
+            self.degraded.restarts.last_dispatch = self.round - self.host_start;
         }
     }
 

@@ -81,7 +81,8 @@ fn the_fleet_control_ends_in_the_displaced_witness_violation() {
             required,
         };
         assert_eq!(terminal, violated, "root {root}");
-        let rule = "a standby's attach record returned its witness on a volume a flip displaced";
+        let rule =
+            rule!("a standby's attach record returned its witness on a volume a flip displaced");
         let code = failure_code(&Failure::Violation(Obligation::Contain, rule));
         assert_eq!(loaded.violation, Some(code), "root {root}");
     }
@@ -113,7 +114,7 @@ fn the_fleet_judgment_keeps_an_unformed_premise_apart_from_the_violation() {
         fired,
         required,
     };
-    let violation = Failure::Violation(Obligation::Contain, DISPLACED_WITNESS);
+    let violation = Failure::Violation(Obligation::Contain, rule!(DISPLACED_WITNESS));
     let violated = Some(Violated::Observed(violation.clone()));
     assert_eq!(
         judge(&ran(Some(violation), true)),
@@ -165,7 +166,10 @@ fn a_fleet_report_s_credit_maps_to_one_ending() {
     use super::super::cluster::{NO_EFFECT, UNSEEN};
     let rule = || Verdict::Fail(hosts::DISPLACED_WITNESS, "shard 4".into());
     let other = "a shard reached neither a serving owner nor a blocker";
-    let violation = Some(Failure::Violation(Obligation::Contain, DISPLACED_WITNESS));
+    let violation = Some(Failure::Violation(
+        Obligation::Contain,
+        rule!(DISPLACED_WITNESS),
+    ));
     let unsuccessful = |text| Some(Failure::Unsuccessful(text));
     assert_eq!(ending(false, false, Verdict::Pass), None);
     assert_eq!(ending(false, false, rule()), violation);

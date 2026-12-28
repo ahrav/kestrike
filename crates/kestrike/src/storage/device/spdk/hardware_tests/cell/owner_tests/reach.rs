@@ -109,8 +109,10 @@ const OTHER_ROOT_READS: usize = crate::failover::records::ROOT_UNITS as usize - 
 
 const _: () = assert!(OTHER_ROOT_READS == 6);
 
+const SECOND_NOMINAL_READS: usize = 2;
+
 /// The fixture makes a shard read due from poll `REOPENS - 1` of the warm wait, so poll `REOPENS` reopens the window.
-const REOPENS: usize = 24;
+const REOPENS: usize = 18 + 2 * OTHER_ROOT_READS;
 
 /// `polls` counts polls where the volume's readiness differs from `Closed`, even while the record window is closed. `read` indicates whether a shard read followed window expiry.
 struct Reopening {
@@ -660,7 +662,7 @@ fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls
 #[test]
 fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
-    const LOAD_POLLS: usize = 13 + OTHER_ROOT_READS;
+    const LOAD_POLLS: usize = 13 + 2 * OTHER_ROOT_READS;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -1009,7 +1011,7 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
     assert_eq!(
         whole.steps.len(),
-        77 + OTHER_ROOT_READS,
+        86 + 2 * OTHER_ROOT_READS + SECOND_NOMINAL_READS,
         "a run with no failure steps the rig as often as it did, its open included"
     );
     assert!(

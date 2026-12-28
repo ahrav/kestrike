@@ -30,10 +30,14 @@
 //!
 //! At an owner, `KESTRIKE_OWNER_KEYS` sets the room of its storage: the
 //! limit of its index's visible keys, with one object slot more in the
-//! volume, which maintenance keeps free. A storage of room `N` holds `N`
+//! volume, which maintenance keeps free. `N` is the most visible keys the
+//! storage can hold, an upper bound: a storage of room `N` holds up to `N`
 //! objects that are each published once, the owner's four records among
 //! them, where the volume's 64 MiB of payload and its watermarks hold their
-//! bytes; the start refuses a word that is no count or is below four. At `N`
+//! bytes, and in a room above 28 a bucket chain of its index that is full
+//! through its one overflow bucket, at 14 keys a bucket, can refuse a new
+//! key below `N`; the start refuses a word that is no count or is below
+//! four. At `N`
 //! objects every further fill is refused, a put of a held key among them,
 //! and maintenance evicts nothing to admit one, so a run that puts a held
 //! key again counts that put as one more object. Without the word the
@@ -149,7 +153,7 @@ const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
 /// The engine budget of the volume attach in the owner's start.
 const ATTACH_BUDGET: usize = 1 << 24;
-/// The client's silence after its first round, during which the owner drains on transmit reclamation alone.
+/// The client's silence after its first round, during which the owner drains while no datagram is delivered to it and its payload pool takes descriptors back, by the device's reclamation or by the transport's own release of one the device did not take.
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the client keeps fetching for the owner's close to meet GETs in flight.
 const TAIL: Duration = Duration::from_secs(900);
@@ -345,14 +349,30 @@ fn the_owner_s_room_is_absent_or_a_count_that_holds_its_records() {
 /// residents and one free slot, and a thirteenth key's reservation is
 /// refused by the index.
 ///
-/// Empty, a storage's free slots are its slot count: eight with no room, and
-/// nine at a room of eight, which is therefore not the storage of no room.
+/// Empty, a storage's free slots are its slot count, and its index's visible
+/// limit is its room's key count. The case reads both of the storage that
+/// `owner_storage` builds from the room that `room` returns for a word. No
+/// word gives the fixture's eight slots and eight keys. The word `8` gives
+/// nine slots and eight keys, so it is not the storage of no word. The word
+/// `256` gives 257 slots and 256 keys: a room above the twelve keys the case
+/// fills is read as its count and built with that count as the key limit.
 #[test]
 fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
     let slots =
         |storage: &Storage<TestPlatform>| storage.pool_report().unwrap().ledger.unwrap().slots;
-    assert_eq!(slots(&owner_storage(None)).free, 8);
-    assert_eq!(slots(&owner_storage(Some(8))).free, 9);
+    // The word as the environment holds it, the room it asks, and the empty storage's free slots and visible keys.
+    for (word, asked, free, visible) in [
+        (None, None, 8, 8),
+        (Some("8"), Some(8), 9, 8),
+        (Some("256"), Some(256), 257, 256),
+    ] {
+        let read = room(word.map(std::ffi::OsStr::new));
+        assert_eq!(read, asked, "the room of the word {word:?}");
+        let storage = owner_storage(read);
+        assert_eq!(slots(&storage).free, free, "the free slots of {word:?}");
+        let limit = storage.index_geometry().unwrap().shards()[0].visible;
+        assert_eq!(limit, visible, "the visible keys of {word:?}");
+    }
     let storage = owner_storage(Some(12));
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let capacity = RAW + HARDWARE_METADATA_UNITS as usize * crate::storage::IO_UNIT;
@@ -406,7 +426,10 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
 /// it publishes every record through the volume, writes the PUT a granted
 /// client sends to the volume, and serves them until its
 /// time passes, requiring, when it serves one client, that some request
-/// drained while no frame arrived, through transmit reclamation alone. It then closes once a request is
+/// drained while no datagram was delivered to the owner and a descriptor
+/// went back to the payload pool, by the device's reclamation or by the
+/// transport's own release of one the device did not take. It then closes
+/// once a request is
 /// live, meeting requests whose reads or device references are in flight,
 /// quiesces the controller to its stop, proves the
 /// controller's and the port's stops before undoing the registration,
@@ -490,6 +513,11 @@ fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
 
 impl CallerStage<TestPlatform> for Controller<'_> {
     type Error = String;
+
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
 
     /// A refused attach whose rollback ended its lease leaves the
     /// registration as it found it. One whose rollback detach the device
@@ -1043,7 +1071,7 @@ fn ends<'m, D: Datagrams<'m>>(
     );
 }
 
-/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the owner keeps a cancelled or timed-out GET active on its wire slot until its read drains and its terminal is sent, so a GET that reuses the slot sooner meets pressure until then.
+/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the CANCEL of a cancelled or timed-out GET frees its wire slot, and the GET's record keeps its table slot and its peer's share until its read drains, so a later GET can meet pressure until then.
 fn fetch_admitted<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     n: usize,
@@ -1558,12 +1586,19 @@ fn stopped(gone: &mut [bool; 2], served: &[u32; 2], at: usize, cycle: usize, why
 }
 
 /// Counts the owner's quiet drains: runs of polls that begin at a poll that
-/// received a frame and left requests live, receive no frame after, see a
-/// device return at one of their frameless polls, and end at the first poll
-/// that leaves no request live.
+/// received a frame and left requests live or, where no run stands, at a
+/// frameless poll that finds requests live, receive no frame after, read a
+/// return at one of their frameless polls, and end at the first poll
+/// that leaves no request live. A frame is a datagram the transport
+/// delivered to the owner at that poll, and a return is the flag the caller
+/// hands [`QuietDrains::observe`]. On the pair it is a rise of the payload
+/// pool's count of returns: a descriptor went back to the pool, by the
+/// device's reclamation or by the transport's own release of one the device
+/// did not take, a segment of a chain or the descriptor of a build that
+/// failed. In memory it is a fall of the references the link holds.
 #[derive(Default)]
 struct QuietDrains {
-    /// When the current run began, and whether a device returned a reference at one of its frameless polls.
+    /// When the current run began, and whether a return was read at one of its frameless polls.
     run: Option<(u64, bool)>,
     drains: u32,
 }

@@ -5,8 +5,12 @@ use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 
 use super::actuate::{Cell, take_over};
+use super::observe::S;
 use super::survey::state_of;
+use super::takeover_fence::{FRESH_US, nominating};
 use super::units::slot_host;
+
+const TICK_US: u64 = 10 * S;
 
 type Row = (ShardState, Option<Blocker>);
 
@@ -471,4 +475,170 @@ fn a_successor_at_the_unhealthy_count_on_a_full_volume_loses_its_attach_to_a_hos
         standby.is_some_and(|host| host != named && host != successor)
     };
     cell.run_until(8, succeeded);
+}
+
+fn nominated(cell: &mut Cell) -> Survey {
+    let entry = nominating(&cell.shard(1), FRESH_US);
+    let survey = cell.survey_of(|number| match number {
+        3 => vec![entry],
+        _ => Vec::new(),
+    });
+    cell.actuate(&survey);
+    cell.after_actuate();
+    survey
+}
+
+fn silent(survey: &Survey) -> Vec<u32> {
+    survey.silent().iter().map(|shard| shard.get()).collect()
+}
+
+fn first_silent(cell: &mut Cell, number: u32, ticks: usize) -> Option<u64> {
+    for _ in 0..ticks {
+        let at_us = cell.now_us;
+        if silent(&nominated(cell)).contains(&number) {
+            return Some(at_us);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_standby_at_the_count_whose_nomination_stands_keeps_its_role_for_one_takeover_s_bound() {
+    use crate::failover::zone_loop::UNWAITED;
+    let mut cell = ring(2);
+    declare(&mut cell, &[2, 3], Health::Unhealthy);
+    let started_us = cell.now_us;
+    let counted_us = started_us + 2 * TICK_US;
+    assert_eq!(
+        first_silent(&mut cell, 2, 3),
+        Some(counted_us),
+        "H2 nominates nothing: its third unhealthy report names it silent for shard 2"
+    );
+    let bound_us = cell.bounds.fence_us() + cell.bounds.silent_us();
+    assert_eq!(
+        bound_us,
+        960 * S,
+        "three detach settles of 300 s and one silent window of 60 s"
+    );
+    assert!(
+        cell.volume(1).ended(host(2)),
+        "H3's nomination ended the owner's attach"
+    );
+    let past_us = counted_us + bound_us + TICK_US;
+    assert_eq!(
+        first_silent(&mut cell, 1, 120),
+        Some(past_us),
+        "H3 keeps its role from its third unhealthy report to the first survey past the bound"
+    );
+    assert_eq!(standbys(&cell)[0], Some(3));
+    cell.run_until(20, |cell| standbys(cell)[0].is_some_and(|named| named != 3));
+
+    let mut taken = ring(2);
+    declare(&mut taken, &[2, 3], Health::Unhealthy);
+    let marked = |cell: &Cell| cell.volume(1).deposed(host(2)).is_some();
+    let mut reserved = Vec::new();
+    for _ in 0..90 {
+        let survey = nominated(&mut taken);
+        reserved.extend(steps(&survey).into_iter().filter(|&shard| shard == 1));
+        if marked(&taken) {
+            break;
+        }
+    }
+    assert!(marked(&taken), "the fence marks the owner inside the bound");
+    assert_eq!(silent(&nominated(&mut taken)), [0u32; 0]);
+    assert_eq!(take_over(&taken, 1), host(3));
+
+    let mut unwaited = ring(2);
+    declare(&mut unwaited, &[2, 3], Health::Unhealthy);
+    UNWAITED.set(true);
+    let counted = first_silent(&mut unwaited, 1, 3);
+    UNWAITED.set(false);
+    assert_eq!(
+        counted,
+        Some(unwaited.now_us - TICK_US),
+        "the control with no wait names H3 silent at its third unhealthy report"
+    );
+}
+
+#[test]
+fn a_standby_at_the_count_whose_process_stops_behind_the_owner_s_ended_attach_is_read_silent_one_standby_bound_behind_its_last_wait_entry()
+ {
+    let mut cell = ring(2);
+    declare(&mut cell, &[2, 3], Health::Unhealthy);
+    let counted_us = cell.now_us + 2 * TICK_US;
+    assert_eq!(first_silent(&mut cell, 2, 3), Some(counted_us));
+    assert!(
+        cell.volume(1).ended(host(2)),
+        "H3's nomination ended the owner's attach"
+    );
+    let bound_us = cell.bounds.standby_silent_us();
+    assert_eq!(
+        bound_us,
+        93 * S,
+        "the standby's wait of 63 s and one fresh window of 30 s"
+    );
+    cell.fixture.stopped.insert((3, 1));
+    let mut found = None;
+    for _ in 0..120 {
+        let at_us = cell.now_us;
+        let (survey, _) = cell.tick();
+        if silent(&survey).contains(&1) {
+            found = Some(at_us);
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        Some(counted_us + 100 * S),
+        "H3's last wait entry stands in the report of its third unhealthy survey; the first survey more than 93 s behind it reads H3 silent"
+    );
+    assert_eq!(standbys(&cell)[0], Some(3));
+    cell.run_until(20, |cell| standbys(cell)[0].is_some_and(|named| named != 3));
+    assert!(standbys(&cell)[0].is_some_and(|named| named != 3));
+}
+
+fn first_successor(omitted: bool) -> (Option<u64>, u64) {
+    use super::world::AttachFault;
+    let mut cell = ring(2);
+    declare(&mut cell, &[2, 3], Health::Unhealthy);
+    let counted_us = cell.now_us + 2 * TICK_US;
+    assert_eq!(first_silent(&mut cell, 2, 3), Some(counted_us));
+    assert!(
+        cell.volume(1).ended(host(2)),
+        "H3's nomination ended the owner's attach"
+    );
+    if omitted {
+        let refusals = [AttachFault::Refuse; 2048];
+        cell.fixture.world.faults.attach.extend(refusals);
+        let active = cell.shard(1).active;
+        let listed = super::directory::instance(3);
+        cell.fixture.world.detach(active, listed);
+    }
+    let bound_us = cell.bounds.fence_us() + cell.bounds.silent_us();
+    let past_us = counted_us + bound_us + TICK_US;
+    let mut first = None;
+    while cell.now_us <= past_us + 2 * TICK_US && first.is_none() {
+        let at_us = cell.now_us;
+        let (survey, _) = cell.tick();
+        let reserves =
+            |step: &Step| matches!(step, Step::Reserve { .. }) && step.shard().get() == 1;
+        let succeeded = survey.plan().steps.iter().any(reserves);
+        first = (succeeded || silent(&survey).contains(&1)).then_some(at_us);
+    }
+    (first, past_us)
+}
+
+#[test]
+fn a_standby_at_the_count_that_the_listing_omits_keeps_its_role_for_its_takeover_s_bound() {
+    let (listed, past_us) = first_successor(false);
+    assert_eq!(
+        listed,
+        Some(past_us),
+        "behind the owner's ended attach H3 keeps its role to the first survey past the bound"
+    );
+    let (omitted, _) = first_successor(true);
+    assert_eq!(
+        omitted, listed,
+        "a listing that omits H3 for 900 s takes nothing from that bound"
+    );
 }

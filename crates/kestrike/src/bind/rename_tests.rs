@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -159,6 +160,18 @@ impl Kernel for Reuse<'_> {
         Ok(run_once_finished(self, program, args, stdout))
     }
 
+    /// This kernel answers each listing itself, in [`run`](Self::run), from
+    /// its own devices and the fake kernel's one scripted table, which
+    /// nothing writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
@@ -178,6 +191,17 @@ impl Kernel for Reuse<'_> {
             }
             _ => self.inner.run(program, args, input),
         }
+    }
+
+    /// No process is started here, so no program holds the file: the run is [`run`](Self::run)'s.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        _: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        self.run(program, args, input)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

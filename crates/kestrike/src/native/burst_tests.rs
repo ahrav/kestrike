@@ -808,7 +808,7 @@ fn unaccepted_datagrams_hold_nothing_after_send() {
     assert_eq!(f.arena.report(PoolKind::ReadResponse).mismatched, 0);
 }
 
-/// After a native post that failed past its ownership point, the chain the device may hold is quarantined: its buffers and references stay held until the device returns it once, and the transport refuses later sends.
+/// After a native post that failed past its ownership point, the chain the device may hold is quarantined: its buffers and references stay held until the device returns it once, and the transport takes nothing of a later send, which it answers `RecoveryDue`.
 #[test]
 fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
     let mut f = fixture();
@@ -827,7 +827,7 @@ fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
         uncertain: true,
         ..MockPort::open()
     };
-    assert_eq!(f.burst.send(&[datagram; 3]), Ok(1));
+    assert_eq!(f.burst.send(&[datagram; 3]), Ok(2));
     assert!(f.burst.poisoned());
     let report = f.burst.report();
     assert_eq!((report.quarantined, report.ring_full), (1, 1));
@@ -836,12 +836,7 @@ fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
         2,
         "the accepted chain and the uncertain one stay held"
     );
-    assert_eq!(
-        f.burst.send(&[datagram]),
-        Err(DatagramError::Failed {
-            code: Some(libc::EIO)
-        })
-    );
+    assert_eq!(f.burst.send(&[datagram]), Err(DatagramError::RecoveryDue));
     f.burst.port_mut().complete();
     assert_eq!(
         held(f.arena, PoolKind::PacketHeader),
@@ -1571,7 +1566,7 @@ fn an_uncertain_post_with_nothing_accepted_holds_only_its_chain() {
                 uncertain: true,
                 ..MockPort::open()
             };
-            assert_eq!(f.burst.send(&[datagram; 3]), Ok(0));
+            assert_eq!(f.burst.send(&[datagram; 3]), Ok(1));
         }
         drop(retained);
         let report = f.burst.report();
@@ -2028,7 +2023,7 @@ fn a_pending_reset_recovers_in_place() {
     assert_eq!(containment.count(), 0);
 }
 
-/// An uncertain post's quarantined chain returns through the next turn's recovery, which clears the poison.
+/// An uncertain post returns the quarantined datagram in its count, as taken from the caller, and the quarantined chain returns through the next turn's recovery, which clears the poison. That recovery leaves the link up, so the reclaim that ran it reads as recovered until the next reclaim.
 #[test]
 fn an_uncertain_post_recovers_on_the_next_turn() {
     let mut f = fixture();
@@ -2043,12 +2038,25 @@ fn an_uncertain_post_recovers_on_the_next_turn() {
         uncertain: true,
         ..MockPort::open()
     };
-    assert_eq!(f.burst.send(&[datagram]), Ok(0));
+    assert_eq!(
+        f.burst.send(&[datagram]),
+        Ok(1),
+        "the count holds the quarantined datagram"
+    );
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 1);
     f.burst.reclaim();
     assert!(!f.burst.poisoned());
     assert_eq!(f.burst.report().recoveries, 1);
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 0);
+    assert!(
+        f.burst.recovered(),
+        "the reclaim whose recovery left the link up reads as recovered"
+    );
+    f.burst.reclaim();
+    assert!(
+        !f.burst.recovered(),
+        "the next reclaim, which recovers nothing, clears the answer"
+    );
 }
 
 /// Sends one datagram with `slices` retained payload slices, from one source buffer, into a port that takes nothing and reports the refused chain uncertain, keeping it only when `retain` is set.
@@ -2073,7 +2081,7 @@ fn send_uncertain(f: &mut Fixture, retain: bool, slices: usize) {
         port.accept = 0;
         port.uncertain = true;
         port.retain_uncertain = retain;
-        assert_eq!(f.burst.send(&[datagram]), Ok(0));
+        assert_eq!(f.burst.send(&[datagram]), Ok(1));
     }
     drop(retained);
     assert!(f.burst.poisoned());
@@ -2317,7 +2325,7 @@ fn reconciliation_settles_the_uncertain_chain_after_an_accepted_prefix() {
         port.accept = 1;
         port.uncertain = true;
         port.retain_uncertain = false;
-        assert_eq!(f.burst.send(&[datagram; 2]), Ok(1));
+        assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
     }
     drop(retained);
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 2);
@@ -2466,7 +2474,7 @@ fn resets_in_each_link_state() {
     let port = f.burst.port_mut();
     port.accept = 0;
     port.uncertain = true;
-    assert_eq!(f.burst.send(&[datagram]), Ok(0));
+    assert_eq!(f.burst.send(&[datagram]), Ok(1));
     f.burst.port_mut().reset = true;
     f.burst.reclaim();
     assert_eq!(
@@ -4178,9 +4186,7 @@ impl Driver {
             let expected = if link != Link::Up {
                 Err(DatagramError::Closed)
             } else {
-                Err(DatagramError::Failed {
-                    code: Some(libc::EIO),
-                })
+                Err(DatagramError::RecoveryDue)
             };
             assert_eq!(outcome, expected, "P18 an inert send's result");
             assert_eq!(
@@ -4319,16 +4325,16 @@ impl Driver {
             "P3 the device accepted exactly the model's prefix, in order"
         );
         let uncertain = knobs.uncertain && accepted < ready;
+        let first = accepted + usize::from(uncertain);
         let expected_outcome = if ready == 0 && built > 0 {
             Err(DatagramError::Failed {
                 code: Some(prepare_error),
             })
         } else {
-            Ok(accepted)
+            Ok(first)
         };
         assert_eq!(outcome, expected_outcome, "P22 the result variant");
         expected.sent += accepted as u64;
-        let first = accepted + usize::from(uncertain);
         expected.ring_full += (ready - first) as u64;
         expected.prepare_refused += u64::from(ready < built);
         expected.quarantined += u64::from(uncertain);
@@ -5105,7 +5111,7 @@ fn a_source_frees_once_both_owner_and_device_released_it_in_either_order() {
     d.quiesce();
 }
 
-/// An uncertain post after an accepted prefix of two quarantines exactly the two-piece third chain: one quarantine, three header buffers held, and later sends fail with `EIO` without a port call. The proven stop settles it once, as returned when the device took it, whether it returned before the stop, at the stop or inside the burst, where the record saw no token, and as released when the device never took it; the released case leaves nothing held, so the recorded set was the chain.
+/// An uncertain post after an accepted prefix of two quarantines exactly the two-piece third chain: one quarantine, three header buffers held, and later sends are answered `RecoveryDue` without a port call. The proven stop settles it once, as returned when the device took it, whether it returned before the stop, at the stop or inside the burst, where the record saw no token, and as released when the device never took it; the released case leaves nothing held, so the recorded set was the chain.
 #[test]
 fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
     for (retain, free, early, released) in [
@@ -5127,7 +5133,7 @@ fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
             free,
             ..Knobs::OPEN
         };
-        assert_eq!(d.send(&plans, knobs), Ok(2));
+        assert_eq!(d.send(&plans, knobs), Ok(3));
         assert!(d.f.burst.poisoned());
         assert_eq!(d.f.burst.report().quarantined, 1);
         assert_eq!(
@@ -5137,9 +5143,7 @@ fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
         );
         assert_eq!(
             d.send(&plans[..1], Knobs::OPEN),
-            Err(DatagramError::Failed {
-                code: Some(libc::EIO)
-            })
+            Err(DatagramError::RecoveryDue)
         );
         if early {
             d.complete();
@@ -5291,7 +5295,7 @@ fn every_transmit_branch_allocates_nothing() {
             port.retain_uncertain,
             port.free_uncertain,
         ) = (1, true, retain, free);
-        assert_eq!(f.burst.send(&[good, good, good]), Ok(1));
+        assert_eq!(f.burst.send(&[good, good, good]), Ok(2));
         assert!(f.burst.send(&[good]).is_err(), "poisoned");
         assert_eq!(
             crate::instrument::allocations(),

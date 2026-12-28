@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-agent-probe-reply-bound-to-its-request-answering-probers-keep-a-place",
+  "kind": "contract-change",
+  "changed": "The invariant of agent-probe-reply-bound-to-its-request in verification/obligations.json, with Agent::probers, Agent::request and Agent::sync in crates/kestrike/src/host/agent.rs. It states whom a probe request goes to: first the probers whose DEAD answer to the last request about the suspect the detector took, one per partition and at most the quorum's count, then the other candidates by groups, the hosts of a partition that the directory of the last accepted sync lists retired as a group of their own behind the others, with the bound that follows and the time the rotation still takes to reach a prober that has not answered.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "agent-probe-reply-bound-to-its-request",
+    "reason": "Its invariant states the new selection and its bound, and lists the cases: host::agent::tests::a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_each_of_two_partitions nominates by 290 for every pair of places of two answering probers among 30 silent hosts, which the rotation without kept places fails for 80 of the 256 pairs; host::agent::tests::a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind holds the hand-worked recipients of nine histories and of a first request behind a second directory of the version in force; host::agent::tests::requests_beside_two_kept_probers_still_ask_every_other_host holds the rotation beside two kept places."
+  }
+}

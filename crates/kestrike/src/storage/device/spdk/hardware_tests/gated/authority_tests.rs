@@ -9,19 +9,22 @@ use super::super::cell::inputs::{Reader, placed};
 use super::super::cell::owner::{Opened, Overlap};
 use super::super::cell::rules::OPENED_FRESH;
 use super::authority::{
-    ATTACHMENT, INSTANCE, QUIET, Unlaid, VOLUME, based, held_by, held_synced, holder_synced,
-    inputs, laid, locked, prepared, prepared_by, reason, record, stated, stated_by, unlocked,
+    ATTACHMENT, Assigned, INSTANCE, QUIET, Unlaid, VOLUME, ZONE, assigned, based, held_by,
+    held_synced, holder_synced, inputs, inputs_for, laid, locked, prepared, prepared_as,
+    prepared_by, reason, record, stated, stated_by, unlocked, zoned,
 };
 use super::commands::local_records;
 use super::commands_tests::custody::Cycle;
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
-use crate::bind::FreshRecords;
-use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
+use super::owner_tests::{Doubled, Run, entry as device, rig, shape, tenured_by};
+use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup};
 use crate::bind::fixture::{Live, in_own_working_directory};
+use crate::bind::{DeviceKind, FreshRecords, Mappings, identity_reach};
+use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::LocalRecords;
 use crate::failover::record::{LocalRecord, RecordError};
+use crate::failover::records::Reach;
 use crate::failover::restart::{Local, LocalSource};
 use crate::storage::gate_fixture;
 use crate::storage::owner_fixture::TestPlatform;
@@ -404,11 +407,14 @@ fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
         worded(&mut cycle, &words);
         let why = stated(&cycle.var()).unwrap_err();
         let name = Reader::name(named);
-        assert!(why.starts_with(&name), "{row:?}: {why}");
-        assert!(
-            why == name || text.contains(&why),
-            "{row:?}: the case's own text states the rule of {why}"
-        );
+        let given = words.iter().find(|(short, _)| *short == named);
+        match given.and_then(|(_, word)| *word) {
+            None => assert_eq!(why, format!("{name} is not set"), "{row:?}"),
+            Some(_) => assert!(
+                why.starts_with(&name) && text.contains(&why),
+                "{row:?}: the case's own text states the rule of {why}"
+            ),
+        }
         let root = (own_euid(), (0, &host));
         assert_eq!(prepared(&cycle.var(), root, &mut out), 2, "{row:?}");
         assert!(untouched(), "{row:?}");
@@ -425,7 +431,8 @@ fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
     let root = (own_euid(), (0, &host));
     let stated_name = Reader::name("STATE");
     let given = cycle.vars.remove(&stated_name).unwrap();
-    assert_eq!(stated(&cycle.var()), Err(stated_name.clone()));
+    let unset = format!("{stated_name} is not set");
+    assert_eq!(stated(&cycle.var()), Err(unset));
     assert_eq!(prepared(&cycle.var(), root, &mut out), 2, "no state word");
     // `<state>/owner.sock` fits a Unix socket address at 107 bytes and not at 108.
     let room = cycle.state.parent().unwrap().to_owned();
@@ -440,7 +447,8 @@ fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
         let expected = if fits {
             Ok(deep.clone())
         } else {
-            Err(stated_name.clone())
+            let rule = "a directory whose owner.sock path fits a Unix socket address: that path is 108 bytes, and an address takes at most 107 bytes with no NUL byte";
+            Err(format!("{stated_name}: {}: {rule}", deep.display()))
         };
         assert_eq!(read, expected, "{length}");
         if !fits {
@@ -621,9 +629,15 @@ fn prepare_locks_and_lays_in_the_directory_it_holds_whatever_its_path_names_behi
         held_by(&moved, own_euid(), &classifier).map(drop)
     };
     assert_eq!(classified(Overlap::Apart), Ok(()));
-    assert_eq!(classified(Overlap::Overlapping), Err(stated_name.clone()));
+    let apart = "a directory apart from the device directory /var/lib/kestrike-cell: none at, inside or holding it";
+    let overlapping = format!("{stated_name}: {}: {apart}", moved.display());
+    assert_eq!(classified(Overlap::Overlapping), Err(overlapping));
     let unread = Overlap::StateUnread(std::io::ErrorKind::PermissionDenied);
-    assert_eq!(classified(unread), Err(stated_name));
+    let unresolved = format!(
+        "{stated_name}: {}: a path that resolves: the read gave PermissionDenied",
+        moved.display()
+    );
+    assert_eq!(classified(unread), Err(unresolved));
     let unread = Overlap::DeviceUnread(std::io::ErrorKind::PermissionDenied);
     let view = "device-directory view PermissionDenied".to_owned();
     assert_eq!(classified(unread), Err(view));
@@ -794,7 +808,9 @@ fn the_hold_syncs_behind_its_checks_the_holders_of_the_directory_it_opened() {
     led(&first);
     let refusing = |_: &Path| Overlap::Overlapping;
     let refused = held_synced(&path, own_euid(), &refusing, &mut sync).map(drop);
-    assert_eq!(refused, Err(Reader::name("STATE")));
+    let apart = "a directory apart from the device directory /var/lib/kestrike-cell: none at, inside or holding it";
+    let overlapping = format!("KESTRIKE_CELL_STATE: {}: {apart}", path.display());
+    assert_eq!(refused, Err(overlapping));
     assert_eq!(seen.take(), Vec::new(), "a refused hold syncs nothing");
 }
 
@@ -877,7 +893,8 @@ fn the_hold_refuses_a_route_another_user_can_retarget_into_a_private_directory()
 /// An exit of 1 sends the cell to a wipe only with what the wipe waits for, which this case states in words of
 /// its own and not through the constant the reasons share: no command or owner uses the state directory, the
 /// device of an earlier cycle is confirmed handed back, by a `stop` that ended with 0 or by a directory with no
-/// mappings record, and a custody mark of this boot is answered by a reboot and cleared by no wipe. Each reason
+/// mappings record, and a custody mark of this boot is answered by a reboot or by a `start` whose owner makes
+/// the proof of a quiet controller, and cleared by no wipe. Each reason
 /// of a refused lay that names a wipe ends with all of it, and the guide states all of it for the step `wipe`
 /// and again where it sends an exit of 1 to that step. The words for a held owner lock name the holder, send the
 /// cell to the cell's `stop` for an owner, name no kill, and tell the cell to wipe nothing while the lock is
@@ -898,7 +915,8 @@ fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a
     let waits = "only once no command or owner still uses the state directory and the device of an earlier \
                  cycle is confirmed handed back, by a stop of the cell that ended with 0 or by a directory \
                  that holds no mappings record; a custody mark of this boot is no wipe's to clear, and the \
-                 cell answers it with a reboot";
+                 cell answers it with a reboot or with a start whose owner makes the proof of a quiet \
+                 controller";
     let causes = [
         Unlaid::Directory,
         Unlaid::Standing,
@@ -924,7 +942,9 @@ fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a
         "a stop whose release did not free the device ends with 1 behind its unit's end and keeps the \
          mappings record for its next run"
             .to_owned(),
-        "where a custody mark of this boot holds stop at 1 it reboots the host first".to_owned(),
+        "where a custody mark of this boot holds stop at 1 it first reboots the host, or runs a start whose \
+         owner makes that proof"
+            .to_owned(),
         "stop's handback of the device is another act than release".to_owned(),
         "the owner lock: WouldBlock, shows a command or an owner that holds the directory: the cell \
          waits for that command, or ends that owner with the cell's stop, and wipes nothing while it \
@@ -1078,4 +1098,248 @@ fn the_successor_s_prepare_lays_the_record_under_the_key_of_the_second_attach_en
         1,
         "a second run"
     );
+}
+
+const KEYS: [[u8; 32]; 2] = [[7; 32], [9; 32]];
+
+fn wiped_for(kind: DeviceKind) -> Setup {
+    let setup = unlaid();
+    for name in ["host.key", "assignment"] {
+        std::fs::remove_file(setup.state.join(name)).unwrap();
+    }
+    let mappings = Mappings {
+        nvme: Some(device(kind)),
+        ..crate::bind::mappings_tests::sample(None)
+    };
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    setup
+}
+
+/// `signed_for` states the zone that `Placement` answers, under the reach of `kind`'s mapped identity.
+fn signed_for(kind: DeviceKind) -> Assigned {
+    let mapped = device(kind);
+    let reach = identity_reach(mapped.kind, mapped.pci);
+    Assigned::new("us-east-1a".to_owned(), reach).expect("a zone under a single-host reach")
+}
+
+fn files(setup: &Setup) -> [std::path::PathBuf; 3] {
+    ["host.key", "assignment", "authority"].map(|name| setup.state.join(name))
+}
+
+/// A reader must see `authority` only after both `host.key` and `assignment` are in place.
+#[test]
+fn a_single_host_prepare_cut_between_two_writes_lays_all_three_files_at_its_next_run() {
+    for (kind, cut) in [
+        (DeviceKind::Nvme, 2),
+        (DeviceKind::Nvme, 3),
+        (DeviceKind::Hdd, 2),
+        (DeviceKind::Hdd, 3),
+    ] {
+        let row = format!("{kind:?}, a cut at write {cut}");
+        let mut setup = wiped_for(kind);
+        let lay = record(sample().binding().clone(), own());
+        let signed = signed_for(kind);
+        let mut outcomes = vec![(RecordStep::Create, Scripted::Pass); cut - 1];
+        outcomes.push((RecordStep::Create, Scripted::Errno(libc::EIO)));
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let ended = assigned(&mut setup.lock, &lay, (&signed, &KEYS[0]));
+        assert!(taken_failure(), "{row}: the run reaches the write");
+        match cut {
+            2 => assert!(
+                matches!(&ended, Err(Unlaid::Unassigned(what)) if what.starts_with("assignment: ")),
+                "{row}: {ended:?}"
+            ),
+            _ => assert_eq!(ended, Err(Unlaid::Unwritten("DurableWrite".to_owned()))),
+        }
+        assert!(!setup.state.join("authority").exists(), "{row}");
+        let tenured = opened(&setup, own());
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, "local"),
+            "{row}: {tenured:?}"
+        );
+        assert_eq!(
+            assigned(&mut setup.lock, &lay, (&signed, &KEYS[1])),
+            Ok(()),
+            "{row}"
+        );
+        let files = files(&setup);
+        let owner = std::fs::metadata(&setup.state).unwrap().uid();
+        for file in &files {
+            let meta = std::fs::symlink_metadata(file).unwrap();
+            assert_eq!(
+                (meta.mode() & 0o7777, meta.uid()),
+                (0o600, owner),
+                "{row}: {file:?}"
+            );
+        }
+        assert_eq!(std::fs::read(&files[0]).unwrap(), KEYS[1], "{row}");
+        let admitted = setup.lock.prepare_authority(setup.host(), &Placement);
+        assert_eq!(
+            admitted.map(|authority| authority.pair()),
+            Ok(own()),
+            "{row}"
+        );
+        let stood = files
+            .each_ref()
+            .map(|file| (entry(file), std::fs::read(file).unwrap()));
+        let again = assigned(&mut setup.lock, &lay, (&signed, &KEYS[0]));
+        let standing = Unlaid::Standing("a record that reads".to_owned());
+        assert_eq!(again, Err(standing), "{row}");
+        let stands = files
+            .each_ref()
+            .map(|file| (entry(file), std::fs::read(file).unwrap()));
+        assert_eq!(stands, stood, "{row}");
+    }
+}
+
+#[test]
+fn the_laid_assignment_names_the_binding_the_zone_and_incarnation_1_and_states_an_attached_volume_kept()
+ {
+    let lay = record(sample().binding().clone(), own());
+    let rows = [
+        (DeviceKind::Nvme, Reach::Instance, None),
+        (DeviceKind::Hdd, Reach::Attached, Some(false)),
+    ];
+    for (kind, reach, kept) in rows {
+        let mut setup = wiped_for(kind);
+        let signed = signed_for(kind);
+        let stated = Assigned::new("us-east-1a".to_owned(), reach);
+        assert_eq!(Some(&signed), stated.as_ref(), "{kind:?}: premise");
+        assert_eq!(assigned(&mut setup.lock, &lay, (&signed, &KEYS[0])), Ok(()));
+        let verified = setup.lock.verified_assignment().unwrap();
+        let read = verified.fields();
+        let binding = sample().binding().clone();
+        assert_eq!(
+            (&read.instance, &read.volume, &read.attachment),
+            (&binding.instance, &binding.volume, &binding.attachment),
+            "{kind:?}"
+        );
+        assert_eq!(
+            (read.az.as_str(), read.incarnation.get()),
+            ("us-east-1a", 1)
+        );
+        assert_eq!(read.delete_on_termination, kept, "{kind:?}");
+        let admitted = setup.lock.prepare_authority(setup.host(), &Placement);
+        assert_eq!(
+            admitted.map(|authority| authority.pair()),
+            Ok(own()),
+            "{kind:?}"
+        );
+    }
+    let refused = [
+        (
+            DeviceKind::Hdd,
+            Assigned::new("us-east-1a".to_owned(), Reach::Instance),
+            AdmissionError::DeleteOnTermination,
+        ),
+        (
+            DeviceKind::Nvme,
+            Assigned::new("us-east-1b".to_owned(), Reach::Instance),
+            AdmissionError::Az,
+        ),
+    ];
+    for (kind, signed, refusal) in refused {
+        let signed = signed.expect("a zone under a single-host reach");
+        let mut setup = wiped_for(kind);
+        assert_eq!(assigned(&mut setup.lock, &lay, (&signed, &KEYS[0])), Ok(()));
+        let admitted = setup.lock.prepare_authority(setup.host(), &Placement);
+        assert_eq!(admitted.map(drop), Err(refusal), "{kind:?}");
+    }
+}
+
+#[test]
+fn the_single_host_command_reads_the_zone_ahead_of_its_lock_and_prints_what_it_signed() {
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    let _live = Live::enter();
+    let words = taken();
+    let [instance, volume, attachment] = words.each_ref().map(String::as_str);
+    let root = (own_euid(), (0, &host));
+    let keys = KEYS.map(|key| move || Some(key));
+    let undrawn = || None;
+    let rows = [
+        (Reach::Attached, "false, stated and not read"),
+        (Reach::Instance, "unstated"),
+    ];
+    for (reach, stated) in rows {
+        let mut cycle = Cycle::new();
+        handed(&mut cycle, [instance, volume, attachment]);
+        wiped(&mut cycle);
+        let entries = |cycle: &Cycle| {
+            let names = std::fs::read_dir(&cycle.state).unwrap();
+            let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let mut out = Vec::new();
+        for zone in [None, Some(""), Some("US-EAST-1A"), Some("us east")] {
+            worded(&mut cycle, &[(ZONE, zone)]);
+            let refused = zoned(&cycle.var(), reach).unwrap_err();
+            assert!(
+                refused.starts_with(&Reader::name(ZONE)),
+                "{zone:?}: {refused}"
+            );
+            let single = Some((reach, &keys[0] as &dyn Fn() -> Option<[u8; 32]>));
+            let exit = prepared_as(&cycle.var(), single, root, &mut out, &placed);
+            assert_eq!(exit, 2, "{zone:?}");
+            assert!(entries(&cycle).is_empty() && out.is_empty(), "{zone:?}");
+        }
+        worded(&mut cycle, &[(ZONE, Some("us-east-1a"))]);
+        let single = Some((reach, &undrawn as &dyn Fn() -> Option<[u8; 32]>));
+        let exit = prepared_as(&cycle.var(), single, root, &mut out, &placed);
+        assert_eq!(exit, 1, "{reach:?}: a key that does not draw");
+        assert!(entries(&cycle).is_empty() && out.is_empty(), "{reach:?}");
+        let single = Some((reach, &keys[0] as &dyn Fn() -> Option<[u8; 32]>));
+        let exit = prepared_as(&cycle.var(), single, root, &mut out, &placed);
+        assert_eq!(exit, 0, "{reach:?}");
+        assert_eq!(
+            entries(&cycle),
+            ["assignment", "authority", "bind.lock", "host.key"],
+            "{reach:?}"
+        );
+        let line = std::str::from_utf8(&out).unwrap();
+        let object = line.strip_prefix("\nAUTHORITY ").unwrap();
+        let object = object.strip_suffix('\n').unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(object).unwrap(),
+            serde_json::json!({
+                "instance": instance,
+                "volume": volume,
+                "attachment": attachment,
+                "zone": "us-east-1a",
+                "delete_on_termination": stated,
+            }),
+            "{reach:?}"
+        );
+        let names = ["host.key", "assignment", "authority"];
+        let read = |cycle: &Cycle| names.map(|name| std::fs::read(cycle.state.join(name)).unwrap());
+        let (stood, printed) = (read(&cycle), out.clone());
+        assert_eq!(stood[0], KEYS[0], "{reach:?}");
+        let single = Some((reach, &keys[1] as &dyn Fn() -> Option<[u8; 32]>));
+        let exit = prepared_as(&cycle.var(), single, root, &mut out, &placed);
+        assert_eq!(exit, 1, "{reach:?}: a second run");
+        assert_eq!((read(&cycle), &out), (stood, &printed), "{reach:?}");
+    }
+    for (zone, reach) in [
+        ("us-east-1a", Reach::Shared),
+        ("US-EAST-1A", Reach::Instance),
+    ] {
+        assert_eq!(
+            Assigned::new(zone.to_owned(), reach),
+            None,
+            "{zone} {reach:?}"
+        );
+    }
+    let (single, shared) = (inputs_for(true), inputs());
+    let zone = Reader::name(ZONE);
+    assert!(single.contains(&zone) && single.contains("four variables"));
+    assert!(!shared.contains(&zone) && shared.contains("three variables"));
 }

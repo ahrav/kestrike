@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-closed-gates-rule-reads-the-tools-crate-s-tests",
+  "kind": "contract-change",
+  "changed": "The closed-gates rule of crates/kestrike/src/gates_closed_tests.rs reads each Rust file under crates/kestrike-tools/tests beside the files it read, and holds such a file as one that can set a cfg for a build, since that crate's cases start builds. The invariants of a-lab-qualification-admits-a-lab-host-alone and of a-lab-cfg-without-its-setter-s-marker-fails-the-kernel-build each gain that directory among the files that hold the lab cfg's name, or the lab guard's marker, nowhere beyond the exceptions the invariant names, and each names the one test of that directory that holds the name as text its cases compare, crates/kestrike-tools/tests/rust_lane_text.rs, among the Rust sources that hold it. The transition of each record names a test of crates/kestrike-tools among the files whose change it covers. The rule's other clauses and its closed forms read the files of that directory as they read every Rust source. Every clause on the files the rule read before stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-lab-cfg-without-its-setter-s-marker-fails-the-kernel-build",
+    "reason": "A test of the tools crate that starts a build with the lab cfg and the lab guard's marker stood outside what the rule read, so neither record held it. Each record now holds the tests of that crate to the absence of its name, the one listed test apart, with a control of the planted case that plants a build start in a test of that crate: one with the cfg's name for the record on the lab constructors and one with the marker's name for the record on the lab guard."
+  }
+}

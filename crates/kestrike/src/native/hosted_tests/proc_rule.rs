@@ -69,7 +69,8 @@ fn client_under_escaped_names() -> (Client, Mappings) {
 #[test]
 fn a_start_refuses_a_proc_file_system_that_the_mount_table_spells_in_another_case() {
     let client = Client::new("serve", false);
-    let admit = |host: &Host| admitted_on(host, &client.start, Duration::ZERO).map(drop);
+    let admit =
+        |host: &Host| admitted_on(host, &client.start, Duration::ZERO, &mut Vec::new()).map(drop);
     let proc =
         "is an entry of a proc file system, which names another directory to another process";
     let stood = files(&client.state);
@@ -137,7 +138,7 @@ fn a_start_admits_a_path_whose_proc_mount_a_later_mount_covers() {
             named,
             "premise: {covered}: the table names a proc mount at {at:?}: {mounts:?}"
         );
-        let started = admitted_on(&host, &client.start, Duration::ZERO);
+        let started = admitted_on(&host, &client.start, Duration::ZERO, &mut Vec::new());
         let (_locks, given, run) = started.unwrap_or_else(|refused| panic!("{covered}: {refused}"));
         assert_eq!(given, inventory, "{covered}: the inventory");
         let hyphens = [8, 13, 18, 23];
@@ -172,7 +173,7 @@ fn a_start_admits_its_paths_on_a_host_whose_mount_table_cannot_be_read() {
     };
     let unread = host.proc_mounts().is_err();
     assert!(unread, "premise: the host's mount table is unreadable");
-    let started = admitted_on(&host, &client.start, Duration::ZERO);
+    let started = admitted_on(&host, &client.start, Duration::ZERO, &mut Vec::new());
     let (_locks, given, _) = started.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(given, inventory, "the inventory");
     assert_eq!(names(&client.state), ["bind.lock"], "the records");

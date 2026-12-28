@@ -7,22 +7,29 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::failover::evidence::Pair;
+use crate::failover::identity::Exhid;
+use crate::failover::route::HighWater;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{ClientConfig, ClientError, SessionState};
 use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
-    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, Slot, Standing,
-    key_number, routes_needed, slots_stand,
+    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, SessionPolicy,
+    Slot, Standing, key_number, routes_needed, slots_stand,
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, Status};
 use crate::net::link::{LinkEnd, Net, network};
 use crate::net::memory::sources;
+use crate::net::owner_tenure_tests::{
+    install_deposed_view_of, install_flipped_view_of, install_retired_view_of,
+    install_returned_view_of, install_view_of,
+};
 use crate::net::owner_tests::{
     Mux, OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload,
 };
-use crate::net::ownership::Shard;
+use crate::net::ownership::{ActivatedEpoch, OwnershipBody, Shard, Tenure, VolumeState};
 use crate::net::packet::{PacketPool, test_arena};
 use crate::net::put_tests::{Controls, Scoped, dropped_unrun};
 use crate::net::rules::Message;
@@ -48,6 +55,18 @@ const SHARDS: [u32; 2] = [7, 9];
 
 fn shard(number: u32) -> Shard {
     Shard::new(number).expect("a nonzero shard number")
+}
+
+/// The low byte of `endpoint`, the shard number, and the generation determine the reservation host ID. Relaunching the attachment preserves its ID even if the attempt count changes.
+fn attachment(endpoint: usize, (number, generation, _): Tenured) -> Pair {
+    let mut id = [0xE0; 16];
+    id[1] = endpoint as u8;
+    id[4..8].copy_from_slice(&number.to_le_bytes());
+    id[8..].copy_from_slice(&generation.to_le_bytes());
+    Pair {
+        exhid: Exhid::new(id).expect("a nonzero host ID"),
+        key: crate::storage::gate_fixture::own().key,
+    }
 }
 
 /// One endpoint of a scene: the link to its address, the owner that stands there, and what the link carried toward it.
@@ -112,6 +131,19 @@ fn owners_of(
     homes: usize,
     body: impl FnOnce(Owners<'_>),
 ) {
+    owners_with(POLICY, &[], table, seed, slots, (endpoints, homes), body);
+}
+
+/// The scene of [`owners_of`], with the fetch and the upload retry interval of each endpoint's client that `retries` names, in endpoint order; an endpoint it names none for keeps the fixtures' intervals.
+fn owners_with(
+    policy: SessionPolicy,
+    retries: &[(u64, u64)],
+    table: u32,
+    seed: u64,
+    slots: &[Slot<'_>],
+    (endpoints, homes): (usize, usize),
+    body: impl FnOnce(Owners<'_>),
+) {
     let _sessions = crate::storage::restart_sessions();
     let homes: Vec<_> = (0..homes).map(|at| home(seed + at as u64)).collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
@@ -165,12 +197,16 @@ fn owners_of(
             .collect(),
         routes: routes.clone(),
     };
-    let clients = vec![client_config(0); endpoints];
+    let mut clients = vec![client_config(0); endpoints];
+    for (client, &(fetch, upload)) in clients.iter_mut().zip(retries) {
+        (client.fetch.retry_us, client.upload.retry_us) = (fetch, upload);
+    }
     let config = DriverConfig {
         clients: &clients,
         entries: table,
         slots,
         key_function: key_number,
+        policy,
         ..config()
     };
     let mut drawn = 0;
@@ -244,12 +280,17 @@ impl Owners<'_> {
 
     /// Starts an owner at `endpoint` under a session of `tenured`'s shard and tenure, over a spare storage and from a boot nonce of its own, with a fenced coverage of its tenure, so it acknowledges an INVALIDATE.
     fn launch(&mut self, endpoint: usize, tenured: Tenured) {
+        self.launch_as(endpoint, tenured, attachment(endpoint, tenured));
+    }
+
+    /// [`launch`](Self::launch) with a token that carries `pair`.
+    fn launch_as(&mut self, endpoint: usize, tenured: Tenured, pair: Pair) {
         let home = self.homes.pop().expect("a spare storage");
         let nonce = 0xA0 + self.launched;
         self.launched += 1;
         let cell = &mut self.cells[endpoint];
         let (owner, control, coverage) =
-            launched(home, tenured, cell.receive, &cell.address, nonce);
+            launched(home, (tenured, pair), cell.receive, &cell.address, nonce);
         cell.coverage = Some(coverage);
         (cell.owner, cell.control) = (Some(owner), Some(control));
     }
@@ -420,7 +461,7 @@ impl Owners<'_> {
 /// An owner started under a session of `tenured`'s shard and tenure over the spare `home`, at another end of `address`, from the boot nonce of byte `nonce`, with a fenced coverage of its tenure, so it acknowledges an INVALIDATE. Returns the owner, its device's control and the coverage's store client.
 pub(super) fn launched<'s, 'm>(
     (storage, buffers): (&'s Storage<TestPlatform>, Scoped<'m>),
-    (number, generation, attempts): (u32, u64, u32),
+    ((number, generation, attempts), pair): (Tenured, Pair),
     receive: &'m PacketPool<'m>,
     address: &LinkEnd<'m>,
     nonce: u8,
@@ -430,7 +471,9 @@ pub(super) fn launched<'s, 'm>(
     StoreClient<Shared, MemLog>,
 ) {
     let session = crate::storage::session_on(shard(number), generation, attempts);
-    let authority = ServingAuthority::fixture_under(session).laid_out(prefix_layout(storage));
+    let limits = crate::storage::gate_fixture::limits();
+    let authority = ServingAuthority::fixture_pair_under(limits, session, pair)
+        .laid_out(prefix_layout(storage));
     let device = buffers.device_attached(storage, media(MEDIA), authority);
     let (mut owner, control) = crate::net::put_tests::start_on(
         device,
@@ -462,6 +505,49 @@ fn two_slots() -> [Slot<'static>; 2] {
         shard: shard(SHARDS[at as usize]),
         endpoints: if at == 0 { &[0] } else { &[1] },
     })
+}
+
+/// THE LEAST OVER THE ENDPOINTS: a turn that left an INVALIDATE unsent at each of two endpoints whose clients' intervals differ returns its time plus the lesser interval. Endpoint 0's client holds 3,000 microseconds for both retry intervals and endpoint 1's a fetch retry interval of 1,000, so their intervals are 3,000 and 1,000. Both owners hold a session and then take no turn, and every send call toward either would block. One invalidate of each slot's key is submitted, in each order of the two, and the turn that offers both returns its time plus 1,000. A driver that reads endpoint 0's interval for every endpoint returns its time plus 3,000 in both orders, and one that keeps the interval armed last returns it where endpoint 0's invalidate is offered last.
+#[test]
+fn invalidates_unsent_at_two_endpoints_of_unlike_intervals_wait_the_lesser_interval() {
+    for first in [0, 1] {
+        let retries = [(3_000, 3_000), (1_000, 3_000)];
+        owners_with(
+            POLICY,
+            &retries,
+            ENTRIES,
+            0x1DC,
+            &two_slots(),
+            (2, 2),
+            |mut scene| {
+                scene.launch(0, (SHARDS[0], 1, 0));
+                scene.launch(1, (SHARDS[1], 1, 0));
+                let both = |scene: &Owners<'_>| scene.serves(0) && scene.serves(1);
+                scene.until(400, "both owners serve", both);
+                for cell in &mut scene.cells {
+                    cell.silent = true;
+                    let blocked = crate::net::link::Faults {
+                        would_block: 100,
+                        ..Default::default()
+                    };
+                    cell.net.borrow_mut().set_faults(1, blocked);
+                }
+                scene.round();
+                let asked = Request::Invalidate { low: 0, high: 9 };
+                let ids = [first, 1 - first]
+                    .map(|slot| scene.submit(key(100 + slot), asked, &[], 40_000));
+                let now = scene.now();
+                let next = scene.round();
+                let unsent = ids.map(|id| scene.driver.admitted_us(id));
+                assert_eq!(unsent, [None; 2], "premise: both INVALIDATEs wait unsent");
+                assert_eq!(
+                    next,
+                    Some(now + 1_000),
+                    "with slot {first}'s invalidate first"
+                );
+            },
+        );
+    }
 }
 
 /// What one get, one put and one invalidate of a key's object ended as, each through the driver: the put first, then the get of its bytes, then the invalidate of its version.
@@ -781,8 +867,9 @@ fn a_slot_whose_first_endpoint_is_dark_serves_through_its_second() {
 #[test]
 fn an_invalidate_whose_first_endpoint_spent_its_request_numbers_is_sent_by_the_next() {
     owners(0x5BE2, &one_slot(&[0, 1]), 2, 2, |mut scene| {
-        scene.launch(0, (SHARDS[0], 1, 0));
-        scene.launch(1, (SHARDS[0], 1, 0));
+        let tenured = (SHARDS[0], 1, 0);
+        scene.launch(0, tenured);
+        scene.launch_as(1, tenured, attachment(0, tenured));
         scene.until(400, "both endpoints serve", |scene| {
             scene.serves(0) && scene.serves(1)
         });
@@ -2414,7 +2501,7 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
     });
 }
 
-/// The invalidate behind a takeover. Slot 0 lists two endpoints. The owner at `former` serves, stops taking turns, and is sent an invalidate it never answers, which stays pending toward a deadline 400 ms ahead. The slot's other endpoint then starts under a higher tenure of the slot's shard and its READY raises the shared route, so the route has moved from the former owner to it. A second invalidate of the first one's key and interval is submitted there with a deadline 20 ms ahead: it ends `Acknowledged` by the endpoint that holds the route, while the first is still pending, and each invalidate left under one request field toward its own endpoint alone. The first ends `Expired` at its own deadline, by no endpoint. With the former owner listed first the walk passes it on the refusal of its client, which sends nothing; listed second it is not reached. A turn that held the second behind the first whatever endpoint the route stands at would offer it to no one until the first's deadline, and it would end `Expired` unsent.
+/// The silent former owner receives the first invalidate. The standby's higher-tenure READY admits the queued invalidate for the same key and interval in that turn. The standby acknowledges the second; the first ends `Failed` within one turn of READY and before its deadline. Each endpoint receives one invalidate.
 fn the_invalidate_behind_a_takeover(former: usize) {
     let standby = 1 - former;
     owners(0x1A7F, &a_pair_and_one()[..1], 2, 2, |mut scene| {
@@ -2430,43 +2517,45 @@ fn the_invalidate_behind_a_takeover(former: usize) {
             1,
             "the first invalidate was not sent to the owner"
         );
+        let second = scene.submit(key(100), asked, &[], 400_000);
         scene.launch(standby, (SHARDS[0], 2, 0));
         scene.until(2_000, "the standby's READY", |scene| scene.serves(standby));
-        assert!(
-            matches!(scene.driver.take(first), Taken::Pending),
-            "the first invalidate ended ahead of the second's submit"
+        let ready_us = scene.now() - ROUND_US;
+        assert_eq!(
+            scene.driver.admitted_us(second),
+            Some(ready_us),
+            "the second leaves in the turn of the standby's READY, with the former owner at endpoint {former}"
         );
-        let second = scene.submit(key(100), asked, &[], 20_000);
+        let failed = scene.end(first, 2);
+        assert!(
+            failed.decided_us <= ready_us + ROUND_US && failed.decided_us < deadline_us,
+            "the first ended at {} behind the READY at {ready_us}",
+            failed.decided_us
+        );
+        assert_eq!(
+            (failed.outcome, failed.status, failed.endpoint),
+            (Outcome::Failed, None, None),
+            "the invalidate sent to the former owner"
+        );
         let ended = scene.end(second, 210);
         assert_eq!(
             (ended.outcome, ended.endpoint),
             (Outcome::Acknowledged, Some(standby as u32)),
             "the invalidate behind the takeover, with the former owner at endpoint {former}"
         );
-        // The walk reaches the former owner where it is listed first, and its client's refusal takes its record down. That leaving begins no standby recovery, since the endpoint that holds the route reads up, so that endpoint's record stands.
         assert_eq!(
             (
-                down(&scene, former).is_some(),
+                scene.driver.record_of(former).up(),
                 scene.driver.record_of(standby).up()
             ),
-            (former == 0, true),
+            (false, true),
             "the records of the former owner and of the endpoint that holds the route"
-        );
-        assert!(
-            matches!(scene.driver.take(first), Taken::Pending),
-            "the first invalidate ended with the second"
         );
         let sent = |endpoint: usize| scene.cells[endpoint].invalidates.len();
         assert_eq!(
             (sent(former), sent(standby)),
             (1, 1),
             "an invalidate left toward another endpoint than its own, or twice"
-        );
-        let ended = scene.end(first, 4_000);
-        assert_eq!(
-            (ended.outcome, ended.endpoint, ended.decided_us),
-            (Outcome::Expired, None, deadline_us),
-            "the invalidate pending at the former owner"
         );
     });
 }
@@ -2479,24 +2568,33 @@ fn an_invalidate_behind_one_pending_at_the_former_owner_goes_to_the_endpoint_tha
     }
 }
 
-/// One request field at two endpoints. Two clients count their request fields apart, so the first invalidate each sends bears one field. Slot 0's owner at endpoint 0 is sent an invalidate it never answers. The standby at endpoint 1 then takes the route at a higher tenure and is sent a second invalidate of that key and interval, which its client gives the first one's request field. The link holds the standby's INVALIDATED back 30 turns, and the caller cancels the second invalidate meanwhile. When that INVALIDATED reaches endpoint 1's client it names the key, the interval and the request field of the invalidate still pending at endpoint 0, and of no invalidate of its own endpoint: it acknowledges nothing and is counted once, and the first invalidate stays pending to its deadline. An acknowledgment that compared no endpoint would end the first `Acknowledged` on another owner's word.
+/// Each endpoint's client matches INVALIDATED replies independently, even under the same tenure. The driver counts endpoint 1's reply to the cancelled invalidate once in `late_results`; endpoint 0's invalidate with the same key, interval, and request field expires at its deadline.
 #[test]
 fn an_invalidated_acknowledges_no_invalidate_of_its_key_interval_and_request_field_at_another_endpoint()
  {
     use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
-    owners(0x1A81, &a_pair_and_one()[..1], 2, 2, |mut scene| {
-        scene.launch(0, (SHARDS[0], 1, 0));
-        scene.until(400, "the owner serves", |scene| scene.serves(0));
-        scene.cells[0].silent = true;
-        let asked = Request::Invalidate { low: 1, high: 1 };
-        let deadline_us = scene.now() + 400_000;
-        let first = scene.submit(key(100), asked, &[], 400_000);
-        scene.round();
-        scene.launch(1, (SHARDS[0], 2, 0));
-        scene.until(2_000, "the standby's READY", |scene| scene.serves(1));
+    owners(0x1A81, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        let tenured = (SHARDS[0], 1, 0);
+        scene.launch(0, tenured);
+        scene.launch_as(1, tenured, attachment(0, tenured));
+        scene.until(400, "both endpoints serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
         let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(30));
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.cells[1].net.borrow_mut().set_rules(chain);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let first = scene.submit(key(100), asked, &[], 400_000);
+        scene.round();
+        assert!(
+            scene.driver.cancel(first),
+            "a sent invalidate takes a cancel"
+        );
+        assert_eq!(scene.end(first, 1).outcome, Outcome::Cancelled);
+        scene.driver.client_mut().seed_invalidate_request(0);
+        scene.cells[0].silent = true;
+        let deadline_us = scene.now() + 400_000;
         let second = scene.submit(key(100), asked, &[], 400_000);
         scene.round();
         assert_eq!(
@@ -2507,36 +2605,31 @@ fn an_invalidated_acknowledges_no_invalidate_of_its_key_interval_and_request_fie
             (1, &scene.cells[1].invalidates),
             "the premise: each endpoint was sent one invalidate of the key, both under one request field"
         );
-        assert!(
-            scene.driver.cancel(second),
-            "a sent invalidate takes a cancel"
-        );
-        assert_eq!(scene.end(second, 1).outcome, Outcome::Cancelled);
         for _ in 0..60 {
             scene.round();
         }
         assert!(
-            matches!(scene.driver.take(first), Taken::Pending),
+            matches!(scene.driver.take(second), Taken::Pending),
             "an INVALIDATED that another endpoint's client received acknowledged the invalidate"
         );
         let late = scene.driver.counters().late_results;
         assert_eq!(
             late, 1,
-            "the standby's INVALIDATED, dropped and counted once"
+            "endpoint 1's INVALIDATED, dropped and counted once"
         );
-        let ended = scene.end(first, 4_000);
+        let ended = scene.end(second, 4_000);
         assert_eq!(
             (ended.outcome, ended.endpoint, ended.decided_us),
             (Outcome::Expired, None, deadline_us),
-            "the invalidate pending at the former owner"
+            "the invalidate pending at endpoint 0"
         );
     });
 }
 
-/// One key and interval sent and pending at two endpoints, and a third invalidate of it behind them. Slot 0's owner at endpoint 0 is sent an invalidate it never answers. The standby at endpoint 1 then takes the route at a higher tenure and is sent a second one, whose INVALIDATED the link holds back 30 turns, so the first stands at the endpoint the route moved from and the second at the endpoint that holds it. A third is then submitted. By the module's rule an invalidate is not offered while a sent one of its key and interval is pending, until the route has moved from that one's endpoint, and each leaves in the turn that ends the one before it: the third waits while the second stands, with no INVALIDATE of it toward either endpoint, and leaves toward endpoint 1 in the turn that ends the second, while the first is still pending at endpoint 0 and holds nothing back. A deferral test that read the first sent of the two alone, or that let the one moved route lift the wait behind both, would send the third beside the second.
+/// The standby's higher-tenure READY fails the invalidate pending at the former owner. For the same key and interval, the driver admits the third invalidate on the turn it accepts the standby's INVALIDATED for the second.
 #[test]
-fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_the_route_stands_at()
-{
+fn behind_a_takeover_a_third_invalidate_waits_for_the_one_at_the_standby_and_the_former_owner_s_ends_failed()
+ {
     use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
     owners(0x1A82, &a_pair_and_one()[..1], 2, 2, |mut scene| {
         scene.launch(0, (SHARDS[0], 1, 0));
@@ -2547,6 +2640,12 @@ fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_t
         scene.round();
         scene.launch(1, (SHARDS[0], 2, 0));
         scene.until(2_000, "the standby's READY", |scene| scene.serves(1));
+        let failed = scene.end(first, 2);
+        assert_eq!(
+            (failed.outcome, failed.endpoint),
+            (Outcome::Failed, None),
+            "the invalidate at the endpoint the route moved from"
+        );
         let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(30));
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.cells[1].net.borrow_mut().set_rules(chain);
@@ -2562,9 +2661,8 @@ fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_t
                 "the third left while the second stood at the endpoint that holds the route"
             );
             assert!(
-                matches!(scene.driver.take(first), Taken::Pending)
-                    && matches!(scene.driver.take(second), Taken::Pending),
-                "the premise: one invalidate of the key stands at each endpoint"
+                matches!(scene.driver.take(second), Taken::Pending),
+                "the premise: the second stands at the standby"
             );
         }
         let ended = scene.end(second, 40);
@@ -2580,20 +2678,17 @@ fn an_invalidate_behind_one_pending_at_each_of_two_endpoints_waits_for_the_one_t
         );
         let last = scene.end(third, 40);
         assert_eq!(
-            (last.outcome, last.endpoint),
-            (Outcome::Acknowledged, Some(1)),
+            (last.outcome, last.endpoint, sent(&scene)),
+            (Outcome::Acknowledged, Some(1), [1, 2]),
             "the third, behind the second"
-        );
-        assert!(
-            matches!(scene.driver.take(first), Taken::Pending) && sent(&scene) == [1, 2],
-            "the first stays pending at the endpoint the route moved from, and nothing more left toward it"
         );
     });
 }
 
-/// An invalidate waits behind a sent one of its key and interval until an endpoint of its slot holds the slot's route, and no sooner. Slot 0 lists its owner at endpoint 0 and, at endpoint 1, an owner that announces shard 11 and so holds a route of that shard and its slot's fault. The owner is sent an invalidate it never answers, and the route of the slot's shard is then raised above the owner's tenure, as the READY of a successor the slot does not list would raise it: endpoint 0 no longer holds the slot's route and no endpoint of the slot does. A second invalidate of that key and interval is offered to no one while the first is pending, so the owner's policy record reads up through that wait; the turn of the first one's deadline offers it, and it ends `OwnerUnavailable` there. A deferral that ended where the first one's endpoint lost the route, or at a route of another shard held in the slot, would refuse the second in the turn behind its submit.
+/// When the route's tenure rises above every endpoint tenure in the slot, the driver marks the in-flight invalidate `Failed` on the next turn. In that turn, the driver starts `Standing::Opening` and refuses a second invalidate for the same key and interval with `OwnerUnavailable`.
 #[test]
-fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the_route() {
+fn a_sent_invalidate_ends_failed_where_no_endpoint_of_its_slot_holds_the_route_and_the_next_ends_unsent()
+ {
     use crate::failover::route::HighWater;
     use crate::net::ownership::{ActivatedEpoch, Tenure};
     owners(0x1A80, &a_pair_and_one()[..1], 2, 2, |mut scene| {
@@ -2604,8 +2699,7 @@ fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the
         });
         scene.cells[0].silent = true;
         let asked = Request::Invalidate { low: 1, high: 1 };
-        let deadline_us = scene.now() + 3_000;
-        let first = scene.submit(key(100), asked, &[], 3_000);
+        let first = scene.submit(key(100), asked, &[], 400_000);
         scene.round();
         assert_eq!(
             scene.cells[0].invalidates.len(),
@@ -2621,22 +2715,30 @@ fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the
         };
         let raised = scene.routes.admit(shard(SHARDS[0]), above, || None);
         assert!(raised, "a response at a higher tenure raises the route");
+        let raised_us = scene.now();
         let second = scene.submit(key(100), asked, &[], 40_000);
-        while scene.now() < deadline_us {
-            scene.round();
-            assert!(
-                matches!(scene.driver.take(second), Taken::Pending)
-                    && scene.driver.record_of(0).up(),
-                "the second invalidate was offered while the first was pending and no endpoint of the slot held the route"
-            );
-        }
-        let refused = scene.end(second, 1);
+        let failed = scene.end(first, 1);
+        assert_eq!(
+            (failed.outcome, failed.endpoint, failed.decided_us),
+            (Outcome::Failed, None, raised_us),
+            "the turn behind the route's rise ends the sent invalidate"
+        );
+        let opening = Standing::Opening {
+            began_us: raised_us,
+        };
+        assert_eq!(
+            scene.driver.record_of(0).standing,
+            opening,
+            "the ending opens in its turn"
+        );
+        let Taken::Done(refused) = scene.driver.take(second) else {
+            panic!("the turn that ends the first offers the second");
+        };
         assert_eq!(
             (refused.outcome, refused.endpoint, refused.decided_us),
-            (Outcome::OwnerUnavailable, None, deadline_us),
-            "the turn of the first one's deadline offers the second"
+            (Outcome::OwnerUnavailable, None, raised_us),
+            "no endpoint of the slot holds the route"
         );
-        assert_eq!(scene.end(first, 1).outcome, Outcome::Expired);
         assert_eq!(
             scene.cells[0].invalidates.len() + scene.cells[1].invalidates.len(),
             1,
@@ -3374,4 +3476,318 @@ fn negative_control_a_key_function_of_a_changed_byte_order_leaves_the_stored_vec
 #[test]
 fn the_key_functions_base_is_the_cluster_profiles_base() {
     assert_eq!(KEY_NUMBER_BASE, crate::net::world_tests::cluster::KEY_BASE);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Former {
+    Gone,
+    RetainedVolume,
+    RetiredVolume,
+}
+
+const HOSTED: SessionPolicy = SessionPolicy {
+    silence_floor_us: crate::native::hosted::SILENCE_FLOOR_US,
+    ..POLICY
+};
+
+fn a_handoff_to_the_standby_s_host(former: Former, asks: bool) -> (u64, u64, u64) {
+    let _planted = (!asks).then(|| plant(Plant::NoQuestion));
+    let mut read = None;
+    let slots = &a_pair_and_one()[..1];
+    owners_with(HOSTED, &[], ENTRIES, 0x7A51, slots, (2, 2), |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "the owner serves", |scene| scene.serves(0));
+        let now = scene.now();
+        install_view_of(scene.cells[0].owner.as_mut().expect("the owner"), now);
+        let stored = scene.put(key(100), 1, b"ahead of the handoff");
+        assert_eq!(
+            (stored.outcome, stored.endpoint),
+            (Outcome::Published, Some(0))
+        );
+        scene.until(8_000, "the standby's third opening fails", |scene| {
+            scene.driver.record_of(1).failed >= 3 && down(scene, 1).is_some()
+        });
+        scene.launch(1, (SHARDS[0], 2, 0));
+        let now = scene.now();
+        let cell = &mut scene.cells[0];
+        match former {
+            Former::Gone => {
+                cell.coverage = None;
+                drop((cell.owner.take(), cell.control.take()));
+            }
+            Former::RetainedVolume => {
+                install_deposed_view_of(cell.owner.as_mut().expect("the owner"), now);
+            }
+            Former::RetiredVolume => {
+                install_retired_view_of(cell.owner.as_mut().expect("the owner"), now);
+            }
+        }
+        let (handed, asked) = (scene.turn, scene.driver.questions());
+        let mut first_ended = None;
+        while scene.turn < handed + 30_000 {
+            let id = scene.submit(key(100), Request::Get, &[], 2_000_000);
+            let ended = scene.end(id, 21_000);
+            first_ended.get_or_insert(scene.turn - 1 - handed);
+            if ended.endpoint == Some(1) {
+                read = Some((
+                    first_ended.unwrap_or_default(),
+                    scene.turn - 1 - handed,
+                    scene.driver.questions() - asked,
+                ));
+                return;
+            }
+        }
+    });
+    read.expect("the standby answers a get within 30,000 rounds")
+}
+
+#[test]
+fn a_handoff_to_a_standby_s_host_is_learned_at_the_standby_s_next_opening_and_sooner_only_from_a_retired_volume_s_holder()
+ {
+    let formers = [Former::Gone, Former::RetainedVolume, Former::RetiredVolume];
+    let measured = formers
+        .map(|former| [false, true].map(|asks| a_handoff_to_the_standby_s_host(former, asks)));
+    assert_eq!(
+        measured,
+        [
+            [(1003, 1006, 0), (1003, 1006, 4)],
+            [(1003, 1006, 0), (1003, 1006, 4)],
+            [(1003, 1006, 0), (91, 346, 1)],
+        ],
+        "rounds from the handoff to the end of the get out at it and to the standby's first answer, and the questions sent, with the question off and with it, where the former owner is gone, answers over a volume its successor kept, and answers over a retired volume"
+    );
+}
+
+/// `holders_toward` reads the volume state and tenure from each decodable HOLDER queued toward the driver on `endpoint`'s link.
+fn holders_toward(
+    scene: &Owners<'_>,
+    endpoint: usize,
+) -> Vec<(Option<VolumeState>, Option<Tenure>)> {
+    let mut found = Vec::new();
+    scene.cells[endpoint].net.borrow_mut().retain(0, |bytes| {
+        let header = Message::decode(0, 0, 0, bytes).header;
+        if header.is_some_and(|header| header.kind == Kind::Holder)
+            && let Ok(body) = OwnershipBody::decode(Kind::Holder, &bytes[HEADER_LEN..])
+        {
+            found.push((body.volume.map(|volume| volume.state), body.tenure));
+        }
+        true
+    });
+    found
+}
+
+/// The successor's READY binds the route before the former owner answers the GET's question. When `one_id` is true, the successor uses the former owner's attachment; otherwise it uses its own.
+fn a_retired_former_owner_answers_behind_its_successor_s_ready(
+    one_id: bool,
+) -> (Option<HighWater>, Tenure, Outcome, Option<u32>) {
+    let mut read = None;
+    let slots = &a_pair_and_one()[..1];
+    owners_with(HOSTED, &[], ENTRIES, 0x1E00, slots, (2, 2), |mut scene| {
+        let (former, successor) = ((SHARDS[0], 1, 0), (SHARDS[0], 2, 0));
+        scene.launch(0, former);
+        scene.until(400, "the owner serves", |scene| scene.serves(0));
+        let now = scene.now();
+        install_view_of(scene.cells[0].owner.as_mut().expect("the owner"), now);
+        let stored = scene.put(key(100), 1, b"ahead of the flip");
+        assert_eq!(
+            (stored.outcome, stored.endpoint),
+            (Outcome::Published, Some(0))
+        );
+        let now = scene.now();
+        install_flipped_view_of(scene.cells[0].owner.as_mut().expect("the owner"), now);
+        let asked = scene.driver.questions();
+        let waits = scene.submit(key(100), Request::Get, &[], 400_000);
+        scene.round();
+        scene.cells[0].silent = true;
+        scene.until(200, "the get's first question leaves", |scene| {
+            scene.driver.questions() == asked + 1
+        });
+        let pair = match one_id {
+            true => attachment(0, former),
+            false => attachment(1, successor),
+        };
+        scene.launch_as(1, successor, pair);
+        scene.until(1_100, "the successor serves", |scene| scene.serves(1));
+        let active = scene.rows()[1].session.active;
+        let tenure = active.expect("the successor's session").tenure;
+        assert_eq!(
+            scene.routes.route(shard(SHARDS[0])),
+            Some(HighWater::Bound(tenure)),
+            "premise: the successor's READY binds the route ahead of the former owner's answer"
+        );
+        let ended = scene.end(waits, 20);
+        assert_eq!(
+            (ended.outcome, ended.status),
+            (Outcome::Failed, Some(Status::SessionMismatch)),
+            "premise: the route's rise ends the get that waited at the former owner"
+        );
+        scene.cells[0].silent = false;
+        let mut holders = Vec::new();
+        for _ in 0..40 {
+            scene.round();
+            holders.extend(holders_toward(&scene, 0));
+        }
+        let retired = (Some(VolumeState::Retired), None);
+        assert!(
+            !holders.is_empty() && holders.iter().all(|holder| *holder == retired),
+            "premise: the former owner's HOLDER names its volume retired and no tenure: {holders:?}"
+        );
+        let route = scene.routes.route(shard(SHARDS[0]));
+        let next = scene.submit(key(100), Request::Get, &[], 20_000);
+        let next = scene.end(next, 400);
+        read = Some((route, tenure, next.outcome, next.endpoint));
+    });
+    read.expect("the scene ran")
+}
+
+#[test]
+fn a_retired_former_owner_s_late_holder_leaves_its_successor_s_generation_bound() {
+    let (route, tenure, outcome, endpoint) =
+        a_retired_former_owner_answers_behind_its_successor_s_ready(false);
+    assert_eq!(
+        (route, outcome, endpoint),
+        (Some(HighWater::Bound(tenure)), Outcome::Missing, Some(1)),
+        "with a host ID for each attachment the route stays bound to the successor, whose volume holds no object of the key"
+    );
+}
+
+#[test]
+fn negative_control_one_host_id_for_two_attachments_lets_a_retired_former_owner_darken_its_successor()
+ {
+    let (route, tenure, outcome, endpoint) =
+        a_retired_former_owner_answers_behind_its_successor_s_ready(true);
+    let dark = HighWater::Dark {
+        generation: tenure.generation,
+        epoch: tenure.epoch,
+    };
+    assert_eq!(
+        (route, outcome, endpoint),
+        (Some(dark), Outcome::OwnerUnavailable, None),
+        "with the former owner's host ID in the successor's token the late HOLDER darkens the successor's generation"
+    );
+}
+
+/// The route of slot 0's shard, and the outcome and endpoint of one get of the slot.
+type Reading = (Option<HighWater>, Outcome, Option<u32>);
+
+/// The tuple contains the route after the former owner's HOLDER, the tenure that HOLDER names, and one [`Reading`] per relaunch at the same address, in `later` order.
+fn a_former_owner_names_its_host_s_later_pair(
+    later: &[Tenured],
+) -> (Option<HighWater>, Tenure, Vec<Reading>) {
+    let mut read = None;
+    let homes = 1 + later.len();
+    let slots = &one_slot(&[0]);
+    owners_with(
+        HOSTED,
+        &[],
+        ENTRIES,
+        0x1E01,
+        slots,
+        (1, homes),
+        |mut scene| {
+            let former = (SHARDS[0], 1, 0);
+            scene.launch(0, former);
+            scene.until(400, "the owner serves", |scene| scene.serves(0));
+            let active = scene.rows()[0].session.active;
+            let held = active.expect("the owner's session").tenure;
+            let now = scene.now();
+            install_view_of(scene.cells[0].owner.as_mut().expect("the owner"), now);
+            let stored = scene.put(key(100), 1, b"ahead of the transfer");
+            assert_eq!(
+                (stored.outcome, stored.endpoint),
+                (Outcome::Published, Some(0))
+            );
+            let now = scene.now();
+            install_returned_view_of(scene.cells[0].owner.as_mut().expect("the owner"), now);
+            let waits = scene.submit(key(100), Request::Get, &[], 400_000);
+            let (mut holders, mut ended) = (Vec::new(), None);
+            for _ in 0..200 {
+                scene.round();
+                holders.extend(holders_toward(&scene, 0));
+                if let Taken::Done(terminal) = scene.driver.take(waits) {
+                    ended = Some((terminal.outcome, terminal.status));
+                    break;
+                }
+            }
+            let named = Tenure {
+                epoch: ActivatedEpoch::new(held.epoch.get() + 4).expect("an epoch"),
+                ..held
+            };
+            assert_eq!(
+                holders,
+                [(Some(VolumeState::Active), Some(named))],
+                "premise: the former owner's one HOLDER names its volume active and the record's pair, two attempts above its own, under its own host ID"
+            );
+            assert_eq!(
+                ended,
+                Some((Outcome::Failed, Some(Status::SessionMismatch))),
+                "premise: the route's rise ends the get that waited at the former owner"
+            );
+            let candidate = scene.routes.route(shard(SHARDS[0]));
+            let other = attachment(1, former);
+            let mut readings = Vec::new();
+            for &tenured in later {
+                let cell = &mut scene.cells[0];
+                cell.coverage = None;
+                drop((cell.owner.take(), cell.control.take()));
+                scene.launch_as(0, tenured, other);
+                for _ in 0..1_300 {
+                    scene.round();
+                }
+                let next = scene.submit(key(100), Request::Get, &[], 20_000);
+                let next = scene.end(next, 400);
+                let route = scene.routes.route(shard(SHARDS[0]));
+                readings.push((route, next.outcome, next.endpoint));
+            }
+            read = Some((candidate, named, readings));
+        },
+    );
+    read.expect("the scene ran")
+}
+
+#[test]
+fn a_former_owner_that_names_its_host_s_later_pair_leaves_the_restart_s_bump_bound_under_another_host_id()
+ {
+    let bump = (SHARDS[0], 1, 3);
+    let (candidate, named, readings) = a_former_owner_names_its_host_s_later_pair(&[bump]);
+    let bound = Tenure {
+        epoch: ActivatedEpoch::new(named.epoch.get() + 2).expect("an epoch"),
+        host: attachment(1, bump).exhid,
+        ..named
+    };
+    assert_eq!(
+        (candidate, readings),
+        (
+            Some(HighWater::Candidate(named)),
+            vec![(Some(HighWater::Bound(bound)), Outcome::Missing, Some(0))]
+        ),
+        "the route is a Candidate of the pair the former owner named, and the READY of the pair one attempt above it binds under another host ID"
+    );
+}
+
+#[test]
+fn negative_control_the_pair_a_former_owner_named_reads_conflict_under_another_host_id_until_the_next_pair()
+ {
+    let (same, bump) = ((SHARDS[0], 1, 2), (SHARDS[0], 1, 3));
+    let (candidate, named, readings) = a_former_owner_names_its_host_s_later_pair(&[same, bump]);
+    let conflict = HighWater::Conflict {
+        generation: named.generation,
+        epoch: named.epoch,
+    };
+    let bound = Tenure {
+        epoch: ActivatedEpoch::new(named.epoch.get() + 2).expect("an epoch"),
+        host: attachment(1, bump).exhid,
+        ..named
+    };
+    assert_eq!(
+        (candidate, readings),
+        (
+            Some(HighWater::Candidate(named)),
+            vec![
+                (Some(conflict), Outcome::OwnerUnavailable, None),
+                (Some(HighWater::Bound(bound)), Outcome::Missing, Some(0))
+            ]
+        ),
+        "an owner of the named pair under another host ID is refused, and the next pair's READY binds"
+    );
 }

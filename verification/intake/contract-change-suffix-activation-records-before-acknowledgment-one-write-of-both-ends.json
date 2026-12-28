@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-activation-records-before-acknowledgment-one-write-of-both-ends",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-activation-records-before-acknowledgment in verification/obligations.json, one clause. A store step whose sample finds a certification and an extension due sends one conditional write of the shard record that raises the certified end to the durable prefix and the reserved end, clamped to the capacity; before the change it sent two writes, the certification first. The clause read that the step certifies the durable prefix first and extends the reserved end. It now reads that the step raises both ends in one write where both are due, before the log admits past the reserved end. The log takes each end only behind that write's acknowledged commit, so a write of unknown outcome leaves both of the log's ends where they were while the record may hold both raised: the log then refuses the appends past its own reserved end, and a warm load over the record reads every block below the record's certified end, which was durable at the step's sample. Where reserve_suffix refuses the shared write ahead of its request for the tenure, the chain or the layout, the step sends the certification alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-activation-records-before-acknowledgment",
+    "reason": "The record's invariant states the order of a store step's certification and extension, and that changed: one write holds both ends."
+  }
+}

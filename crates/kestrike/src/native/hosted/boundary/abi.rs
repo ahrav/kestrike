@@ -360,6 +360,8 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
         Refused::EngineBytes { .. } => 123, // `dataplane.engine_bytes`
         Refused::Slots => 124,             // `slots`
+        // A later client's refusal has the number of its kind's field: the record has no member for the client's index.
+        Refused::Client { refusal, .. } => config_error(refusal),
     }
 }
 

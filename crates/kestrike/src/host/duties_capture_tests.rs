@@ -58,8 +58,8 @@ use crate::storage::warm_sim::{
     SuffixRecord, block_records_at, checkpoint_entries, expiry_of, range_records,
 };
 use crate::storage::warm_sim::{
-    block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
-    tenure_replacing,
+    block_unit, caller_never_maintains, live_only_insert, mark_drained, region, shard_store_with,
+    suffix_block, tenure_replacing,
 };
 use crate::storage::{
     AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
@@ -102,6 +102,10 @@ pub(super) fn policy_sized(
         extent_words: 1 << 12,
     };
     CapturePolicy::new(config, 0, &mut EngineBudget::unlimited()).unwrap()
+}
+
+fn policy_run(run_units: u32) -> CapturePolicy {
+    policy().in_runs(run_units).unwrap()
 }
 
 fn capture_duties<'w>(stage: &Stage<'w>) -> CaptureDuties<'w> {
@@ -191,6 +195,74 @@ pub(crate) fn owe_each_slot(duties: &mut CaptureDuties<'_>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotPass {
+    Idle,
+    Running,
+    /// The pass took a stage of `units` units for slot `slot` at its first unit write.
+    Given {
+        slot: u32,
+        units: u32,
+    },
+    /// `Proved` identifies `Pass::Proving`; its flag holds the result of `staged.verified()`.
+    Proved(bool),
+}
+
+/// When `duties.possible` is `Set::Here` and the pass is at `Unit::Write(0)` with `retries == 0`,
+/// `give = Some(units)` replaces the staged checkpoint with `units` units for the same slot. Each unit is a copy of
+/// the pass's unit 0 with the copy's zero-based index encoded in its final four bytes in little-endian order.
+pub(crate) fn slot_pass<'a, S, L, D, T>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &crate::net::Owner<'_, 'a, '_, TestPlatform, D, T>,
+    give: Option<u32>,
+) -> SlotPass
+where
+    S: crate::storage::store::Store,
+    L: crate::storage::store::WatermarkLog,
+    D: crate::storage::Disk,
+    T: crate::net::Datagrams<'a>,
+{
+    let here = matches!(duties.possible, super::Set::Here(_));
+    let Some(capture) = duties.capture.as_ref() else {
+        return SlotPass::Idle;
+    };
+    let (named, first, units) = match (&capture.pass, give) {
+        (Pass::Idle, _) => return SlotPass::Idle,
+        (Pass::Proving { staged, .. }, _) => return SlotPass::Proved(staged.verified()),
+        (
+            Pass::Writing {
+                staged,
+                unit: Unit::Write(0),
+                retries: 0,
+                ..
+            },
+            Some(units),
+        ) if here => (staged.named(), staged.units()[0].clone(), units),
+        _ => return SlotPass::Running,
+    };
+    let whole = (0..units).map(|at| {
+        let mut unit = first.clone();
+        unit[UNIT_LEN - 4..].copy_from_slice(&at.to_le_bytes());
+        unit
+    });
+    let tenure = (owner.tenure().shard(), owner.tenure().get());
+    let checkpoint = Checkpoint {
+        shard: tenure.0,
+        session: tenure.1,
+        capture: named.capture,
+    };
+    let mut set = PossiblyNamed::new(tenure, *duties.here().layout(), None);
+    let given = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, whole.collect());
+    duties.returned(set);
+    if let Some(Pass::Writing { staged, .. }) = duties.capture.as_mut().map(|c| &mut c.pass) {
+        *staged = given;
+    }
+    SlotPass::Given {
+        slot: named.slot,
+        units,
+    }
+}
+
 /// The bytes the warm volume's suffix and the tenure's fills leave for object `n`: the predecessor's suffix replaced
 /// object 2.
 pub(crate) fn replaced(n: u8) -> Vec<u8> {
@@ -269,17 +341,19 @@ fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
 /// Whether a turn may move the pass from `from` to `to`: no move, or one edge of the pass or of its unit commands.
 fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
     let unit = |unit: Option<Unit>| match unit {
-        Some(Unit::Write(at)) => (0, at),
-        Some(Unit::Written(at)) => (1, at),
-        Some(Unit::Read(at)) => (2, at),
-        Some(Unit::Reading(at)) => (3, at),
-        None => (0, 0),
+        Some(Unit::Write(at)) => (0, at, at),
+        Some(Unit::Written(at)) => (1, at, at),
+        Some(Unit::Read(at, end)) => (2, at, end),
+        Some(Unit::Reading(at, end)) => (3, at, end),
+        Some(Unit::Rewrite(at, end)) => (4, at, end),
+        Some(Unit::Rewritten(at, end)) => (5, at, end),
+        None => (0, 0, 0),
     };
     match (from, to) {
         _ if from == to => true,
         ((4, a), (4, b)) => {
-            let ((a, at), (b, bt)) = (unit(a), unit(b));
-            (b == a + 1 && at == bt) || (a == 3 && b == 0 && bt == at + 1)
+            let ((a, at, end), (b, bt, _)) = (unit(a), unit(b));
+            (b == a + 1 && at == bt) || (a == 3 && b == 0 && bt == end)
         }
         ((4, _), (5, _)) | ((5, _), (6, _)) | ((6, _), (7, _)) => true,
         ((7, _), (0, _)) | ((0, _), (1, _)) | ((1, _), (2, _)) | ((2, _), (3, _)) => true,
@@ -595,6 +669,75 @@ fn a_fill_with_no_portable_pair_in_the_cut_restarts_as_a_miss() {
     }
 }
 
+#[test]
+fn a_warm_open_over_a_lower_root_of_another_id_publishes_and_restarts_warm_and_then_cold_on_shared_reach()
+ {
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let (store, media) = warm_volume_certified(0);
+    let reach = shard_record(&store).reach;
+    assert_eq!(reach, crate::failover::records::Reach::Shared, "premise");
+    let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+        panic!("premise: both nominal slots hold a root");
+    };
+    assert!(in_b == id && id != LOWER, "premise: one format ID");
+    crate::storage::place_lower_root(&media, LOWER, Slot::A);
+    let root_slots = |media: &Media| media.borrow()[..2 * IO_UNIT].to_vec();
+    let planted = root_slots(&media);
+    let nine = content(9, 9);
+    let filled = staged_over((store, media), |mut stage| {
+        let owner = stage.owner.as_ref().expect("the warm tenure's owner");
+        assert!(
+            owner.recovery_report().warm.installed > 0,
+            "the open over the two format IDs is warm"
+        );
+        assert_eq!(
+            owner.volume_format_id(),
+            Some(LOWER),
+            "the warm open reports slot A's ID"
+        );
+        fill_then_publish(&mut stage, (9, &nine, false), policy(), Lands::Cut)
+    });
+    assert_eq!(filled.fill, Some(Ok(())));
+    assert!(
+        filled.published_after >= 1,
+        "the warm tenure's cut holds object 9"
+    );
+    let (store, media) = filled.volume.clone();
+    assert!(
+        root_slots(&media) == planted,
+        "the warm tenure and its publication write no root slot"
+    );
+    let warm = served_after_restart(filled.volume, &[1, 2, 3, 4, 9]);
+    assert_eq!(warm, served_after_the_fill(Some(&nine[..])));
+    assert!(
+        root_slots(&media) == planted,
+        "the warm restart writes no root slot"
+    );
+    rewrite(&store, Key::Shard(shard()), |record: ShardRecord| {
+        ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..record
+        }
+    });
+    let cold = served_after_restart((store, media.clone()), &[1, 2, 3, 4, 9]);
+    let missing: Vec<_> = [1, 2, 3, 4, 9]
+        .map(|n| (n, Fetched::Missing, Vec::new()))
+        .into();
+    assert_eq!(
+        cold, missing,
+        "the cold restart serves no object of an earlier tenure"
+    );
+    assert_eq!(
+        root_formats(&media, 4096),
+        [Some(id); 2],
+        "the cold restart reset both slots under the higher root's ID"
+    );
+}
+
 /// An insert with no portable pair in the tenure's suffix restarts as a miss: the FILL goes out after the
 /// tenure's first Publish and no Publish follows it, so only the suffix holds its insert. The INSERT's durable block
 /// may stand at or above the certified end, where a load replays it all the same. The restart replays the
@@ -902,6 +1045,7 @@ enum Step {
     Reads(Reading),
     Sample(u64),
     Get(u8),
+    Periodic,
 }
 
 type Fill = (u8, (u64, u32), (u64, u32));
@@ -979,6 +1123,10 @@ fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
                 }
                 Some(Step::Sample(ns)) => {
                     set_clock(storage, &[Some(ns)]);
+                    true
+                }
+                Some(Step::Periodic) => {
+                    duties.period_only = true;
                     true
                 }
                 Some(Step::Get(_)) | None => false,
@@ -1288,6 +1436,7 @@ const LATER_SAMPLE: u64 = 2_000_001;
 
 fn present_tail() -> (Opened, Suffix, u64) {
     let steps = [
+        Step::Periodic,
         Step::Reads(UNTRUSTED),
         Step::Fill(12),
         Step::Invalidate(12),
@@ -1314,6 +1463,9 @@ fn present_tail() -> (Opened, Suffix, u64) {
 
 #[test]
 fn a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost() {
+    let _never = caller_never_maintains(
+        "the third tenure's second FILL reuses object 10's units before any retired run returns",
+    );
     for (present, whole) in [(true, false), (false, false), (false, true)] {
         let name =
             format!("the refill's pair present {present}, the fourth load under OpenTail {whole}");
@@ -1416,6 +1568,9 @@ fn stopped_ahead_of_its_reservation(
 
 #[test]
 fn a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss() {
+    let _never = caller_never_maintains(
+        "the third start's FILL reuses object 10's units before any retired run returns",
+    );
     let arms = [
         (UNTRUSTED, false),
         (UNTRUSTED, true),
@@ -1971,6 +2126,9 @@ fn retired_after_gets(
 #[test]
 fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once()
 {
+    let _never = caller_never_maintains(
+        "object 9's slot stays resident through the GETs, until the case's own expiry step removes it",
+    );
     let (w, named, removal) = expiring_nine();
     let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
     let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
@@ -2129,6 +2287,40 @@ fn capturing_duties_refuse_a_storage_with_a_sequence_arena() {
         );
         assert!(stage.owner.is_some(), "no serve took the owner");
     });
+}
+
+/// Duties built with a capture policy refuse a storage that holds no index: `capturing` returns the duties with no
+/// policy and the cause `NoIndex`, and the store's record names no checkpoint. The admission refuses `NoIndex`
+/// for a capture policy over such a storage whatever its budget, behind a sequence arena's refusal, and the same
+/// policy over an indexed storage passes.
+#[test]
+fn capturing_duties_refuse_a_storage_with_no_index_and_name_no_checkpoint() {
+    let storage = crate::storage::owner_fixture::unindexed(8);
+    assert_eq!(storage.index_key_pair(), None, "premise: no index");
+    assert!(!storage.has_sequence_arena(), "premise: no arena");
+    let store = fresh_store();
+    let client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let gates = (
+        &HostGate::qualified(),
+        crate::failover::reconcile::StandbyGate::qualified(),
+    );
+    let lane = Lane::inline(client, &storage);
+    let duties = Duties::new(gates, lane, records(), None, bounds(), periods());
+    let Err(refused) = duties.capturing(policy(), EngineBudget::unlimited()) else {
+        panic!("the duties admitted a storage with no index");
+    };
+    assert_eq!(refused.cause, CaptureRefusal::NoIndex);
+    assert!(
+        refused.duties.capture.is_none(),
+        "the duties keep no policy"
+    );
+    assert_eq!(shard_record(&store).checkpoint, None);
+
+    let budget = EngineBudget::unlimited;
+    let of = |arena, indexed| CaptureRefusal::of(&policy(), budget(), (arena, indexed));
+    assert_eq!(of(false, false), Some(CaptureRefusal::NoIndex));
+    assert_eq!(of(true, false), Some(CaptureRefusal::SequenceArena));
+    assert_eq!(of(false, true), None);
 }
 
 /// On a storage with no sequence arena, a FILL whose body passes `EXTENT_PAYLOAD` bytes refuses
@@ -4448,6 +4640,39 @@ fn a_publish_conditions_on_a_newer_view_of_the_tenure() {
     });
 }
 
+#[test]
+fn a_publish_that_loses_its_condition_to_a_write_back_is_followed_by_one_that_commits() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties(&stage);
+        let store = stage.store.clone();
+        let mut written = false;
+        let mut refused = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_ref().unwrap();
+                if !written && matches!(capture.pass, Pass::Proving { .. }) {
+                    replaced_record(&store, |_| {});
+                    written = true;
+                }
+                refused = refused.or(capture.refusal);
+                ended.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let condition = StoreError::Refused(Refusal::Condition);
+        assert_eq!(refused, Some(WriteRefused::Store(condition)));
+        assert_eq!(duties.open, Open::Opened, "the owner serves on");
+    });
+}
+
 /// A pass whose views fail to read the shard record waits in `Proving` with its stage and sends no Publish; once a
 /// view reads the tenure again, the same pass publishes. The helpers hold the encode's terminal until a failed view
 /// has landed, so the pass reaches `Proving` while the views fail.
@@ -5586,6 +5811,9 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
 #[path = "duties_capture_fallback_tests.rs"]
 mod fallback_tests;
 
+#[path = "duties_capture_run_tests.rs"]
+mod run_tests;
+
 struct UnitWritten {
     step: (u8, Option<Unit>),
     finishing: bool,
@@ -6115,8 +6343,201 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
     });
 }
 
+/// The round observer requests NVMe Unrecovered Read Error for each submitted read whose byte range includes the start of the named slot's second data unit.
+fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
+    use crate::host::serve::loop_tests::{CAPTURES, ROUND_START};
+    use crate::storage::Operation;
+    use crate::storage::device::DeviceStatus;
+    use crate::storage::device::sim::{Captured, Fault};
+    struct Planted;
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            CAPTURES.set(false);
+            ROUND_START.with(|observer| observer.replace(None));
+        }
+    }
+    let (store, media) = crate::host::serve::tests::warm_volume_wide();
+    let named = shard_record(&store).checkpoint.expect("a named checkpoint");
+    let second = layout().prefix_unit(named.slot, 2);
+    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+    let unreadable = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
+    let _planted = Planted;
+    CAPTURES.set(true);
+    let mut seen = 0;
+    ROUND_START.with(|observer| {
+        observer.replace(Some(Box::new(move |_, control| {
+            let events = control.capture().events;
+            for event in &events[seen..] {
+                if let Captured::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } = *event
+                    && (device.start()..device.start() + u64::from(device.byte_len()))
+                        .contains(&unit)
+                {
+                    let _ = control.try_fault(token, unreadable);
+                }
+            }
+            seen = events.len();
+        })))
+    });
+    staged_over((store, media), body)
+}
+
+#[test]
+fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_unit() {
+    for (commit, settles) in [(true, (1, false)), (false, (0, true))] {
+        staged_over_a_lost_unit(|mut stage| {
+            let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
+            let armed = Rc::clone(&store.armed);
+            let mut duties = capturing_on(&stage, store, MemLog::default());
+            let (mut first, mut sent, mut adopted, mut settled) = (None, false, None, None);
+            let ended = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    first.get_or_insert(owner.replacing());
+                    let settling = duties.settling.is_some();
+                    let exit = duties.turn(owner, now);
+                    let capture = duties.capture.as_ref().unwrap();
+                    if matches!(capture.pass, Pass::Proving { .. }) && !sent {
+                        sent = true;
+                        armed.set(true);
+                    }
+                    if settling && duties.settling.is_none() && settled.is_none() {
+                        settled = Some((capture.published, owner.replacing()));
+                    }
+                    if capture.published == 1 && adopted.is_none() {
+                        adopted = Some((capture.abandoned, capture.refusal, owner.replacing()));
+                    }
+                    ended.set(settled.is_some());
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            assert_eq!(
+                first,
+                Some(true),
+                "premise: the load lost a data unit and the volume waits for its slot's replacement"
+            );
+            assert_eq!(
+                settled,
+                Some(settles),
+                "commit {commit}: the Publish ended unknown, and the hold ended on the turn of its settling Confirm only where that Confirm read its checkpoint named"
+            );
+            if commit {
+                assert_eq!(
+                    adopted,
+                    Some((1, None, false)),
+                    "the one Publish ended unknown and landed, a Confirm read its checkpoint named, and the hold ended"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn a_stopped_open_under_a_roll_leaves_the_end_of_a_tenure_with_a_lost_unit_to_the_roll() {
+    staged_over_a_lost_unit(|mut stage| {
+        let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline(), 0);
+        let mut ends = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if ends.is_some() {
+                    return None;
+                }
+                if !duties.roll_active() {
+                    duties.capture.as_mut().unwrap().start_at = now + VIEW_US;
+                    duties.roll_due |= duties.open == Open::Opened;
+                    return duties.turn(owner, now);
+                }
+                duties.open = Open::Stopped;
+                duties.rolling.as_mut().unwrap().capture = None;
+                let capture = duties.capture.as_mut().unwrap();
+                (capture.publish_due, capture.start_at) = (true, 0);
+                let exit = duties.capture(owner, now);
+                let refused_later = duties.capture.as_ref().unwrap().start_at == u64::MAX;
+                ends = Some((owner.replacing(), refused_later, exit));
+                ended.set(true);
+                None
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            ends,
+            Some((true, true, None)),
+            "the volume waits for its slot's replacement, the stopped open refuses every later start, and the roll keeps the tenure's end"
+        );
+    });
+}
+
+#[test]
+fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_lost_unit_to_the_restart()
+ {
+    use crate::failover::planned::Kind;
+    staged_over_a_lost_unit(|mut stage| {
+        let key = super::transfer_tests::key();
+        let mut duties = capture_duties(&stage).requesting(key, super::roll_tests::deadline());
+        let mut ends = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if ends.is_some() {
+                    return None;
+                }
+                let record = match &duties.read {
+                    Some(read) if duties.open == Open::Opened => *read.value(),
+                    _ => {
+                        duties.capture.as_mut().unwrap().start_at = now + VIEW_US;
+                        return duties.turn(owner, now);
+                    }
+                };
+                duties.deliver(&super::transfer_tests::sealed(&record, Kind::Restart, 1));
+                duties.intake(owner, now);
+                let accepted = duties.restart_accepted() && !duties.roll_active();
+                duties.open = Open::Stopped;
+                let capture = duties.capture.as_mut().unwrap();
+                (capture.publish_due, capture.start_at) = (true, 0);
+                let exit = duties.capture(owner, now);
+                let refused_later = duties.capture.as_ref().unwrap().start_at == u64::MAX;
+                ends = Some((accepted, owner.replacing(), refused_later, exit));
+                ended.set(true);
+                None
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            ends,
+            Some((true, true, true, None)),
+            "a restart is accepted and its machine has not started, the volume waits for its slot's replacement, the stopped open refuses every later start, and the restart keeps the tenure's end"
+        );
+    });
+}
+
 #[path = "duties_capture_side_list_tests.rs"]
 mod side_list_tests;
 
 #[path = "duties_capture_absent_pair_tests.rs"]
 mod absent_pair_tests;
+
+#[path = "duties_capture_unspent_retry_tests.rs"]
+mod unspent_retry_tests;
+#[path = "duties_capture_wait_tests.rs"]
+mod wait_tests;

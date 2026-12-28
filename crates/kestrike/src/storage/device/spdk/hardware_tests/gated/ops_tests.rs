@@ -2405,6 +2405,7 @@ fn an_invalidated_acknowledges_only_its_key_its_interval_and_a_request_it_sent()
         key,
         low: 1,
         high,
+        epoch: 1,
     };
     let sent = [4, 7];
     assert!(ops::acknowledges(&key, 3, &sent, &of(4, key, 3)));

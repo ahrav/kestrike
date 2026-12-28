@@ -2,11 +2,14 @@
 //!
 //! The cases read the mark as a file of the mappings' directory, by the name and the bytes written out here, and the stages a start called from the script's own count of them.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use super::super::super::bringup::{self, ReleaseStage};
 use super::super::super::bringup_tests::{self, hosted_public_start, process_latch};
 use super::super::super::dataplane_tests::{BOOT, OTHER_BOOT, mappings};
+use super::super::super::hosted_tests::write_signals_masked;
 use super::super::config::{Config, ConfigError};
 use super::super::runtime::{Failure, PLANT, Plant, Runtime, Stage, StartError};
 use super::{Bound, Scripted, refused_as_mappings, resumed, unwinding};
@@ -70,7 +73,7 @@ fn at(taken: &Taken, step: RecordStep) -> Vec<(usize, usize)> {
     took.map(|(_, stages)| *stages).collect()
 }
 
-/// A start on the public start's own path lays the mark of the boot ahead of its first stage and lifts it behind a release that ran to its end. The mark holds the boot's ID while the runtime serves. Its link and that link's directory sync stand where the scripted stages have recorded no step, and its unlink and that unlink's directory sync where they have recorded every step of the start and of its release.
+/// A start on the public start's own path lays the mark of the boot ahead of its first stage and lifts it behind a release that ran to its end. The mark holds the boot's ID while the runtime serves. Its link and that link's directory sync stand where the scripted stages have recorded no step, and the rename that takes the mark's name, its unlink and that unlink's directory sync where they have recorded every step of the start and of its release.
 ///
 /// The case rejects a start that lays no mark, one that lays it behind its arena's stage, one that lifts it ahead of its release's last stage, and one that leaves it behind a whole release.
 #[cfg_attr(
@@ -96,12 +99,15 @@ fn the_public_start_marks_the_boot_ahead_of_its_first_stage_and_lifts_the_mark_b
     assert!(whole.0 > 0 && whole.1 > 0, "the start ran its stages");
     let none = (0, 0);
     assert_eq!(at(&taken, RecordStep::Link), [none], "the mark's link");
+    // The rename is the step that takes the entry from the mark's name, which a later start reads.
+    let aside = at(&taken, RecordStep::Rename);
+    assert_eq!(aside, [whole], "the rename from the mark's name");
     assert_eq!(at(&taken, RecordStep::Unlink), [whole], "its unlink");
     let synced = at(&taken, RecordStep::DirectorySync);
     assert_eq!(synced, [none, whole], "the directory's two syncs");
 }
 
-/// A start from `bound`'s configuration on the public start's own path, whose mappings' directory holds a mark of `held`, with `plant` as the defect planted on its polling thread: asserts that the start is refused as the mappings' own with a line that names the reboot, with no stage called, the mark as it stood and the lock given back.
+/// A start from `bound`'s configuration on the public start's own path, whose mappings' directory holds a mark of `held`, with `plant` as the defect planted on its polling thread: asserts that the start is refused as the mappings' own with a line that names the reboot, with no stage called, the mark as it stood, the lock given back and the process's reservation unspent.
 fn refused_by(held: &str, what: &str, plant: Option<Plant>) {
     let bound = Bound::new("mark-refused");
     std::fs::write(bound.root.join(MARK), held).expect("the case's own directory");
@@ -121,6 +127,8 @@ fn refused_by(held: &str, what: &str, plant: Option<Plant>) {
     let stood = Some(held.as_bytes().to_vec());
     assert_eq!(mark(&bound), stood, "{what}: the mark stands");
     assert!(!bound.held(), "{what}: the lock is given back");
+    let spent = scene.latch.load(Ordering::Acquire);
+    assert!(!spent, "{what}: the reservation is given back");
 }
 
 /// The control of `hosted-start-is-refused-in-a-boot-its-mappings-directory-is-marked-for`: a start that reads no mark of the boot and lays none comes up in a boot its mappings' directory is marked for.
@@ -160,9 +168,9 @@ fn the_public_start_is_refused_by_a_mark_of_its_boot_and_removes_another_boot_s(
     assert_eq!(mark(&bound), None, "a whole release lifts the mark");
 }
 
-/// A start that keeps memory a device may reach keeps its mark. A runtime whose release holds at the port's stop returns its report with the mark standing, and so does one whose polling thread unwound between two turns: neither ran a release to its end.
+/// A start that keeps memory a device may reach keeps its mark. A runtime whose release holds at the port's stop returns its report with the mark standing, and so does one whose release holds at the arena's release, behind the port's proven stop, and one whose polling thread unwound between two turns: none ran a release to its end.
 ///
-/// The case rejects a start that lifts its mark wherever the bring-up's call returns, and one that lifts it as its polling thread's frames go.
+/// The case rejects a start that lifts its mark wherever the bring-up's call returns, one that lifts it where the port's stop is proven and the release holds behind it, and one that lifts it as its polling thread's frames go.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -182,6 +190,19 @@ fn a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark() 
     let held = runtime.stop().release.expect_err("the port's stop refuses");
     assert_eq!(held.stage, ReleaseStage::PortStop);
     assert_eq!(mark(&bound), laid(), "a held release keeps the mark");
+    assert!(bound.held(), "and the lock");
+
+    let bound = Bound::new("mark-unmapped");
+    let scene = Scripted {
+        staged: Some(bringup_tests::Plant::Unmappable),
+        ..Scripted::new()
+    };
+    let runtime = scene.public(bound.config()).0;
+    let runtime = runtime.expect("the start comes up: the fault stands in its release");
+    let held = runtime.stop().release;
+    let held = held.expect_err("the arena's unmap refuses");
+    assert_eq!(held.stage, ReleaseStage::ArenaRelease);
+    assert_eq!(mark(&bound), laid(), "a kept arena keeps the mark");
     assert!(bound.held(), "and the lock");
 
     let bound = Bound::new("mark-unwound");
@@ -224,6 +245,8 @@ fn a_start_that_cannot_lay_its_mark_is_refused_ahead_of_every_stage() {
         assert_eq!(scene.steps().read(), (0, 0), "{step:?}: no stage called");
         assert_eq!(mark(&bound), None, "{step:?}: no mark stands");
         assert!(!bound.held(), "{step:?}: the lock is given back");
+        let spent = scene.latch.load(Ordering::Acquire);
+        assert!(!spent, "{step:?}: the reservation is given back");
     }
 }
 
@@ -257,8 +280,10 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
     assert!(arena, "a configuration with no pool: {refused:?}");
     assert_eq!(mark(&bound), None, "an invalid arena: no mark");
 
+    // The start with no core runs in the scene's own process, so the corrected start below takes the reservation this one gave back.
     let coreless = Scripted {
         staged: Some(bringup_tests::Plant::Coreless),
+        latch: scene.latch,
         ..Scripted::new()
     };
     let taken = Taken::default();
@@ -300,4 +325,66 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
     let release = runtime.stop().release;
     release.expect("the release ran to its end");
     assert_eq!(mark(&bound), None, "a whole release lifts the mark");
+}
+
+/// The libtest ID of the case of the file size limit, under which a child process runs its body: the body sets its process's file size limit to zero and its action for SIGXFSZ to the default.
+const LIMITED: &str = "native::hosted::runtime_tests::boot_mark::a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives";
+
+/// A start whose lay meets its process's file size limit is refused as the mappings' own, and its process lives to read the refusal. The case's thread, whose mask the polling thread is started with, holds SIGXFSZ open, so what stands between the lay's write and the signal is the block of the write signals that is the first act of the polling thread's body. The polling thread sets the signal's default action ahead of its function's claim, and the limit falls to zero bytes, below the mark's 36, where the lay creates its file. The kernel refuses the lay's write and raises the signal for the polling thread: the start returns the refusal, which names the lay's write, the scripted stages have recorded no step, no mark stands and the lock is given back.
+///
+/// The case rejects a polling thread that reaches its lay with SIGXFSZ open, as one whose body does not block its write signals first: the signal's default action then ends the process where the start promises a refusal, and the case's child ends by the signal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives() {
+    crate::exact_child::run(LIMITED, Duration::from_secs(120), || {
+        let bound = Bound::new("mark-limited");
+        let scene = Scripted::new();
+        let gate = Arc::clone(&scene.gate);
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a valid place for the limit the call reads.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+        assert_eq!(read, 0, "the premise: the inherited limit reads");
+        let inherited = limit.rlim_cur;
+        // The polling thread is started with this thread's mask, so the signal is open on it but for its own block.
+        let [masked, ..] = write_signals_masked();
+        assert!(!masked, "the premise: SIGXFSZ is open on the starter");
+        // The maker runs on the polling thread, ahead of the function's claim. The scripted claim writes files of its own, so the limit falls behind it, at the lay's first record step, and the mark is the first file the process writes under the limit.
+        let limiting = move || -> Box<dyn FnMut(u64)> {
+            // SAFETY: `SIG_DFL` selects the default action, and the call changes the disposition of SIGXFSZ alone.
+            let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+            assert_ne!(set, libc::SIG_ERR, "the premise: the signal's action");
+            let lower = move |step: RecordStep| {
+                if step == RecordStep::Create {
+                    limit.rlim_cur = 0;
+                    // SAFETY: `limit` is an initialized limit, and the call lowers this process's soft limit.
+                    let lowered = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+                    assert_eq!(lowered, 0, "the premise: the limit falls");
+                }
+            };
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(lower),
+            }));
+            Box::new(move |_| gate.pass())
+        };
+        let refused = scene.public_with(bound.config(), limiting).0.err();
+        limit.rlim_cur = inherited;
+        // SAFETY: `limit` is an initialized limit, and the call raises this process's soft limit to the one it inherited.
+        let restored = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+        assert_eq!(restored, 0, "the inherited limit stands again");
+        let Some(StartError::Config(ConfigError::Mappings(said))) = refused else {
+            panic!("a lay at the limit: refused as the mappings': {refused:?}");
+        };
+        assert!(said.contains("cell-unstopped: write:"), "{said}");
+        assert_eq!(scene.steps().read(), (0, 0), "no stage called");
+        assert_eq!(mark(&bound), None, "no mark stands");
+        assert!(!bound.held(), "the lock is given back");
+    });
 }

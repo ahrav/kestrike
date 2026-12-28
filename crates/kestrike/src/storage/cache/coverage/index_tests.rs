@@ -57,7 +57,7 @@ fn mark(key: &[u8; 32]) -> u32 {
 
 fn fenced(client: &mut Client<Shared, MemLog>, record: &ShardRecord, intervals: usize) -> Fencing {
     let mut fencing = Fencing::new(record, &session_at(3, 0), intervals).unwrap();
-    fencing.coverage.seeds = SEEDS;
+    std::sync::Arc::make_mut(&mut fencing.coverage).seeds = SEEDS;
     for _ in 0..4 {
         if fencing.fence_all(client) == Ok(Progress::Done) {
             return fencing;
@@ -169,6 +169,7 @@ fn outcome(result: &Result<Cover, Withdraw>) -> String {
     match result {
         Ok(Cover::Done) => "done".to_owned(),
         Ok(Cover::Unresolved) => "unresolved".to_owned(),
+        Ok(Cover::Throttled) => "throttled".to_owned(),
         Ok(Cover::Rebased) => "rebased".to_owned(),
         Ok(Cover::Next(_)) => "next".to_owned(),
         Err(withdraw) => format!("{withdraw:?}"),
@@ -927,4 +928,47 @@ fn a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page() {
             (other, interval(1, 2))
         ]
     );
+}
+
+#[test]
+fn an_index_miss_ends_the_acknowledged_answer_for_its_key() {
+    let store = seeded();
+    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let mut fencing = fenced(&mut client, &record(), 4);
+    let mut key = [0x33; 32];
+    key[..8].copy_from_slice(&1_u64.to_le_bytes());
+    let mut other = key;
+    other[31] ^= 1;
+    let mut beside = [0x44; 32];
+    beside[..8].copy_from_slice(&3_u64.to_le_bytes());
+    assert_eq!(page_of(&key, record().pages), 1);
+    assert_eq!(page_of(&beside, record().pages), 1);
+    assert_eq!(page_of(&other, record().pages), 1);
+    assert_ne!(mark(&key), mark(&beside));
+
+    let planted = Planted::new(IndexPlant::Restamped);
+    for entry in [(beside, interval(1, 1)), (key, interval(5, 6))] {
+        assert_eq!(
+            fencing.cover_page(&mut client, &[entry]),
+            Ok(Progress::Done)
+        );
+    }
+    assert_eq!(
+        decode_entries(&page(&store, 1).entries).unwrap(),
+        [(beside, interval(1, 1)), (key, interval(5, 6))],
+        "premise: the page holds both entries, and the planted index lists the first alone"
+    );
+    assert!(fencing.acknowledged_blocks((beside, interval(1, 1))));
+    assert!(
+        !fencing.acknowledged_blocks((key, interval(5, 6))),
+        "a miss of the index that names the known value answers false, with no pass over the page"
+    );
+    drop(planted);
+
+    assert_eq!(
+        fencing.cover_page(&mut client, &[(other, interval(1, 2))]),
+        Ok(Progress::Done)
+    );
+    assert!(fencing.acknowledged_blocks((key, interval(5, 6))));
+    assert!(!fencing.acknowledged_blocks((key, interval(5, 7))));
 }
