@@ -4,7 +4,8 @@
 //! first answer of none it gets with no request in flight and no fill kept, so a selector that
 //! would take its none back is not asked again and no turn stands behind that none. While a fill
 //! is kept the loop does not end and does not ask for the fill's place, whatever the selector
-//! would answer for it.
+//! would answer for it. Behind a GET the client answered `busy`, with no request in flight, the
+//! loop asks for that GET's place once more ahead of the turn and ends where it is given none.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -21,6 +22,8 @@ enum Plant {
     TakesBack,
     /// The phase's first request at the first ask and none at every later one.
     Once,
+    /// The answers of `Once` to a loop of GETs, the saturation's, in the place of the fills.
+    OnceAsAGet,
 }
 
 thread_local! {
@@ -44,8 +47,8 @@ mod steady {
     use super::{CALLS, PLANT, Plant, SEEN};
 
     impl<C: Client, W: Write> Run<'_, C, W> {
-        /// The planted phase: one closed loop of fills with one request in flight at the most,
-        /// under the selector of the case.
+        /// The planted phase: one closed loop with one request in flight at the most, under
+        /// the selector of the case, of fills or, for the plant that names them, of GETs.
         pub(super) fn steady(
             &mut self,
             requests: &[Request],
@@ -58,11 +61,15 @@ mod steady {
                 asked.set(asked.get() + 1);
                 let gives = match plant {
                     Plant::TakesBack => asked.get() == 2,
-                    Plant::Once => asked.get() == 1,
+                    Plant::Once | Plant::OnceAsAGet => asked.get() == 1,
                 };
                 gives.then(|| &requests[0])
             };
-            let ended = self.closed(Phase::Load, 1, next, rows);
+            let phase = match plant {
+                Plant::TakesBack | Plant::Once => Phase::Load,
+                Plant::OnceAsAGet => Phase::Saturation,
+            };
+            let ended = self.closed(phase, 1, next, rows);
             SEEN.set(Some((asked.get(), CALLS.get() - before)));
             ended
         }
@@ -81,11 +88,13 @@ const LOADED: usize = POPULATION as usize;
 
 /// The stand-in behind a count of the driver's offers and turns. Where `busy` is set it answers
 /// the first PUT behind the load `busy`, and it records the key, the metadata and the body of
-/// each PUT behind the load, the two parts apart.
+/// each PUT behind the load, the two parts apart. Where `busy_get` is set it answers the run's
+/// first GET `busy`.
 #[derive(Default)]
 struct Counting {
     inner: StandIn,
     busy: bool,
+    busy_get: bool,
     puts: usize,
     offered: Vec<(u64, Vec<u8>, Vec<u8>)>,
 }
@@ -97,6 +106,9 @@ fn called() {
 impl Client for Counting {
     fn get(&mut self, token: u64, key: u64) -> Admission {
         called();
+        if std::mem::take(&mut self.busy_get) {
+            return Admission::Busy;
+        }
         self.inner.get(token, key)
     }
 
@@ -171,4 +183,32 @@ fn the_closed_loop_keeps_a_fill_answered_busy_though_the_selector_gives_none_for
     let row = lines.nth(1).expect("the planted phase holds a row");
     let named = format!(",\"fill\",{},", first.key);
     assert!(row.contains(&named) && row.contains("\"acked\""), "{row}");
+}
+
+/// A GET the client answers `busy` is kept by no one: with no request in flight the loop asks
+/// the selector for that GET's place once more, ahead of any turn, and ends where it is given
+/// none, as the saturation's selector gives once its span has passed. The client takes the
+/// one offer it answers `busy` and no turn behind it, and the planted phase holds no row. A
+/// loop that ends only at a none it is given in its pass of offers takes a turn first and
+/// closes its phase one turn later.
+#[test]
+fn the_closed_loop_ends_behind_a_busy_get_whose_place_the_selector_gives_none_for_with_no_turn() {
+    PLANT.set(Plant::OnceAsAGet);
+    let tape = span_tests::tape();
+    let mut client = Counting {
+        busy_get: true,
+        ..Counting::default()
+    };
+    let mut out = Vec::new();
+    let ended = driver::drive(&mut client, &tape, false, None, &mut out);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(!client.busy_get, "the client answered the GET busy");
+    assert_eq!(SEEN.get(), Some((2, 1)), "the asks and the client's calls");
+    let text = String::from_utf8(out).expect("the samples file is UTF-8");
+    let mut lines = text
+        .lines()
+        .skip_while(|line| !line.starts_with("{\"phase\":\"steady\""));
+    let closing = lines.nth(1).expect("the planted phase closes");
+    let ends = "{\"phase\":\"steady\",\"end_us\":";
+    assert!(closing.starts_with(ends), "{closing}");
 }
