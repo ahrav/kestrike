@@ -25,7 +25,7 @@ use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
 use super::block::{Block, Tag};
 use super::commands::pending;
-use super::desk::{Armed, Shared};
+use super::desk::{Armed, Shared, TURNS};
 use super::disk::{Kept, Recorder};
 use super::form::{EXTENTS, Form, UNIT};
 use super::form_tests::accepted;
@@ -972,10 +972,11 @@ fn the_stream_s_end_is_on_record_through_the_hand_back_s_wait() {
     assert_eq!(standing(&setup).unwrap()["ended"], ended);
 }
 
-/// The pick for an ask's answer takes what a full sink left with the driver, and what waits in the disk for a sink with
-/// room keeps it from reading drained.
+/// The pick for an ask's answer asks the driver for no more than the cache's sink still holds. With a full sink the disk
+/// makes none: what is ready stays with the driver for the cache's next pick, and the answer waits. A disk that took it
+/// would hold a completion where an unwind of that pick and a proven stop behind it lose it.
 #[test]
-fn a_completion_that_waits_in_the_disk_for_room_keeps_it_from_reading_drained() {
+fn a_pick_for_an_answer_takes_no_more_than_the_cache_s_sink_holds() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let Streaming {
         setup,
@@ -984,11 +985,16 @@ fn a_completion_that_waits_in_the_disk_for_room_keeps_it_from_reading_drained() 
         ..
     } = Streaming::over(&arena, true);
     let [first, _, second] = three(inner.own(0)[0]);
+    let asked = || standing(&setup).unwrap()["ask"].clone();
     asks(&setup.state, 2, Act::Pending);
     inner.0.borrow_mut().ready.extend([first, second]);
     assert_eq!(turned(&mut disk, 1), [first]);
-    assert!(inner.drained() && !disk.drained());
+    assert_eq!(inner.0.borrow().ready, [second]);
+    assert!(!disk.drained());
     assert_eq!(turned(&mut disk, 1), [second]);
+    assert_eq!(asked(), json!(1), "no pick for the answer");
+    assert_eq!(turned(&mut disk, 1), []);
+    assert_eq!(asked(), json!(2));
     assert!(disk.drained());
 }
 
@@ -1384,13 +1390,22 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
         let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
         let (dir, exercise) = (cycle.dir(), &cycle.exercise);
         let record = dir.join("cell-pending.1");
+        let failed = &*Box::leak(Box::new(AtomicBool::new(false)));
+        let device: Device = Box::new(|_| {
+            let unconfirmed = TURNS
+                .with_borrow(|desk| desk.as_ref().is_some_and(|desk| desk.borrow().unconfirmed));
+            failed.fetch_or(unconfirmed, Ordering::AcqRel);
+        });
         let commands = |_: &AtomicBool| {
             assert_eq!(fill(exercise, &OWN), (0, String::new()));
             if first {
                 std::fs::create_dir(&record).unwrap();
                 let (open, _) = opening(dir, 1, &exercise.base).unwrap().unwrap();
                 asks_as(dir, 1, open.session.unwrap(), Act::Pending);
-                std::thread::sleep(Duration::from_millis(200));
+                let begun = std::time::Instant::now();
+                while !failed.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 std::fs::remove_dir(&record).unwrap();
                 return 1;
             }
@@ -1401,7 +1416,7 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             exit
         };
         let rigs = (&mut rig, &mut doubled);
-        let (tenured, _, _) = tenure_over(&cycle, rigs, (1, &OWN), untouched(), commands);
+        let (tenured, _, _) = tenure_over(&cycle, rigs, (1, &OWN), device, commands);
         assert_eq!(
             (&tenured.stopped, tenured.ended.as_deref()),
             (&Stopped::Clean, Some("takeover-record")),
