@@ -8,6 +8,15 @@
 //! A failed diagnostic or
 //! verdict write preserves the exit status.
 //!
+//! `format-set`, as the first argument alone, prints the format set this build declares under the SHA-256 of
+//! the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started, this
+//! program's own executable where the program is started by its path, in the
+//! form `kestrike-inspect format-set` prints its own
+//! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no set where the executable could not be
+//! read and 2 where the set could not be written. It needs no privilege, reads no state directory and changes
+//! nothing; a word behind it is a usage refusal, with status 2, except `--version` and `-V`, which answer the
+//! version.
+//!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
 use std::collections::BTreeSet;
@@ -2466,7 +2475,24 @@ fn main() -> ExitCode {
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
     }
-    let arguments = match arguments(words.into_iter()) {
+    let mut args = words.into_iter().peekable();
+    // The word `format-set` stands as the first argument; every other command line goes unchanged to the
+    // parser.
+    match args.peek().and_then(|word| word.to_str()) {
+        Some("format-set") => {
+            args.next();
+            match args.next() {
+                None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-bind")),
+                Some(_) => usage("format-set takes no argument"),
+            }
+        }
+        _ => bound(args),
+    }
+}
+
+/// Hands `args`, the command line behind the program's name, unchanged to the parser and runs what it asks.
+fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let arguments = match arguments(args) {
         Ok(Asked::Devices(arguments)) => arguments,
         Ok(Asked::MoveKept(state_dir)) => return ExitCode::from(moved_kept(&state_dir)),
         Err(code) => return code,
@@ -7133,7 +7159,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 36] = [
+    const OWN: [(&str, &str); 37] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -7182,6 +7208,10 @@ mod tests {
         (
             "`--earlier-boot takes no --help and no --version`",
             "usage(\"--earlier-boot takes no --help and no --version\")",
+        ),
+        (
+            "`format-set takes no argument`",
+            "usage(\"format-set takes no argument\")",
         ),
         (
             "`the help text: <error>`",
@@ -7288,7 +7318,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 16, 1),
+            (10, 17, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );
