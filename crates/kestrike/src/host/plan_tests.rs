@@ -819,7 +819,10 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         volume_bytes: 4221 * IO_UNIT as u64,
         ..configured()
     };
-    let words = "layout: TooWide { units: 4220, max: 4219 }".to_owned();
+    let words = "layout: TooWide { units: 4220, max: 4219 }; the layout of `keys_max` takes 4220 units of 4096 \
+        bytes ahead of the payload, and `volume_bytes` of 17289216 bytes leaves it 4219: a larger \
+        `volume_bytes` holds it, and fewer keys narrow it"
+        .to_owned();
     assert_eq!(refusal(&narrow), (sizing.clone(), words.clone()));
     let small = Config {
         object_bytes: 1 << 10,
@@ -832,12 +835,20 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     let (keys, words) = refusal(&fitting);
     assert_eq!(keys, sizing);
-    assert!(words.starts_with("storage config: "), "{words}");
+    // Two units behind the layout: the plan's words behind the constructor's name the key, the units it leaves
+    // and the way to more.
+    let lacking = "storage config: RecordExceedsPayload { record_units: 63, payload_units: 2 }; `volume_bytes` \
+        of 17293312 bytes leaves 2 units of 4096 bytes behind the layout's 4220, and the largest object of \
+        `object_bytes` charges 63: a larger `volume_bytes` leaves more, and fewer keys in `keys_max` narrow \
+        the layout";
+    assert_eq!(words, lacking);
     let off_unit = Config {
         volume_bytes: (1 << 30) + 1,
         ..configured()
     };
-    let words = "storage config: RawBytesNotUnitMultiple { raw_bytes: 1073741825 }".to_owned();
+    let words = "storage config: RawBytesNotUnitMultiple { raw_bytes: 1073741825 }; `volume_bytes` is a whole \
+        count of units of 4096 bytes, and 1073741825 is none: 1073741824 is the whole count below it"
+        .to_owned();
     assert_eq!(refusal(&off_unit), (sizing.clone(), words));
     // The entry cap is counted from the keys and the largest object's extents, and the volume's bytes are no
     // part of it, so its refusal names those two keys.
@@ -909,12 +920,18 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         keys_max: 0,
         ..configured()
     };
-    let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }".to_owned();
+    let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }; `keys_max` of 0 puts all 64 \
+        object slots under the floor of slots that stay free, and none is left for an object: an owner is \
+        sized for 1 key or more"
+        .to_owned();
     assert_eq!(refusal(&none), (sizing.clone(), words));
     // A payload of 200 units behind the lab's prefix holds the largest object's charge and the reserve, and
     // not the structural floor of the cap. An object of one extent with its metadata charges 63 units, the
     // extent's 62 and its record's first. The floor and the ceiling are the storage's figures, so the case
-    // holds the words up to them.
+    // holds the words up to them. Behind them the plan names the least volume that keeps such an object at
+    // rest: the floor of four PUTs is the reserve's unit, four charges and the retired allowance of eight
+    // charges and one, 758 units, and with the object's own 63 behind the prefix of 4,220 that is 5,041 units.
+    // The plan admits that volume and refuses the one a unit under it.
     let shallow = Config {
         volume_bytes: (4220 + 200) * IO_UNIT as u64,
         ..configured()
@@ -922,7 +939,24 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let (keys, words) = refusal(&shallow);
     assert_eq!(keys, sizing);
     let under = "storage config: FloorExceedsCeiling { floor: ";
-    assert!(words.starts_with(under), "{words}");
+    let least =
+        "; a `volume_bytes` of 20647936 bytes or more keeps an object of the largest size at rest";
+    assert!(
+        words.starts_with(under) && words.ends_with(least),
+        "{words}"
+    );
+    let sized = |units: u64| Config {
+        volume_bytes: units * IO_UNIT as u64,
+        ..configured()
+    };
+    assert!(planned(&sized(5041)).is_ok());
+    let (keys, words) = refusal(&sized(5040));
+    assert_eq!(keys, sizing);
+    let short = "the sizing keeps no object of the largest size its storage places at rest: beside one such \
+        object 757 units of the payload are free, under the low-unit mark of 758, so maintenance evicts it \
+        once its lease ends; a `volume_bytes` of 20647936 bytes or more keeps an object of the largest size \
+        at rest";
+    assert_eq!(words, short);
 }
 
 #[test]
@@ -971,7 +1005,9 @@ fn a_largest_object_that_needs_more_than_one_extent_with_its_metadata_is_refused
 }
 
 /// A sizing that keeps no object of the largest size at rest is refused with the sizing keys, in the plan's
-/// words. With one largest object resident, free units equal the payload minus that object's charge.
+/// words. With one largest object resident, free units equal the payload minus that object's charge. Each row
+/// is one unit short of the mark, so the least volume the words name is the row's volume and one unit, which
+/// the plan admits.
 #[test]
 fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
     let sized = |object_bytes: u64, payload: u64| Config {
@@ -979,11 +1015,12 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
         object_bytes,
         ..six_keys()
     };
-    let words = |beside: u64, floor: u64| {
+    let words = |beside: u64, floor: u64, least: u64| {
         format!(
             "the sizing keeps no object of the largest size its storage places at rest: beside one such \
              object {beside} units of the payload are free, under the low-unit mark of {floor}, \
-             so maintenance evicts it once its lease ends"
+             so maintenance evicts it once its lease ends; a `volume_bytes` of {least} bytes or more keeps an \
+             object of the largest size at rest"
         )
     };
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -997,8 +1034,9 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
     for (object_bytes, payload, charge) in rows {
         let floor = reserve + puts * charge + retired * charge + 1;
         let beside = payload - charge;
+        let least = (280 + payload + 1) * 4096;
         let refused = refusal(&sized(object_bytes, payload));
-        assert_eq!(refused, (sizing.clone(), words(beside, floor)));
+        assert_eq!(refused, (sizing.clone(), words(beside, floor, least)));
         let plan = planned(&sized(object_bytes, payload + 1)).expect("the sizing is planned");
         let units = plan.layout().units;
         assert_eq!(units, 280);

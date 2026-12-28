@@ -29,7 +29,11 @@
 //!   largest command; and, under the clients' key, a client count the write share of the command table does
 //!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
-//!   refusal at the engine budget names the three sizing keys and `engine_bytes`.
+//!   refusal at the engine budget names the three sizing keys and `engine_bytes`. Behind the words of the
+//!   storage's constructor and of the records' rule for a created volume, the plan adds its own for a refusal
+//!   that one sizing key reaches: the key by its name in the configuration, the figure the plan handed for it
+//!   and the way to a value that passes ([`way_out`]). Those constructors speak of units and slots, and the
+//!   plan is where a key becomes them.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -163,8 +167,8 @@ use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
-    Layout, MAX_CHAIN, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix, UNIT_ENTRIES,
-    VolumeRecord, delta_blocks, prefix_floor, slot_units,
+    Layout, LayoutRefusal, MAX_CHAIN, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix,
+    UNIT_ENTRIES, VolumeRecord, delta_blocks, prefix_floor, slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
@@ -182,10 +186,11 @@ use crate::storage::page_coverage::loaded_within;
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
-    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT,
-    LoadLimits, NodeMask, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
-    RecoveryLimits, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
-    ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
+    ConfigError, CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize,
+    IO_UNIT, LoadLimits, NodeMask, PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX, PlacementConfig, Platform,
+    PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
+    VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -228,6 +233,8 @@ const CHANGES_A_KEY: u64 = 4;
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
+/// The most units of a volume the storage places: its widest metadata prefix with the least payload behind it.
+const VOLUME_UNITS: u64 = PREFIX_UNIT_MAX + PAYLOAD_UNIT_MIN;
 const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grows with the entry \
     cap, `keys_max` and the spare slots, and with the units of `volume_bytes`, so fewer keys or a \
     smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner or a \
@@ -591,12 +598,19 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
 ///
+/// A refusal of the storage's constructor that a sizing key reaches carries the plan's words behind the
+/// constructor's ([`way_out`]).
 fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     puts: u32,
 ) -> Result<ValidatedConfig, String> {
-    let refused = |error| format!("storage config: {error:?}");
+    let (bytes, prefix) = (config.volume.raw_bytes, config.volume.metadata_units);
+    let slots = config.volume.slot_count;
+    let refused = |error: ConfigError| match way_out(error, bytes, prefix, slots, keys) {
+        Some(words) => format!("storage config: {error:?}; {words}"),
+        None => format!("storage config: {error:?}"),
+    };
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
     let retired = (u64::from(puts).checked_mul(2))
@@ -617,20 +631,112 @@ fn watermarked(
         spare_rights: 1,
     };
     config.volume.maintenance = Some(marks(bare.placeable_ceiling()));
+    // The units free beside one largest object grow by one with each unit of the volume, and the floor is of
+    // the PUT cap and the largest object alone, so the units the floor lacks are the units the volume lacks.
+    let rests_from = |floor: u64| {
+        let lacking = floor.saturating_sub(bare.free_beside_largest());
+        (lacking.checked_mul(IO_UNIT as u64)).and_then(|more| more.checked_add(bytes as u64))
+    };
+    let shallow = |error: ConfigError| match error {
+        ConfigError::FloorExceedsCeiling { floor, .. } => match rests_from(floor) {
+            Some(least) => format!("{}; {}", refused(error), rests(least)),
+            None => refused(error),
+        },
+        other => refused(other),
+    };
     let floor = (config.validate().map_err(refused)?)
         .structural_floor(puts)
-        .map_err(refused)?;
+        .map_err(shallow)?;
     config.volume.maintenance = Some(marks(floor));
     let validated = config.validate().map_err(refused)?;
     let beside = validated.free_beside_largest();
     if beside < floor {
+        let least =
+            rests_from(floor).map_or_else(String::new, |least| format!("; {}", rests(least)));
         return Err(format!(
             "the sizing keeps no object of the largest size its storage places at rest: beside one such object \
              {beside} units of the payload are free, under the low-unit mark of {floor}, so \
-             maintenance evicts it once its lease ends"
+             maintenance evicts it once its lease ends{least}"
         ));
     }
     Ok(validated)
+}
+
+/// The plan's words behind a refusal that a volume too small for its keys and its largest object reaches at the
+/// low-unit mark: `least`, the fewest bytes of a volume that leaves the mark's units free beside one largest
+/// object.
+fn rests(least: u64) -> String {
+    format!("a `volume_bytes` of {least} bytes or more keeps an object of the largest size at rest")
+}
+
+/// The plan's words behind `error`, a refusal of the storage's constructor, where a sizing key reaches it: the
+/// key in the configuration's name, the figure the plan handed the constructor for it and the way to a value
+/// that passes. The constructor states its refusal in the storage's terms, units and slots, and the plan is
+/// where a key becomes those terms: `bytes` are the volume's, `prefix` the layout's units ahead of the payload,
+/// `slots` the object slots and `keys` the key count. The low-unit mark the constructor first reads is the
+/// one [`watermarked`] hands it, the units an empty volume places. `None` for a refusal that no sizing key
+/// reaches alone, which prints as the constructor wrote it.
+fn way_out(
+    error: ConfigError,
+    bytes: usize,
+    prefix: u64,
+    slots: usize,
+    keys: usize,
+) -> Option<String> {
+    let unit = IO_UNIT;
+    let small = |payload: u64, lacks: String| {
+        format!(
+            "`volume_bytes` of {bytes} bytes leaves {payload} units of {unit} bytes behind the layout's \
+             {prefix}, and {lacks}: a larger `volume_bytes` leaves more, and fewer keys in `keys_max` \
+             narrow the layout"
+        )
+    };
+    Some(match error {
+        ConfigError::RawBytesNotUnitMultiple { raw_bytes } => format!(
+            "`volume_bytes` is a whole count of units of {unit} bytes, and {raw_bytes} is none: {} is the \
+             whole count below it",
+            raw_bytes - raw_bytes % unit
+        ),
+        ConfigError::VolumeTooLarge { units } => format!(
+            "`volume_bytes` of {bytes} bytes holds {units} units of {unit} bytes, and the storage places \
+             {VOLUME_UNITS} at most, which {} bytes hold",
+            VOLUME_UNITS.saturating_mul(unit as u64)
+        ),
+        ConfigError::TableIndexLimit { slot_count } => format!(
+            "`keys_max` and its {SPARE} spare slots make {slot_count} object slots, which reach the \
+             storage's bound on them: a lower `keys_max` stays under it"
+        ),
+        ConfigError::MinFreeSlotsOutOfRange { .. } if keys == 0 => format!(
+            "`keys_max` of 0 puts all {slots} object slots under the floor of slots that stay free, and none \
+             is left for an object: an owner is sized for 1 key or more"
+        ),
+        ConfigError::RecordExceedsPayload {
+            record_units,
+            payload_units,
+        } => small(
+            payload_units,
+            format!("the largest object of `object_bytes` charges {record_units}"),
+        ),
+        ConfigError::ReserveExceedsPayload {
+            reserve_units,
+            record_units,
+            payload_units,
+        } => small(
+            payload_units,
+            format!(
+                "the largest object of `object_bytes` charges {record_units} beside a clean reserve of \
+                 {reserve_units}"
+            ),
+        ),
+        ConfigError::LowUnitsOutOfRange { low_units } => small(
+            ((bytes / unit) as u64).saturating_sub(prefix),
+            format!(
+                "an empty volume places {low_units} of them, fewer than the largest object of \
+                 `object_bytes` charges beside the clean reserve"
+            ),
+        ),
+        _ => return None,
+    })
 }
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
@@ -722,7 +828,10 @@ impl Plan {
     ///   words; for a storage configuration with its maintenance watermarks that its constructor refuses, a
     ///   structural floor above the placeable ceiling and a free-slot floor that leaves no slot among them; for
     ///   a sizing that keeps no object of the largest size its storage places at rest, in the plan's words; and
-    ///   for an index or capture policy that its constructor rejects.
+    ///   for an index or capture policy that its constructor rejects. Behind a layout wider than the volume and
+    ///   behind a storage refusal that one of the keys reaches stand the plan's words for that key
+    ///   ([`way_out`]), and behind a volume too small at the low-unit mark the least `volume_bytes` that keeps
+    ///   an object of the largest size at rest.
     /// - The sizing keys and `engine_bytes` for an engine charge above the engine budget.
     /// - No key for a reservation command count that leaves a write no slot of the command table, in the plan's
     ///   words; then the reservation pool's key for a report above the storage driver's largest command, in the
@@ -772,7 +881,16 @@ impl Plan {
         // The records' rule for a volume the control plane creates holds the layout on the configuration's
         // volume: the slots' floor, a delta block, and a prefix that leaves the storage's least payload.
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
-        created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
+        created.map_err(|refusal| {
+            sizing(match refusal {
+                LayoutRefusal::TooWide { units, max } => format!(
+                    "layout: {refusal:?}; the layout of `keys_max` takes {units} units of {IO_UNIT} bytes \
+                     ahead of the payload, and `volume_bytes` of {bytes} bytes leaves it {max}: a larger \
+                     `volume_bytes` holds it, and fewer keys narrow it"
+                ),
+                other => format!("layout: {other:?}"),
+            })
+        })?;
         let payload = bytes / IO_UNIT - layout.units as usize;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
