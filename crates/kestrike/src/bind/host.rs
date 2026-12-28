@@ -1278,8 +1278,7 @@ impl Host {
     /// to something other than a directory.
     pub(crate) fn function_inode(&self, bdf: &str) -> Option<u64> {
         use std::os::unix::fs::MetadataExt;
-        let entry = self.pci(bdf);
-        let function = fs::metadata(self.kernel(&entry).ok()?).ok()?;
+        let function = self.shown_pin(&self.pci(bdf)).ok()?.metadata().ok()?;
         function.is_dir().then(|| function.ino())
     }
 

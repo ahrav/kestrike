@@ -8936,14 +8936,15 @@ type Row = (
 #[derive(Debug, PartialEq)]
 enum BindEnd {
     Bound,
+    Exchanged,
     OverrideFailed,
-    BindFailed,
     Changed,
 }
 
 fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
     let unrestored = match bound {
         Ok(_) => return Ok(BindEnd::Bound),
+        Err(BindError::Exchanged { .. }) => return Ok(BindEnd::Exchanged),
         Err(BindError::Unrestored(pair)) => *pair,
         Err(other) => return Err(format!("{other}")),
     };
@@ -8956,14 +8957,6 @@ fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
             },
             BindError::Changed,
         ) if error.kind() == io::ErrorKind::NotFound => Ok(BindEnd::OverrideFailed),
-        (
-            BindError::Step {
-                step: "bind",
-                error: Some(_),
-                ..
-            },
-            BindError::Changed,
-        ) => Ok(BindEnd::BindFailed),
         (BindError::Changed, BindError::Changed) => Ok(BindEnd::Changed),
         (first, second) => Err(format!("Unrestored(({first}, {second}))")),
     }
@@ -8986,7 +8979,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
             "the controller, ahead of the count",
             CONTROLLER,
             Some((AT_THE_COUNT, ("nvme", "(null)"))),
-            BindEnd::OverrideFailed,
+            BindEnd::Exchanged,
         ),
         (
             "the controller, ahead of the override write",
@@ -9032,7 +9025,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
         ),
         (
             "the controller, between the override write and the unbind, by a function with no \
-             override, whose bind the kernel refuses",
+             override",
             CONTROLLER,
             Some((
                 |binder, act| {
@@ -9040,15 +9033,13 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                         .kernel
                         .before_write
                         .replace(Some(("nvme/unbind", act)));
-                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
                 },
                 ("nvme", "(null)"),
             )),
-            BindEnd::BindFailed,
+            BindEnd::Changed,
         ),
         (
-            "the ENI, between the override write and the unbind, by a function with no override, \
-             whose bind the kernel refuses",
+            "the ENI, between the override write and the unbind, by a function with no override",
             ENA,
             Some((
                 |binder, act| {
@@ -9056,11 +9047,10 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                         .kernel
                         .before_write
                         .replace(Some(("ena/unbind", act)));
-                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
                 },
                 ("ena", "(null)"),
             )),
-            BindEnd::BindFailed,
+            BindEnd::Changed,
         ),
         ("the ENI, no exchange", ENA, None, BindEnd::Bound),
         (
@@ -9148,17 +9138,17 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                 None,
                 (vfio.clone(), vfio.clone()),
             ),
-            (Some(_), BindEnd::OverrideFailed) => (
+            (Some(_), BindEnd::OverrideFailed | BindEnd::Exchanged) => (
                 Vec::new(),
-                true,
+                end == BindEnd::OverrideFailed,
                 Some("(null)\n"),
                 (Some(driver.to_owned()), None),
             ),
-            (Some(_), BindEnd::BindFailed) => (
-                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+            (Some((_, (on, stated))), BindEnd::Changed) if on == driver => (
+                vec![kernel_unbind.as_str()],
                 true,
                 Some("vfio-pci\n"),
-                (None, None),
+                (None, vfio.clone().filter(|_| stated == "vfio-pci")),
             ),
             (Some(_), _) => (
                 vec![kernel_unbind.as_str(), "vfio-pci/bind"],

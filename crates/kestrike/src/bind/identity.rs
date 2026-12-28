@@ -2656,7 +2656,7 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
+    pub(super) fn shown_pin(&self, entry: &Path) -> io::Result<File> {
         let (resolved, pin) = super::binder::pinned(entry)?;
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
@@ -2664,6 +2664,11 @@ impl Host {
         if !self.stands(&mounts, entry, &resolved, &pin) {
             return Err(io::Error::other("a mount covers the entry"));
         }
+        Ok(pin)
+    }
+
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
+        let pin = self.shown_pin(entry)?;
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
         let file = reopened_regular(entry.as_os_str(), &pin, false)?;
