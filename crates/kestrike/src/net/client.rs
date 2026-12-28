@@ -656,7 +656,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// Starts an upload of `key` at cache `version` under the active session, ending by `now_us + wait_us`; its BEGIN names `version`. Uploads and GETs share this client's request table.
     ///
-    /// The owner rejects a version 0 upload with [`Status::Contended`](super::Status::Contended), reported as [`UploadOutcome::Failed`], when its coverage holds any interval of `key`, including intervals above 0. For a nonzero version, coverage causes rejection when an interval contains the upload's version.
+    /// The owner rejects a version 0 upload with [`Status::Covered`](super::Status::Covered), reported as [`UploadOutcome::Failed`], when its coverage holds any interval of `key`, including intervals above 0. For a nonzero version, coverage causes rejection when an interval contains the upload's version.
     ///
     /// The owner rejects every version with [`Status::AttemptExhausted`](super::Status::AttemptExhausted) when it knows `key`'s coverage page is saturated.
     ///

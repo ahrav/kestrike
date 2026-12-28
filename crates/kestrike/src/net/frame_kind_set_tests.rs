@@ -279,16 +279,16 @@ fn a_parked_frame_carries_its_request_and_key_and_fails_on_every_other_field() {
     );
 }
 
-/// The status half: `Status::from_wire` names a status exactly for 1 to 29, and an ERROR or a PUT ERROR whose status is 0, 30 or 65535 fails with `Field::Status`, while its vector's own status parses.
+/// The status half: `Status::from_wire` names a status exactly for 1 to 30, and an ERROR or a PUT ERROR whose status is 0, 31 or 65535 fails with `Field::Status`, while its vector's own status parses.
 #[test]
 fn an_unlisted_status_fails_error_and_put_error_with_the_status_field() {
     let wrong: Vec<(u16, Option<u16>)> = (0..=u16::MAX)
         .map(|value| (value, Status::from_wire(value).map(|status| status as u16)))
-        .filter(|&(value, found)| found != (1..=29).contains(&value).then_some(value))
+        .filter(|&(value, found)| found != (1..=30).contains(&value).then_some(value))
         .collect();
     assert!(
         wrong.is_empty(),
-        "the status set is not the values 1 to 29; (value, status named): {wrong:?}"
+        "the status set is not the values 1 to 30; (value, status named): {wrong:?}"
     );
     let vectors = one_vector_of_each_kind();
     for kind in [Kind::Error, Kind::PutError] {
@@ -302,7 +302,7 @@ fn an_unlisted_status_fails_error_and_put_error_with_the_status_field() {
             (Ok(byte), Ok(byte), Some(byte)),
             "premise: the vector of {kind:?} parses with its own status"
         );
-        for status in [0u16, 30, u16::MAX] {
+        for status in [0u16, 31, u16::MAX] {
             let mut edited = frame.clone();
             edited[STATUS_AT..STATUS_AT + 2].copy_from_slice(&status.to_be_bytes());
             reseal(&mut edited);

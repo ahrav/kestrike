@@ -1175,13 +1175,13 @@ fn parse_and_encode_allocate_nothing() {
     assert_eq!(crate::instrument::allocations(), allocations);
 }
 
-/// Status codes round-trip, only 1 through 28 name a status, and only 1 through 23 are GET's.
+/// Status codes round-trip, only 1 through 30 name a status, and only 1 through 23 are GET's.
 #[test]
-fn statuses_cover_one_through_twenty_eight() {
+fn statuses_cover_one_through_thirty() {
     assert_eq!(Status::from_wire(0), None);
-    assert_eq!(Status::from_wire(29), None);
+    assert_eq!(Status::from_wire(31), None);
     assert_eq!(Status::from_wire(u16::MAX), None);
-    for code in 1..=28u16 {
+    for code in 1..=30u16 {
         let status = Status::from_wire(code).expect("a listed status");
         assert_eq!(status as u16, code);
         assert_eq!(status.is_get(), code <= 23, "{status:?}");

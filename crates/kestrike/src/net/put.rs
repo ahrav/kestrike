@@ -1333,7 +1333,7 @@ impl<'m> PutCore<'m> {
         if let Some(fencing) = coverage.filter(|fencing| !fencing.admits(&header.key, version)) {
             let status = match fencing.known_saturated(&header.key) {
                 true => Status::AttemptExhausted,
-                false => Status::Contended,
+                false => fenced(fencing, &header.key, version),
             };
             return Err(BeginRefusal::Admission(status));
         }
@@ -2665,12 +2665,13 @@ impl<'m> PutCore<'m> {
         // The FILL's outcome is decided here: the owner thread alone changes the coverage, so none changes between this recheck and the index insert below.
         #[cfg(test)]
         let coverage = coverage.filter(|_| !SKIP_INSERT_RECHECK.with(std::cell::Cell::get));
-        if coverage
-            .is_some_and(|fencing| !fencing.admits(&put.fingerprint.key, put.fingerprint.version))
+        if let Some(fencing) = coverage
+            .filter(|fencing| !fencing.admits(&put.fingerprint.key, put.fingerprint.version))
         {
+            let status = fenced(fencing, &put.fingerprint.key, put.fingerprint.version);
             fill.abort();
             self.report.failed_publish += 1;
-            self.fail(requests, serve, table, Status::Contended, now_us);
+            self.fail(requests, serve, table, status, now_us);
             return;
         }
         let published = fill.publish(volume, expires_at, tries, &mut WorkBudget::new(work));
@@ -3118,7 +3119,7 @@ pub(crate) fn fill_failure(status: Status) -> Option<FillFailure> {
         Status::Closed => FillFailure::Closed,
         Status::OwnerUnavailable => FillFailure::OwnerUnavailable,
         Status::ClockUnavailable => FillFailure::ClockUnavailable,
-        Status::Contended => FillFailure::Contended,
+        Status::Contended | Status::Covered => FillFailure::Contended,
         Status::StoragePressure => FillFailure::StoragePressure,
         Status::ObjectPressure => FillFailure::ObjectPressure,
         _ => return None,
@@ -3142,6 +3143,14 @@ fn receive_status(error: ReceiveError) -> Status {
 /// The cache version a PUT BEGIN names in its offset field.
 fn begin_version(header: &Header) -> CacheVersion {
     CacheVersion(header.offset)
+}
+
+/// For a rejected FILL, `fenced` returns `Covered` when coverage excludes `version` of `key`, and `Contended` when fencing is incomplete or the tenure is withdrawn.
+fn fenced(fencing: &Fencing, key: &Key, version: CacheVersion) -> Status {
+    match fencing.excludes(key, version) {
+        true => Status::Covered,
+        false => Status::Contended,
+    }
 }
 
 fn publish_status(error: FillPublishError) -> Status {

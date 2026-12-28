@@ -109,7 +109,7 @@ fn an_interval_and_a_held_entry_refuse_a_begin_with_contended_beside_a_saturated
         for (at, (name, version)) in (0..).zip(begins) {
             assert_eq!(
                 refusal(&mut scene, request(at, 1), name, version),
-                Some(Status::Contended),
+                Some(Status::Covered),
                 "key {name} at version {version}"
             );
         }

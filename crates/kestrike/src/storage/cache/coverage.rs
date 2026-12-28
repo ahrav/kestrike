@@ -2842,6 +2842,13 @@ impl Fencing {
             .is_some_and(|coverage| !coverage.excludes(key, version))
     }
 
+    /// Whether every page is fenced, the tenure is not withdrawn, and the coverage, pending entries included,
+    /// [excludes](Coverage::excludes) `version` of `key`.
+    pub fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
+        self.coverage()
+            .is_some_and(|coverage| coverage.excludes(key, version))
+    }
+
     /// Returns `true` when every page is fenced, the tenure is not withdrawn, and the known value of `key`'s page is
     /// saturated. [`Fencing::admits`] checks the coverage, pending entries included; `known_saturated` checks the
     /// known page value, which the tenure's acknowledged write or a read set.

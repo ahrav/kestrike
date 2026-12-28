@@ -13,7 +13,7 @@
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
 //! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the lesser of the fragment length and the total minus the offset, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
-//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the six PUT statuses 24 to 29.
+//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the seven PUT statuses 24 to 30.
 //! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
 //! - INVALIDATE and INVALIDATED carry the request, the key and the inclusive version interval, its low end in the allocation field and its high end in the offset field, with every other object, length, fragment, grant, status and duration field zero; an interval whose low end exceeds its high end refuses the frame. INVALIDATED echoes the INVALIDATE it acknowledges.
 //! - PARKED carries the request and the key of the GET it answers, as START does, with every other object, length, fragment, grant, status and duration field zero and no body, so it binds no manifest and ends no request. An end that lists no kind 29 drops the frame as it drops every unlisted kind, and the dropped frame still takes a place of that end's receive batch, so the order of rollout is required, readers first: every reader takes the kind before an owner that sends it serves that reader. A reader that has not taken the kind still reads every other frame of such an owner; what it can lose is the place of its receive batch that a dropped PARKED frame took.
@@ -289,6 +289,7 @@ pub enum Status {
     /// A resent fragment's body differs from the bytes the owner holds for its index or, after the owner consumed that fragment, from the body the original frame's tag covers; the upload ends.
     ConflictingData = 28,
     Held = 29,
+    Covered = 30,
 }
 
 impl Status {
@@ -323,6 +324,7 @@ impl Status {
             27 => Self::AttemptExhausted,
             28 => Self::ConflictingData,
             29 => Self::Held,
+            30 => Self::Covered,
             _ => return None,
         })
     }

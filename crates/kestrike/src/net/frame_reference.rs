@@ -205,11 +205,13 @@ pub fn hit(fields: &Fields) -> Option<Hit> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Begun {
     Held,
+    Covered,
 }
 
 pub fn begun(fields: &Fields) -> Option<Begun> {
     match (fields.kind, fields.status) {
         (19, 29) => Some(Begun::Held),
+        (19, 30) => Some(Begun::Covered),
         _ => None,
     }
 }
