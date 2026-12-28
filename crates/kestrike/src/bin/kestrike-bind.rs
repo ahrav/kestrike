@@ -1025,8 +1025,8 @@ fn unverifiable(what: &str) -> Option<String> {
              read the interface's network state, as an event of any device of the host moves it"
         }
         "version" => {
-            "the host's ip is no iproute2 6.1.0 or newer, or ip -V did not print its version in \
-             the one form the tool takes"
+            "the host's ip is no iproute2 6.2.0 or newer, or ip -V did not print its version in \
+             the one form the tool takes, or its run failed or wrote to its standard error"
         }
         "ip" | "flags" | "mtu" | "addresses" | "route" | "ipv6_route" | "class/net"
         | "neighbors" => {
@@ -6398,7 +6398,11 @@ mod tests {
                 "name",
                 "uevent counter could not be read as a number, or moved while the tool read",
             ),
-            ("version", "the host's ip is no iproute2 6.1.0 or newer"),
+            (
+                "version",
+                "the host's ip is no iproute2 6.2.0 or newer, or ip -V did not print its version \
+                 in the one form the tool takes, or its run failed or wrote to its standard error",
+            ),
         ];
         let unread =
             "the tool could not read the part of the interface's network state that the word";
