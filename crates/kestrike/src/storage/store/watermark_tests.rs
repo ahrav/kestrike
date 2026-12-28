@@ -1370,10 +1370,13 @@ fn a_rename_over_the_path_behind_an_in_place_raise_s_sync_refuses_the_raise() {
 }
 
 /// An in-place raise reads its open file's length ahead of its slot write and again behind its sync, each time
-/// behind its look at the path. A file of another length ahead of the raise is refused with nothing written, and
-/// the `WRITTEN` hook changes the length behind the slot write. Both answer a bare `InvalidData`, and `NotFound`
-/// where the file is renamed aside as well. Each refusal drops the open file, so the log's next raise replaces the
-/// file whole.
+/// behind its look at the path, and the first time behind its count of the file's hard links. A file of another
+/// length ahead of the raise is refused with nothing written, and the `WRITTEN` hook changes the length behind
+/// the slot write. Both answer a bare `InvalidData`; a file renamed aside as well answers `NotFound`, and one
+/// with a second hard link ahead of the raise answers that link's refusal. The read behind the sync refuses a
+/// raise that brings a new mark as it refuses a raise of a mark the file holds. A file cut to nothing is
+/// refused at both reads; at that length it equals the image of either version, and its row reads the first.
+/// Each refusal drops the open file, so the log's next raise replaces the file whole.
 #[test]
 fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_refuses_the_raise() {
     use std::io::ErrorKind::{InvalidData, NotFound};
@@ -1389,6 +1392,7 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
         image
     };
     let invalid = || Err((InvalidData, "invalid data".to_owned()));
+    let linked = || Err((InvalidData, LINKED.to_owned()));
     let lost = || {
         let text = "No such file or directory (os error 2)";
         Err((NotFound, text.to_owned()))
@@ -1396,16 +1400,24 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
     let rows = [
         ("ahead", 4_159, invalid(), Some(1)),
         ("ahead", 4_161, invalid(), Some(1)),
+        ("ahead", 0, invalid(), Some(1)),
+        ("ahead, linked", 4_159, linked(), Some(1)),
         ("ahead, renamed", 4_159, lost(), Some(1)),
         ("behind", 4_159, invalid(), Some(2)),
         ("behind", 4_161, invalid(), Some(2)),
         ("behind", 4_224, invalid(), Some(2)),
+        ("behind", 0, invalid(), Some(1)),
+        ("behind, a new mark", 4_159, invalid(), Some(2)),
         ("behind, renamed", 4_159, lost(), Some(2)),
     ];
     let mut seen = Vec::new();
     for &(case, length, ..) in &rows {
         let mut log = FileLog::new(path.clone()).unwrap();
-        log.record(&marked(key, 1)).unwrap();
+        let recorded = match case.ends_with("a new mark") {
+            true => Watermark::default(),
+            false => marked(key, 1),
+        };
+        log.record(&recorded).unwrap();
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         assert_eq!(
             file.metadata().unwrap().len(),
@@ -1417,6 +1429,9 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
             file.set_len(length as u64).unwrap();
             if case.ends_with("renamed") {
                 std::fs::rename(&from, &to).unwrap();
+            }
+            if case.ends_with("linked") {
+                std::fs::hard_link(&from, &to).unwrap();
             }
         };
         match case.starts_with("ahead") {
@@ -1455,6 +1470,6 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
     assert_eq!(
         seen, rows,
         "each case and length: the raise with its error's text, and the mark's version in the file the raise left, \
-         `None` where its length or another byte differs"
+         1 for a file cut to nothing, `None` where its length or another byte differs"
     );
 }
