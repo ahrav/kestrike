@@ -517,6 +517,25 @@ over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
 11 puts. Where it keeps 24, the table is 24: 16 reads and 7 writes, 16 gets
 and 7 puts. A driver that keeps fewer is refused at the serving gate.
 
+An object longer than one command of the drive, 131,072 bytes, is written in
+two commands and read in two. A local NVMe drive answers such a read soonest
+where it is asked for the two pieces in the order in which it was given
+them. On one drive of an i9g.24xlarge, read raw on 27 December 2026 over the
+objects of the measuring workload at half of the drive's rate, the p99 of a
+hit on objects whose second piece was written first stood 11 to 12 percent
+higher where the first piece was asked first than where the second was, and
+over objects written first piece first the higher p99 stood with the other
+order of the asks. Readings of 28 December 2026 on raw drives put the turned
+order at 9 to 10 percent of a later hit's p90 and p99 at half of a drive's
+rate and at 5 to 9 percent at nine tenths. A fill sends the piece that holds
+the header last (`flush` in `crates/kestrike/src/storage/writable.rs`), and
+the driver of the kind `nvme` sends the reads of one turn in the reverse of
+their submits, so it asks for the second piece ahead of the first, both on
+one queue pair (`submit_held` in
+`crates/kestrike/src/storage/device/spdk/disk.rs`). A change that turns one
+of the two orders turns the other with it. On `ebs` and `hdd` a command of
+262,144 bytes moves a whole extent, so an object there has one piece.
+
 A client that uses a session's slots asks for them and holds the receive
 buffers they take
 ([the receive buffers of a session's gets](client-host.md#hugepages)). An

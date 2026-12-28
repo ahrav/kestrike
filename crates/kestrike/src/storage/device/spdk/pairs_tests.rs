@@ -899,3 +899,170 @@ fn an_attach_whose_deadline_is_due_behind_its_first_pair_s_allocation_parks_ahea
         "the park's wait stand-in unwound the attach's thread"
     );
 }
+
+/// `submits_within` returns the start offset in `extent` and the length of each command of `operation` that the
+/// simulated driver accepted inside `extent` since its capture was cleared, in submission order.
+fn submits_within(
+    control: &crate::storage::device::sim::SimControl,
+    operation: crate::storage::Operation,
+    extent: &std::ops::Range<u64>,
+) -> Vec<(u64, u32)> {
+    use crate::storage::device::sim::Captured;
+    let capture = control.capture();
+    assert!(!capture.overflow, "the capture holds every submit");
+    let within = |event: &Captured| match *event {
+        Captured::Submitted {
+            operation: of,
+            device,
+            ..
+        } if of == operation && extent.contains(&device.start()) => {
+            Some((device.start() - extent.start, device.byte_len()))
+        }
+        _ => None,
+    };
+    capture.events.iter().filter_map(within).collect()
+}
+
+/// `filled_and_read` fills an object of `body` bytes under the key `name` through `device`'s volume, publishes
+/// it and reads it back whole, with one grant in the turn of the read's first command. It returns what
+/// [`submits_within`] gives for the object's extent: the fill's writes, then the read's commands.
+fn filled_and_read<'s>(
+    storage: &'s crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
+    device: &mut crate::storage::volume_fixture::Device<'s, '_>,
+    (name, body): (u8, usize),
+) -> [Vec<(u64, u32)>; 2] {
+    use crate::storage::publish_tests::{TRIES, budget, key};
+    use crate::storage::volume_fixture::{device_byte, drive};
+    use crate::storage::{Grant, IO_UNIT, Operation, ReadStatus};
+    let payload = crate::storage::writable_tests::bytes(body, u64::from(name));
+    let mut fill = crate::storage::writable_tests::reserve(storage, &key(name), 0, body)
+        .expect("premise: the storage admits the object");
+    let locator = storage.live_pool().unwrap().records()[fill.id().slot_index()].locator();
+    let start = device_byte(storage, locator) as u64;
+    let extent = start..start + u64::from(locator.len_units()) * IO_UNIT as u64;
+    device.control.clear_capture();
+    device.fill(&mut fill, &payload);
+    let written = submits_within(&device.control, Operation::Write, &extent);
+    let lease = fill
+        .publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
+        .expect("premise: the filled object publishes");
+    device.control.clear_capture();
+    let op = (device.volume)
+        .read(lease.duplicate(), u64::MAX)
+        .expect("premise: the volume admits the read");
+    assert!(
+        matches!(device.volume.grant_read(op), Ok(Grant::Added)),
+        "{body} bytes: premise: the grant in the read's first turn is taken"
+    );
+    let asked = submits_within(&device.control, Operation::Read, &extent);
+    let delivered = drive(&mut device.volume, &device.control, op);
+    assert_eq!(
+        (delivered.status, delivered.bytes == payload),
+        (ReadStatus::Complete, true),
+        "{body} bytes: the read returns the object the fill took"
+    );
+    assert_eq!(
+        submits_within(&device.control, Operation::Read, &extent),
+        asked,
+        "{body} bytes: the read asks every command of the object in its first turn"
+    );
+    [written, asked]
+}
+
+/// `sent_on_nvme` submits `written` and then `asked`, each a list of (start offset, length) pairs, to a driver
+/// of kind `nvme` over two scripted queue pairs, with one pick per list. It returns the start offset
+/// of each write and of each read in native call order, and the queue pair of each read.
+fn sent_on_nvme(
+    address: &str,
+    written: &[(u64, u32)],
+    asked: &[(u64, u32)],
+) -> (Vec<u64>, Vec<u64>, Vec<usize>) {
+    let lengths = written.iter().chain(asked).map(|&(_, len)| len as usize);
+    let mut pages = vec![0u8; lengths.sum()];
+    let disk = driver(address, limits_of(8, 10, 2), 2, &mut pages);
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    let turns = [(Kind::Write, written), (Kind::Read, asked)];
+    let (mut token, mut at) = (0, 0);
+    for (kind, turn) in turns {
+        for &(start, len) in turn {
+            let memory = &mut pages[at..at + len as usize];
+            let memory = DmaRange::new(NonNull::from(memory).cast(), at, len);
+            let device = DeviceRange::new(start, len).unwrap();
+            // SAFETY: the scripted native layer, whose medium is unset, touches no payload, and `pages` outlives
+            // the driver's commands.
+            let taken = unsafe {
+                match kind {
+                    Kind::Write => disk.submit_write(CommandToken::from_raw(token), device, memory),
+                    _ => disk.submit_read(CommandToken::from_raw(token), device, memory),
+                }
+            };
+            assert_eq!(
+                taken.map_err(|refusal| refusal.reason),
+                Ok(()),
+                "premise: the driver accepts the {kind:?} at byte {start}"
+            );
+            (token, at) = (token + 1, at + len as usize);
+        }
+        assert_eq!(
+            pick(&mut disk, 8).len(),
+            turn.len(),
+            "premise: the pick behind the turn's submits ends each of them"
+        );
+    }
+    SCRIPT.with_borrow(|script| {
+        let sent = |write: bool| {
+            (script.submits.iter())
+                .filter(move |submitted| submitted.rc == 0 && submitted.write == write)
+        };
+        (
+            sent(true).map(|submitted| submitted.lba * 512).collect(),
+            sent(false).map(|submitted| submitted.lba * 512).collect(),
+            sent(false)
+                .map(|submitted| submitted.qpair - SCRIPTED_QPAIR)
+                .collect(),
+        )
+    })
+}
+
+#[test]
+fn on_nvme_the_drive_is_asked_for_a_two_piece_object_in_the_order_its_fill_wrote_the_pieces() {
+    use crate::storage::owner_fixture::storage_of_extents;
+    use crate::storage::test_platform::TestPlatform;
+    use crate::storage::volume_fixture::{Device, OfKind, maintenance_len, pools_on};
+    use crate::storage::{AttachFacts, AttachShape};
+    let shape = AttachShape::expected(DeviceKind::Nvme, crate::storage::owner_fixture::CHUNK_LEN);
+    assert_eq!(
+        (shape.buffer_bytes, shape.read_ahead),
+        (131_072, 1),
+        "premise: a command of the kind nvme moves 131,072 bytes and a read holds one command ahead"
+    );
+    let storage = storage_of_extents(shape);
+    let buffer = shape.buffer_bytes;
+    let arena = pools_on(
+        TestPlatform::heap(4096),
+        (16, buffer),
+        (16, buffer),
+        maintenance_len(),
+    );
+    let nvme: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Nvme;
+    let kind = OfKind::hold(nvme);
+    let mut device = Device::shaped(&storage, &arena, shape);
+    drop(kind);
+    for (name, body) in [(1, 253_888usize), (2, 200_000)] {
+        let [written, asked] = filled_and_read(&storage, &mut device, (name, body));
+        assert!(
+            written.len() > 1 && asked.len() > 1,
+            "{body} bytes: premise: the object is longer than one command: {written:?} {asked:?}"
+        );
+        let address = format!("scripted:pairs-piece-order-{body}");
+        let (writes, reads, pairs) = sent_on_nvme(&address, &written, &asked);
+        assert_eq!(
+            reads, writes,
+            "{body} bytes: the drive is asked for the object's pieces at the places and in the order in which the fill wrote them"
+        );
+        assert!(
+            pairs.iter().all(|pair| *pair == pairs[0]),
+            "{body} bytes: every piece is asked on one queue pair: {pairs:?}"
+        );
+    }
+}
