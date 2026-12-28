@@ -183,6 +183,57 @@ fn a_submit_that_finds_the_table_full_is_kept_under_its_first_deadline() {
     assert_eq!(submits(&double), [Call::Get(7), Call::Get(7)]);
 }
 
+/// A request's wait runs from the clock's reading at the driver's call, which stands ahead of
+/// the copy of a put's content into its slot, and not from the end of that copy. The call read
+/// 1,000 and the clock reads 1,150 once the content is staged: the handle takes the put under
+/// the deadline 1,200, the reading and the put's wait of 200. Where the clock reads 1,250 by
+/// then, the wait passed inside the staging: the handle finds the deadline at its own reading,
+/// and the put is refused at the next turn, holds no slot and is submitted once. An admission
+/// that read the clock behind the staging hands the handle 1,350 in the first place and, in
+/// the second, a whole new wait to 1,450, under which the put is published. A call of the
+/// driver reads the clock once: on a clock that steps 7 at each reading from 1,000, a put's
+/// deadline is 1,207 and the next get's 1,114, each its call's one reading and its wait, where
+/// a second reading for the deadline gives 1,214.
+#[test]
+fn a_request_s_wait_runs_from_the_driver_s_call_and_not_from_the_end_of_its_staging() {
+    let deadlines = |double: &Double| -> Vec<u64> {
+        let table = double.0.borrow();
+        let deadlines = table.requests.iter().map(|request| request.deadline_us);
+        deadlines.collect()
+    };
+    let staged = |staged_us: u64| {
+        let (mut adapter, double) = rig(2, 8);
+        at(&double, staged_us);
+        let put = Some((b"mebody".to_vec(), 2));
+        let admitted = adapter.admit(0, 1, put, 1_000, TUNING.put_wait_us);
+        assert_eq!(admitted, Admission::Admitted);
+        let turns = [turn(&mut adapter), turn(&mut adapter)];
+        (deadlines(&double), turns, submits(&double))
+    };
+    let published = Decided {
+        token: 0,
+        decision: Decision::Published,
+        owner: Some(0),
+        engine_us: Some(1_150),
+    };
+    let put = vec![Call::Lend, Call::Put(1)];
+    assert_eq!(
+        staged(1_150),
+        (vec![1_200], [vec![published], vec![]], put.clone())
+    );
+    let refused = own(0, Decision::Refused);
+    assert_eq!(staged(1_250), (vec![], [vec![refused], vec![]], put));
+
+    let (mut adapter, double) = rig(2, 8);
+    {
+        let mut table = double.0.borrow_mut();
+        (table.now_us, table.tick_us) = (1_000, 7);
+    }
+    assert_eq!(adapter.put(0, 1, b"me", b"body"), Admission::Admitted);
+    assert_eq!(adapter.get(1, 2), Admission::Admitted);
+    assert_eq!(deadlines(&double), [1_207, 1_114]);
+}
+
 /// NO REPLAY, the one case of a second submit: a request that ended `OwnerUnavailable`, a get
 /// or a put, or a put that ended `NotStarted`, keeps its slot, is submitted again once its
 /// pause of 20 has passed, with the put's bytes written again from the slot, and is refused at

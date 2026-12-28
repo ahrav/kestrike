@@ -14,8 +14,12 @@
 //! bytes the driver wrote into the file, as the driver's dry run prints it.
 //!
 //! The exit status is 0 where the samples file closed, and under `load` also where the driver
-//! stopped at a read-back that was no hit; 1 for every other stop of the driver and for a line
-//! that is not written whole; and 2 for a fault of the words, of an input or of the start.
+//! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a line
+//! that is not written whole and for a run's sentence that the error stream does not take
+//! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input
+//! or of the start. A fault of the plan, of the tape or of the samples file is named by its
+//! setting and the system's word, and never by its path: a path is a value of the settings
+//! file, which holds the credential.
 //!
 //! The program stops the client it started, in ordinary code and inside one guard. Behind the
 //! run it writes the run's lines and its sentence, then calls the runtime's stop and reads no
@@ -42,16 +46,26 @@
 //! - NO TURN AT A BOUND: at a phase's bound the adapter takes snapshots of the handle's
 //!   counters with no turn between them, until one holds a read of the port at or behind the
 //!   bound or `port_wait_us` has passed. For that span it takes no open ticket and submits no
-//!   held request again.
+//!   held request again. A snapshot that holds no read of the port ends the span at once,
+//!   whatever `port_wait_us` is, with each of the port's six counts missing: no read was made
+//!   yet, or the port's counts are withdrawn for the runtime's life.
 //!
-//! Invariant owned by this module:
+//! Invariants owned by this module:
 //!
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
-//!   only behind a read of the handle's counters in which a peer row shows an active session.
-//!   Where none does inside `start_wait_us`, or the client does not start, the run ends at
-//!   status 2 with no samples file created and no request submitted.
+//!   only behind a read of the handle's counters in which a peer row shows an active session
+//!   and behind which the clock still reads less than `start_wait_us` past the wait's begin.
+//!   Where no read does both, one that shows a session at or behind that bound among them, or
+//!   the client does not start, the run ends at status 2 with no samples file created and no
+//!   request submitted. A wait of zero admits no read.
+//! - NO KEY IN A CORE FILE: ahead of its first read of the settings file, which holds the
+//!   credential, the program sets both limits of the process's core file to one byte through
+//!   the library's `soak::core_bounded`. A hard limit of zero that the process may not raise
+//!   stays, and the program writes the library's warning of a core pattern that pipes to a
+//!   collector; a limit that is not set otherwise ends the run at status 2 with no file read.
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -117,6 +131,9 @@ impl<W: Write> Write for Hashed<W> {
 /// The sentence of a usage or an input fault: words outside the usage, a digest out of its
 /// form, a file that is not read or is refused by its reader, and a count of the adapter's
 /// slots under the plan's concurrency, with which a run could not hold the workload's width.
+/// A fault of the settings file names it by its path, which the words give; a fault of the
+/// plan or of the tape names the setting, and holds no byte of the path the settings file
+/// gives for it.
 pub(super) fn order(args: &[OsString], client: Pair) -> Result<Order, String> {
     let words: Option<Vec<&str>> = args.iter().map(|word| word.to_str()).collect();
     let words = words.ok_or(USAGE)?;
@@ -128,17 +145,20 @@ pub(super) fn order(args: &[OsString], client: Pair) -> Result<Order, String> {
         [install, commit] => Some(Pair::new(Some(install), commit)?),
         _ => return Err(USAGE.to_owned()),
     };
-    let read = |path: &Path| {
-        let text = fs::read_to_string(path);
-        text.map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let named = |path: &Path, reason: String| format!("{}: {reason}", path.display());
     let file = Path::new(file);
-    let settings = Settings::read(&read(file)?).map_err(|reason| named(file, reason))?;
-    let plan = Plan::read(&read(&settings.plan)?);
-    let plan = plan.map_err(|reason| named(&settings.plan, reason))?;
-    let tape = Tape::read(&read(&settings.tape)?, plan);
-    let tape = tape.map_err(|reason| named(&settings.tape, reason))?;
+    let named = |reason: &dyn Display| format!("{}: {reason}", file.display());
+    let text = fs::read_to_string(file).map_err(|error| named(&error))?;
+    let settings = Settings::read(&text).map_err(|reason| named(&reason))?;
+    let read = |setting: &str, path: &Path| {
+        let text = fs::read_to_string(path);
+        text.map_err(|error| format!("the file of the setting {setting} is not read: {error}"))
+    };
+    let refused =
+        |setting: &str, reason: String| format!("the file of the setting {setting}: {reason}");
+    let plan = Plan::read(&read("plan", &settings.plan)?);
+    let plan = plan.map_err(|reason| refused("plan", reason))?;
+    let tape = Tape::read(&read("tape", &settings.tape)?, plan);
+    let tape = tape.map_err(|reason| refused("tape", reason))?;
     let (slots, width) = (settings.tuning.slots, tape.plan().concurrency());
     if slots < width {
         return Err(format!(
@@ -164,13 +184,43 @@ fn counted(counts: &Statuses) -> String {
     format!("{{{}}}", members.join(","))
 }
 
+/// The program's entry ahead of the client's start, as NO KEY IN A CORE FILE holds it: calls
+/// `bound`, which sets the process's core limit and answers as the library's
+/// `soak::core_bounded` does, and only then reads the order of `args` with `client` as
+/// [`order`] does. The warning of a hard limit of zero goes to `err` as a best effort, and the
+/// run goes on.
+///
+/// # Errors
+///
+/// Status 2 with its sentence: a core limit that is not set, with the system's word, ahead of
+/// any read; and each fault of [`order`].
+pub(super) fn entered(
+    bound: impl FnOnce() -> io::Result<bool>,
+    args: &[OsString],
+    client: Result<Pair, String>,
+    err: &mut dyn Write,
+) -> Result<Order, Ended> {
+    match bound() {
+        Ok(true) => {}
+        Ok(false) => {
+            let stays = kestrike::soak::CORE_AT_ZERO;
+            let _ = writeln!(err, "{NAME}: the core limit: {stays}");
+        }
+        Err(error) => return Err((2, Some(format!("the core limit: {error}")))),
+    }
+    let order = client.and_then(|client| order(args, client));
+    order.map_err(|reason| (2, Some(reason)))
+}
+
 /// The run of `order` behind the client's start, over `hosted`: waits for the first active
 /// session as ACTIVATION FIRST holds it, creates the samples file, drives the tape through an
 /// adapter and prints the run's lines on `out`.
 pub(super) fn ran<H: Hosted>(hosted: H, order: &Order, out: &mut dyn Write) -> Ended {
     let (settings, began_us) = (&order.settings, hosted.now_us());
-    let mut rows = hosted.active();
-    while rows != Some(true) {
+    loop {
+        let rows = hosted.active();
+        // The clock is read behind the rows, so a reading inside the wait places the rows
+        // inside it too. At the bound itself a read counts no more, whatever it shows.
         if hosted.now_us().saturating_sub(began_us) >= settings.start_wait_us {
             let seen = match rows {
                 None => "the handle's counters hold no peer row",
@@ -179,15 +229,20 @@ pub(super) fn ran<H: Hosted>(hosted: H, order: &Order, out: &mut dyn Write) -> E
             let wait = "inside start_wait_us, so no request was submitted";
             return (2, Some(format!("{seen} {wait}")));
         }
+        if rows == Some(true) {
+            break;
+        }
         std::hint::spin_loop();
-        rows = hosted.active();
     }
     // The file is created new, with no write bit for the group or for others.
     let mut options = OpenOptions::new();
     let created = options.write(true).create_new(true).mode(0o644);
     let file = match created.open(&settings.samples) {
         Ok(file) => file,
-        Err(error) => return (2, Some(format!("{}: {error}", settings.samples.display()))),
+        Err(error) => {
+            let reason = format!("the file of the setting samples is not created: {error}");
+            return (2, Some(reason));
+        }
     };
     let mut adapter = Adapter::new(hosted, settings.tuning, settings.members.clone());
     let mut hashed = Hashed {
@@ -232,39 +287,45 @@ pub(super) fn ran<H: Hosted>(hosted: H, order: &Order, out: &mut dyn Write) -> E
     }
 }
 
-/// Writes a run's sentence on the error stream and gives its exit status.
-fn closed((status, said): Ended) -> ExitCode {
-    if let Some(said) = said {
-        let _ = writeln!(io::stderr(), "{NAME}: {said}");
+/// Writes a run's sentence on `err` and gives its exit status: the run's own, and 1 in the
+/// place of 0 where `err` does not take the sentence whole, since a stop that nobody can read
+/// is no status 0.
+pub(super) fn closed((status, said): Ended, err: &mut dyn Write) -> u8 {
+    let Some(said) = said else {
+        return status;
+    };
+    match writeln!(err, "{NAME}: {said}").and_then(|()| err.flush()) {
+        Ok(()) => status,
+        Err(_) => status.max(1),
     }
-    ExitCode::from(status)
 }
 
-/// The program: reads its words, starts the hosted client, runs the order over its handle and
-/// stops the client, inside the one guard the module's text states.
+/// The program: sets its core limit, reads its words, starts the hosted client, runs the order
+/// over its handle and stops the client, inside the one guard the module's text states.
 pub(crate) fn main() -> ExitCode {
     let program = || {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
         let client = Pair::new(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
-        let order = match client.and_then(|client| order(&args, client)) {
+        let mut err = io::stderr();
+        let order = match entered(kestrike::soak::core_bounded, &args, client, &mut err) {
             Ok(order) => order,
-            Err(reason) => return closed((2, Some(reason))),
+            Err(ended) => return closed(ended, &mut err),
         };
         let runtime = match start(order.settings.config.clone()) {
             Ok(runtime) => runtime,
             Err(refused) => {
                 let reason = format!("the hosted client did not start: {refused:?}");
-                return closed((2, Some(reason)));
+                return closed((2, Some(reason)), &mut err);
             }
         };
         // The run's sentence is written ahead of the stop, which a containment does not
         // return from.
-        let status = closed(ran(runtime.handle(), &order, &mut io::stdout()));
+        let status = closed(ran(runtime.handle(), &order, &mut io::stdout()), &mut err);
         drop(runtime.stop());
         status
     };
     match std::panic::catch_unwind(program) {
-        Ok(status) => status,
+        Ok(status) => ExitCode::from(status),
         Err(_) => loop {
             std::thread::park();
         },

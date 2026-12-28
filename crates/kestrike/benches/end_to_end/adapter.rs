@@ -1,7 +1,9 @@
 //! The adapter: the measuring driver's client interface over the hosted client's handle.
 //!
 //! The adapter holds each request the driver's call left with it in a slot, under the request's
-//! first deadline: the clock at the driver's call plus the wait of its kind. It owns no thread.
+//! first deadline: the clock at the driver's call plus the wait of its kind. The clock is read
+//! once for a call, behind the check for room and ahead of the copy of a put's content into
+//! its slot, so the time of that copy is a part of the put's wait. It owns no thread.
 //! The driver's thread calls its turn, which takes each open ticket once, without waiting, then
 //! submits again each held request whose time has come, and returns.
 //!
@@ -273,10 +275,11 @@ impl<H: Hosted> Adapter<H> {
             Ok(ticket) => Left::Kept(State::Open(ticket)),
             // The table holds no free entry: the request is kept for the next turn's submit.
             Err(Refusal::Busy) => Left::Kept(State::Held(now_us)),
-            // The handle reads its own clock behind `now_us`, and a put's copy stands between
-            // the two. A request it finds at its first deadline was not sent inside it, which
-            // is the deadline's refusal; ahead of the deadline the refusal is a fault of the
-            // request's form, which no later submit can serve.
+            // The handle reads its own clock behind `now_us`, and a put's copies stand between
+            // the two: at the driver's call the one into its slot, and at each submit the
+            // loan's write. A request it finds at its first deadline was not sent inside it,
+            // which is the deadline's refusal; ahead of the deadline the refusal is a fault of
+            // the request's form, which no later submit can serve.
             Err(Refusal::Invalid) => match self.hosted.now_us() >= slot.deadline_us {
                 true => Left::Ended(Decision::Refused, None, None),
                 false => Left::Ended(Decision::Failed, None, None),
@@ -363,17 +366,21 @@ impl<H: Hosted> Adapter<H> {
         self.slots.len() >= self.tuning.slots
     }
 
-    /// Takes the driver's call into a slot, with its first deadline `wait_us` behind the clock's
-    /// reading, and submits it. `put` is a put's content with its metadata's length. A request
-    /// that ends at this submit is handed over by the next turn and holds no slot.
-    fn admit(
+    /// Takes the driver's call into a slot, with its first deadline `wait_us` behind `called_us`,
+    /// the clock's reading at the call, and submits it as intended at that reading. The caller
+    /// reads the clock ahead of what it stages for the request, and this path reads none for the
+    /// deadline: a request whose wait passed while it was staged gets no new wait, and the
+    /// handle's refusal of it ends it as the deadline's refusal. `put` is a put's content with
+    /// its metadata's length. A request that ends at this submit is handed over by the next turn
+    /// and holds no slot.
+    pub(super) fn admit(
         &mut self,
         token: u64,
         key: u64,
         put: Option<(Vec<u8>, usize)>,
+        called_us: u64,
         wait_us: u64,
     ) -> Admission {
-        let now_us = self.hosted.now_us();
         // A key is the tape's number in the first eight bytes, least first, then zeros.
         let mut named = [0; 32];
         named[..8].copy_from_slice(&key.to_le_bytes());
@@ -381,10 +388,10 @@ impl<H: Hosted> Adapter<H> {
             token,
             key: named,
             put,
-            deadline_us: now_us.saturating_add(wait_us),
-            state: State::Held(now_us),
+            deadline_us: called_us.saturating_add(wait_us),
+            state: State::Held(called_us),
         };
-        let left = self.submit(&slot, now_us);
+        let left = self.submit(&slot, called_us);
         if settle(&mut slot, left, &mut self.ended) {
             self.slots.push(slot);
         }
@@ -397,16 +404,19 @@ impl<H: Hosted> Client for Adapter<H> {
         if self.full() {
             return Admission::Busy;
         }
-        self.admit(token, key, None, self.tuning.get_wait_us)
+        let called_us = self.hosted.now_us();
+        self.admit(token, key, None, called_us, self.tuning.get_wait_us)
     }
 
     fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
         if self.full() {
             return Admission::Busy;
         }
+        // The reading stands ahead of the copy, whose time grows with the object.
+        let called_us = self.hosted.now_us();
         let content = [metadata, body].concat();
         let put = Some((content, metadata.len()));
-        self.admit(token, key, put, self.tuning.put_wait_us)
+        self.admit(token, key, put, called_us, self.tuning.put_wait_us)
     }
 
     fn poll(&mut self, decided: &mut Vec<Decided>) {

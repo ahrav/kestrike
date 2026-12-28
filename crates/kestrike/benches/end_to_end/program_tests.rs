@@ -6,8 +6,9 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs;
-use std::io;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use kestrike::native::hosted::Outcome;
@@ -18,7 +19,7 @@ use super::client::{Admission, Bound, Client, Counters, Decided, Decision};
 use super::double_tests::{Call, Double, Step};
 use super::driver::drive;
 use super::plan::Plan;
-use super::program::{Order, order, ran};
+use super::program::{Order, closed, entered, order, ran};
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
 use super::settings_tests::{LINES, text};
@@ -46,12 +47,40 @@ fn stated(install: &str, commit: &str) -> String {
     format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}")
 }
 
-/// A fresh directory of the case `name` under the scratch root.
-fn scratch(name: &str) -> PathBuf {
+/// The names [`scratch`] draws for one directory before it gives up.
+const DRAWS: u32 = 16;
+
+/// A directory of one case, which the call that returned it created and which is removed with
+/// the value, also where an assertion of the case fails.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A directory of the case `name` under the scratch root, of mode 0700, that this call alone
+/// created. Two processes of one PID number in separate PID namespaces can share the root, and
+/// a run that was killed leaves its directory, so a name of the PID alone can stand: the name
+/// holds a number drawn from the system as well, the directory is made by a call that fails
+/// on a name that stands, and a name that stands is drawn again.
+fn scratch(name: &str) -> Scratch {
     let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let dir = base.join(format!("kestrike-end-to-end-{name}-{}", std::process::id()));
-    fs::create_dir(&dir).expect("premise: a fresh directory of this case");
-    dir
+    let mut urandom = fs::File::open("/dev/urandom").expect("premise: /dev/urandom opens");
+    for _ in 0..DRAWS {
+        let mut drawn = [0; 8];
+        let read = urandom.read_exact(&mut drawn);
+        read.expect("premise: /dev/urandom reads");
+        let (pid, drawn) = (std::process::id(), u64::from_ne_bytes(drawn));
+        let dir = base.join(format!("kestrike-end-to-end-{name}-{pid}-{drawn:016x}"));
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Scratch(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("premise: a fresh directory of this case: {error}"),
+        }
+    }
+    panic!("premise: a name of {DRAWS} draws that does not stand under the scratch root");
 }
 
 /// The fixture's tape under its plan.
@@ -114,7 +143,7 @@ fn count(rows: &[&str], op: &str, outcome: &str) -> usize {
 #[test]
 fn the_first_request_is_offered_behind_the_first_active_session() {
     let dir = scratch("activation");
-    let samples = dir.join("samples");
+    let samples = dir.0.join("samples");
     let double = serving(&[Some(false), Some(false), Some(true)]);
     let ended = ran(double.clone(), &ordered(false, &samples), &mut Vec::new());
     assert_eq!(ended, (0, None));
@@ -137,7 +166,52 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
         let calls = double.0.borrow().calls.clone();
         assert!(calls.len() > 1 && calls.iter().all(|call| *call == Call::Active(rows)));
     }
-    fs::remove_dir(&dir).expect("the case's directory holds no file");
+    fs::remove_dir(&dir.0).expect("the case's directory holds no file");
+}
+
+/// ACTIVATION FIRST, the bound: a read of the peer rows counts where the clock, read behind
+/// it, still stands inside the wait. The double's clock steps 250 at each reading, so the wait
+/// begins at 250, and `start_wait_us` is 1,005. Four reads show no session, and behind the
+/// fourth the clock reads 1,250, which is 1,000 into the wait. The fifth read shows a session,
+/// and behind it the clock reads 1,500, which is 1,250 into the wait: the session was seen
+/// behind the bound, and the run ends at status 2 with no samples file and no request, as it
+/// does where no row ever shows one. At the bound itself a read counts no more: under a wait
+/// of 250 a session that the first read shows, behind which the clock reads 250 into the wait,
+/// starts no run, and under a wait of 251 the same read starts one. A program that read the
+/// clock only behind a read that showed no session takes the fifth read and the read at the
+/// bound, and fails.
+#[test]
+fn a_session_first_shown_at_or_behind_the_wait_s_bound_starts_no_run() {
+    let dir = scratch("bound");
+    let samples = dir.0.join("samples");
+    let said = "no peer row of the handle's counters shows an active session inside \
+                start_wait_us, so no request was submitted";
+    let rows = [
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(true),
+    ];
+    let double = serving(&rows);
+    let mut out = Vec::new();
+    let ended = ran(double.clone(), &ordered(false, &samples), &mut out);
+    assert_eq!(ended, (2, Some(said.to_owned())));
+    assert!(!samples.exists() && out.is_empty());
+    assert_eq!(double.0.borrow().calls, rows.map(Call::Active));
+
+    for (wait_us, status) in [(250, 2), (251, 0)] {
+        let mut order = ordered(false, &samples);
+        order.settings.start_wait_us = wait_us;
+        let double = serving(&[Some(true)]);
+        let ended = ran(double.clone(), &order, &mut Vec::new());
+        let reason = (status == 2).then(|| said.to_owned());
+        assert_eq!(ended, (status, reason), "a wait of {wait_us}");
+        assert_eq!(samples.exists(), status == 0, "a wait of {wait_us}");
+        let calls = double.0.borrow().calls.clone();
+        assert_eq!(calls[0], Call::Active(Some(true)));
+        assert_eq!(calls.len() > 1, status == 0, "a wait of {wait_us}");
+    }
 }
 
 /// The whole path with no pair of hosts: the fixture's tape through the driver and the adapter
@@ -151,19 +225,22 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
 /// of it.
 ///
 /// Where `KESTRIKE_END_TO_END_KEEP` names a path, the case leaves a copy of the samples file
-/// there, for the pair program to read.
+/// there, for the pair program to read. The copy is created new, as the program creates a
+/// samples file: a path that stands, a link among them, is refused with its bytes kept.
 #[test]
 fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     let dir = scratch("closed");
-    let samples = dir.join("samples");
+    let samples = dir.0.join("samples");
     let mut out = Vec::new();
     let double = serving(&[Some(true)]);
     assert_eq!(ran(double, &ordered(false, &samples), &mut out), (0, None));
     let bytes = fs::read(&samples).expect("the run created its samples file");
     if let Some(keep) = std::env::var_os("KESTRIKE_END_TO_END_KEEP") {
-        fs::copy(&samples, keep).expect("the copy for the pair program");
+        let copy = OpenOptions::new().write(true).create_new(true).open(keep);
+        let mut copy = copy.expect("a new file for the pair program's copy");
+        copy.write_all(&bytes)
+            .expect("the copy for the pair program");
     }
-    fs::remove_dir_all(&dir).expect("the case's directory");
     let digest: String = (Sha256::digest(&bytes).iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -383,7 +460,7 @@ fn a_planted_adapter_that_hands_a_failed_get_over_as_a_miss_fails_the_driver_s_c
 fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
     let dir = scratch("load");
     for (load, status) in [(true, 0), (false, 1)] {
-        let samples = dir.join(format!("samples-{status}"));
+        let samples = dir.0.join(format!("samples-{status}"));
         let double = serving(&[Some(true)]);
         let missing = Step::End((Outcome::Missing, None, Some(0), None));
         let failed = |status| Step::End((Outcome::Failed, status, None, None));
@@ -423,7 +500,6 @@ fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
             last[1]
         );
     }
-    fs::remove_dir_all(&dir).expect("the case's directory");
 }
 
 /// An output that takes no byte.
@@ -448,7 +524,7 @@ impl io::Write for Shut {
 #[test]
 fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
     let dir = scratch("other");
-    let samples = dir.join("samples");
+    let samples = dir.0.join("samples");
     let double = serving(&[Some(true)]);
     let published = Step::End((Outcome::Published, None, Some(0), None));
     let empty = Step::End((Outcome::Complete, None, Some(0), None));
@@ -461,7 +537,121 @@ fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
     let ended = ran(serving(&[Some(true)]), &ordered(false, &samples), &mut Shut);
     let said = "a line is not written whole: shut".to_owned();
     assert_eq!(ended, (1, Some(said)));
-    fs::remove_dir_all(&dir).expect("the case's directory");
+}
+
+/// A run's sentence that the error stream does not take leaves no status 0. Under `load` a
+/// read-back that is no hit ends at 0 with the driver's sentence, which is the one word of
+/// that stop: on a stream that takes it the status stays 0 and the stream holds the program's
+/// name, the sentence and a line's end, and on a stream that takes no byte the status is 1.
+/// Status 1 and status 2 stay as they are on such a stream, and a run with no sentence writes
+/// nothing, so it ends at 0 there too. A program that dropped the result of the sentence's
+/// write ends the lost stop at 0; one that turned every status into 1 on such a stream, or
+/// failed a run that has no sentence, fails as well.
+#[test]
+fn a_sentence_the_error_stream_does_not_take_leaves_no_status_0() {
+    let said = || Some("the run stopped in read_back at the GET of key 8: miss".to_owned());
+    let mut taken = Vec::new();
+    assert_eq!(closed((0, said()), &mut taken), 0);
+    let line = "kestrike-end-to-end: the run stopped in read_back at the GET of key 8: miss\n";
+    assert_eq!(String::from_utf8(taken).as_deref(), Ok(line));
+    let shut = [0, 1, 2].map(|status| closed((status, said()), &mut Shut));
+    assert_eq!(shut, [1, 1, 2]);
+    assert_eq!(closed((0, None), &mut Shut), 0);
+}
+
+/// NO KEY IN A CORE FILE: the program's entry sets the core limit ahead of its read of the
+/// settings file, which holds the credential. The settings file of this case stands only once
+/// the entry's bound has run, which writes it: the entry reads its order behind a bound that
+/// set the limit, with no line, and behind one that found a hard limit of zero, with the
+/// library's warning under the program's name. A bound that is refused ends the entry at
+/// status 2 with the limit's sentence, though no settings file stands for a read to fail on.
+/// An entry that read its settings ahead of the bound or called none finds no file; one that
+/// went on behind a refused bound, stopped at a hard limit of zero or wrote no warning fails
+/// its row.
+#[test]
+fn the_entry_bounds_the_core_file_ahead_of_the_read_of_the_settings_file() {
+    let dir = scratch("core");
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, tape, settings) = (path("plan"), path("tape"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        _ => (name, value),
+    });
+    let words = ["measure", &settings].map(OsString::from);
+    let client = || Ok(pair(DIGESTS[0], DIGESTS[1]));
+    let stays = kestrike::soak::CORE_AT_ZERO;
+    let warning = format!("kestrike-end-to-end: the core limit: {stays}\n");
+    for (set, warned) in [(true, String::new()), (false, warning)] {
+        assert!(!Path::new(&settings).exists(), "premise: no settings file");
+        let bound = || fs::write(&settings, text(&lines)).map(|()| set);
+        let mut err = Vec::new();
+        let refused = entered(bound, &words, client(), &mut err).err();
+        assert_eq!(refused, None, "the limit is set: {set}");
+        assert_eq!(String::from_utf8(err), Ok(warned));
+        fs::remove_file(&settings).expect("the bound wrote the settings file");
+    }
+    let bound = || Err(io::Error::other("refused"));
+    let mut err = Vec::new();
+    let refused = entered(bound, &words, client(), &mut err).err();
+    let said = "the core limit: refused".to_owned();
+    assert_eq!((refused, err), (Some((2, Some(said))), Vec::new()));
+}
+
+/// A fault of a file that the settings file names is told by the setting and the system's
+/// word, and never by the path, which is a value of the file that holds the credential: here
+/// the key's own digits stand on the line of `plan`, of `tape` and, as a directory, of
+/// `samples`, where no file stands. A plan that is read and refused, the settings file under
+/// its own path, is told by the setting and the plan reader's word. A program that named such
+/// a fault by the path it was given, as it names the settings file that its words give,
+/// writes the credential into its sentence.
+#[test]
+fn a_fault_of_a_file_the_settings_name_is_told_by_its_setting_and_never_by_its_path() {
+    let dir = scratch("paths");
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, settings) = (path("plan"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    let key = LINES.iter().find(|(name, _)| *name == "key");
+    let key = key.expect("the key's line").1;
+    // The system's word for a path whose file or directory does not stand, ENOENT.
+    let absent = io::Error::from_raw_os_error(2);
+    let written = |plan: &str, tape: &str| {
+        let lines = LINES.map(|(name, value)| match name {
+            "plan" => (name, plan),
+            "tape" => (name, tape),
+            _ => (name, value),
+        });
+        text(&lines)
+    };
+    let read = |text: &str| {
+        fs::write(&settings, text).expect("the settings file");
+        let words = ["measure", &settings].map(OsString::from);
+        order(&words, pair(DIGESTS[0], DIGESTS[1])).err()
+    };
+    let unread = |setting: &str| format!("the file of the setting {setting} is not read: {absent}");
+    let mut sentences = Vec::new();
+    sentences.push((read(&written(key, "/run/tape")), unread("plan")));
+    sentences.push((read(&written(&plan, key)), unread("tape")));
+    let own = written(&settings, key);
+    let reason = Plan::read(&own).err();
+    let reason = reason.expect("premise: a settings file is no plan");
+    let refused = format!("the file of the setting plan: {reason}");
+    sentences.push((read(&own), refused));
+    let samples = Path::new(key).join("samples");
+    let (status, said) = ran(
+        serving(&[Some(true)]),
+        &ordered(false, &samples),
+        &mut Vec::new(),
+    );
+    assert_eq!(status, 2);
+    let uncreated = format!("the file of the setting samples is not created: {absent}");
+    sentences.push((said, uncreated));
+    for (said, expected) in sentences {
+        assert!(!expected.contains(key) && !expected.contains(&settings));
+        assert_eq!(said, Some(expected));
+    }
 }
 
 /// The program's words: `measure` or `load`, the settings file, and two further words or
@@ -472,7 +662,7 @@ fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
 #[test]
 fn the_words_name_the_run_and_the_owner_s_pair_and_a_fault_of_them_is_refused() {
     let dir = scratch("words");
-    let path = |name: &str| dir.join(name).display().to_string();
+    let path = |name: &str| dir.0.join(name).display().to_string();
     let (plan, tape, settings) = (path("plan"), path("tape"), path("settings"));
     fs::write(&plan, PLAN).expect("the plan's file");
     fs::write(&tape, TAPE).expect("the tape's file");
@@ -519,5 +709,4 @@ fn the_words_name_the_run_and_the_owner_s_pair_and_a_fault_of_them_is_refused() 
         let under = format!("adapter_slots is {slots}, under the plan's concurrency of 2");
         assert_eq!(refused(&["measure", &settings]), Some(under));
     }
-    fs::remove_dir_all(&dir).expect("the case's directory");
 }
