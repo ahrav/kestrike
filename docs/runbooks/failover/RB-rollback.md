@@ -658,8 +658,8 @@ Beside this step: [what the code does](#the-code-at-step-1).
   the new list on record. The park's repair is an artifact whose declared shard record write range holds the
   stored format of each listed shard, and the act that starts a parked owner under it is
   `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. The format sets hold no key of an
-  owner's configuration. A build's loader refuses a file that holds a key it does not know (`ConfigError::Unknown`
-  in `host/config.rs`), so an earlier artifact that reads no `engine_bytes` refuses each owner's file that holds
+  owner's configuration. A build's loader refuses a file that holds a key it does not know (`ConfigError::Unknown`),
+  so an earlier artifact that reads no `engine_bytes` refuses each owner's file that holds
   the key, and that owner starts no tenure under it. Ahead of the send, read each owner's file for the key; where
   a file holds it and the earlier artifact does not read it, send no `Rollback` until the key is out of that file.
 - **Expected invariant:** each build reads every version the other writes, in every family, against every
