@@ -114,7 +114,7 @@ impl Provider {
 }
 
 pub(crate) fn opened_at(segment: &Path, marker: &Path) -> Result<Box<dyn PhysicalClock>, String> {
-    let mut clock = super::super::cell::binding::segment_at(segment, marker)?;
+    let mut clock = super::super::cell::binding::segment_at(segment, marker, &|| false)?;
     if !clock.inputs().opened {
         return Err(format!(
             "the shipped clock provider: the segment {} or the marker device {} did not open",

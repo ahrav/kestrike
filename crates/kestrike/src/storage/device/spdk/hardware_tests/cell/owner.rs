@@ -577,6 +577,8 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
         })
     }
 
+    fn refusing(&mut self, _volume: &RigVolume<'_, 'a, Self::Disk>) {}
+
     /// The default delegates to [`Rig::step`] for every `_now_us` value.
     fn step_at(
         &mut self,
@@ -1267,6 +1269,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None => return Err(Refused::new("Replay").behind(shut(rig, volume))),
         },
     };
+    rig.refusing(&volume);
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),
         stop => Err(Refused::new(refusal).behind(stop)),

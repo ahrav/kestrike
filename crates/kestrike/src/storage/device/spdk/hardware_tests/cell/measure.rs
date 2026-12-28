@@ -3344,6 +3344,16 @@ pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edg
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
 
+pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
+    if class == "characterization" || clock != "segment-untrusted" {
+        return Ok(());
+    }
+    let cause = cause.unwrap_or("unread");
+    Err(format!(
+        "clock segment-untrusted ({cause}): a run of the class {class} gives a sealed row its values, and a MEASURE line states no clock"
+    ))
+}
+
 pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
     match mismatched {
         0 => Ok(Vec::new()),
@@ -3434,7 +3444,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
-    let clocks = Clocks::under(clock);
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let host = Host::system();
     if let Some(handed) = inputs.step {
         // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.
@@ -3590,7 +3600,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;
             if end == End::Saturation {
+                binding::state_held(sealing.as_ref(), &inputs.state)?;
                 return short_held(mismatched);
             }
             let tools = tools.as_ref().map_err(Clone::clone)?;

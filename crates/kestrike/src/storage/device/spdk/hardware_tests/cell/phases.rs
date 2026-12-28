@@ -819,9 +819,6 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let written = ops.written();
         let counted = ops.pool.map(|_| ops.compared());
         drop(ops);
-        if let Some(clocks) = self.clocks {
-            clocks.read(tenure.volume());
-        }
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
         let ended = match ran {
@@ -841,6 +838,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                         owner_cpu_ns,
                     };
                     self.busy.push((span.phase, busy));
+                    if let Some(clocks) = self.clocks {
+                        clocks.read(tenure.volume());
+                    }
                 }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
@@ -1058,7 +1058,10 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
-    run.readers(SERVE_OPENS)?;
+    run.readers(match run.end {
+        End::Refill => SERVE_OPENS,
+        End::Saturation => 1,
+    })?;
     bench.over(run, Stretch::Serve)?;
     if run.end == End::Saturation {
         return Ok(());

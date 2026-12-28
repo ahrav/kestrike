@@ -2187,12 +2187,20 @@ pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
     }
 }
 
-pub(crate) fn segment() -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+pub(crate) fn segment(
+    _stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
     Err("the start form opens no shipped clock provider".to_owned())
 }
 
 pub(crate) fn clock_said(_report: &crate::storage::ClockReport) -> Result<(), String> {
     Err("unread".to_owned())
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    None
 }
 
 pub(crate) fn label(_records: Option<&Records>) -> &'static str {

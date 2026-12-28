@@ -19,8 +19,10 @@ pub(crate) const VARIABLE: &str = "CLOCK";
 
 pub(crate) const UNDRAWN: &str = "the last draw holds no reader for this attach";
 
-type Opener = Box<dyn Fn() -> Result<Box<dyn PhysicalClock>, String>>;
+type Stopped<'s> = &'s dyn Fn() -> bool;
+type Opener = Box<dyn Fn(Stopped<'_>) -> Result<Box<dyn PhysicalClock>, String>>;
 type Ticks = Box<dyn Fn() -> Option<u64>>;
+type Late = Box<dyn Fn() -> bool>;
 
 fn monotonic_ns() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
@@ -55,6 +57,7 @@ pub(crate) struct Note {
 pub(crate) struct Clocks {
     open: Option<Opener>,
     ticks: Ticks,
+    late: Late,
     readers: RefCell<VecDeque<(Box<dyn PhysicalClock>, u64)>>,
     standing: Cell<Option<u64>>,
     notes: RefCell<Vec<Note>>,
@@ -75,6 +78,7 @@ impl Clocks {
         Self {
             open,
             ticks,
+            late: Box::new(|| false),
             readers: RefCell::new(VecDeque::new()),
             standing: Cell::new(None),
             notes: RefCell::new(Vec::new()),
@@ -83,11 +87,17 @@ impl Clocks {
         }
     }
 
-    pub(crate) fn under(provider: Provider) -> Self {
+    pub(crate) fn under(provider: Provider, late: Late) -> Self {
         match provider {
             Provider::Scripted => Self::scripted(),
-            Provider::Segment => Self::over(Box::new(binding::segment), Box::new(monotonic_ns)),
+            Provider::Segment => {
+                Self::over(Box::new(binding::segment), Box::new(monotonic_ns)).until(late)
+            }
         }
+    }
+
+    pub(crate) fn until(self, late: Late) -> Self {
+        Self { late, ..self }
     }
 
     pub(crate) fn shipped(&self) -> bool {
@@ -101,8 +111,12 @@ impl Clocks {
             return Ok(());
         };
         for _ in 0..opens.saturating_mul(2) {
+            if (self.late)() {
+                return Err(Cut::new("limit"));
+            }
             let ahead = (self.ticks)();
-            let mut clock = open().map_err(|why| Cut::new(format!("clock-provider: {why}")))?;
+            let opened = open(&*self.late);
+            let mut clock = opened.map_err(|why| Cut::new(format!("clock-provider: {why}")))?;
             let _ = clock.read();
             let waited = ahead.zip((self.ticks)());
             let waited = waited.and_then(|(ahead, behind)| behind.checked_sub(ahead));
@@ -113,7 +127,7 @@ impl Clocks {
     }
 
     pub(crate) fn noted(&self, label: Option<&'static str>) {
-        let wait_us = self.standing.take();
+        let wait_us = self.standing.take().filter(|_| label.is_some());
         self.notes.borrow_mut().push(Note { wait_us, label });
     }
 
@@ -127,6 +141,14 @@ impl Clocks {
             Some(Err(first)) => Some(Err(first)),
             _ => Some(read),
         };
+    }
+
+    pub(crate) fn refused<D: Disk>(&self, volume: &RigVolume<'_, '_, D>) {
+        let cause = binding::warm_clock(volume).filter(|_| self.shipped());
+        let mut said = self.said.borrow_mut();
+        if let (Some(cause), None | Some(Ok(()))) = (cause, &*said) {
+            *said = Some(Err(cause));
+        }
     }
 
     pub(crate) fn word(&self) -> &'static str {
@@ -284,6 +306,11 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
 
     fn contain<T>(&mut self, held: T) {
         self.rig.contain(held);
+    }
+
+    fn refusing(&mut self, volume: &RigVolume<'_, 'a, Self::Disk>) {
+        self.clocks.refused(volume);
+        self.rig.refusing(volume);
     }
 
     fn contracted(&self, mut storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
