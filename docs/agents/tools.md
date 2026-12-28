@@ -24,7 +24,7 @@ for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
 [The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, capture, coverage, creation,
-detect, detect-witness, keyops, loss, prefix, route, standbys, suffix and tenure start the binary that
+detect, detect-witness, keyops, loss, prefix, preserve, route, standbys, suffix and tenure start the binary that
 `KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
@@ -3487,14 +3487,15 @@ controls from `verification/obligations.json`.
   of another form, and a record with a name on two lines, with a last line that lacks its line feed or
   with a line of another form are each an execution mismatch that names the file, the program or the
   failed cases. A record with no `failed` line whose target has no summary changes nothing: the judge
-  refuses a listed target without a summary and reads no other. The judge reads two kinds of target from the text's lines as before, since neither has a libtest log
-  tied to a `Running` line: a `doc:` target, whose cases rustdoc runs through executables it names
-  itself under a `Doc-tests` line, and a target whose `[[test]]` table in `crates/<crate>/Cargo.toml`
-  holds `harness = false`. A case of such a target that writes to its descriptors can still break its
-  line. The headers, the summary lines and the markers of a canceled or timed-out run still come from
-  the text, so bytes that a case writes to the program's streams refuse a run whose records are whole
-  where they are no UTF-8, or stand on a line that reads as such a marker or as a summary line of
-  another form. A call without `--outcomes` judges every target on the text.
+  refuses a listed target without a summary and reads no other. The judge reads two kinds of target
+  from the text's lines as before, since neither has a libtest log tied to a `Running` line: a `doc:`
+  target, whose cases rustdoc runs through executables it names itself under a `Doc-tests` line, and a
+  target whose `[[test]]` table in `crates/<crate>/Cargo.toml` holds `harness = false`. A case of such
+  a target that writes to its descriptors can still break its line. The headers, the summary lines and
+  the markers of a canceled or timed-out run still come from the text, so bytes that a case writes to
+  the program's streams refuse a run whose records are whole where they are no UTF-8, or stand on a
+  line that reads as such a marker or as a summary line of another form. A call without `--outcomes`
+  judges every target on the text.
 - `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
   and the qualified rows to their sample lines. It writes `select-tests: <problem>` on standard error
   for each problem and exits 2, and exits 0 where every rule holds. Behind the problems it writes
@@ -3643,7 +3644,7 @@ flags, the rule the Kani judge holds the tracked names to, it prints one line th
 its escapes and exits 1; it exits 3 where a directory cannot be listed. The Kani lane starts it ahead
 of its listing.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
-`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists thirty-one
+`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists forty-six
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
 every listed case and no further line of a case, in any outcome, or line that starts with `body ran `.
 It holds a listed name to the form of a test's path, two or more words of ASCII
@@ -3737,7 +3738,7 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read check-record`: the same | `cargo check reported N kestrike library artifacts` on standard error |
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
-| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not thirty-one`, or `MOUNT_CASE lists 1 case that mounts, not thirty-one` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
+| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not forty-six`, or `MOUNT_CASE lists 1 case that mounts, not forty-six` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |

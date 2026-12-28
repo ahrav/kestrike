@@ -348,9 +348,10 @@
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads write
-//!   four kinds of line: the two of a start behind its guard, its ready
-//!   line and its last lines, the kept native log of a start asked to
-//!   contain, and the usage of refused words. Each helper
+//!   five kinds of line: for a guarded start, the ready line and the last
+//!   lines; the retained native log for a start with requested
+//!   containment; usage output for refused words; and the diagnostic of a
+//!   start whose hard core limit stays at zero. Each helper
 //!   blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of
 //!   its first write and for its life, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
@@ -381,6 +382,10 @@
 //!   the mask it was started with, which its words inherit.
 //!   `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The step waits at most `SAID` for the helper.
 //!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
+//!   Like usage output, the zero-limit diagnostic is best effort. A helper
+//!   thread writes the diagnostic through a duplicate of the error stream
+//!   before the start uses its streams and locks. The start waits for the
+//!   helper for at most `SAID` and then goes on.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
 //! runtime's start over the native stages and hold its [`Runtime`], a
@@ -574,8 +579,8 @@ const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
-const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
-const UPLOAD_ATTEMPTS: u32 = 20;
+pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
+pub(crate) const UPLOAD_ATTEMPTS: u32 = 20;
 const BOOTSTRAP_RETRY_US: u64 = 5_000;
 /// The bootstrap resends of the program's client: the engine's CONFIRM
 /// repeats and two more, so an opening sends a fresh HELLO behind them.
@@ -715,17 +720,19 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes the start may charge. The first charge is the entries
-    /// of the start's completion table, each its buffer, its record and
-    /// its waiter, which the configuration's checks debit ahead of every
-    /// stage: a budget short of it is refused as the configuration's, with
+    /// The bytes the start may charge. The configuration's checks hold the
+    /// whole of what the start charges against it ahead of every stage, by
+    /// the hosted configuration's own sum: a budget short of any part is
+    /// refused as the configuration's, naming the first part past it, with
     /// no stage called and no release to run, and the end record's `failed`
-    /// reads `unstarted`. Behind it come the arena's page-rounded
+    /// reads `unstarted`. The first charge is the entries of the start's
+    /// completion table, each its buffer, its record and its waiter, which
+    /// those checks debit. Behind it come the arena's page-rounded
     /// hugepage backing and its pool records, then the heap state
     /// the pools, the wire, the station table and the burst retain, and
     /// behind the stages the program's own client, its release board, its
-    /// source slots, its routes and its driver. A
-    /// stage whose charge passes it refuses, and the one release runs. It
+    /// polling side's storage, its source slots, its routes and its driver.
+    /// Each stage keeps its own charge behind the check. It
     /// bounds neither DPDK's own hugepage use nor uncharged allocations.
     pub budget: usize,
     pub recovery: Duration,
@@ -2396,7 +2403,7 @@ fn failed_at(refused: &StartError) -> String {
         StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
             (Stage::Dataplane(stage), _) => format!("{stage:?}"),
-            // A refusal of the bring-up that belongs to none of its stages, an unreadable core, reached no stage.
+            // A refusal of the bring-up that belongs to none of its stages, an unreadable core or a DMA policy that admits no address mode, reached no stage.
             (Stage::Thread, Failure::Dataplane(_)) => "unstarted".to_owned(),
             (stage, _) => format!("{stage:?}"),
         },
@@ -3521,10 +3528,6 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     };
     match step {
         Step::Start(kind, words) => {
-            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
-            if let Err(error) = crate::soak::core_bounded() {
-                return refused(format_args!("the core limit: {error}"));
-            }
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
                 return refused(format_args!("the file size limit's signal: {error}"));
@@ -3532,6 +3535,16 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             // SIGNAL: a stop ahead of the guard ends the process by the signal, whatever disposition and mask of SIGTERM the start was started with. Set ahead of the first lock.
             if let Err(error) = stoppable() {
                 return refused(format_args!("SIGTERM: {error}"));
+            }
+            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
+            match crate::soak::core_bounded() {
+                Ok(true) => {}
+                // Startup waits at most `SAID` for the core-limit warning, even when the write to stderr blocks.
+                Ok(false) => complained(vec![format!(
+                    "the core limit: {}",
+                    crate::soak::CORE_AT_ZERO
+                )]),
+                Err(error) => return refused(format_args!("the core limit: {error}")),
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
             let streams =
