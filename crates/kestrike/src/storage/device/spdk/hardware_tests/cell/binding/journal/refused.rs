@@ -24,10 +24,11 @@ fn bound_at(log: &SuffixLog, limits: &SuffixLimits, now: Option<u64>, ahead: u64
     (queued || stalled).then_some(Cause::Queue)
 }
 
-pub(crate) fn cause(log: &SuffixLog, limits: &SuffixLimits, now: Option<u64>) -> Option<Cause> {
-    if !log.is_open() {
-        return None;
-    }
+pub(crate) fn cause(
+    log: &SuffixLog,
+    (limits, margin): (&SuffixLimits, u64),
+    now: Option<u64>,
+) -> Option<Cause> {
     let bound = bound_at(log, limits, now, 0).or_else(|| bound_at(log, limits, now, 1));
-    Some(bound.unwrap_or(Cause::Room))
+    bound.or_else(|| log.handoff_due(margin).then_some(Cause::Room))
 }

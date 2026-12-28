@@ -47,7 +47,8 @@ impl Cause {
         match self {
             Self::Region => Some("journal-full: region"),
             Self::Room => Some("journal-full: room"),
-            Self::Queue | Self::Certificate | Self::Capacity => None,
+            Self::Capacity => Some("journal-full: capacity"),
+            Self::Queue | Self::Certificate => None,
         }
     }
 }
@@ -94,7 +95,7 @@ pub(crate) struct Counts {
     pub(crate) steps: u64,
     pub(crate) page_commits: u64,
     pub(crate) step_ns: u64,
-    pub(crate) step_unread: bool,
+    pub(crate) step_unread: u64,
     pub(crate) refusals: Refusals,
 }
 
@@ -157,7 +158,7 @@ pub(crate) const OPENED: &str = "open";
 impl Reading {
     pub(crate) fn since(&self, last: &Self) -> serde_json::Value {
         let (now, then) = (self.counts, last.counts);
-        let blocks = self.blocks.zip(last.blocks.or(Some(0)));
+        let blocks = self.blocks.zip(last.blocks);
         let (refused, before) = (now.refusals, then.refusals);
         serde_json::json!({
             "blocks": blocks.map(|(now, then)| now.saturating_sub(then)),
@@ -169,7 +170,8 @@ impl Reading {
             "quarantined": now.quarantined.saturating_sub(then.quarantined),
             "store_steps": now.steps.saturating_sub(then.steps),
             "page_commits": now.page_commits.saturating_sub(then.page_commits),
-            "store_step_ns": (!now.step_unread).then(|| now.step_ns.saturating_sub(then.step_ns)),
+            "store_step_ns": (now.step_unread == then.step_unread)
+                .then(|| now.step_ns.saturating_sub(then.step_ns)),
             "refusals": {
                 "queue": refused.queue.saturating_sub(before.queue),
                 "certificate": refused.certificate.saturating_sub(before.certificate),

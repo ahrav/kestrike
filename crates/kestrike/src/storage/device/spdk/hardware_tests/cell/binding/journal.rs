@@ -226,23 +226,33 @@ impl Journal {
         } = &mut self.store;
         let held = (read.clone(), *own);
         let mut lost = LostTries::default();
+        let began = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
+        let ended = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
         if due.is_some() {
-            self.stamp = Some(storage.suffix_stamp());
             self.counts.steps += 1;
+            match began
+                .zip(ended)
+                .and_then(|(began, ended)| ended.checked_sub(began))
+            {
+                Some(ns) => self.counts.step_ns = self.counts.step_ns.saturating_add(ns),
+                None => self.counts.step_unread += 1,
+            }
         }
+        let whole = due.is_some() && lost == LostTries::default();
+        self.stamp = whole.then(|| storage.suffix_stamp());
         Ok(())
     }
 
     pub(crate) fn refused(&mut self, storage: &Storage<TestPlatform>) -> Refused {
         let now = crate::storage::Platform::now_ticks(&storage.platform);
-        let limits = self.bounds.limits;
-        let read = storage.with_suffix(|log| refused::cause(log, &limits, now));
+        let bounds = (&self.bounds.limits, self.bounds.margin);
+        let read = storage.with_suffix(|log| (log.is_open(), refused::cause(log, bounds, now)));
         let refused = match read {
-            Ok(Some(cause)) => Refused::By(cause),
-            Ok(None) => Refused::Closed,
-            Err(_) => Refused::Unread,
+            Ok((false, _)) => Refused::Closed,
+            Ok((true, Some(cause))) => Refused::By(cause),
+            Ok((true, None)) | Err(_) => Refused::Unread,
         };
         self.counts.refusals.count(refused);
         refused
@@ -255,14 +265,6 @@ impl Journal {
     pub(crate) fn acked(&mut self, records: u64, bytes: u64) {
         self.counts.records = self.counts.records.saturating_add(records);
         self.counts.acked_bytes = self.counts.acked_bytes.saturating_add(bytes);
-    }
-
-    pub(crate) fn timed(&mut self, span: Option<(u64, u64)>) {
-        let spent = span.and_then(|(began, ended)| ended.checked_sub(began));
-        match spent {
-            Some(ns) => self.counts.step_ns = self.counts.step_ns.saturating_add(ns),
-            None => self.counts.step_unread = true,
-        }
     }
 
     pub(crate) fn staged(&mut self, bytes: u64) {
@@ -322,8 +324,12 @@ impl Journal {
         recovery: &crate::storage::RecoveryLimits,
         (slots, payload): (usize, usize),
         paced: (u32, u64),
-    ) -> Result<crate::storage::HostShare, String> {
-        crate::host::plan::recovery(recovery.cpus, slots, payload, paced).map(|limits| limits.io)
+    ) -> Result<Option<crate::storage::HostShare>, String> {
+        if paced.0 == 0 {
+            return Ok(None);
+        }
+        crate::host::plan::recovery(recovery.cpus, slots, payload, paced)
+            .map(|limits| Some(limits.io))
     }
 
     /// The bounds and the pace of a pass are those of the attached device's kind. A driver that states no facts
@@ -411,22 +417,38 @@ impl Journal {
         admit: Admit<'_>,
     ) -> Result<crate::storage::warm_cycle::Captured, Cut> {
         let storage = volume.storage();
-        let captured = |journal: &Self, entries| {
-            let named = journal.record().checkpoint;
-            let unnamed = || Cut::new("journal: the store names no checkpoint");
-            named
-                .map(|named| crate::storage::warm_cycle::Captured { named, entries })
-                .ok_or_else(unnamed)
-        };
         #[cfg(test)]
         if let Some(entries) = self.cut {
-            return captured(self, entries);
+            let named = self.record().checkpoint;
+            let named = named.ok_or_else(|| Cut::new("journal: the store names no checkpoint"))?;
+            return Ok(crate::storage::warm_cycle::Captured { named, entries });
         }
         self.drained(rig, volume, admit)?;
         let mut now = || crate::storage::Platform::now_ticks(&storage.platform);
-        self.stopped(rig, volume, (&mut now, admit))?;
+        let ended = self.stopped(rig, volume, (&mut now, admit))?;
         self.drained(rig, volume, admit)?;
-        captured(self, Self::members(storage))
+        let record = *self.record();
+        let named = record.checkpoint;
+        let named = named.ok_or_else(|| Cut::new("journal: the store names no checkpoint"))?;
+        let unpublished = |rule: &str| {
+            Cut::new(format!(
+                "journal-stop: {rule}: the last pass ended {ended:?}"
+            ))
+        };
+        if named.session != volume.session() {
+            return Err(unpublished(
+                "the store names an earlier tenure's checkpoint",
+            ));
+        }
+        let (required, region) =
+            crate::storage::checkpoint::required_history(&record, self.store.possible.layout());
+        if required.saturating_add(self.bounds.step) > region {
+            return Err(unpublished("the record leaves the next tenure no suffix"));
+        }
+        Ok(crate::storage::warm_cycle::Captured {
+            named,
+            entries: Self::members(storage),
+        })
     }
 
     pub(crate) fn blocks(&self, storage: &Storage<TestPlatform>) -> Option<u64> {

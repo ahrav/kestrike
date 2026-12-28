@@ -1323,7 +1323,6 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             let _ = self.storage.service(&mut budget());
         }
         if let Some(journal) = self.journal.as_deref_mut() {
-            let began = clock_ns();
             let mut stepped = journal.certify(self.storage);
             for (id, key, version, removed) in std::mem::take(&mut self.covering) {
                 match journal.covered(&key, version) {
@@ -1338,7 +1337,6 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
                     }
                 }
             }
-            journal.timed(began.zip(clock_ns()));
             if let Err(cut) = stepped {
                 self.ended.get_or_insert(cut.what);
             }

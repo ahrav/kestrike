@@ -2469,10 +2469,6 @@ impl Journal {
         match *self {}
     }
 
-    pub(crate) fn timed(&mut self, _span: Option<(u64, u64)>) {
-        match *self {}
-    }
-
     pub(crate) fn record(&self) -> &crate::failover::records::ShardRecord {
         match *self {}
     }
@@ -2497,7 +2493,7 @@ impl Journal {
         _recovery: &crate::storage::RecoveryLimits,
         _sized: (usize, usize),
         _paced: (u32, u64),
-    ) -> Result<crate::storage::HostShare, String> {
+    ) -> Result<Option<crate::storage::HostShare>, String> {
         Err("journal: the start form opens none".to_owned())
     }
 

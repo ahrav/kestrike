@@ -435,7 +435,11 @@ KESTRIKE_CELL_CLOCK=scripted, since under the scripted clock no block ages and t
 Under closed the measured owner acknowledges a fill with no suffix log open. A shipped owner writes a block of
 its journal for its fills, so no fill figure and no mixed figure of a closed run is a shipped owner's.
 Under plan the volume's layout holds the plan's four checkpoint slots and its journal region, four blocks a key
-between 256 and 16384, and the volume's recovery I/O share is the plan's. Each cold tenure opens its journal
+between 256 and 16384, and the volume's recovery I/O share is the plan's. A record holds at most 253952 bytes,
+one extent, since a warm load installs no object of more. One tenure's journal holds 4087460 record bytes,
+which is 42577 fills of new keys at 96 bytes a record: a load of more ends with the cut journal-full. A
+workload's durations.restart_span_s is at least twice the time that the plan's share takes to read a checkpoint
+of the population, 41 objects a unit of 4096 bytes, rounded up to a second. Each cold tenure opens its journal
 behind its open and ahead of its first request: one capture pass over its membership, its checkpoint published
 to a store in memory, and the product's opening of the suffix under the plan's bounds. In the refill the
 opening stands inside the timed span. A fill is acknowledged once the journal admitted its record. An
@@ -444,9 +448,12 @@ shipped owner names an INVALIDATED: its latency holds that store call, and a lat
 that the pages cover, whether or not the removal's block was written. Behind each
 settle the owner runs the product's store step, which certifies the written blocks and extends the reserved
 end. A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
-certificate, capacity, or full where the journal's region or its room of record bytes is spent. In the load and
-the refill a refused fill is offered again at each later turn; in the other phases it is a refused row. A full
-journal ends the run with the cut journal-full and the word region or room. The load's blocks are written out
+certificate, or full where the journal's region, its capacity below the region's end or its room of record
+bytes is spent. In the load and the refill a refused fill is offered again at each later turn; in the other
+phases it is a refused row. A full journal ends the run with the cut journal-full and the word region, capacity
+or room: the measured owner runs its capture passes between the phases, so a publication frees nothing while a
+phase runs. The room has no reader in this build: it is the word where the log refuses below every other bound
+and the product's own reading says that the tenure's handoff is due. The load's blocks are written out
 ahead of the steady phase. The clean stop writes the journal's blocks, publishes a last checkpoint where a
 slot is free, and the restart loads the checkpoint that the store's record names, replays the blocks above its
 cut and opens its journal again.

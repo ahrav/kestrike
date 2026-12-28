@@ -431,8 +431,16 @@ impl Shape {
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
         if let Some(paced) = self.paced() {
+            if largest as u64 > EXTENT_PAYLOAD {
+                return Err(format!(
+                    "classes: a record of {largest} bytes: under an open journal a record holds at most {EXTENT_PAYLOAD} bytes, one extent, since a warm load installs no object of more"
+                ));
+            }
             let sized = (slots, payload / IO_UNIT);
-            recovery.io = Journal::share(recovery, sized, (values.buffer_bytes, paced))?;
+            let paced = (values.buffer_bytes, paced);
+            if let Some(io) = Journal::share(recovery, sized, paced)? {
+                recovery.io = io;
+            }
         }
         if warm {
             // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
