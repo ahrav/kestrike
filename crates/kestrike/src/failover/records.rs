@@ -1824,7 +1824,17 @@ impl Record for VolumeRecord {
             dropped().all(|old| old.pair.exhid != new.pair.exhid && old.pair.key != new.pair.key)
         });
         let pins_live = legacy || added().all(|pair| self.live(pair.host) == Some(pair.attach));
-        let pairs_kept = pins_live && (raised || (drops_ended && own_identity));
+        let restated = match (dropped().next(), added().next()) {
+            (Some(old), Some(new)) if dropped().count() == 1 && added().count() == 1 => {
+                let relimited = RecordedPair {
+                    limits: old.limits,
+                    ..*new
+                };
+                new.limits.is_some() && relimited == *old && self.live(new.host) == Some(new.attach)
+            }
+            _ => false,
+        };
+        let pairs_kept = pins_live && (raised || (drops_ended && own_identity) || restated);
         let renamed = prior.shard.is_some() && self.shard != prior.shard;
         first_change(&[
             (self.volume != prior.volume, SuccessorRule::Identity),
@@ -2502,7 +2512,10 @@ impl VolumeRecord {
         self.enroll_stating(host, pair, None, bounds)
     }
 
-    /// As [`VolumeRecord::enroll`], with `limits` in the pair it adds.
+    /// `enroll_stating` enrolls `pair` as [`VolumeRecord::enroll`] does and records `limits` with the pair it adds.
+    /// For a pair already enrolled for the live attach, it returns `Ok(Some(record))` when `limits` is `Some` and
+    /// differs from the recorded limits, and the returned record holds `limits` for that pair. It returns
+    /// `Ok(None)` when `limits` is `None` or equals the recorded limits.
     pub fn enroll_stating(
         &self,
         host: Host,
@@ -2515,7 +2528,7 @@ impl VolumeRecord {
         }
         let attach = self.live(host).ok_or(Enrollment::Unattached)?;
         match self.pinned(host, attach) {
-            Some(enrolled) if enrolled == pair => return Ok(None),
+            Some(enrolled) if enrolled == pair => return Ok(self.restated(host, attach, limits)),
             Some(_) => return Err(Enrollment::Altered),
             None => {}
         }
@@ -2545,6 +2558,21 @@ impl VolumeRecord {
             events: self.events.clone(),
             ..*self
         }))
+    }
+
+    fn restated(&self, host: Host, attach: u32, limits: Option<StatedLimits>) -> Option<Self> {
+        let at = (self.pairs.iter())
+            .position(|recorded| recorded.host == host && recorded.attach == attach)?;
+        if limits.is_none() || self.pairs[at].limits == limits {
+            return None;
+        }
+        let mut pairs = self.pairs.clone();
+        pairs[at].limits = limits;
+        Some(Self {
+            pairs,
+            events: self.events.clone(),
+            ..*self
+        })
     }
 
     /// When the history retains event `seq == 0` or is empty at `next == 0`, `forced` is true exactly when the
