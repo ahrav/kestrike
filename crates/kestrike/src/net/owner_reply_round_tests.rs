@@ -1283,35 +1283,37 @@ fn an_ownership_reply_refused_as_recovery_due_is_the_next_its_queue_sends() {
     });
 }
 
-/// When a link blocks the send of peer 1's CHALLENGE, the next bootstrap round starts at peer 0 and sends the CHALLENGE that arrived there since.
+/// With room for one datagram a batch, each bootstrap round starts one peer past the last round's start. The second batch sends peer 1's waiting CHALLENGE first although peer 0 sent another HELLO, and across six batches the transport sends the two peers' CHALLENGEs by turns.
 #[test]
-fn a_reply_whose_send_was_blocked_yields_the_next_round_to_a_reply_behind_it() {
-    let config = OwnerConfig { batch: 2, ..OWNER };
+fn two_peers_that_open_in_turn_share_a_transport_that_takes_one_datagram_a_batch() {
+    let challenge = Some(Kind::Challenge);
+    let config = OwnerConfig { batch: 4, ..OWNER };
     scene_with(config, &PRINCIPALS, |mut scene| {
-        let q = challenge_to(&mut scene, 1);
+        let mut waits = [challenge_to(&mut scene, 0), challenge_to(&mut scene, 1)];
         receive(&mut scene);
         scene.owner.reply_cursor = 0;
-        set_refusing(&scene, 1, true);
-        let offered = refused(&scene, 1);
-        scene.owner.send_batch(scene.turn * 100);
-        assert_eq!(
-            (refused(&scene, 1) - offered, slots(&scene).of(1)),
-            (1, vec![q]),
-            "premise: the first batch's one credit goes to Q, whose link blocks the send"
-        );
-        let p = challenge_to(&mut scene, 0);
-        receive(&mut scene);
-        scene.owner.send_batch(scene.turn * 100);
-        let toward = left_toward(&mut scene, 0);
-        assert_eq!(
-            (
-                of_kind(&toward, Kind::Challenge),
-                refused(&scene, 1) - offered,
-                slots(&scene).of(1)
-            ),
-            (vec![p], 1, vec![q]),
-            "the second batch starts behind Q: P leaves, and Q was offered once"
-        );
+        for batch in 0..6 {
+            let (leaves, stays) = (batch % 2, 1 - batch % 2);
+            scene.owner.transport.room = Some(1);
+            let calls = calls_of_a_batch(&mut scene);
+            let left = [0, 1].map(|peer| of_kind(&left_toward(&mut scene, peer), Kind::Challenge));
+            let mut sent = [Vec::new(), Vec::new()];
+            sent[leaves] = vec![waits[leaves]];
+            assert_eq!(
+                (calls, left, slots(&scene).of(stays)),
+                (
+                    vec![
+                        (leaves as u16, challenge, 1, Answered::Took(1)),
+                        (stays as u16, challenge, 1, Answered::Took(0))
+                    ],
+                    sent,
+                    vec![waits[stays]]
+                ),
+                "batch {batch} starts at peer {leaves}, whose CHALLENGE leaves, and peer {stays}'s waits for the next batch"
+            );
+            waits[leaves] = challenge_to(&mut scene, leaves);
+            receive(&mut scene);
+        }
     });
 }
 
