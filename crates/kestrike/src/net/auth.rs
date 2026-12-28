@@ -918,6 +918,12 @@ impl KeyRing {
                 }),
             );
         };
+        let pair_ahead = crate::probe::ahead_pair();
+        if pair_ahead > 0 {
+            for line in second.0.raw_body().chunks(LINE).take(pair_ahead) {
+                crate::probe::hint_line(line.as_ptr());
+            }
+        }
         let (first_digest, first_crc) =
             self.frame_digest_with_crc(first.0, first.1, endpoint, direction);
         let (second_digest, second_crc) =

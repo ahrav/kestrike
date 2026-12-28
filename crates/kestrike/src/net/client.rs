@@ -839,7 +839,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// Receive boxes reserved: the live requests' initial grants and the leases the application holds from closed requests.
     #[cfg(test)]
-    pub(super) fn reserved(&self) -> u32 {
+    pub(crate) fn reserved(&self) -> u32 {
         self.fetch.reserved()
     }
 
@@ -898,6 +898,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// The turn [`poll`](Self::poll) describes, counted into `report`. `poll` is the `#[inline]` wrapper that builds the report, so in a caller that inlines it the report lives in the caller's frame and the turn fills it there.
     fn turn(&mut self, now_us: u64, report: &mut PollReport) {
+        let _cl = crate::probe::scope(crate::probe::CL_TURN);
         let decided = self.fetch.decided();
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
@@ -1005,6 +1006,16 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let got = got.min(scratch.len());
         let mut at = 0;
         while at < got {
+            let next_ahead = crate::probe::ahead_next();
+            if next_ahead > 0 {
+                for next in [at + 2, at + 3] {
+                    if let Some(Some(lease)) = scratch.get(next) {
+                        for line in lease.bytes().chunks(64).take(next_ahead) {
+                            crate::probe::hint_line(line.as_ptr());
+                        }
+                    }
+                }
+            }
             let Some(lease) = scratch[at].take() else {
                 at += 1;
                 continue;
@@ -1045,12 +1056,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += u32::from(!accepted);
                 continue;
             };
-            let (verified_first, verified_second) = inbox.ring.authenticate_pair(
-                (&first, OWNER),
-                (&second, OWNER),
-                inbox.endpoint,
-                Direction::OwnerToClient,
-            );
+            let (verified_first, verified_second) = {
+                let _p = crate::probe::scope(crate::probe::CL_AUTH);
+                inbox.ring.authenticate_pair(
+                    (&first, OWNER),
+                    (&second, OWNER),
+                    inbox.endpoint,
+                    Direction::OwnerToClient,
+                )
+            };
             let accepted = match verified_first {
                 Ok(frame) => {
                     let taken = inbox.dispatch(&frame, now_us);
@@ -1105,6 +1119,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// Stages, seals and sends the turn's frames. Returns the epoch of the active session when its send sequence ran out under a frame being staged: the session table deleted that session, and the frame went unsent and counts in `report.dropped`.
     fn send_batch(&mut self, now_us: u64, report: &mut PollReport) -> Option<u64> {
+        let _p = crate::probe::scope(crate::probe::CL_SEND);
         // Every frame the turn stages is the waiting bootstrap frame or the frame of a marked fetch or upload slot, so a turn with none of them returns before staging.
         if self.bootstrap.is_none() && !self.fetch.marked() && !self.upload.may_send() {
             return None;
@@ -1495,6 +1510,7 @@ struct Inbox<'c, 'm> {
 impl<'m> Inbox<'_, 'm> {
     /// The datagram parsed, when it came from the owner and parses.
     fn parsed<'b>(&mut self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
+        let _p = crate::probe::scope(crate::probe::CL_PARSE);
         if meta.peer != Some(OWNER) {
             return None;
         }
@@ -1510,6 +1526,7 @@ impl<'m> Inbox<'_, 'm> {
 
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
     fn alone<'f, 'b>(&self, frame: &'f Frame<'b>) -> Option<Authenticated<'f, 'b>> {
+        let _p = crate::probe::scope(crate::probe::CL_AUTH);
         self.ring
             .authenticate_with_crc(frame, OWNER, self.endpoint, Direction::OwnerToClient)
             .ok()
@@ -1523,6 +1540,7 @@ impl<'m> Inbox<'_, 'm> {
         lease: PacketLease<'m>,
         now_us: u64,
     ) -> bool {
+        let _p = crate::probe::scope(crate::probe::CL_DATA);
         match taken {
             Taken::Dropped => false,
             Taken::Accepted => true,
@@ -1581,6 +1599,7 @@ impl<'m> Inbox<'_, 'm> {
 
     /// Hands one authenticated datagram to the session table, the shard route and the fetch or upload core, or merges an ownership frame into the shard routes, where the session table decides only whether a WrongOwner may withdraw a binding; an admitted DATA frame comes back for its lease once its body crc passed, when the fetch core wants it.
     fn dispatch(&mut self, frame: &Authenticated<'_, '_>, now_us: u64) -> Taken {
+        let _p = crate::probe::scope(crate::probe::CL_DATA);
         let header = frame.header();
         match header.kind {
             Kind::Challenge => match self.sessions.on_challenge(frame) {
@@ -1628,7 +1647,11 @@ impl<'m> Inbox<'_, 'm> {
                     Kind::Start => self.fetch.start(self.requests, session, &header, now_us),
                     Kind::Data => {
                         let wanted = self.fetch.wants(self.requests, session, &header);
-                        if wanted.is_some() && frame.check_body(self.crc).is_err() {
+                        let summed = wanted.is_some() && {
+                            let _p = crate::probe::scope(crate::probe::CL_CRC);
+                            frame.check_body(self.crc).is_err()
+                        };
+                        if summed {
                             return Taken::Dropped;
                         }
                         return Taken::Data(session, wanted);

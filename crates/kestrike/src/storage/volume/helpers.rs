@@ -386,7 +386,11 @@ impl Helpers {
         self.reserved.1.output -= charge.output;
         #[cfg(test)]
         if self.inline || self.parked.is_some() {
-            let terminal = (self.tag, charge, self::ran(job).0);
+            let helped = {
+                let _p = crate::probe::scope(crate::probe::HELPER);
+                self::ran(job).0
+            };
+            let terminal = (self.tag, charge, helped);
             if let Some((ran, _)) = self.parked.as_mut() {
                 ran.push(terminal);
             } else {
