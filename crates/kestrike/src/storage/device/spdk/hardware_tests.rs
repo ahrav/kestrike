@@ -753,7 +753,8 @@ fn the_fixture_reads_and_checks_the_mappings_of_the_directory_it_locked() {
         ..held.clone()
     };
     let current = (held.instance.as_str(), held.boot.as_str());
-    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "spdk-fixture", 0o700);
+    let scratch =
+        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-fixture", 0o700);
     let [state, aside, stand_in, checked] =
         ["state", "aside", "stand-in", "checked"].map(|name| scratch.join(name));
     let seeded = [
