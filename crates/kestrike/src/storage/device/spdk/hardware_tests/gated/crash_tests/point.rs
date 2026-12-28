@@ -1401,3 +1401,59 @@ fn a_fill_with_a_load_and_no_instant_prints_full_at_the_window_that_reached_the_
     let count = ["reads", "writes", "depth"].map(|member| head[member].as_u64());
     assert_eq!(count, [Some(128), Some(32), Some(192)], "{head}");
 }
+
+/// A loaded cycle's check excuses no key for the acts that stood open at its kill. The cycle holds at a full
+/// table, with 128 reads and 32 refills open on its keys, and the next start opens warm. One key then answers
+/// the reuse with an error, as a key answers whose refill the device spoiled: the reuse ends there with 1, and
+/// the check gives the cycle no result, by the rule that a reuse read is an exact hit or a miss. The report
+/// still states the full table of the trip record, so the void rule is not what refused the cycle. A check that
+/// let the key pass because its cycle ran a load would print a result here.
+#[test]
+fn a_loaded_cycle_s_check_excuses_no_key_that_answers_neither_an_exact_hit_nor_a_miss() {
+    let cycle = Cycle::loaded(48, loaded_words(96));
+    let (shape, width, ruled) = cycle.tenured();
+    let wide = sizing::Wide {
+        shape: &shape,
+        width,
+        ruled,
+    };
+    let arena = sizing::arena(&wide, TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let point = State::SegmentWrite;
+    let first = killed::<Doubled>(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1), "{}", first.fill.1);
+    let fresh = sizing::arena(&wide, TestPlatform::heap(4096)).unwrap();
+    let media = Rc::clone(&rig.media);
+    let mut rig = Sim::shaped(&fresh, &shape);
+    rig.media = media;
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let mut reads = 0;
+    let erred = move |request: Request, replied: Replied| {
+        reads += u32::from(request.op == Op::Get);
+        match (request.op, reads) {
+            (Op::Get, 2) => Replied::Error,
+            _ => replied,
+        }
+    };
+    let (second, (reused, (exit, out))) =
+        recovered(&cycle, &mut rig, (&mut doubled, point), || {
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Planted { call, plant: erred })
+            };
+            let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+            (reused, check(exercise))
+        });
+    assert_eq!((second.open, reused), (Opened::Warm, 1));
+    let report = cycle.report(2);
+    assert_eq!((exit, tagged(&out, "RESULT")), (1, None), "{report}");
+    assert_eq!(*result_of(&report), Value::Null, "{report}");
+    let why = report["no_result"].as_str().expect("a reason");
+    assert!(why.contains("neither a hit nor a miss"), "{why}");
+    let table = &report["point"]["table"];
+    assert_eq!(
+        (&table["reads"], &table["writes"]),
+        (&json!(128), &json!(32)),
+        "{report}"
+    );
+}
