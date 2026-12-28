@@ -4657,10 +4657,11 @@ const DIRECT: &str = " holds a name that ends in _unit_test, as each root macro'
 const FORWARDED: &str = " names a root macro in the body of a macro other than unit_test!: a test that it hands on goes to that root macro's target, whatever the unit_test! in scope says";
 
 /// `names_root` gives the refusal of the file at `path`: [`DIRECT`] where an identifier ends in `_unit_test`,
-/// as the name of each root macro does, with no `$crate::` ahead of it, or is `unit_test` where the file
-/// neither defines nor calls that macro, as an import that renames it; and [`FORWARDED`] where a name behind
-/// `$crate::` stands outside the body of a `unit_test!` definition, the one form that [`unit_tests`] reads. A
-/// text that is no Rust is a fault in a `.rs` file alone, and groups that nest too deep are one in any file.
+/// as the name of each root macro does, with no `$crate::` ahead of it, or is a `unit_test` with no `!` on
+/// either side of it, which neither defines nor calls that macro, as in an import that renames it, also in
+/// a file that defines the macro; and [`FORWARDED`] where a name behind `$crate::` stands outside the body of
+/// a `unit_test!` definition, the one form that [`unit_tests`] reads. A text that is no Rust is a fault in a
+/// `.rs` file alone, and groups that nest too deep are one in any file.
 fn names_root(path: &Path) -> Result<Option<&'static str>, Error> {
     let text = read(path).unwrap_or_default();
     let prose = || !rust_file(path) && rust_tokens::read(&text).is_err();
