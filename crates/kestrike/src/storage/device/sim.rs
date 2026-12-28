@@ -1042,7 +1042,6 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         at_loss_query: None,
         at_sample: None,
         drained: false,
-        // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
         events: VecDeque::with_capacity(RING),

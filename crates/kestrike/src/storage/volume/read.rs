@@ -4,7 +4,6 @@
 //! On a volume that reads ahead, an operation also holds up to `read_ahead` later commands outstanding, one per grant that asks for one while the current command is outstanding or verifying, the first command included; their bytes wait, unverified, until every command before them handed off, and the oldest then becomes the current command.
 //! A command ahead of a first command whose header is unverified starts at the previous command's end window, planned from its extent's end; the header's verification fixes the chunks each command ahead carries, in order.
 //! [`Volume::read`](super::Volume::read) submits the first command; each later command needs one [`Volume::grant_read`](super::Volume::grant_read), which submits it, submits it ahead on a volume that reads ahead, or keeps the grant while a command is outstanding or while the pool, the read share, the table or the device queue is full, so the caller decides when the operation may hold another response buffer.
-//! Commands read whole record-aligned windows of `chunk_len` bytes, as many as fit the command limit, and the last one ends at the read's end: the locator's record end rounded up to the device block, so a read moves no unit padding past the record's last block.
 //! The first command starts at the record's first byte and holds every window of the largest admissible local header, so it carries the header and the chunks of the windows it covers; every later command starts at a window boundary.
 //! The layout is fixed when the header, read from those bytes with its lengths checked against the locator's units and the read's end, verifies; the locator's tail only bounds the read, and nothing from RAM supplies a length or a checksum.
 //! The header is verified before any chunk, chunks verify in order within the tick's byte budget, and a buffer hands off its verified chunks only once all of them verified or the first failing chunk ended the operation.
@@ -342,7 +341,6 @@ pub(super) struct ReadRecord<'a> {
     pub(super) deadline: u64,
     /// The current extent's first unit; zero for a sequence until its first locator is read.
     pub(super) start_unit: u64,
-    /// Bytes from the current extent's record start the read covers: its locator's record end rounded up to the device block, within the extent; zero for a sequence until its first locator is read. A header claiming more fails its length check.
     pub(super) end: u64,
     /// First chunk of the current extent's next command, reset to 0 when the read advances. Two writers: every current-extent submit after its
     /// header verified stores its command's end, and submits before it leave 0

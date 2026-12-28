@@ -722,7 +722,6 @@ fn s2_a_hit_read_delivers_verified_chunks_then_complete() {
     assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
 }
 
-/// A read's end is its locator's record end rounded up to the device block, within the extent: a 512-byte device reads to the record's last sector, a 4 KiB device to the record's last unit, and a locator without a tail reads the whole extent.
 #[test]
 fn a_read_s_end_rounds_the_record_end_to_the_device_block() {
     const UNIT: u64 = IO_UNIT as u64;

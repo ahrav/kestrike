@@ -19,11 +19,18 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::super::device::{IO_UNIT, SECTOR};
+use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
+use super::super::device::sim::SimControl;
+use super::super::device::{IO_UNIT, SECTOR, TransferLimits};
+use super::super::owner::Storage;
 use super::super::record::HeaderMismatch;
-use super::super::volume_fixture::drive;
+use super::super::test_platform::TestPlatform;
+use super::super::volume_fixture::{Delivered, drive};
 use super::ReadStatus;
-use super::volume_tests::{CHUNK, SESSION, TICK, arena, attach, moved, place, record, storage};
+use super::volume_tests::{
+    BUFFER, CAPACITY, CHUNK, Record, SESSION, TICK, TestVolume, arena, attach, attach_over,
+    device_reporting, moved, place, record, record_at, storage, submits,
+};
 
 const SECTOR_BYTES: u64 = SECTOR as u64;
 const UNIT_BYTES: u64 = IO_UNIT as u64;
@@ -273,4 +280,159 @@ fn the_same_record_under_its_true_end_completes_with_every_payload_byte() {
             "the read of {inputs:?} under the true end covers the record's bytes, rounded up to the device block"
         );
     }
+}
+
+/// `commands` counts submissions and `moved` counts bytes transferred during the read; both counters start after placement.
+struct Hit {
+    delivered: Delivered,
+    commands: usize,
+    moved: u64,
+}
+
+fn hit(
+    storage: &Storage<TestPlatform>,
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    placed: &Record,
+) -> Hit {
+    place(storage, control, placed);
+    let before = (submits(control), moved(control));
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    let delivered = drive(volume, control, op);
+    Hit {
+        delivered,
+        commands: submits(control) - before.0,
+        moved: moved(control) - before.1,
+    }
+}
+
+#[test]
+fn a_record_of_1_116_bytes_is_read_in_one_command_of_4_096_bytes_on_either_block_size() {
+    for (lbads, block) in [(9, 512), (12, 4096)] {
+        let storage = storage(2);
+        let arena = arena();
+        let fields = Fields {
+            lbads,
+            awupf: (4096 >> lbads) - 1,
+            nsfeat: 0,
+            nawupf: 0,
+            nabo: 0,
+            nabspf: 0,
+            vendor: None,
+            limits: TransferLimits {
+                namespace_max: BUFFER,
+                boundary: 0,
+                command: BUFFER,
+            },
+            ..EBS
+        };
+        let facts = facts_sized(fields, CAPACITY / 512);
+        assert_eq!(
+            facts.identity.sector_size, block,
+            "premise: the device's block"
+        );
+        let device = device_reporting(7, facts);
+        let authority = crate::storage::ServingAuthority::fixture();
+        let (mut volume, control) = attach_over(&storage, &arena, TICK, authority, device);
+        let placed = record(3, 0, 1_000, SESSION, 1);
+        assert_eq!(
+            (placed.layout.record_len(), placed.layout.record_units()),
+            (1_116, 1),
+            "premise: the record's length"
+        );
+        let hit = hit(&storage, &mut volume, &control, &placed);
+        assert_eq!(hit.delivered.status, ReadStatus::Complete, "{block}");
+        assert_eq!(hit.delivered.bytes, placed.payload, "{block}");
+        assert_eq!((hit.commands, hit.moved), (1, 4_096), "{block}");
+    }
+}
+
+#[test]
+fn a_record_that_fills_its_unit_reads_one_unit_and_one_byte_longer_reads_to_its_last_block() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    for (start, body_len, record_len, units, read) in
+        [(3, 3_980, 4_096, 1, 4_096), (5, 3_981, 4_097, 2, 4_608)]
+    {
+        let placed = record(start, 0, body_len, SESSION, 2);
+        assert_eq!(
+            (placed.layout.record_len(), placed.layout.record_units()),
+            (record_len, units),
+            "premise: the record's length"
+        );
+        let hit = hit(&storage, &mut volume, &control, &placed);
+        assert_eq!(hit.delivered.status, ReadStatus::Complete, "{record_len}");
+        assert_eq!(hit.delivered.bytes, placed.payload, "{record_len}");
+        assert_eq!((hit.commands, hit.moved), (1, read), "{record_len}");
+    }
+}
+
+#[test]
+fn a_record_in_the_volume_s_last_unit_reads_inside_the_volume() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let descriptor = storage.pool().descriptor();
+    let last = descriptor.geometry.volume_units() - descriptor.geometry.metadata_units() - 1;
+    assert!(
+        descriptor.device_range(last, 0, 4_096).is_some()
+            && descriptor.device_range(last, 0, 4_608).is_none(),
+        "premise: unit {last} is the volume's last"
+    );
+    let placed = record_at(last, 0, 1_000, SESSION, 3);
+    let hit = hit(&storage, &mut volume, &control, &placed);
+    assert_eq!(hit.delivered.status, ReadStatus::Complete);
+    assert_eq!(hit.delivered.bytes, placed.payload);
+    assert_eq!((hit.commands, hit.moved), (1, 4_096));
+}
+
+#[test]
+fn a_unit_whose_bytes_past_the_record_are_nonzero_delivers_the_payload_alone() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut placed = record(3, 0, 1_000, SESSION, 4);
+    placed.bytes[1_116..].fill(0xA5);
+    let hit = hit(&storage, &mut volume, &control, &placed);
+    assert_eq!(hit.moved, 4_096, "premise: the read covers the unit");
+    assert_eq!(hit.delivered.status, ReadStatus::Complete);
+    assert_eq!(hit.delivered.ranges.len(), 1);
+    assert_eq!(hit.delivered.ranges[0], 0..1_000);
+    assert_eq!(hit.delivered.bytes, placed.payload);
+    let info = hit.delivered.info.expect("a verified header");
+    assert_eq!((info.metadata_len(), info.body_len()), (0, 1_000));
+}
+
+#[test]
+fn a_flipped_header_bit_and_a_flipped_payload_bit_each_fail_a_one_unit_read() {
+    const KEY_BYTE: usize = 16;
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut header = record(3, 0, 1_000, SESSION, 5);
+    header.bytes[KEY_BYTE] ^= 0x01;
+    let hit_header = hit(&storage, &mut volume, &control, &header);
+    assert_eq!(hit_header.moved, 4_096, "premise: the read covers the unit");
+    assert!(
+        matches!(
+            hit_header.delivered.status,
+            ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc { .. })
+        ),
+        "{:?}",
+        hit_header.delivered.status
+    );
+    assert!(hit_header.delivered.bytes.is_empty());
+    let mut payload = record(4, 0, 1_000, SESSION, 6);
+    payload.bytes[1_115] ^= 0x80;
+    let hit_payload = hit(&storage, &mut volume, &control, &payload);
+    assert_eq!(
+        hit_payload.moved, 4_096,
+        "premise: the read covers the unit"
+    );
+    assert_eq!(
+        hit_payload.delivered.status,
+        ReadStatus::ChunkMismatch { index: 0 }
+    );
+    assert!(hit_payload.delivered.bytes.is_empty());
 }

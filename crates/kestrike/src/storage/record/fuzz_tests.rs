@@ -151,8 +151,7 @@ impl Judgment {
 /// What a record image is judged against: the identity the reader
 /// expects, the index and payload offset of the extent it expects, the
 /// record chunk length, the extent's units and, for a volume read of a
-/// one-extent object, the bytes it covers: its locator's record end
-/// rounded up to the device block, within the extent.
+/// one-extent object, the read's byte range.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Expected {
     pub(crate) identity: RecordIdentity,
@@ -243,14 +242,16 @@ pub(crate) fn read_back_from(
         offset: 0,
         chunk_len: storage.record.chunk_len(),
         units: locator.len_units(),
-        // A read covers its locator's record end rounded up to the device
-        // block, the simulated device's one sector, within the extent.
-        end: Some(
+        // The simulated device uses one sector per block, so multi-unit reads round the locator's record end up to
+        // a sector boundary, capped at the extent end.
+        end: Some(if locator.len_units() == 1 {
+            IO_UNIT as u64
+        } else {
             locator
                 .record_end()
                 .next_multiple_of(SECTOR as u64)
-                .min(pristine.len() as u64),
-        ),
+                .min(pristine.len() as u64)
+        }),
     };
     let mut image = mutate(pristine.clone(), expected.chunk_len);
     image.resize(pristine.len(), 0);

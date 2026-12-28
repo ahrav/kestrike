@@ -296,4 +296,36 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_one_unit_claim_grown_past_its_first_block_fails_the_context_crc_as_the_literal_parser_says()
+     {
+        const BYTE: u8 = 0b0010_0101;
+        const GROWN: [u8; 32] = [
+            1, 3, 104, 0, 1, 3, 104, 0, 1, 3, 104, 0, 1, 3, 104, 0, 1, 7, 104, 0, 1, 7, 104, 0, 1,
+            7, 104, 0, 1, 7, 104, 0,
+        ];
+        let geometry = Geometry::of(BYTE);
+        assert_eq!(
+            (geometry.chunk_len, geometry.record_len(0)),
+            (8192, (116, 118)),
+            "premise: a record of 118 bytes, which 416 bytes more end at 534"
+        );
+        let (read, image, expected) = read_back_from(
+            &geometry.storage(),
+            geometry.metadata as usize,
+            &content(2, 3),
+            |image, chunk_len| apply(image, true, &GROWN, chunk_len).expect("eight ops"),
+        );
+        assert!(
+            matches!(read.header, Err(HeaderMismatch::ContextCrc { .. })),
+            "{:?}",
+            read.header
+        );
+        assert!(read.exposed.is_empty());
+        assert_eq!(read, literal(&image, &expected));
+        let mut input = vec![FORMAT, 6, BYTE];
+        input.extend_from_slice(&GROWN);
+        assert!(matches!((RECORD.run)(&input), Class::Pass { .. }));
+    }
 }

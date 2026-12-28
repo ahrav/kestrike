@@ -2147,9 +2147,12 @@ fn locate<P: Platform>(
     storage.live_pool()?.sequence_extent(id, index)
 }
 
-/// Bytes from the record's start a read of `locator`'s extent covers: the record's end rounded up to the device's `block` size, within the extent's units.
+/// A single-unit read covers `UNIT` bytes. For longer extents, `read_end` rounds the record end up to a `block` boundary and caps the result at the extent length.
 pub(super) fn read_end(locator: ExtentLocator, block: u32) -> u64 {
     let units = u64::from(locator.len_units()) * UNIT;
+    if units == UNIT {
+        return UNIT;
+    }
     locator
         .record_end()
         .next_multiple_of(u64::from(block))

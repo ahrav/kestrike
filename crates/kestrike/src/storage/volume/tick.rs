@@ -1065,7 +1065,7 @@ fn verify<'a>(
                     Ok(claimed) => claimed,
                     Err(mismatch) => break 'verdict Verdict::Header(mismatch),
                 };
-                // The read ends at the locator's record end; a header claiming bytes past it names bytes this read never fetched, and lengths that name another count of extents than the object holds name another object.
+                // `end` bounds the read. The header's combined metadata and body length must span the object's extent count.
                 let len = u64::from(claimed.metadata_len()) + u64::from(claimed.body_len());
                 if claimed.record_len() > *end || extent_count(len) != extents {
                     break 'verdict Verdict::Header(HeaderMismatch::Lengths {
