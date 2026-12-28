@@ -45,7 +45,12 @@ fn played(script: Vec<Episode>) -> Report {
     fleet.grace_us = Some(GRACE * super::super::ROUND_US);
     let _guards = super::guards(&config);
     let played = fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
-    played.expect("a run inside the limits")
+    let report = played.expect("a run inside the limits");
+    assert_eq!(report.verdicts.one_owner, Verdict::Pass);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(verdict.rule(), None, "{name}: {verdict:?}");
+    }
+    report
 }
 
 fn owner_of(report: &Report, at: usize) -> u64 {

@@ -673,7 +673,7 @@ for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
 shards. A tick whose directory the loop does not admit makes no store
 read, and a tick whose census read fails, or returns bytes that do not
-decode, reads no shard. A shard's reads run in that order, each added
+decode, reads no shard and no listed disk's record. A shard's reads run in that order, each added
 read at its place, and end at the first that fails: a volume record that
 the store does not hold fails its read, where an absent receipt reads as
 no receipt and the reads go on. Each added read has its condition (`shard_records`, `look_up`,
@@ -711,13 +711,28 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   directory omits that such a record names
   ([Tick timing](#tick-timing)).
 - Each disk that the directory lists under `disks` adds one record read
-  (`ZoneLoop::prove` in
-  `crates/kestrike/src/failover/zone_loop/succession.rs`) on the first
-  survey behind a directory snapshot, on each later one until the store
-  answered every read of such a pass, on a survey that reads another
-  active volume of a single-reach shard than the last whole pass did, and
-  on each survey on which the replacement of such a shard stands at `Open`
-  or `Issued`.
+  to a pass over the list (`ZoneLoop::sweep` in
+  `crates/kestrike/src/failover/zone_loop/disks.rs`). A pass starts on the
+  first survey behind a directory snapshot and on a survey that reads an
+  active volume of a single-reach shard for the first time or changed. It
+  keeps each answer, a record, an absence or bytes that do not decode,
+  and reads no disk twice that has one. A read that fails ends the pass's
+  reads of that tick, as a shard's reads end, and the next tick reads the
+  disks that have no answer yet, from the disk behind the failed one
+  round the list. The pass ends on the tick on which every listed disk
+  has an answer and the tick read the records of each listed
+  single-reach shard that an answer names. An answer that shows a volume
+  that a flip displaced queues that volume's retirement, and the pass
+  reads that record again on its next tick. On each survey on which the
+  replacement of a single-reach shard stands at `Open` or `Issued` the
+  pass keeps no earlier answer and reads each listed disk's record again,
+  to the first read that fails. So the list adds one failed read to a
+  tick at most, sent twice where its request was lost
+  ([Store reads](#store-reads)).
+  Where reads fail, such a tick sees the disks up to the first failure
+  alone. A receipt at `Issued` whose create landed then waits for the tick
+  that reads its disk, and a receipt at `Open` can take a disk that is not
+  the first of the order of choice.
 
 Each listing has
 a deadline of 10 s and each store read one of 1 s
@@ -1194,7 +1209,7 @@ a lost read fails at its first send. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
 of 1,000 shards. Their time has a bound of its own. The loop reads the
 run's clock ahead of the census read, of each shard's records, of the
-lookups and of the restart read, and adds up the time between two such
+lookups, of each listed disk's record and of the restart read, and adds up the time between two such
 readings among whose reads it made a second send, and once that sum
 reaches half of `tick_us` the tick makes no further second send
 (`ZoneLoop::clocked`). Where each lost read runs to its deadline of 1 s
@@ -1243,7 +1258,8 @@ tick's status goes by the read (`ZoneLoop::observe` in
 - A read of a listed disk's record: `complete.store` and every row stand
   as the tick's other reads left them, but for a shard whose replacement
   waits for that record. Its row reads `Replacing` with the blocker
-  `StoreUnavailable` and prints no source.
+  `StoreUnavailable` and prints no source. The tick reads no further
+  listed disk's record, and the next tick reads on behind that disk.
 - A read of the restart read: `complete.store` and every row stand as the
   tick's other reads left them, and the volume stays due
   ([Tick timing](#tick-timing)). While that read is owed every host owes
@@ -1482,7 +1498,17 @@ count times a page's KB in write units. A pass sends its reads and then
 its writes in store calls of up to 64 pages, one request a page, with the
 requests of a call out together (`Store::at_once` in
 `crates/kestrike/src/storage/store/contract.rs`; `IDLE_CONNECTIONS` in
-`crates/kestrike-aws/src/wire.rs`). A serving owner's page job stays at
+`crates/kestrike-aws/src/wire.rs`). A call carries fewer where 64 pages of
+the shard's `page_cap` pass 6,553,600 bytes, the bytes of sixteen items of
+400 KB: as many pages as those bytes hold at the cap and sixteen at the
+least, so 38 pages at a cap of 172,003 bytes and sixteen at a cap of
+400 KB (`Store::call_bytes`; `CALL_BYTES` in
+`crates/kestrike-aws/src/dynamo.rs`). The requests of one call share a
+deadline of one second, and the bound keeps what a call asks of the host's
+link inside that second at what a call of sixteen full pages asks: 8.7 MB
+of request or reply bodies, 70 Mbit/s for each starting owner, where 64
+full pages would ask 35 MB and 280 Mbit/s. A serving owner's page job
+stays at
 sixteen. Behind a pass with a throttled write, or with a read that
 returned no value, the fence waits 100 ms. Where the table refused at
 least half of that pass's pages in one of those two ways, the next pass
@@ -1537,27 +1563,39 @@ table's write capacity and read capacity raised to them
 A model of the table gives the figures their margin. It holds one second
 of the table's write units in reserve, admits a write while the reserve
 covers its units and charges a throttled write nothing; a store call
-carries up to 64 pages and takes 10 ms. At the page count times the KB of
-a page, divided by 30, with no tenth more, the first start fences 1,024
-pages of 400 KB in 29.2 s, at 13,654 units a second, and 2,400 pages in
-29.5 s at 32,000. With the tenth, 15,020 units a second fence the
-1,024 pages in 26.5 s and 35,200 fence the 2,400 in 26.7 s. Those two
-starts send 2,721 and 5,096 page writes, 2.7 and 2.1 a page, and read a
-page ahead of each. At 40,000 units a second the first start fences
-1,024 pages of 400 KB in 9.5 s and 2,400 in 23.5 s. A slower store asks
-more of the largest shard. At 30 ms a call the two starts with the tenth
-end in 26.9 s and 27.5 s, and the 2,400 pages with no tenth end no start.
-At 100 ms a call the 1,024 pages end in 28.0 s with the tenth, and the
-2,400 pages end no start at 35,200 units, of which a start fences 2,384;
-at 60,800 units a second they end in 19.2 s. At
+takes 10 ms and carries sixteen pages of 400 KB, the bound above. At the
+page count times the KB of a page, divided by 30, with no tenth more, the
+first start fences 1,024 pages of 400 KB in 29.7 s, at 13,654 units a
+second, and 2,400 pages end no start at 32,000: a start fences 2,351 of
+them. With the tenth, 15,020 units a second fence the 1,024 pages in
+27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two starts send 2,358
+and 5,478 page writes, 2.3 a page, and read a page ahead of each: 235,800
+and 547,800 read units, 8,727 and 19,634 a second, under the six tenths.
+At 40,000 units a second the first start fences 1,024 pages of 400 KB in
+9.9 s and 2,400 in 24.6 s. A slower store asks more. At 30 ms a call the
+1,024 pages end in 28.3 s with the tenth, and the 2,400 pages end no start
+at 35,200 units and take two tenths over the formula, 38,400, for 28.7 s.
+At 100 ms a call one pass over the 2,400 pages takes the 30 s by its calls
+alone, so the start ends only where the table throttles no write of that
+pass, at 60,800 units a second in the model; the 1,024 pages end no start
+at 15,020 units, of which a start fences 881, and take 20,481 units for
+28.5 s. Pages that a call carries 64 of gain by the wider call. With the
+tenth, 1,024 pages of 100 KB end their first start in 26.5 s at 3,755
+write units a second and 2,400 such pages in 26.7 s at 8,800; at 30 ms a
+call they end in 26.9 s and 27.5 s; at 100 ms a call the 1,024 end in
+28.0 s and the 2,400 end no start, of which a start fences 2,384. With the
+reads unlimited the 1,024 pages of 100 KB ask 2,565 read units a second,
+above their six tenths, 2,253, and the 2,400 pages 4,772, under theirs,
+5,280; held to the six tenths those two starts end in 26.5 s and 26.8 s,
+and for that time a start takes each read unit the table admits it. At
 4,000 units a second three shapes
-end no start: 1,024 pages of 400 KB, of which a start fences 308, 2,400
-pages of 400 KB, 306, and 1,024 pages of 205 KB, 600. At 4,000 units a
+end no start: 1,024 pages of 400 KB, of which a start fences 303, 2,400
+pages of 400 KB, 294, and 1,024 pages of 205 KB, 596. At 4,000 units a
 shard ends its first start where its pages take 102,400 units or fewer, as
-256 pages of 400 KB do in 24.7 s. With the reads limited the same way, one
+256 pages of 400 KB do in 24.8 s. With the reads limited the same way, one
 second of the read units in reserve and a throttled read charged nothing,
 the two starts with the tenth end at six tenths of their write units in
-26.5 s and 26.8 s. A small shard ends its start there as well, since the
+26.9 s and 27.8 s. A small shard ends its start there as well, since the
 fence waits behind a read that returned no value: of the page counts from
 28 to 299 at 400 KB each ends its first start but 28, 29, 30 and 32, which
 fence 25 to 30 pages. At the read units of 256 pages, with the KB of one
@@ -1659,7 +1697,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
-| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. |
+| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 A whole file follows, this guide's one example of it, with the paths of
@@ -1907,7 +1945,8 @@ name and the condition it refuses, as
 A shard's `layout` is the layout of the shard's volumes: the `units`,
 `slots`, `slot_units` and `entries` of its owner's plan, which
 `kestrike-inspect plan` prints on its line `layout` for the owner's
-`volume_bytes`, `keys_max` and `object_bytes`.
+`volume_bytes`, `keys_max` and `object_bytes`, under the owner's
+`engine_bytes` where its file states one.
 
 `host_roles_max` is the most roles one host holds, its owned shards and its
 standby entries together. Each role is a process with a dataplane network
@@ -5023,15 +5062,19 @@ deaths of 9, and the journal's line of its end read `code=killed`; under
 `LimitCORE=0` each of 9 left an entry with no core file, and the line read
 `code=dumped`. The process was a `sleep` under a user's service manager,
 and a host of another kernel or collector is read on that host. The
-program sets the same limit for itself first in `main`, ahead of its read
-of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by
+program sets the same limit for itself in `main`, behind its disposition
+of `SIGXFSZ` and ahead of its read of the command line, so `init`,
+`verdict`, `check`, `install` and `marks` run by
 hand hold it whatever limit their shell holds, and so does a `run` under a
 unit whose limit a drop-in raised. A shell's own word sets another value:
 `ulimit -c 1` of Bash 5.2 sets 1,024 bytes, and 512 in its POSIX mode,
 where `prlimit --core=1:1` sets 1 byte (one run each on that host). Where
 the hard limit is zero and the process may not raise it, as under a
 drop-in's `LimitCORE=0`, the limit stays zero, under which the kernel
-writes no core file and still starts a collector. A dump for a diagnosis
+writes no core file and still starts a collector. A `run` then writes
+one line on standard error ahead of its read of the configuration,
+`kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`,
+and goes on, and each other command goes on with no line of it. A dump for a diagnosis
 therefore takes a privileged change of the running process's limit
 (prlimit(2)), which no run here made, on an
 isolated host whose directory file, status key and credentials are

@@ -6911,6 +6911,9 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         executable_sha256,
         tools,
         shape,
+        compare,
+        end,
+        clock,
         cpus,
         mut step,
         hugepages,
@@ -6921,6 +6924,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let host = Host::system();
 ";
     let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
@@ -6942,9 +6946,9 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
-        "let ran = gated(\n                        bench.under(budget),\n                        &inputs.state,\n                        &plan,\n",
+        "let ran = gated_pooled(\n                        bench.under(budget),\n                        &inputs.state,\n                        &plan,\n",
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
-        "*generated = generator(&ran.samples, buffer, seed, clock);",
+        "None => generator(&ran.samples, buffer, seed, clock),",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "let mut ran = ran.map_err(|why| ended_behind(why, step.as_mut()));",
         "published_pinned(",
@@ -6972,7 +6976,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),
         ("judged(", 1),
-        ("gated(", 1),
+        ("gated_pooled(", 1),
         ("tenures(", 1),
         ("limit_reached =", 1),
         ("cell_checked(var)", 1),
@@ -8066,7 +8070,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
-        "gated(bench.under(budget),&inputs.state,&plan,tape,clock_us,step.as_mut(),)",
+        "gated_pooled(bench.under(budget),&inputs.state,&plan,tape,clock_us,step.as_mut(),(pool.as_ref(),end,Some(&clocks)),)",
         "release(&device.serial,Some(&binding),&*binder,||limit_us)",
     ];
     for text in named {

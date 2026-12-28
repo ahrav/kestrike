@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 99 |
+| Revision | 100 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -758,6 +758,12 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     the probe's member `writer` names which, and `crates/kestrike/clock-daemon/README.md` says what stands
     behind each word. Each act that readme names beside a word changes the host and is no part of this step,
     which reads alone: the escalation carries the word;
+  - the writer's order on x86-64: the shipped reader trusts no reading there across a change of the status-change
+    time of the segment's file, and none over a file on another file system than a tmpfs
+    ([RB-activation check 12.14](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)); it is the
+    cause only where every earlier check of the reader's verdict passed, and it reads at a reading across which
+    that time moved: where the daemon started again at that reading, where another program writes the segment's
+    file, or where the file was removed or its mode or owner changed; and it reads at every reading where that file stands on another file system than a tmpfs (`stat -f -c %T` on the segment's path, run in the owner process's mount view, prints the type), until the segment stands on a tmpfs and the owner process has started again;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
@@ -816,7 +822,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   `blocked` are what the one sample showed and pass nothing; a run with no bound whose reading is untrusted and
   that no wait changes prints read 3 with its cause and no word `blocked`, and is recorded as failed: on either
   target at a segment of another layout version or with disruption support off, and on AArch64 where the
-  recorded process lives with a digest outside the table or the probe's build holds a table with no entry; a trusted
+  recorded process lives with a digest outside the table or the probe's build holds a table with no entry, and on x86-64 at a reading whose cause is `UnorderedWriter` where the segment's file stands on another file system than a tmpfs; a trusted
   reading that is wider does not end the wait, and a wait that reaches the bound with no such verdict is recorded as failed at that bound: a reading that ends at the bound itself ended inside the wait, and one that ends past it is no verdict.
   On an AArch64 host the wait ends at once where the probe's reader finds a record whose process lives and whose digest is no entry of the table of audited executables (`writer=unaudited`), or where the probe's build holds a table with no entry: no verdict of that reader reads
   trusted there, so read 3 is recorded as failed, with the cause it gives: the reader's floor where no
