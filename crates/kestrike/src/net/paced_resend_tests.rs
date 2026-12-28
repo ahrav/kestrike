@@ -2,17 +2,6 @@
 //! interval of `t` seconds a pacer admits at most `burst + rate * t` datagrams, and a retransmitted DATA
 //! fragment is one of them.
 //!
-//! One request on the owner's transfer core, whose pacers hold a burst of two datagrams and refill at one
-//! datagram per millisecond, reads a payload of six fragments. Each test ticks and polls the core once
-//! per millisecond and records every frame a poll sends with the poll's time. The first sends take six
-//! milliseconds: START and the first fragment from the burst, then one fragment per refill. Two milliseconds
-//! later, with the peer's bucket full again, the client's one ACK arrives and decides the episode:
-//!
-//! - an ACK for START alone, after which the retry round at the retry interval resends all six fragments;
-//! - an ACK whose receipt mask shows the last fragment held, which queues the five below it as holes at once;
-//! - the control without loss, an ACK for all six fragments, after which the core sends COMPLETE and resends
-//!   nothing.
-//!
 //! What each test checks: for every pair of poll times, the frames sent to the peer from the first through
 //! the second number at most the burst plus the rate times the span between them. A span of zero is one poll,
 //! which sends at most the burst. The bound comes from the test's own configuration, not from the pacer.
@@ -34,25 +23,20 @@ const BURST: u64 = 2;
 const RATE_PER_SEC: u64 = 1_000;
 /// The time between two polls, and the pacer's refill interval.
 const STEP_US: u64 = 1_000;
-/// The retry interval: ten refill intervals, so the bucket is full when a retry falls due.
-const RETRY_US: u64 = 10_000;
+const RETRY_US: u64 = 20_000;
 /// Fragments of the payload: more than the burst.
 const FRAGMENTS: u32 = 6;
 /// One fragment's payload bytes.
 const FRAGMENT: u32 = 8192;
 /// The client's window and its grant, in fragments: the whole payload.
 const WINDOW: u32 = 8;
-/// When the client's one ACK arrives: two refill intervals after the last first send, so the bucket holds
-/// its burst.
 const ACK_US: u64 = 8_000;
-/// When the retry round of a request whose last progress was the ACK falls due.
-const RETRY_AT_US: u64 = ACK_US + RETRY_US;
+const RETRY_AT_US: u64 = RETRY_US;
 
 /// What the client's one ACK reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Receipt {
-    /// START alone: the base stays at fragment 0 with an empty mask.
-    StartOnly,
+    BaseOnly,
     /// The last fragment held and every fragment below it missing.
     LastOnly,
     /// Every fragment.
@@ -117,7 +101,7 @@ fn episode(receipt: Receipt, end_us: u64) -> Seen {
     for at_us in (0..=end_us).step_by(STEP_US as usize) {
         if at_us == ACK_US {
             let mut header = match receipt {
-                Receipt::StartOnly | Receipt::LastOnly => ack(&request, &manifest, 0, WINDOW),
+                Receipt::BaseOnly | Receipt::LastOnly => ack(&request, &manifest, 0, WINDOW),
                 Receipt::Whole => ack(&request, &manifest, FRAGMENTS, WINDOW),
             };
             if receipt == Receipt::LastOnly {
@@ -159,9 +143,6 @@ fn since(sent: &[Frame], from_us: u64) -> Vec<(u64, Kind, u32)> {
         .collect()
 }
 
-/// The premises every episode shares: the chunk is accepted, every frame goes to the one peer, the ACK is
-/// accepted, and the first sends are START and the first fragment from the burst and then one fragment per
-/// refill interval, all before the ACK.
 fn premises(seen: &Seen) {
     assert!(seen.delivered, "premise: the chunk is accepted: {seen:?}");
     assert!(
@@ -181,13 +162,12 @@ fn premises(seen: &Seen) {
     assert_eq!(
         first,
         [
-            (0, Kind::Start, 0),
             (0, Kind::Data, 0),
-            (STEP_US, Kind::Data, 1),
-            (2 * STEP_US, Kind::Data, 2),
-            (3 * STEP_US, Kind::Data, 3),
-            (4 * STEP_US, Kind::Data, 4),
-            (5 * STEP_US, Kind::Data, 5),
+            (0, Kind::Data, 1),
+            (STEP_US, Kind::Data, 2),
+            (2 * STEP_US, Kind::Data, 3),
+            (3 * STEP_US, Kind::Data, 4),
+            (4 * STEP_US, Kind::Data, 5),
         ],
         "premise: the first sends take the burst and then one token per refill interval: {seen:?}"
     );
@@ -217,7 +197,7 @@ fn spans_past_the_bound(sent: &[Frame]) -> Vec<(u64, u64, u64)> {
 /// burst and each later poll one fragment, so every span of the episode stays within `burst + rate * t`.
 #[test]
 fn a_retry_round_sends_within_the_burst_and_the_rate() {
-    let seen = episode(Receipt::StartOnly, RETRY_AT_US + 6 * STEP_US);
+    let seen = episode(Receipt::BaseOnly, RETRY_AT_US + 6 * STEP_US);
     premises(&seen);
     let resent = since(&seen.sent, ACK_US);
     assert_eq!(
@@ -304,8 +284,6 @@ fn a_hole_round_sends_within_the_burst_and_the_rate() {
     );
 }
 
-/// The control without loss: the client acknowledges all six fragments, so the core sends COMPLETE, no
-/// retry round and no hole round runs through the same polls, and every span stays within the bound.
 #[test]
 fn a_transfer_without_loss_resends_nothing_and_stays_within_the_bound() {
     let seen = episode(Receipt::Whole, RETRY_AT_US + 6 * STEP_US);
@@ -317,8 +295,8 @@ fn a_transfer_without_loss_resends_nothing_and_stays_within_the_bound() {
     );
     assert_eq!(
         since(&seen.sent, ACK_US),
-        [(ACK_US, Kind::Complete, FRAGMENTS)],
-        "after the ACK the core sends COMPLETE and nothing else: {seen:?}"
+        [],
+        "after the ACK the core sends nothing: {seen:?}"
     );
     assert_eq!(
         spans_past_the_bound(&seen.sent),

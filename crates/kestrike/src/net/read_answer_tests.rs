@@ -69,6 +69,11 @@ fn deliver(
     deliver_bytes(core, id, of, range, now_us);
 }
 
+fn deliver_open(core: &mut Core<Chunk>, id: RequestId, of: u64, now_us: u64) {
+    let bytes = payload((of * FRAGMENT) as usize).into();
+    assert!(core.chunk_open(id, manifest(of), 0..of * FRAGMENT, bytes, &[], now_us));
+}
+
 fn answer(core: &mut Core<Chunk>, id: RequestId, now_us: u64) -> Option<Answer> {
     core.serve.answer_read(&mut core.requests, id, now_us)
 }
@@ -84,7 +89,6 @@ fn acked(
         .ack(&mut core.requests, session(4), &header, now_us)
 }
 
-const START: (Kind, u32) = (Kind::Start, 0);
 const PARKED: (Kind, u32) = (Kind::Parked, 0);
 
 fn data(index: u32) -> (Kind, u32) {
@@ -106,18 +110,18 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
             Some(Answer::Queued),
         ),
         (
-            "START is unacknowledged and no fragment is whole",
+            "no fragment is whole",
             4,
             |core, request| {
                 let id = admitted(core, request);
                 deliver_bytes(core, id, 4, 0..FRAGMENT / 2, 0);
                 (id, sent(core, 0))
             },
-            vec![START],
-            None,
+            vec![],
+            Some(Answer::Queued),
         ),
         (
-            "a sent fragment is unacknowledged behind START's receipt",
+            "a sent fragment is unacknowledged",
             4,
             |core, request| {
                 let id = admitted(core, request);
@@ -126,7 +130,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 1, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             None,
         ),
         (
@@ -139,7 +143,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 2, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             Some(Answer::Queued),
         ),
         (
@@ -152,7 +156,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 2, 2), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             None,
         ),
         (
@@ -165,34 +169,34 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 2, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             None,
         ),
         (
-            "every fragment is acknowledged and the read's end is out",
+            "the last fragment is retained and the read's end is out",
             4,
             |core, request| {
                 let id = admitted(core, request);
-                deliver(core, id, 2, 0..2, 0);
+                deliver_open(core, id, 2, 0);
                 let frames = sent(core, 0);
-                acked(core, request, (2, 2, 4), 0);
+                acked(core, request, (2, 1, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0)],
             Some(Answer::Queued),
         ),
         (
-            "the read completed",
+            "the read completed and its last fragment is unsent",
             4,
             |core, request| {
                 let id = admitted(core, request);
-                deliver(core, id, 2, 0..2, 0);
-                core.read_done(id, ReadEnd::Complete(manifest(2)), 0);
+                deliver_open(core, id, 2, 0);
                 let frames = sent(core, 0);
-                acked(core, request, (2, 2, 4), 0);
+                acked(core, request, (2, 1, 4), 0);
+                core.read_done(id, ReadEnd::Complete(manifest(2)), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0)],
             None,
         ),
         (
@@ -339,9 +343,9 @@ fn a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer() {
         let request = asked(4);
         let id = admitted(&mut core, &request);
         if ends {
-            deliver(&mut core, id, 2, 0..2, 0);
+            deliver_open(&mut core, id, 2, 0);
             sent(&mut core, 0);
-            acked(&mut core, &request, (2, 2, 4), 0);
+            acked(&mut core, &request, (2, 1, 4), 0);
         }
         let queued = answer(&mut core, id, SPAN_US);
         if ends {
@@ -354,8 +358,8 @@ fn a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer() {
     assert_eq!(
         frames,
         [
-            (Some(Answer::Queued), vec![START, data(0)]),
-            (Some(Answer::Queued), vec![(Kind::Complete, 2)]),
+            (Some(Answer::Queued), vec![data(0)]),
+            (Some(Answer::Queued), vec![data(1)]),
         ],
         "the frames a chunk and the read's end bring leave with no PARKED frame ahead of them"
     );
@@ -402,8 +406,8 @@ fn an_ack_names_its_request_only_where_it_moves_neither_base_nor_grant() {
         .map(|(base, grant)| acked(&mut core, &request, (4, base, grant), 0));
     assert_eq!(
         named,
-        [None, Some(id), None, None, Some(id), None],
-        "the ACK of START, its repeat, a raised base, a raised grant, its repeat, and a stale ACK"
+        [Some(id), Some(id), None, None, Some(id), None],
+        "an ACK of base 0, its repeat, a raised base, a raised grant, its repeat, and a stale ACK"
     );
 }
 
@@ -435,7 +439,7 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
     );
     let started = sent(&mut core, 200_000);
     core.tick(200_999);
-    let before_start_receipt = (core.is_ended(id), core.report().retries);
+    let before_first_receipt = (core.is_ended(id), core.report().retries);
     acked(&mut core, &request, (4, 2, 4), 200_999);
     core.tick(300_000);
     let second = (answer(&mut core, id, 301_000), sent(&mut core, 301_000));
@@ -454,16 +458,16 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
     let parked = (Some(Answer::Queued), vec![PARKED]);
     assert_eq!(
         (
-            (first, started, before_start_receipt),
+            (first, started, before_first_receipt),
             (second, resumed, before_data_receipt),
             core.is_ended(id)
         ),
         (
-            (parked.clone(), vec![START, data(0), data(1)], (false, 0)),
+            (parked.clone(), vec![data(0), data(1)], (false, 0)),
             (parked, vec![data(2), data(3)], (false, 0)),
             true
         ),
-        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the chunk that ends the wait, at START and at the first new fragment, and with no retry allowed the unanswered receipt ends the request one interval later"
+        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the chunk that ends the wait, at its first fragment and at the first new fragment, and with no retry allowed the unanswered receipt ends the request one interval later"
     );
 }
 
@@ -484,10 +488,10 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
         (answered, started, before, core.is_ended(id)),
         (
             Some(Answer::Queued),
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             (false, 0),
             true
         ),
-        "a chunk that ends the wait in the microsecond of the answer starts START's receipt interval of 1 ms, and the read's next chunk half an interval later leaves it: with no retry allowed the unanswered START ends the request one interval behind the first chunk"
+        "a chunk that ends the wait in the microsecond of the answer starts the first fragments' receipt interval of 1 ms, and the read's next chunk half an interval later leaves it: with no retry allowed the unanswered fragments end the request one interval behind the first chunk"
     );
 }
