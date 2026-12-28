@@ -1766,7 +1766,9 @@ when the step's test selection or the nightly pin changes.
   lanes. The workflow runs it on x86-64. By hand it runs on x86-64 and on
   aarch64, the machines with a sanitized install record: it builds for
   `<machine>-unknown-linux-gnu`, on aarch64 with `-Ctarget-feature=+lse` among
-  its flags, and refuses another machine before it reads an install. It runs
+  its flags, and refuses another machine before it reads an install. A
+  sanitized AArch64 program runs the sanitizer's constructors, priority 99,
+  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100. It runs
   the unit tests of
   `spdk-sys` and the five unit-test targets
   of `kestrike`, the library's, `net_unit`, `failover_unit`,
