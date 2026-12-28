@@ -19,7 +19,7 @@ use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forward};
 use super::file::{Figures, Lines, Phased};
 use super::input::{Fills, Member};
-use super::ops::{Counted, Ended, Tally, Word, taken};
+use super::ops::{Counted, Ended, Replaced, Tally, Word, taken};
 use super::plan::marked;
 use super::rig::{Budgeted, Composed, Opening};
 use super::tape::Taped;
@@ -105,6 +105,8 @@ pub(super) struct Runner<'r, C> {
     commands: Vec<(&'static str, [u64; 2])>,
     clocks: Option<&'r Clocks>,
     journals: Journals,
+    /// The run shares `replaced` across `Counted` instances and clears it when zeroing succeeds.
+    pub(super) replaced: Replaced,
 }
 
 #[derive(Clone, Copy)]
@@ -381,7 +383,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         let retry = bounds.filling || fresh.is_some();
         let of = (storage, classes, bounds.cut_us);
-        let Some(ops) = Counted::over(local, of, &mut call_clock, &ended, retry) else {
+        let held = (&ended, &mut self.replaced);
+        let Some(ops) = Counted::over(local, of, &mut call_clock, held, retry) else {
             return Looped {
                 ran: Err(Cut::new("reader")),
                 cpu: [None; 2],
@@ -606,10 +609,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let plan = self.plan;
         let mut admit = admitting(&mut self.clock, plan.limit_us);
-        match self.held {
+        let zeroed = match self.held {
             true => zero_held(rig, &self.dir, &plan.shape, &mut admit),
             false => zero(rig, &self.dir, &plan.shape, &mut admit),
-        }
+        };
+        zeroed.map(|()| self.replaced.clear())
     }
 
     fn served<'a, R: CellRig<'a> + Opening>(&mut self, rig: &mut R) -> Result<(), Cut> {
@@ -829,6 +833,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         commands: Vec::new(),
         clocks,
         journals: Journals::default(),
+        replaced: Replaced::new(),
     };
     let cut = match slots {
         None => Some(Cut::new("concurrency")),

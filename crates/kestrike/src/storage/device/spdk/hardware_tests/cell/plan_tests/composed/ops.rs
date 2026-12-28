@@ -154,6 +154,8 @@ impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
 /// `Ended` holds the word and key of each ended operation in the order in which [`Counted`] hands the outcomes to the timed loop, from `start` or from `settle`.
 pub(super) type Ended = RefCell<Vec<(Word, u64)>>;
 
+pub(super) type Replaced = BTreeMap<u64, u64>;
+
 /// `taken` removes and returns the word of the first entry of `key` whose word issues as `op`. A fill and a replace of one key both issue as `Op::Fill`, and the order of `ended` tells them apart.
 pub(super) fn taken(ended: &Ended, op: Op, key: u64) -> Option<Word> {
     let mut ended = ended.borrow_mut();
@@ -200,7 +202,7 @@ pub(super) struct Counted<'c, 's, O> {
     stopped: bool,
     failed: u64,
     versions: Vec<(u64, u64)>,
-    replaced: BTreeMap<u64, u64>,
+    replaced: &'c mut Replaced,
     turn: Option<Shipped>,
     /// `met` holds the cause of a refusal that the planned turn found at the fill's own start. `unstarted` takes it in place of a second ask.
     met: Option<String>,
@@ -216,7 +218,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         mut ops: O,
         (storage, classes, cut_us): (&'s Storage<TestPlatform>, &'c [Class], u64),
         clock: &'c mut dyn FnMut() -> Option<u64>,
-        ended: &'c Ended,
+        (ended, replaced): (&'c Ended, &'c mut Replaced),
         retry: bool,
     ) -> Option<Self> {
         ops.declined(None);
@@ -224,7 +226,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             failed: ops.writes_failed(),
             reads: ops.reads_submitted(),
             versions: ops.hit_versions(),
-            replaced: BTreeMap::new(),
+            replaced,
             turn: None,
             met: None,
             until_us: None,

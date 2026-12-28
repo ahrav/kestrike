@@ -6,14 +6,15 @@ use super::cell::clocked::Clocks;
 use super::cell::ops::SHARDS;
 use super::cell::owner::{Cut, ENGINE_BUDGET, Opened, Shape};
 use super::cell::owner_tests::Scratch;
-use super::cell::phases::{self, End, PHASES, Plan, REFILL_OPENS, SERVE_OPENS};
+use super::cell::phases::{self, End, PHASES, Plan, REFILL_OPENS, SERVE_OPENS, Stretch};
 use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
 use super::cell::sim::Sim;
 use super::cell::tape::Tape;
 use super::cell::tools::sha256_of;
 use super::input::{Composed, Fills, Member};
+use super::ops::Replaced;
 use super::rig::made;
-use super::run::{Given, Ran, five_phases};
+use super::run::{Bench, Given, Ran, Runner, five_phases};
 use super::tape::Taped;
 use crate::storage::AttachFacts;
 use crate::storage::seeded::SplitMix64;
@@ -834,6 +835,31 @@ pub(super) fn fixture_run() -> Ran {
 }
 
 fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
+    fixture_run_watched(clocks).0
+}
+
+struct Watched<'s, 'a> {
+    sim: &'s mut Sim<'a>,
+    seen: Vec<Replaced>,
+}
+
+impl<'a> Bench<'a> for Watched<'_, 'a> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        let ran = run.stretch(self.sim, stretch);
+        self.seen.push(run.replaced.clone());
+        ran
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+fn fixture_run_watched(clocks: Option<&Clocks>) -> (Ran, Vec<Replaced>) {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
@@ -852,10 +878,41 @@ fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
         pool: None,
         clocks,
     };
-    five_phases(&mut rig, Scratch::new().path(), &given, || {
+    let mut bench = Watched {
+        sim: &mut rig,
+        seen: Vec::new(),
+    };
+    let ran = five_phases(&mut bench, Scratch::new().path(), &given, || {
         now += STEP_US;
         Some(now)
-    })
+    });
+    (ran, bench.seen)
+}
+
+#[test]
+fn the_run_s_one_map_of_acknowledged_replaces_passes_the_restart_and_is_cleared_at_each_zeroing() {
+    let (ran, seen) = fixture_run_watched(None);
+    assert_eq!(ran.cell.cut, None);
+    let held = |pairs: &[(u64, u64)]| pairs.iter().copied().collect::<Replaced>();
+    assert_eq!(
+        seen,
+        [
+            held(&[]),
+            held(&[(0, 2), (2, 13), (4, 7)]),
+            held(&[]),
+            held(&[])
+        ],
+        "behind the first zeroing, the serving stretch, the second zeroing and the refill: steady \
+         acknowledges the tape's replaces of key 0 at 2, of key 2 at 6 and at 13 and of key 4 at 7, \
+         and the warm tenure, which the serving stretch ends with, acknowledges no replace and no fill"
+    );
+    let warm = phased(&ran, "restart");
+    let acked = ["replace", "fill"].map(|word| count(&warm["ended"][word]["acked"]));
+    assert_eq!(
+        acked,
+        [0, 0],
+        "the pairs behind the serving stretch are steady's"
+    );
 }
 
 const FILLED_WORKLOAD: &str = include_str!("fixtures/filled/workload.json");
