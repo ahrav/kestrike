@@ -68,7 +68,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   "HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,"
   "which no automatic step serves"). The shard's active volume changes by a flip of the reconciler, and the
   reconciler has two (`crates/kestrike/src/failover/reconcile.rs`, the module's documentation:
-  "removal; the gated generation flips: the flip to a replacement after actual volume loss (`Reconciler::flip`)"
+  "removal; the gated generation flips: the flip to a replacement after actual volume loss", which is
+  `Reconciler::flip_to`,
   "and the flip that serves a host's retirement request under an operator's release ([`Reconciler::flip_for`]);").
   The first is the loss route. The reconciler names a replacement volume only on the control plane's evidence
   of the loss (`crates/kestrike/src/failover/loss.rs`, the module's documentation:
@@ -1074,7 +1075,7 @@ and not at `399ab7e0`; the quoted REPLACE
 decision stands in `docs/DECISIONS.md` at `d0e27e47`.
 Five groups stand at `083e88a7a736bc3fb42fefe068a1090a154e2264` and not at
 `a73f6c1373601927902bfb386286198f2488ef09`: the
-two quotations of `crates/kestrike/src/failover/reconcile.rs` that name `Reconciler::flip` in a code span,
+quotation of `crates/kestrike/src/failover/reconcile.rs` that names `Reconciler::flip` in a code span,
 where the earlier commits hold a link; the documentation of `CaptureError::NoFreeCheckpointSlot` in
 `crates/kestrike/src/storage/recovery/capture.rs`; in the cold fallback row, the module documentation's
 two lines on the clear, the paragraph of `fall_back`'s documentation on `refused`, the call of
