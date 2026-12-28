@@ -1164,7 +1164,8 @@ fn a_run_s_record_states_the_run_and_each_attach_s_own_figure() {
         "burst_percent": 95.5,
         "queue_asked": 128,
         "load_asked": 120,
-        "share_bytes": 67_108_864,
+        "share_bytes": 134_217_728,
+        "share_owners": 2,
         "share_interval_us": 1_000_000,
         "bound_ns": 30_000_000_000_u64,
         "margin": 4,
@@ -1201,6 +1202,10 @@ fn the_share_is_the_one_the_host_s_plan_states() {
     assert_eq!(
         (SHARE.bytes, SHARE.interval, SHARE.owners),
         (64 << 20, 1_000_000, 1)
+    );
+    assert_eq!(
+        (PACED.bytes, PACED.interval, PACED.owners),
+        (128 << 20, 1_000_000, 2)
     );
     assert_eq!(window(131_072, 262_144), 131_072);
     assert_eq!(window(262_144, 196_608), 131_072);

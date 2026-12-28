@@ -579,8 +579,8 @@ const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
-const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
-const UPLOAD_ATTEMPTS: u32 = 20;
+pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
+pub(crate) const UPLOAD_ATTEMPTS: u32 = 20;
 const BOOTSTRAP_RETRY_US: u64 = 5_000;
 /// The bootstrap resends of the program's client: the engine's CONFIRM
 /// repeats and two more, so an opening sends a fresh HELLO behind them.
@@ -720,17 +720,19 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes the start may charge. The first charge is the entries
-    /// of the start's completion table, each its buffer, its record and
-    /// its waiter, which the configuration's checks debit ahead of every
-    /// stage: a budget short of it is refused as the configuration's, with
+    /// The bytes the start may charge. The configuration's checks hold the
+    /// whole of what the start charges against it ahead of every stage, by
+    /// the hosted configuration's own sum: a budget short of any part is
+    /// refused as the configuration's, naming the first part past it, with
     /// no stage called and no release to run, and the end record's `failed`
-    /// reads `unstarted`. Behind it come the arena's page-rounded
+    /// reads `unstarted`. The first charge is the entries of the start's
+    /// completion table, each its buffer, its record and its waiter, which
+    /// those checks debit. Behind it come the arena's page-rounded
     /// hugepage backing and its pool records, then the heap state
     /// the pools, the wire, the station table and the burst retain, and
     /// behind the stages the program's own client, its release board, its
-    /// source slots, its routes and its driver. A
-    /// stage whose charge passes it refuses, and the one release runs. It
+    /// polling side's storage, its source slots, its routes and its driver.
+    /// Each stage keeps its own charge behind the check. It
     /// bounds neither DPDK's own hugepage use nor uncharged allocations.
     pub budget: usize,
     pub recovery: Duration,
@@ -1998,7 +2000,7 @@ fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream, maker: &Thread
         std::thread::park();
     };
     if blocked && let Some(log) = kept.take() {
-        // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+        // Each line is a part of the kept log with its line feed: the slot's fill gives the environment's last line its feed, and a noted line brings its own, so no line is copied here.
         for line in log.split_inclusive('\n') {
             if Instant::now() > until {
                 break;
@@ -2401,7 +2403,7 @@ fn failed_at(refused: &StartError) -> String {
         StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
             (Stage::Dataplane(stage), _) => format!("{stage:?}"),
-            // A refusal of the bring-up that belongs to none of its stages, an unreadable core, reached no stage.
+            // A refusal of the bring-up that belongs to none of its stages, an unreadable core or a DMA policy that admits no address mode, reached no stage.
             (Stage::Thread, Failure::Dataplane(_)) => "unstarted".to_owned(),
             (stage, _) => format!("{stage:?}"),
         },
