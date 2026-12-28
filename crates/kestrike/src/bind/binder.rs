@@ -227,19 +227,11 @@ pub enum EarlierBoot {
 pub enum OtherRecord {
     /// The record belongs to the running boot and names a caller device's PCI address.
     Running,
-    Bound {
-        at: String,
-    },
     /// The record belongs to earlier boot `boot` and names the caller controller's serial or the caller ENI's ID.
-    Named {
-        boot: String,
-        at: String,
-    },
+    Named { boot: String, at: String },
     /// The record belongs to earlier boot `boot` and names the PCI address of a release's device whose `held` is
     /// `false`.
-    Unheld {
-        boot: String,
-    },
+    Unheld { boot: String },
     /// The record has another instance's ID, or the record's or the host's boot ID is malformed; the record
     /// names a caller device's PCI address.
     Other,
@@ -252,6 +244,13 @@ struct Consulted<'a> {
     name: &'a str,
     /// Each caller driver write at `bdf` reaches the device that carries `name`.
     held: &'a dyn Fn() -> bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Consult {
+    Bind,
+    Release,
+    Clear,
 }
 
 /// [`Binder::bind_earlier`] returns the replaced record's boot ID followed by the mappings from the bind
@@ -1776,7 +1775,7 @@ impl<K: Kernel> Binder<K> {
             })
             .collect();
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(lock, &consulted, request.others, false)
+            self.check_unrecorded(lock, &consulted, request.others, Consult::Bind)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -2044,7 +2043,7 @@ impl<K: Kernel> Binder<K> {
         lock: &OwnerLock,
         devices: &[Consulted<'_>],
         others: &[PathBuf],
-        clear: bool,
+        caller: Consult,
     ) -> Result<(), BindError> {
         let io = |error| BindError::Mappings(MappingsError::Io(error));
         let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
@@ -2105,9 +2104,14 @@ impl<K: Kernel> Binder<K> {
                 let at = || bdf.clone();
                 let there = |device: &&Consulted<'_>| device.bdf == bdf.as_str();
                 let named = |device: &&Consulted<'_>| device.name == name.as_str();
-                let unheld = |device: &&Consulted<'_>| there(device) && !(device.held)();
+                let unheld =
+                    |device: &&Consulted<'_>| there(device) && !named(device) && !(device.held)();
+                let running = |device: &&Consulted<'_>| {
+                    there(device) && (caller != Consult::Clear || named(device))
+                };
                 let held = match earlier {
-                    true => (devices.iter().find(|device| !clear && named(device)))
+                    true => (devices.iter())
+                        .find(|device| caller == Consult::Bind && named(device))
                         .map(|device| {
                             let (boot, at) = (boot(), at());
                             (device, OtherRecord::Named { boot, at })
@@ -2116,12 +2120,10 @@ impl<K: Kernel> Binder<K> {
                             (devices.iter().find(unheld))
                                 .map(|device| (device, OtherRecord::Unheld { boot: boot() }))
                         }),
-                    false => match (&current, clear) {
-                        (Ok(()), true) => (devices.iter().find(named))
-                            .map(|device| (device, OtherRecord::Bound { at: at() })),
-                        (Ok(()), false) => (devices.iter().find(there))
+                    false => match &current {
+                        Ok(()) => (devices.iter().find(running))
                             .map(|device| (device, OtherRecord::Running)),
-                        (Err(_), _) => {
+                        Err(_) => {
                             (devices.iter().find(there)).map(|device| (device, OtherRecord::Other))
                         }
                     },
@@ -2939,8 +2941,12 @@ impl<K: Kernel> Binder<K> {
             held,
         });
         let consulted: Vec<Consulted<'_>> = nvme.chain(eni).collect();
+        let caller = match earlier {
+            true => Consult::Clear,
+            false => Consult::Release,
+        };
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&lock, &consulted, others, earlier)
+            self.check_unrecorded(&lock, &consulted, others, caller)
         })?;
         let released = match earlier {
             true => {
