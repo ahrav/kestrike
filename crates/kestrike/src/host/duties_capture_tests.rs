@@ -70,6 +70,16 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
+pub(crate) const EVERY_INPUT: u16 = (1 << 12) - 1;
+
+pub(crate) fn ahead_turns() -> (u64, u64, u64) {
+    super::capture::AHEAD_TURNS.with(Cell::take)
+}
+
+pub(crate) fn unsee(inputs: Option<u16>) {
+    super::capture::UNSEEN.with(|unseen| unseen.set(inputs));
+}
+
 fn policy() -> CapturePolicy {
     policy_every(1_000_000)
 }
@@ -2935,22 +2945,20 @@ fn a_held_encode_terminal_leaves_views_running_and_gets_served() {
 /// Stage and quarantine state at the end of the abandoned first pass. `commanded` records whether the stage issued
 /// a unit command after the removal.
 struct Released {
-    slot: u32,
     commanded: bool,
     quarantined: Vec<u32>,
     gauge: Gauge,
 }
 
 /// Removing a snapshot member while the suffix is closed ends the fresh tenure's first pass. The member's FILL lands
-/// ahead of the open's settle, where that pass starts, so the pass's snapshot holds it. If `after_write` is
-/// true, removal follows the first staged unit write; otherwise, removal occurs on the walk's first turn.
-fn removal_with_the_suffix_closed(after_write: bool) -> Released {
+/// ahead of the open's settle, where that pass starts, so the pass's snapshot holds it. The removal occurs on the
+/// walk's first turn.
+fn removal_with_the_suffix_closed() -> Released {
     staged_fresh(fresh_store(), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;
         let (mut filled, mut removed, mut abandoned) = (None, None, None);
-        let mut slot = None;
         let mut commanded = false;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
@@ -2974,12 +2982,7 @@ fn removal_with_the_suffix_closed(after_write: bool) -> Released {
                 commanded |= removed.is_some()
                     && capture.abandoned == 0
                     && unit.is_some_and(|unit| unit != Unit::Write(0));
-                let at = match after_write {
-                    true => unit == Some(Unit::Written(0)),
-                    false => {
-                        matches!(&capture.pass, Pass::Walking { cut, .. } if cut.is_empty())
-                    }
-                };
+                let at = matches!(&capture.pass, Pass::Walking { cut, .. } if cut.is_empty());
                 if at && filled == Some(Ok(())) && removed.is_none() {
                     assert_eq!(capture.published, 0, "the removal falls in the first pass");
                     assert!(
@@ -2988,9 +2991,6 @@ fn removal_with_the_suffix_closed(after_write: bool) -> Released {
                     );
                     let mut budget = WorkBudget::new(1 << 20);
                     removed = Some(owner.invalidate(&object_key(9), 4, &mut budget).is_ok());
-                }
-                if removed.is_some() && slot.is_none() {
-                    slot = pass_slot(&duties);
                 }
                 if capture.abandoned == 1 && abandoned.is_none() {
                     assert_eq!(
@@ -3011,7 +3011,6 @@ fn removal_with_the_suffix_closed(after_write: bool) -> Released {
         let named = shard_record(&stage.store).checkpoint.unwrap();
         assert!(!quarantined.contains(&named.slot));
         Released {
-            slot: slot.expect("the first pass staged"),
             commanded,
             quarantined,
             gauge,
@@ -3024,7 +3023,7 @@ fn removal_with_the_suffix_closed(after_write: bool) -> Released {
 /// quarantine stays empty.
 #[test]
 fn a_removal_during_the_walk_with_the_suffix_closed_ends_the_pass_before_a_unit_write() {
-    let released = removal_with_the_suffix_closed(false);
+    let released = removal_with_the_suffix_closed();
     assert!(!released.commanded, "no unit command followed the removal");
     assert_eq!(released.quarantined, [0u32; 0], "no slot was spent");
     assert_eq!(
@@ -3034,21 +3033,72 @@ fn a_removal_during_the_walk_with_the_suffix_closed_ends_the_pass_before_a_unit_
     );
 }
 
-/// QuarantineUntilBarrier: with the suffix closed, removing a snapshot member once the stage's first unit write is
-/// staged ends the pass with that slot exposed, so the abandoned stage's slot is quarantined.
 #[test]
-fn a_removal_after_a_unit_write_with_the_suffix_closed_quarantines_the_slot() {
-    let released = removal_with_the_suffix_closed(true);
-    assert_eq!(
-        released.quarantined,
-        [released.slot],
-        "the abandoned stage's slot is quarantined"
-    );
-    assert_eq!(
-        released.gauge,
-        Gauge::known(1, 3),
-        "the abandon refreshed the gauge"
-    );
+fn a_removal_after_a_unit_write_with_the_suffix_closed_is_refused_and_the_pass_publishes() {
+    use crate::storage::InvalidateError;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(24 * VIEW_US * 1_000));
+        let storage = stage.storage;
+        let mut filling: Filling<'_> = None;
+        let (mut filled, mut removed, mut opened_at) = (None, None, None);
+        let mut quarantined = 0;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if filled.is_none() {
+                    filled = fill_step(owner, storage, &mut filling, 9);
+                }
+                if duties.open == Open::Opened {
+                    opened_at.get_or_insert(now);
+                }
+                if let super::Set::Here(possible) = &duties.possible {
+                    quarantined = quarantined.max(possible.quarantined().len());
+                }
+                let capture = duties.capture.as_ref().unwrap();
+                let written = matches!(
+                    &capture.pass,
+                    Pass::Writing {
+                        unit: Unit::Written(0),
+                        ..
+                    }
+                );
+                if written && filled == Some(Ok(())) && removed.is_none() {
+                    assert!(!log_open(storage), "the log is closed at the removal");
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let outcome = owner.invalidate(&object_key(9), 4, &mut budget);
+                    removed = Some((outcome.map(|_| ()), now));
+                }
+                ended.set(published(&duties) == 1 && log_open(storage));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(filled, Some(Ok(())));
+        let (outcome, removed_at) = removed.expect("the first pass staged a unit write");
+        assert_eq!(
+            outcome,
+            Err(InvalidateError::History),
+            "the removal behind the unit write is refused"
+        );
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(
+            (capture.abandoned, quarantined),
+            (0, 0),
+            "the first pass published and the tenure quarantined no slot"
+        );
+        let opened_at = opened_at.expect("the open settled");
+        assert!(
+            removed_at < opened_at + VIEW_US,
+            "premise: the removal fell in the pass that the open started, {} microseconds behind it",
+            removed_at - opened_at
+        );
+    });
 }
 
 /// A first Publish in a fresh tenure whose write commits but whose reply is lost: the open runs again from the next
@@ -3599,12 +3649,16 @@ fn the_settle_of_a_cold_first_publish_with_a_lost_reply_ends_the_wait_for_the_ti
 /// before it and not one view period behind the pass before it; each ends as the first did. The layout holds
 /// three slots, so the third pass spends the last, two ceilings behind the open, and the start the next ceiling
 /// brings is refused for want of a slot.
+/// With every slot quarantined under a shard record whose `checkpoint` is `None`, that refusal ends the
+/// incarnation with `Exit::Rerun(Rerun::Withdrawn)`. The next tenure reuses the same store and media on a
+/// device that completes its writes: it publishes its first checkpoint, then publishes a FILL and removes its
+/// key.
 #[test]
 fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apart() {
     use crate::storage::device::sim::{Captured, Fault};
     use crate::storage::device::{DeviceStatus, Operation};
     const CEILING_US: u64 = 24 * VIEW_US;
-    staged_fresh(fresh_store(), |mut stage| {
+    let (volume, registry) = staged_fresh(fresh_store(), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(CEILING_US * 1_000));
         let mut opened_at = None;
         // Each pass's start with whether it serves a due publication, and each pass's end with the passes
@@ -3658,7 +3712,6 @@ fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apa
                 },
             )
         });
-        assert_eq!(served.exit, Exit::Stopped);
         let opened_at = opened_at.expect("the open settles");
         assert_eq!(
             starts,
@@ -3688,7 +3741,44 @@ fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apa
             "the start the next ceiling brings is refused for want of a slot, and the roll is due"
         );
         assert_eq!(published(&duties), 0);
+        assert_eq!(
+            shard_record(&stage.store).checkpoint,
+            None,
+            "premise: the tenure's record names no checkpoint"
+        );
+        assert_eq!(
+            served.exit,
+            Exit::Rerun(Rerun::Withdrawn),
+            "the start refused for want of a slot ends the tenure whose record names no checkpoint"
+        );
+        (
+            (stage.store.clone(), stage.media.clone()),
+            stage.registry.clone(),
+        )
     });
+    let next = staged_over_on(
+        volume,
+        registry,
+        || storage(1),
+        |mut stage| {
+            assert_eq!(shard_record(&stage.store).checkpoint, None, "premise");
+            fill_then_publish(
+                &mut stage,
+                (9, &content(9, 9), false),
+                policy_every(20_000_000),
+                Lands::SuffixThenRemoval,
+            )
+        },
+    );
+    assert!(
+        next.published >= 1,
+        "the next tenure publishes its first checkpoint"
+    );
+    assert_eq!(
+        next.fill,
+        Some(Ok(())),
+        "the next tenure publishes a FILL behind its first Publish"
+    );
 }
 
 /// The time ceiling of the cases of a retry inside a hold: shorter than one view period.
@@ -4427,6 +4517,7 @@ fn a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open() 
 #[test]
 fn a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open() {
     staged_fresh(fresh_store(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
         let armed = Rc::clone(&unanswered.armed);
         let mut duties = capturing_on(&stage, unanswered, MemLog::default());
