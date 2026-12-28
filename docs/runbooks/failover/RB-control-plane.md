@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 68 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1139,7 +1139,9 @@
       `report_period_us` at or below 3000000, the three seconds for which a host's agent seals one status
       of an owner (`STALE_US`). Its repair writes the period at which the zone's hosts seal their reports, in
       microseconds; where the hosts seal every three seconds or faster, keep the unit stopped and escalate to
-      `{escalation_owner}` with the line. `Name` and `Directory`
+      `{escalation_owner}` with the line. The check of `ReportPeriod` stands ahead of the check of `Tick`, so a
+      file whose period is at or below 3000000 reads `ReportPeriod` also where its `tick_us` is above the
+      period, as in a file with no `tick_us`, which takes 10 s. `Name` and `Directory`
       name the fields `name`
       and `directory`, whose change is no repair of this step. `Zero(PopulationCap)` names a field of
       `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
