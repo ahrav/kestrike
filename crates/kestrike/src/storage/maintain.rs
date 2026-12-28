@@ -393,9 +393,8 @@ impl DomainReport {
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
     fn policy_keeps_runs(&self) -> bool {
         let payload_units = self.used_units + self.free_units;
-        self.ordered
-            || (self.members as u64 * self.charge_units <= 8 * self.used_units
-                && self.free_units <= payload_units / 32)
+        self.free_units <= payload_units / 32
+            && (self.ordered || self.members as u64 * self.charge_units <= 8 * self.used_units)
     }
 
     /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.

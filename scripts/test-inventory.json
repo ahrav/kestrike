@@ -5256,6 +5256,7 @@
             "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_eleven_objects_of_sixty_two_units",
             "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_thirty_four_objects_of_twenty_units",
             "host::plan::tests::an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget",
+            "host::plan::tests::an_object_at_the_front_of_the_least_hdd_volume_outlasts_a_warm_start_and_ten_thousand_idle_rounds",
             "host::plan::tests::an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put_of_each_client",
             "host::plan::tests::an_owner_of_one_unit_objects_under_the_largest_cap_holds_its_units_to_the_low_unit_mark",
             "host::plan::tests::an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_fifty_of_its_largest_puts",

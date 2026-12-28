@@ -987,7 +987,7 @@ fn a_build_of_the_lists_goes_on_behind_a_call_in_which_the_policy_kept_the_runs(
 
 #[test]
 fn a_volume_of_one_place_makes_its_runs_from_the_queue_s_tail_and_opens_no_window() {
-    let keys = 4_032;
+    let keys = 64_000;
     let storage = joining_volume(keys + 1, keys, 64);
     let work = || WorkBudget::new(1 << 20);
     (0..keys).for_each(|n| place(&storage, n, 1));
@@ -1369,18 +1369,20 @@ fn a_victim_of_the_low_unit_mark_that_overshoots_it_stands_for_no_unit_of_the_ke
 
 #[test]
 fn an_object_of_the_largest_size_rests_off_a_multiple_of_its_charge_on_the_least_volume() {
-    let storage = full_volume(63 + 758, 4_096);
-    place(&storage, 0, 31);
-    place(&storage, 1, 63);
-    invalidate(&storage, &numbered(0)).unwrap();
-    let mut work = WorkBudget::new(1 << 20);
-    let _ = storage.certify(&mut work).unwrap();
-    storage.service(&mut work).unwrap();
-    let rest = storage.domain_report().unwrap();
-    assert_eq!(
-        (rest.free_units, rest.low_units, rest.placeable_units),
-        (758, 758, 11 * 63),
-        "premise: runs of 31 and 727 units stand beside the object"
-    );
-    assert_eq!(evicted_by(&storage, 200), 0, "{rest:?}");
+    for write_join in [0, 64] {
+        let storage = joining_volume(63 + 758, 4_096, write_join);
+        place(&storage, 0, 31);
+        place(&storage, 1, 63);
+        invalidate(&storage, &numbered(0)).unwrap();
+        let mut work = WorkBudget::new(1 << 20);
+        let _ = storage.certify(&mut work).unwrap();
+        storage.service(&mut work).unwrap();
+        let rest = storage.domain_report().unwrap();
+        assert_eq!(
+            (rest.free_units, rest.low_units, rest.placeable_units),
+            (758, 758, 11 * 63),
+            "premise: runs of 31 and 727 units stand beside the object"
+        );
+        assert_eq!(evicted_by(&storage, 200), 0, "{rest:?}");
+    }
 }

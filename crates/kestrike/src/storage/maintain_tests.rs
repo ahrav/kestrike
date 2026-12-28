@@ -3948,6 +3948,18 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
             true,
         ),
         (
+            "free units past a thirty-second on a volume whose victims leave by place",
+            DomainReport {
+                members: 100,
+                used_units: 23_400,
+                ordered: true,
+                ..base
+            },
+            758,
+            0,
+            false,
+        ),
+        (
             "members of an eighth",
             DomainReport {
                 members: 12_698,
