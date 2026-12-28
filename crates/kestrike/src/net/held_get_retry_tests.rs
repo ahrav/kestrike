@@ -16,7 +16,7 @@
 use crate::storage::{Crc32c, EngineBudget};
 
 use super::datagram::{HEADER_LEN, PeerId};
-use super::fetch::{Decider, FetchConfig, FetchReport, Outcome, Releases};
+use super::fetch::{Decider, FetchConfig, FetchReport, GAP_WAIT_US, Outcome, Releases};
 use super::fetch_tests::{Fetcher, lease_of};
 use super::frame::{Header, Kind, Status, encode};
 use super::packet::PacketPool;
@@ -261,7 +261,9 @@ fn a_release_before_the_deadline_lets_the_held_back_get_complete() {
     deliver(&mut client, &pool, &start, 2, release_at);
     deliver(&mut client, &pool, &start, 3, release_at);
     let rest = [client.take(id).is_some(), client.take(id).is_some()];
-    let receipt: Vec<(Kind, u32)> = sent(&mut client, release_at)
+    let at_once = sent(&mut client, release_at).len();
+    client.tick(release_at + GAP_WAIT_US);
+    let receipt: Vec<(Kind, u32)> = sent(&mut client, release_at + GAP_WAIT_US)
         .iter()
         .map(|ack| (ack.kind, ack.index))
         .collect();
@@ -291,14 +293,15 @@ fn a_release_before_the_deadline_lets_the_held_back_get_complete() {
         "a held-back GET sends and counts nothing before its release"
     );
     assert_eq!(
-        (taken, grant, rest, receipt),
+        (taken, grant, rest, at_once, receipt),
         (
             [true, true],
             vec![(Kind::Ack, 2, 4)],
             [true, true],
+            0,
             vec![(Kind::Ack, 4)]
         ),
-        "the release grants the owed fragments and they arrive"
+        "the release grants the owed fragments, they arrive, and the final ACK leaves one gap wait later"
     );
     assert_eq!(
         (outcome, decided_by, spent),

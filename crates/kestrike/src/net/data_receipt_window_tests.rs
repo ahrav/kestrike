@@ -19,7 +19,7 @@
 use crate::storage::{Crc32c, EngineBudget};
 
 use super::datagram::{HEADER_LEN, PeerId};
-use super::fetch::{FetchConfig, FragmentLease, Outcome, Releases};
+use super::fetch::{FetchConfig, FragmentLease, GAP_WAIT_US, Outcome, Releases};
 use super::fetch_tests::{Fetcher, lease_of};
 use super::frame::{Header, Kind, encode, parse};
 use super::geometry::FRAGMENT_LEN;
@@ -197,13 +197,23 @@ impl World {
 
     /// The base and the cumulative grant of each ACK one `poll` sends; the started request sends nothing else.
     fn acks(&mut self) -> Vec<(u32, u32)> {
+        self.acks_at(0)
+    }
+
+    fn acks_at(&mut self, now_us: u64) -> Vec<(u32, u32)> {
         let mut acks = Vec::new();
-        self.client.poll(0, 4, |ask| {
+        self.client.poll(now_us, 4, |ask| {
             assert_eq!(ask.header.kind, Kind::Ack, "a started request sends ACKs");
             acks.push((ask.header.index, ask.header.grant));
             true
         });
         acks
+    }
+
+    fn final_ack(&mut self) -> Vec<(u32, u32)> {
+        assert_eq!(self.acks(), [], "the final ACK waits in the kept record");
+        self.client.tick(GAP_WAIT_US);
+        self.acks_at(GAP_WAIT_US)
     }
 
     /// The next fragment in order, checked to be fragment `index` with its own bytes.
@@ -282,7 +292,7 @@ fn a_fragment_at_or_above_the_grant_is_dropped_until_a_release_raises_the_grant(
     assert_eq!(world.acks(), [(3, 5)], "two dropped leases add two");
     assert_eq!(world.offer(4), HELD);
     assert_eq!(world.offer(3), HELD);
-    assert_eq!(world.acks(), [(5, 5)]);
+    assert_eq!(world.final_ack(), [(5, 5)]);
     drop(world.take(3));
     drop(world.take(4));
     assert_eq!(world.boxes(), 0);
@@ -444,7 +454,12 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
                 );
                 held.push_back(world.take(base));
                 base += 1;
-                assert_eq!(world.acks(), [(base, grant)], "window {window}: receipt");
+                let receipt = if base == count {
+                    world.final_ack()
+                } else {
+                    world.acks()
+                };
+                assert_eq!(receipt, [(base, grant)], "window {window}: receipt");
             } else {
                 assert_eq!(
                     held.len() as u32,

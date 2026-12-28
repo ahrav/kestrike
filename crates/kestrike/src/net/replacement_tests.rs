@@ -183,6 +183,16 @@ fn a_successor_is_served_while_the_replaced_requests_fragment_read_and_reference
         dropped,
         "the stale DATA ended at the session layer"
     );
+    // The owner completes the successor's request when it polls the successor's final ACK.
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        4,
+        |_| false,
+    );
     assert_eq!(
         owner.census().draining,
         2,

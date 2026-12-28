@@ -4,8 +4,7 @@
 //! The pacer (`burst` 64 datagrams, `rate_per_sec` 10^7, so 1000 per 100 µs poll) admits more than the batch in every poll, and the shaper stays unshaped because the transport reports no allowance exceedance; the batch is the binding limit.
 //!
 //! `B_g`. A GET issued in client poll `p` reaches the owner in poll `p + 1`, whose lookup and grant submit the read; the device completes it before poll `p + 2`, whose delivery stages its frames.
-//! Each GET answers with a Start frame, one Data frame per fragment and a Complete frame, `F + 2` frames for `F` fragments; the at most `R` live GETs share the batch, so a GET's frames leave within `ceil(R * (F + 2) / batch)` polls of its first, and the client takes the Complete in the poll after it leaves.
-//! A window of four frames per request never binds, because each request has at most two frames unacknowledged between its ACKs; so `B_g = 2 + ceil(R * (F + 2) / batch)`, which names no cold-backlog term.
+//! Each request has at most two unacknowledged frames between ACKs, within its four-frame window.
 //!
 //! `B_m`. With the per-poll allowance at the maintenance minimum, every call runs at least the stage at its cursor and the cursor advances after each stage it runs, so Reclaim runs at least once in every `STAGES` calls.
 //! The certification pass in progress at the invalidations may have begun before them, so the retired slots are eligible after the next complete pass, two passes of at most `records + 1` certification calls; each Reclaim call then returns at least one eligible slot.
@@ -135,7 +134,7 @@ struct Observed {
 fn bounds(records: usize, cold: usize) -> (u64, u64) {
     let fragments = FragmentGeometry::fragments(HOT as u64) as usize;
     let r = OWNER.peer_requests as usize;
-    let b_g = 2 + (r * (fragments + 2)).div_ceil(BATCH);
+    let b_g = 2 + (r * fragments).div_ceil(BATCH);
     let b_m = STAGES * (2 * (records + 1) + cold);
     (b_g as u64, b_m as u64)
 }
@@ -314,7 +313,7 @@ fn check(cold: usize, observed: &Observed) {
         observed.refused, 0,
         "the storage refused no maintenance call"
     );
-    // With every admitted GET completed and every sent datagram a first-transmission GET frame, the datagram count equals the completed GETs' frames: a Start, one Data frame per fragment and a Complete each.
+    // With every admitted GET completed and every sent datagram a first-transmission GET frame, the datagram count equals the completed GETs' frames.
     let [before, after] = observed.served;
     let served = |count: fn(&ServeReport) -> u64| count(&after) - count(&before);
     assert_eq!(
@@ -333,16 +332,18 @@ fn check(cold: usize, observed: &Observed) {
         (0, 0, 0, 0, 0),
         "every datagram was a first transmission of a GET frame"
     );
-    let frames = (FragmentGeometry::fragments(HOT as u64) + 2) * observed.completed as u64;
+    let frames = FragmentGeometry::fragments(HOT as u64) * observed.completed as u64;
     assert_eq!(
         observed.sent, frames,
         "the owner sent the {frames} frames of the completed GETs"
     );
+    let lone = observed.completed as u64 - u64::from(OWNER.peer_requests);
     assert_eq!(
-        observed.saturated * BATCH as u64,
+        observed.saturated * BATCH as u64 + lone,
         frames,
-        "{} full batches carried the {frames} frames",
-        observed.saturated
+        "{} full batches carried the {frames} frames but the first fragment of each GET behind the first {}, which left in a poll of its own",
+        observed.saturated,
+        OWNER.peer_requests
     );
     match observed.returned {
         Some(poll) if poll <= b_m => {}

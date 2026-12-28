@@ -3825,9 +3825,6 @@ fn a_withheld_owner_clears_serving_and_liveness_and_its_probe_answer_withdraws_t
     });
 }
 
-/// The completion boundary of a deposed tenure's response: every START and DATA frame arrives while the old route is
-/// Bound, and the successor's Holder arrives just before the held COMPLETE in one receive batch. The route refuses that
-/// COMPLETE, so the GET ends `Incomplete(SessionMismatch)` and never completes under the deposed tenure.
 #[test]
 fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
     use super::super::fetch::Outcome;
@@ -3855,20 +3852,22 @@ fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
             )
             .unwrap();
         let crc = scene.owner.crc;
-        let mut complete = None;
+        let mut last = None;
         let mut bytes = Vec::new();
-        while complete.is_none() {
-            assert!(scene.turn < 10_000, "the owner sends the COMPLETE");
+        while last.is_none() {
+            assert!(scene.turn < 10_000, "the owner sends the last fragment");
             scene.clients[0].poll(scene.turn * 100);
             scene.turns(1);
             while let Some(fragment) = scene.clients[0].take(id) {
                 bytes.extend_from_slice(fragment.bytes());
             }
             scene.nets[0].borrow_mut().retain(0, |datagram| {
-                let held = parse(crc, datagram, false)
-                    .is_ok_and(|frame| frame.header().kind == Kind::Complete);
+                let held = parse(crc, datagram, false).is_ok_and(|frame| {
+                    let header = frame.header();
+                    header.kind == Kind::Data && header.index + 1 == header.count
+                });
                 if held {
-                    complete = Some(datagram.to_vec());
+                    last = Some(datagram.to_vec());
                 }
                 !held
             });
@@ -3883,15 +3882,16 @@ fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
         assert_eq!(
             scene.clients[0].outcome(id),
             None,
-            "the GET waits on its COMPLETE"
+            "the GET waits on its last fragment"
         );
         assert_eq!(
             scene.clients[0].routes().route(shard),
             Some(HighWater::Bound(old))
         );
         assert_eq!(
-            bytes, object,
-            "every DATA frame arrived under the bound route"
+            bytes,
+            object[..5 * FRAGMENT_LEN as usize],
+            "every DATA frame ahead of the last arrived under the bound route"
         );
         let successor = Tenure {
             host: Exhid::new([0xA5; 16]).unwrap(),
@@ -3916,13 +3916,13 @@ fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
         {
             let mut link = scene.nets[0].borrow_mut();
             link.inject(0, &holder);
-            link.inject(0, &complete.unwrap());
+            link.inject(0, &last.unwrap());
             link.advance(scene.turn + 4);
         }
         let report = scene.clients[0].poll(scene.turn * 100);
         assert_eq!(
             report.unrouted, 1,
-            "the route refuses the held COMPLETE: {report:?}"
+            "the route refuses the held DATA frame: {report:?}"
         );
         assert_eq!(
             scene.clients[0].outcome(id),

@@ -277,7 +277,7 @@ impl Owner {
     }
 
     fn get(&mut self, session: super::session::Admitted, header: &Header, now_us: u64) {
-        let GetOutcome::Read { id, .. } = self.serve.get(session, header, now_us) else {
+        let GetOutcome::Read { id, .. } = self.serve.take_get(session, header, now_us) else {
             return;
         };
         let object = self.objects.iter().find(|(key, _)| *key == header.key);

@@ -120,7 +120,7 @@ fn close_then_reuse(taken: u32) {
         sent.push((ask.header.kind, ask.header.index));
         true
     });
-    assert_eq!(sent, [(Kind::Ack, WINDOW)]);
+    assert_eq!(sent, [], "the final ACK waits in the kept record");
     assert_eq!(client.outcome(old), Some(Outcome::Complete));
     assert_eq!(
         pool.report().free,

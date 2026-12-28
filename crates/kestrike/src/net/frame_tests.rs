@@ -961,18 +961,32 @@ fn data_fragments_match_their_manifest() {
     let mut long = last.clone();
     long.payload.push(0);
     fails(&long.bytes(), Kind::Data, Field::DatagramLen);
-    let empty = Raw::data(0, 0, 0);
-    assert!(empty.payload.is_empty() && (empty.index, empty.count) == (0, 0));
-    assert!(
-        parse(crc(), &empty.bytes(), false).is_ok(),
-        "the one DATA frame of an object of no bytes"
+    let mut empty = Raw::data(10, 20_000, 0);
+    empty.metadata = 0;
+    empty.body = 0;
+    empty.total = 0;
+    empty.count = 0;
+    empty.payload.clear();
+    let admitted = parse(crc(), &empty.bytes(), false)
+        .expect("the empty object's one DATA frame")
+        .header();
+    assert_eq!(
+        (
+            admitted.kind,
+            admitted.index,
+            admitted.count,
+            admitted.total,
+            admitted.datagram_len
+        ),
+        (Kind::Data, 0, 0, 0, 0)
     );
     let mut second = empty.clone();
     second.index = 1;
+    second.offset = 8192;
     fails(&second.bytes(), Kind::Data, Field::Index);
-    let mut bodied = empty.clone();
-    bodied.payload.push(0);
-    fails(&bodied.bytes(), Kind::Data, Field::DatagramLen);
+    let mut filled = empty.clone();
+    filled.payload.push(0);
+    fails(&filled.bytes(), Kind::Data, Field::DatagramLen);
     let mut offset = empty.clone();
     offset.offset = 1;
     fails(&offset.bytes(), Kind::Data, Field::Offset);

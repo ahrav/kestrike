@@ -1484,10 +1484,16 @@ fn a_poll_of_one_fetch_datagram_makes_one_call_and_keeps_its_result() {
     limits.offered.borrow_mut().clear();
     let report = client.poll(now + 1_000);
     assert!(report.received > 0, "premise: the fragment arrived");
+    assert_eq!(
+        (report.sent, report.blocked),
+        (0, false),
+        "the final ACK waits one gap wait in the kept record"
+    );
+    let report = client.poll(now + 1_500);
     assert_eq!((report.sent, report.blocked), (0, true));
     limits.allowance.set(None);
     assert!(in_flight(&net).is_empty(), "premise: the link is empty");
-    assert_eq!(client.poll(now + 1_100).sent, 1);
+    assert_eq!(client.poll(now + 1_600).sent, 1);
     assert_eq!(
         *limits.offered.borrow(),
         [vec![HEADER_LEN], vec![HEADER_LEN]],
@@ -1510,7 +1516,7 @@ fn a_poll_of_one_fetch_datagram_makes_one_call_and_keeps_its_result() {
         &mut owner,
         &mut owner_end,
         &net,
-        (now + 1_200, now + 1_900),
+        (now + 1_700, now + 1_900),
         &[refused],
     );
 
