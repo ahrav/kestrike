@@ -28,6 +28,7 @@ const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
 const PASS: (u64, u64) = (131_072, 32);
+const FIO_MAX_CPUS: usize = 1024;
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -391,9 +392,10 @@ fn admitted<'c>(host: &'c Host, asked: &'c Asked, end: Instant) -> Result<Comman
     }
     let online = processors(&host.line("sys/devices/system/cpu/online")?);
     let online = online.ok_or("the processors online do not read")?.len();
-    if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize > online) {
+    let most = online.min(FIO_MAX_CPUS);
+    if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize >= most) {
         return Err(format!(
-            "--cpus names {cpu}, and fio takes none above the count of {online} online"
+            "--cpus names {cpu}, and fio takes numbers below {online}, the count online, and below {FIO_MAX_CPUS}"
         ));
     }
     let drives = asked

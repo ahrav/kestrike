@@ -338,13 +338,21 @@ fn a_shape_or_a_record_s_place_that_cannot_serve_writes_no_drive() {
         refusal.contains("2 processors for its 3 queues"),
         "{refusal}"
     );
-    cell.write("sys/devices/system/cpu/online", "0-1\n");
-    let apart = line(POINT).replace("--cpus 0-1", "--cpus 0,3");
-    let refusal = cell.run(Word::Point, &apart).expect_err("fio takes no 3");
-    assert!(
-        refusal.contains("names 3, and fio takes none above the count of 2"),
-        "{refusal}"
-    );
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-2047\n");
+    for (online, cpus, cause) in [
+        ("0-1", "0,3", "names 3, and fio takes numbers below 2,"),
+        ("0-1", "0,2", "names 2, and fio takes numbers below 2,"),
+        (
+            "0-2047",
+            "0,1024",
+            "names 1024, and fio takes numbers below 2048, the count online, and below 1024",
+        ),
+    ] {
+        cell.write("sys/devices/system/cpu/online", &format!("{online}\n"));
+        let apart = line(POINT).replace("--cpus 0-1", &format!("--cpus {cpus}"));
+        let refusal = cell.run(Word::Point, &apart).expect_err(cause);
+        assert!(refusal.contains(cause), "{refusal}");
+    }
     let pipe = std::ffi::CString::new(cell.at("pipe").into_os_string().into_encoded_bytes());
     let pipe = pipe.expect("no NUL in the path");
     // SAFETY: `pipe` is a NUL-terminated string that lives until `mkfifo` returns.
@@ -696,6 +704,10 @@ fn each_drive_s_counters_are_held_to_its_own_work() {
         (
             "[ \"$count\" = 3 ] && { foreign 0 2 -8; foreign 1 2 8; }",
             "counts 159992 sectors read on",
+        ),
+        (
+            "[ \"$count\" = 2 ] && { foreign 0 6 -8; foreign 1 6 8; }",
+            "counts 2097144 sectors written on",
         ),
     ] {
         let cell = Cell::new("measure-raw-each");
