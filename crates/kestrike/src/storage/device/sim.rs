@@ -2100,9 +2100,7 @@ impl Core {
 
     /// `Some(false)` limits the tick to the first queue pair; `Some(true)` limits it to the second. `None` serves every command ready for `stage`.
     fn served(&mut self, stage: Stage) -> Option<bool> {
-        if self.run.is_none() {
-            return None;
-        }
+        self.run?;
         let ready = |apart: bool| {
             (self.pending.iter())
                 .any(|command| command.apart == apart && command.ready_for(stage, self.now))
