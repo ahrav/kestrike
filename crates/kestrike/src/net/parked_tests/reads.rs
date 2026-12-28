@@ -871,16 +871,21 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
                 break;
             }
         }
-        let answered = scene.clients[1].fetch_report().parked_answers - before;
+        let beside = scene.clients[1].fetch_report().parked_answers - before;
+        for _ in 0..8_000 {
+            turn(&mut scene, &mut disk);
+        }
+        let behind = scene.clients[1].fetch_report().parked_answers - before - beside;
         assert_eq!(
             (
                 scene.clients[1].outcome(ready),
                 bytes,
                 scene.clients[1].outcome(stalled),
-                answered >= 2
+                beside <= 1,
+                behind >= 2
             ),
-            (Some(Outcome::Complete), 1000, None, true),
-            "under one pacing token in 200 ms the peer's ready GET completes while its stalled GET goes on drawing answers: {answered} counted beside the transfer"
+            (Some(Outcome::Complete), 1000, None, true, true),
+            "under one pacing token in 200 ms the peer's ready GET completes with at most one answer of its stalled GET ahead of its DATA, and the stalled GET goes on drawing answers: {beside} counted beside the transfer and {behind} in the four token times behind it"
         );
     });
 }
