@@ -16,6 +16,7 @@ pub(super) struct Pace {
     pub(super) due: bool,
     unwritten: bool,
     from: Option<(u64, u64)>,
+    spanned: Option<(u64, u64)>,
     rates: [(u64, u64); 2],
     lets: u64,
     began: Option<u64>,
@@ -26,6 +27,12 @@ pub(super) struct Pace {
 
 impl Pace {
     fn seen(&mut self, now_us: u64, head: u64) -> [(u64, u64); 3] {
+        // A pass takes no reading of the log, so its span and its blocks make both rates, and the turns count anew
+        // behind it.
+        if let Some((since_us, since_head)) = self.spanned.take() {
+            let span_us = now_us.saturating_sub(since_us).max(VIEW_US);
+            self.rates = [(head.saturating_sub(since_head), span_us); 2];
+        }
         let (mut from_us, from_head) = *self.from.get_or_insert((now_us, head));
         self.turns += 1;
         if head <= from_head {
@@ -45,6 +52,10 @@ impl Pace {
             (self.turn_us, self.turns) = (spent_us / self.turns.max(1), 0);
         }
         [running, self.rates[0], self.rates[1]]
+    }
+
+    fn begins(&mut self, now: u64) {
+        (self.began, self.spanned, self.turns) = (Some(now), self.from.take(), 0);
     }
 
     pub(super) fn published(&mut self) {
@@ -148,7 +159,7 @@ impl Journal {
         match Pass::start(storage, &self.store, &mut self.policy, (now, false)) {
             Ok(Some(pass)) => {
                 self.counts.passes += 1;
-                self.pace.began = Some(now);
+                self.pace.begins(now);
                 Ok(Some(pass))
             }
             Ok(None) | Err(CaptureError::Unavailable | CaptureError::NoFreeCheckpointSlot) => {
