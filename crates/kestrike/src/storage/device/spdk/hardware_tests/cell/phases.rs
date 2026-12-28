@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::binding::Journal;
 use super::clocked::{Clocked, Clocks};
-use super::journal::{Journaled, OPENED, Opening, Reading};
+use super::journal::{Journaled, OPENED, Opening, Reading, Stored};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
@@ -22,7 +22,6 @@ use super::samples::{Samples, unwritten};
 use super::tape::Tape;
 use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
 use super::tools::{POLL, readable, threaded, until};
-use crate::failover::records::ShardRecord;
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -776,7 +775,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         &mut self,
         rig: &mut R,
         mut tenure: Tenure<'s, 'a, R::Disk>,
-        stored: Option<&ShardRecord>,
+        stored: Option<&Stored>,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         self.journal = None;
         if !self.plan.shape.journaled() {
@@ -1046,7 +1045,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let stored = match journal {
             Some(mut journal) => {
                 clean_stop_journaled(rig, tenure, &mut journal, &mut admit)?;
-                Some(*journal.record())
+                Some(journal.stored())
             }
             None => clean_stop(rig, tenure, &mut admit).map(|_| None)?,
         };
@@ -1063,7 +1062,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             None => None,
         };
         after(begin_us, plan.restart_span_s)?;
-        let storages = Storages::behind(stored);
+        let storages = Storages::behind(stored.clone());
         let restart = Some(("restart", begin_us));
         // The warm-load gate measures `plan.restart_span_s` from `command_us`. A successful clock reading at or past that deadline yields `Turn::Over`.
         let span_s = Some(plan.restart_span_s);
