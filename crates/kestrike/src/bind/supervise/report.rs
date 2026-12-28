@@ -44,7 +44,8 @@ pub const REPORT_NAME: &str = "report";
 /// directory there, of the change of mode, of the write or of the rename. Behind each the report file holds
 /// what it held, and the staging file is removed where that removal succeeds. A write at the process's
 /// file size limit returns its error only where the process ignores or blocks `SIGXFSZ`, which the shell's
-/// caller owes (`supervise` of `shell`); under the signal's default action the process ends in the write.
+/// caller owes, with what a caller that blocks it owes ahead of its unblock (`supervise` of `shell`); under
+/// the signal's default action the process ends in the write.
 pub(super) fn install(state: &HeldDirectory, report: &[u8]) -> io::Result<()> {
     let name = OsStr::new(REPORT_NAME);
     let mut staging = name.to_owned();

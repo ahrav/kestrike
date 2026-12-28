@@ -39,21 +39,31 @@
 //!   behind its first take: the agent has nothing to read and nothing due. So a status is given to the agent
 //!   in the call that took it and waits for no later turn, and the shell's turns between two of the agent's
 //!   cost one take and one comparison. The agent dates a status's publication from its own previous turn,
-//!   which under this rule lies up to a status period back, so the ages a heartbeat would carry read older
-//!   by that much, the safe side; no heartbeat leaves this agent (LOCAL-ALONE).
+//!   which this rule aims to keep within a status period and which a stalled turn of the shell can put
+//!   further back. For a status its child published behind that turn, the ages a heartbeat would carry read
+//!   older than they are, the safe side. A frame that stood in the pipe across that turn, as behind a turn
+//!   that took its bounded reads, reads younger. No heartbeat leaves this agent (LOCAL-ALONE).
 //! - LATEST-INSTALLED: a turn that sealed a report installs its bytes as the report file of the state
 //!   directory the supervisor's record holds (`report::install`). The period is the status period, one
 //!   second, a lab host's working value. The file holds the latest seal alone, and no seal is made for a
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
-//!   fresh and unreplaced, held it latched, or kept it as a tenure's last status whose count of refused
+//!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
+//!   ahead of a tenure, which stays until one report carried it (`Agent::held_short` of `host::agent`), or
+//!   kept it as a tenure's last status whose count of refused
 //!   capture starts stands above what a sealed report carried for that tenure.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: through a successor's `Starting` status labelled `held` for up to the restart
-//!   grace, and for as long as no later start publishes a status. A refused seal and a failed install are
+//!   grace, and for as long as no later start publishes a status. A later child that runs and publishes
+//!   frames of an unsupported link version alone publishes no status in that sense: the shell counts and
+//!   drops each frame (COUNT-ONCE) and tells the agent of no later incarnation, so each report carries its
+//!   predecessor's held entry under a new sequence and stamp, beside a count of refused statuses that
+//!   rises, for as long as that child runs. A refused seal and a failed install are
 //!   returned as an [`Unsealed`] for the shell to say, once: for the first such turn behind the agent's
 //!   construction or behind an install that succeeded, and for none behind it until an install has
-//!   succeeded. A failure changes no later turn: the next due seal is made and installed as every other.
+//!   succeeded. The once is counted at the return and not at the line's acceptance: where the shell's
+//!   error stream refuses that line, the failure is said no more until an install has succeeded. A failure
+//!   changes no later turn: the next due seal is made and installed as every other.
 //!   A `reset` of the store beside a running supervisor clears no latch, so a report can carry a final
 //!   held status of a store cycle the reset erased until the next child reports.
 //! - ATTEMPTS-SINCE-BOOT: a report counts a volume's recovery attempts since its writer's boot
@@ -65,7 +75,10 @@
 //!   as it came and moves no count. The sum is a lower bound: an attempt of a child that ended ahead of a
 //!   status that reported it, or whose status the cell replaced or refused, is not counted. A status of an
 //!   earlier incarnation than the newest one counted is given as it came, and the agent's order of
-//!   incarnations drops it.
+//!   incarnations drops it. An entry's count is the boot's sum as of its status's receipt: the agent can
+//!   seal a retained row of an earlier tenure behind a report that carried a later status, so such an entry
+//!   can state a lower count than a report sealed before it, and a reader takes the highest count of one
+//!   writer boot.
 
 use std::fmt;
 use std::io;

@@ -74,8 +74,14 @@
 //!   `poll` of the loop, in a turn with a child behind that child's frames, and a turn ahead of every
 //!   start, as the first act of the start's carrying-out. In the turn that reaps a child the agent's turn
 //!   stands behind the wait and the reading of the end's time and ahead of the end's handing to the core:
-//!   at the wait the cell holds what that turn's frames published, and the time a report's install takes
-//!   is no part of the child's run and moves no backoff. A wait's error that ends the supervision is
+//!   at the wait the cell holds what that turn's frames published, and the time that turn's install takes
+//!   is no part of the child's run as the core reads it. Every other install stands inside the reading of
+//!   a run: the turn ahead of a start runs behind the reading of the tick that dates the start, and an
+//!   install in a turn that reaps nothing delays the reading of the child's end by the time it takes, as
+//!   every other write of a turn does. So an install can move, by its own length, the core's answer to a
+//!   planned end at the roll's least period of 50 s (`Core::end` of `host::supervise`), which backs off
+//!   nothing behind a run of that length and the first backoff behind a shorter one. A wait's error that
+//!   ends the supervision is
 //!   returned behind the agent's turn as well. A turn is the two takes of the cell and, where
 //!   they gave a status or the agent's work is due, the agent's own turn over what they gave and the
 //!   install of a report it sealed (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
@@ -84,7 +90,8 @@
 //!   ahead of the start seals it where a seal is due. A due tick's start comes back from the loop's rest
 //!   with no `poll`, so the turn in the start is the one take between a hand-over that closed at the
 //!   backoff's end and the successor. The turn is the shell's scheduling and no event of the core: it
-//!   changes no start, hand-over, backoff or stop, and what a turn left undone is one line on the error
+//!   changes no start, hand-over or stop, and a backoff only by what an install adds to the reading of a
+//!   run, and what a turn left undone is one line on the error
 //!   stream, said where a seal or an install first fails and again only behind an install that succeeded
 //!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell.
 
@@ -310,7 +317,11 @@ thread_local! {
 /// ([`Supervision::cell`]). And it ignores or blocks `SIGXFSZ` ahead of the call, as
 /// `native::ignore_write_signals` does for a process: the shell appends to its record, replaces the open
 /// file and installs the report on the calling thread, and under the signal's default action a write at
-/// the process's file size limit ends the process where the shell would say the write's error. The shell
+/// the process's file size limit ends the process where the shell would say the write's error. A caller
+/// that blocks the signal and does not ignore it keeps the block for the calling thread's life, or takes
+/// the pending signal ahead of its unblock: a write at the limit under a blocked signal leaves the signal
+/// pending on that thread, and at the unblock its default action ends the process in place of the caller's
+/// own exit status. The shell
 /// sets no action of that signal, and a child it starts inherits an ignored one.
 ///
 /// # Errors

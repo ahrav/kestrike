@@ -51,10 +51,15 @@
 //!   that stands in the state directory under a name the commands remove, in the store directory, or under
 //!   the key file's staging name beside the key file, or under such a name in another state directory
 //!   ([`removed_entry`]), so neither command removes an entry its own paths run through. Another
-//!   configuration's state directory is told by the owner lock's file at each admission, which is each
-//!   command of this configuration, and by nothing between two of them: a directory that becomes a state
-//!   directory behind an admission is seen at this configuration's next command, and a state directory in
-//!   which no lock file was made yet is not seen. The lock's file is looked up through a descriptor of its
+//!   configuration's state directory is told by the owner lock's file, which the admission reads at this
+//!   configuration's own commands, each of which is one admission, and it reserves nothing: it takes no
+//!   lock of that directory and leaves no mark there, and that configuration's owner reads nothing of what
+//!   this one admitted. So a directory that becomes another owner's state directory during a command of
+//!   this configuration or behind it is not seen, and neither is a state directory in which no lock file
+//!   was made yet: a bind makes the lock's file where none stands and reads no other entry of its
+//!   directory. A key file admitted under a name that owner or its supervisor writes can then be replaced
+//!   ahead of this configuration's next command, which is the first to refuse the place. The lock's file
+//!   is looked up through a descriptor of its
 //!   directory, so a path's limit hides none whose directory's own path fits it, and a look that fails
 //!   otherwise than by finding nothing refuses the place.
 //! - REMOVES-RECORDS-ALONE: before its first write, [`Provision::written`] runs the owners' staging sweep

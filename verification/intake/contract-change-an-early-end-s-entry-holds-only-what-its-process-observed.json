@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-an-early-end-s-entry-holds-only-what-its-process-observed",
+  "kind": "contract-change",
+  "changed": "One clause of the LIMITS in the invariant of an-early-end-s-entry-holds-only-what-its-process-observed in verification/obligations.json. It read \"no build runs a host agent beside an owner\" and reads \"no shipped build runs a host agent beside an owner\". A lab build of the owner binary now runs one: its supervisor builds a host agent behind its one read of the state directory's host key and assignment (supervised_agent of crates/kestrike/src/bind/mod.rs, compiled for tests and under the lab cfg alone) and seals the statuses of its volume's cell into the report file of its state directory. No case, control, rule text or model changes with the clause, and what it limits stands: the record's cases show what the agent's turn seals of a status handed to it, and no entry of a deployed report.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property the record states is as it was: what an incarnation that ends ahead of serving hands its host, and what the agent seals and credits for it. The changed clause is a limit on what the record's cases show, and it is narrowed to the builds it is true of. The lab cfg is set by no manifest, Cargo configuration, workflow or unit file, so no shipped build holds the supervisor's agent, and the cases still start no supervisor and read no report file."
+  }
+}

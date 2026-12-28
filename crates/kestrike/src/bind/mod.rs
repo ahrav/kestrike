@@ -656,9 +656,10 @@ pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Optio
 /// volume the directory's mappings record binds (AS-INTENDED of `supervise::keyed`), and the premise has no
 /// further object here, since this caller runs no sequence behind the gate, admits no attach by it, and
 /// writes no ownership, durability or fencing state: the gate reaches this constructor alone. The instance
-/// the host shows of itself is compared with nothing here and is sealed as report data, which a reader can
-/// hold against the report's entries; that the instance is the running one is a child's admission to
-/// confirm.
+/// the host shows of itself, where it shows one, is compared with nothing here and is sealed as report
+/// data. A reader compares it with the assignment's instance or with the volume's listed attachment, which
+/// it takes from another source: the report's entries name no instance. That the instance is the running
+/// one is a child's admission to confirm.
 ///
 /// # Errors
 ///
