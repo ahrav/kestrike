@@ -494,11 +494,6 @@ impl SuffixLog {
         };
     }
 
-    pub(crate) fn rests(&self) -> bool {
-        self.opened
-            .is_some_and(|opened| self.paced(opened) > opened.saturating_add(self.flush_ns()))
-    }
-
     fn paced(&self, opened: u64) -> u64 {
         let (cost, lead) = self.pace;
         match self.ring == Ring::Turns && cost > 0 {

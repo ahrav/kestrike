@@ -2215,6 +2215,8 @@ thread_local! {
     static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
     static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
+    static PATIENCE: Cell<Option<u64>> = const { Cell::new(None) };
+    static OWNER_KEPT: Cell<bool> = const { Cell::new(false) };
     /// The commands the cases' driver keeps accepted at once, where a case sets it under the queue its plan
     /// asks.
     static QUEUE: Cell<Option<u32>> = const { Cell::new(None) };
@@ -2498,11 +2500,15 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     exit
                 },
                 &mut std::io::sink(),
-                u64::MAX,
+                PATIENCE.get().unwrap_or(u64::MAX),
             )
         });
         match served {
             Served::Ended { exit, .. } => exit,
+            Served::Kept { ending, .. } if PATIENCE.get().is_some() => {
+                OWNER_KEPT.set(true);
+                ending
+            }
             Served::Kept { ending, .. } => panic!("the teardown kept the owner behind {ending:?}"),
         }
     })

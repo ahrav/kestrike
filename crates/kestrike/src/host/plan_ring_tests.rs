@@ -309,6 +309,18 @@ enum End {
     Stopped,
     /// The tenure stops after a PUT publishes while its record remains in the log's open block.
     Resting,
+    /// The tenure stops in the round in which its client reads `Published` for the first version of a ninth key.
+    /// The log's flush interval is the nanoseconds the variant carries.
+    Put(u64),
+    /// The tenure stops in the round in which its client reads `Published` for the third version of a key. The
+    /// log's flush interval is the nanoseconds the variant carries.
+    Replace(u64),
+    /// `Unanswered` follows `Replace` with a 250-microsecond flush interval. Device commands remain pending from
+    /// the stop round onward. The variant carries the teardown's patience in microseconds.
+    Unanswered(u64),
+    /// With a 215-millisecond flush interval, the script raises the attempts of the stored shard record on the
+    /// first `Published` outcome that brings `sent` above `2 * KEYS`.
+    Deposed,
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
     AheadOfThePublish,
@@ -330,6 +342,12 @@ struct Restarted {
     installed: u64,
     rolls: u32,
     exits: (Exit, Exit),
+    /// For `End::Put` and `End::Replace`, `pending` records whether a log block still awaited durability in the
+    /// round that requested the stop.
+    pending: bool,
+    after: u64,
+    ends: [Option<(u64, u64)>; 2],
+    kept: bool,
 }
 
 fn ring_key(n: u64) -> [u8; 32] {
@@ -363,6 +381,30 @@ fn restarted(end: End) -> Restarted {
         (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (300_000_000, 150_000_000);
         stepping.pass_run = Some(1);
     }
+    let acknowledged = matches!(
+        end,
+        End::Put(_) | End::Replace(_) | End::Unanswered(_) | End::Deposed
+    );
+    let flush_ns = match end {
+        End::Put(flush_ns) | End::Replace(flush_ns) => Some(flush_ns),
+        End::Unanswered(_) => Some(250_000),
+        End::Deposed => Some(215_000_000),
+        _ => None,
+    };
+    if let Some(flush_ns) = flush_ns {
+        let limits = crate::storage::checkpoint::SuffixLimits {
+            flush_ns,
+            ..super::SUFFIX_SMALL.limits
+        };
+        stepping.bounds = Some(super::SuffixBounds {
+            limits,
+            ..super::SUFFIX_SMALL
+        });
+    }
+    if let End::Unanswered(patience_us) = end {
+        super::PATIENCE.set(Some(patience_us));
+    }
+    let (mut pending, mut after, mut ends) = (false, 0_u64, [None; 2]);
     let region = delta_blocks(&plan.layout());
     let mut versions = BTreeMap::new();
     let mut removed = BTreeSet::new();
@@ -372,6 +414,11 @@ fn restarted(end: End) -> Restarted {
     let (mut cut, mut named) = (None::<Volume>, (0_u32, 0_u64));
     let mut rested = false;
     let script = &mut |round: &mut Round<'_, '_>| {
+        if rested {
+            after += 1;
+            let read = round.storage.with_suffix(|log| (log.head(), log.durable()));
+            ends[1] = read.ok().or(ends[1]);
+        }
         if cut.is_some() || rested {
             return;
         }
@@ -407,7 +454,7 @@ fn restarted(end: End) -> Restarted {
             return;
         }
         let turned = named.0 >= 4 && record.cut > 2 * region;
-        if turned && upload.is_none() && end != End::Resting {
+        if turned && upload.is_none() && end != End::Resting && !acknowledged {
             if end == End::Stopped {
                 round.stop.store(true, Ordering::Relaxed);
                 return;
@@ -425,7 +472,10 @@ fn restarted(end: End) -> Restarted {
                 return;
             }
         }
-        let (n, version) = (sent % KEYS, 1 + sent / KEYS);
+        let (n, version) = match end {
+            End::Put(_) if sent >= 2 * KEYS => (KEYS, 1),
+            _ => (sent % KEYS, 1 + sent / KEYS),
+        };
         if removed.contains(&n) {
             sent += 1;
             return;
@@ -449,8 +499,28 @@ fn restarted(end: End) -> Restarted {
                     rested = true;
                     round.stop.store(true, Ordering::Relaxed);
                 }
+                if acknowledged && sent > 2 * KEYS {
+                    (rested, pending) = (true, rests == Ok(true));
+                    let read = round.storage.with_suffix(|log| (log.head(), log.durable()));
+                    ends[0] = read.ok();
+                    match end {
+                        End::Deposed => {
+                            crate::failover::takeover::tests::rewrite(&volume.store, |record| {
+                                crate::failover::records::ShardRecord {
+                                    attempts: record.attempts + 1,
+                                    ..record
+                                }
+                            });
+                        }
+                        End::Unanswered(_) => {
+                            round.pace.set(u64::MAX);
+                            round.stop.store(true, Ordering::Relaxed);
+                        }
+                        _ => round.stop.store(true, Ordering::Relaxed),
+                    }
+                }
             }
-            Some(_) if end == End::Resting => {}
+            Some(_) if end == End::Resting || acknowledged => {}
             Some(other) => panic!("PUT {sent} ended {other:?}"),
         }
     };
@@ -458,6 +528,8 @@ fn restarted(end: End) -> Restarted {
     let (bytes, serving) = (config.volume_bytes, (1, Some(stepping)));
     let fresh = (Role::Fresh, &volume);
     let first = single_reach_served(device, &plan, bytes, fresh, serving, script);
+    super::PATIENCE.set(None);
+    let kept = super::OWNER_KEPT.replace(false);
     let rolls = roll_tests::starts();
     let left = cut.unwrap_or(volume);
     let sealed = gone.map(|(_, _, sealed, head)| (sealed, head));
@@ -483,7 +555,10 @@ fn restarted(end: End) -> Restarted {
     };
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
     let restart = (Role::Restart, &left);
-    let second = single_reach_served(device, &plan, bytes, restart, serving, script);
+    let second = match end {
+        End::Deposed | End::Unanswered(_) => first.clone(),
+        _ => single_reach_served(device, &plan, bytes, restart, serving, script),
+    };
     Restarted {
         region,
         named,
@@ -493,6 +568,10 @@ fn restarted(end: End) -> Restarted {
         installed,
         rolls,
         exits: (first, second),
+        pending,
+        after,
+        ends,
+        kept,
     }
 }
 
@@ -542,6 +621,65 @@ fn a_stop_behind_a_put_whose_record_rests_in_the_open_block_leaves_that_version_
     assert!(
         left.read == served_as_wanted(&left.wanted),
         "a published version is not served"
+    );
+}
+
+#[test]
+fn a_put_acknowledged_in_the_turn_of_a_stop_is_served_by_the_next_start_at_each_flush_interval() {
+    for flush_ns in [1, 250_000, 70_000_000, 215_000_000] {
+        for end in [End::Put(flush_ns), End::Replace(flush_ns)] {
+            let left = restarted(end);
+            assert_eq!(
+                (left.rolls, &left.exits),
+                (0, &(Exit::Stopped, Exit::Stopped)),
+                "{end:?}: {left:?}"
+            );
+            assert!(
+                left.pending || flush_ns == 1,
+                "premise: {end:?}: the record of the PUT is not durable where the stop is asked: {left:?}"
+            );
+            let keys = match end {
+                End::Put(_) => 9,
+                _ => 8,
+            };
+            assert_eq!(left.wanted.len(), keys, "{end:?}: {left:?}");
+            assert_eq!(
+                left.installed, keys as u64,
+                "{end:?}: the restart loads warm: {left:?}"
+            );
+            assert!(
+                left.read == served_as_wanted(&left.wanted),
+                "{end:?}: a published version is not served"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stop_beside_a_block_write_that_never_answers_ends_at_its_patience_with_the_owner_kept() {
+    let left = restarted(End::Unanswered(40_000));
+    assert_eq!(left.exits.0, Exit::Stopped, "{left:?}");
+    assert!(left.pending, "premise: {left:?}");
+    assert_eq!(
+        (left.after, left.kept),
+        (402, true),
+        "a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, 200 rounds of \
+         the seal and the read that passes its half, then 199 polls of the drain and the read that passes \
+         what is left; the device holds the block's write, so the owner comes back with it: {left:?}"
+    );
+}
+
+#[test]
+fn a_deposed_tenure_seals_no_block_behind_its_withdrawal() {
+    let left = restarted(End::Deposed);
+    assert_eq!(left.exits.0, Exit::Deposed, "{left:?}");
+    assert!(
+        left.pending,
+        "premise: the PUT's record stands in the open block: {left:?}"
+    );
+    assert!(
+        left.ends[0].is_some() && left.ends[0] == left.ends[1],
+        "the log's head and its durable prefix stand where the outside write found them: {left:?}"
     );
 }
 

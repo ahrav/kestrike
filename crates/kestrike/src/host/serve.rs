@@ -1199,48 +1199,12 @@ where
         }
     });
     let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
-    if exit == Exit::Stopped {
-        let _ = contain(|| seal_stopped(&mut owner, &mut now, patience_us));
-    }
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
             exit,
             shutdown: Box::new(shutdown),
         },
         Err(kept) => Served::Kept { ending: exit, kept },
-    }
-}
-
-fn seal_stopped<'s, 'a, 'm, P, D, T>(
-    owner: &mut Owner<'s, 'a, 'm, P, D, T>,
-    now: &mut impl FnMut() -> u64,
-    patience_us: u64,
-) where
-    P: Platform,
-    D: Disk,
-    T: Datagrams<'a>,
-{
-    let rests = owner.storage().with_suffix_counted(|log| log.rests());
-    if !matches!(rests, Ok(true)) {
-        return;
-    }
-    let from = now();
-    owner.drain(DrainStage::Mutations, from);
-    let (mut at, mut sealed) = (from, None);
-    while at.saturating_sub(from) <= patience_us {
-        let rests = owner.storage().with_suffix_counted(|log| {
-            let end = *sealed.get_or_insert_with(|| {
-                log.seal();
-                log.head()
-            });
-            log.durable() < end
-        });
-        match rests {
-            Ok(true) | Err(CaptureError::Unavailable) => {}
-            Ok(false) | Err(_) => break,
-        }
-        owner.poll(at);
-        at = now();
     }
 }
 
@@ -1449,16 +1413,18 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut closed_at = 0;
+    let (mut closed_at, mut left_us) = (0, patience_us);
     let mut drains = contain(|| {
-        closed_at = now();
+        let from = now();
+        closed_at = seal(&mut owner, from, &mut now, patience_us / 2);
+        left_us = patience_us.saturating_sub(closed_at.saturating_sub(from));
         owner.close(closed_at);
     })
     .is_ok();
     while drains && owner.blockers().is_some() {
         drains = contain(|| {
             let at = now();
-            let waits = at.saturating_sub(closed_at) <= patience_us;
+            let waits = at.saturating_sub(closed_at) <= left_us;
             if waits {
                 owner.poll(at);
             }
@@ -1467,6 +1433,43 @@ where
         .unwrap_or(false);
     }
     owner.shutdown()
+}
+
+fn seal<'s, 'a, 'm, P, D, T>(
+    owner: &mut Owner<'s, 'a, 'm, P, D, T>,
+    from: u64,
+    now: &mut impl FnMut() -> u64,
+    patience_us: u64,
+) -> u64
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    let mut at = from;
+    while at.saturating_sub(from) <= patience_us && writes(owner) {
+        let owed = owner.storage().with_suffix_counted(|log| {
+            log.seal();
+            log.backlog(|| None)
+                .is_some_and(|backlog| backlog.blocks > 0)
+        });
+        match owed {
+            Ok(true) | Err(CaptureError::Unavailable) => {}
+            Ok(false) | Err(_) => break,
+        }
+        owner.drain(DrainStage::Mutations, at);
+        owner.poll(at);
+        at = now();
+    }
+    at
+}
+
+fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(owner: &Owner<'_, 'a, '_, P, D, T>) -> bool {
+    !owner.poisoned()
+        && !owner.lost()
+        && !owner.closing()
+        && matches!(owner.authority_state(), State::Serving)
+        && matches!(owner.volume_metadata_outcome(), MetadataOutcome::Open)
 }
 
 /// The names of the recovery phases in a [`recovery_line`], in phase order.

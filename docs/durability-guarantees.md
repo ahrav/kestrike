@@ -520,9 +520,9 @@ acknowledged records of the open block and of the one block whose write is in fl
 records is one charge and one journal write old in place of the kind's age and one write. A fill that such a
 tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
 named, the recovery serves that earlier version, as the loss of the unflushed tail states for an acknowledged
-REPLACE. An acknowledged INVALIDATE waits on no seal and keeps its versions out. A stop request that finds an open
-block held by the pace past the kind's age seals it and waits for its write ahead of the close, inside the drain bound of the teardown, so an orderly stop
-drops no record for the pace. On a simulated device, under an earlier form of the pace in which a block could
+REPLACE. An acknowledged INVALIDATE waits on no seal and keeps its versions out. A requested stop, and each other end of a tenure whose authority serves, is no such loss:
+the teardown seals the journal's open block and, while a block is not durable, ends the tenure's mutations and waits for the writes ahead of the close (`teardown` in `crates/kestrike/src/host/serve.rs`), for half its drain bound at the most, so the next start finds each record of an acknowledged change in the journal. The wait ends early for a lost device, a withdrawn or closed authority, a poisoned owner, failed metadata and a closed log, and such an end leaves the tail a power cut leaves.
+On a simulated device, under an earlier form of the pace in which a block could
 rest to the 50 milliseconds behind a block that sealed full, the worst of 1,440 power cuts at the ring's bound
 lost 36 acknowledged refills, the oldest 15.6 ms old under a charge of 9.75 ms; under the kind's age the worst
 of 2,408 cuts lost 4, none older than 200 microseconds. The count is bounded by the records of two blocks and
