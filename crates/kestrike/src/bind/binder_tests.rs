@@ -8594,7 +8594,7 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
         Ended::OtherOwner(
             BDF.to_owned(),
             other.state_dir.clone(),
-            OtherRecord::Running
+            OtherRecord::Bound { at: BDF.to_owned() }
         ),
         "the other owner's record names the controller"
     );
@@ -8713,8 +8713,11 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
         Ended::OtherOwner(
             ENI_BDF.to_owned(),
             peer.state_dir.clone(),
-            OtherRecord::Running
-        )
+            OtherRecord::Bound {
+                at: ENI_BDF.to_owned()
+            }
+        ),
+        "the peer's record of the running boot names the ENI's ID"
     );
     assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
@@ -8722,20 +8725,16 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
     let peers = fs::read(mappings_path(&peer.state_dir)).unwrap();
     assert_eq!(
         ended(owner.release_kept(&beside).0),
-        Ended::OtherOwner(
-            ENI_BDF.to_owned(),
-            peer.state_dir.clone(),
-            OtherRecord::Named {
-                boot: BOOT.to_owned(),
-                at: ENI_BDF.to_owned()
-            }
-        ),
+        cleared(),
         "the peer's record of the earlier boot names the ENI's ID"
     );
-    assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    put_back(&owner, &record);
     let unformed: fn(&mut Mappings) = |record| record.boot = "an-earlier-boot".to_owned();
-    let elsewhere: fn(&mut Mappings) = |record| record.instance = "i-0fedcba9876543210".to_owned();
+    let elsewhere: fn(&mut Mappings) = |record| {
+        record.boot = BOOT.to_owned();
+        record.instance = "i-0fedcba9876543210".to_owned();
+    };
     for (change, what) in [
         (unformed, "a boot ID of another form"),
         (elsewhere, "another instance's ID"),
