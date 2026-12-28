@@ -3386,11 +3386,11 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     stamp(other);
     let pair = SpdkAttachError::Identity(IdentityPart::Pci { read: Some(other) });
     assert_eq!(
-        claimed(&host, &nvme, None).err(),
+        claimed(&host, &nvme, None, None).err(),
         Some(format!("attach: {pair}"))
     );
     stamp(nvme.pci);
-    let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
+    let claim = claimed(&host, &nvme, None, None).unwrap_or_else(|refused| panic!("{refused}"));
     assert!(
         matches!(
             DeviceClaim::acquire(&host, &nvme),
@@ -3398,7 +3398,7 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         ),
         "the run holds the device lock from its claim"
     );
-    let kept = claimed(&host, &nvme, Some(claim));
+    let kept = claimed(&host, &nvme, None, Some(claim));
     assert!(kept.is_ok(), "the open's claim is the run's");
     assert!(
         matches!(
@@ -3412,6 +3412,29 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         DeviceClaim::acquire(&host, &nvme).is_ok(),
         "the lock is free behind the claim's drop"
     );
+    let shows = |mark: &str| fs::write(function.join(crate::bind::INSTANCE_MARK), mark).unwrap();
+    let recorded = Some(crate::bind::InstanceMark::of(41));
+    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+    for (shown, what) in [
+        ("7\n", "another volume of the recorded pair"),
+        ("none\n", "no mark"),
+    ] {
+        shows(shown);
+        assert_eq!(
+            claimed(&host, &nvme, recorded, None).err(),
+            Some(format!("attach: {instance}")),
+            "{what}"
+        );
+        assert!(
+            DeviceClaim::acquire(&host, &nvme).is_ok(),
+            "{what}: the lock is free behind the refusal"
+        );
+        let unmarked = claimed(&host, &nvme, None, None);
+        assert!(unmarked.is_ok(), "{what}: a record that states no mark");
+    }
+    shows("41\n");
+    let own = claimed(&host, &nvme, recorded, None);
+    assert!(own.is_ok(), "the function of the recorded mark");
 }
 
 /// `receipted` must return the `hdd` refusal before the callback can truncate an existing receipt.
@@ -4080,7 +4103,7 @@ fn refused_runs_behind_a_receipt() {
             open
         })
         .and_then(|(open, _, (nvme, _, _, claim))| {
-            let claim = claimed(&host, &nvme, claim);
+            let claim = claimed(&host, &nvme, None, claim);
             drop(open);
             claim
         })
@@ -4755,6 +4778,7 @@ fn a_passed_receipt_names_the_bytes_of_the_volume_that_the_run_occupied() {
     let host = RecordedHost {
         instance: "i-0a".to_owned(),
         boot: "8d3c1b2a-0000-4000-8000-000000000001".to_owned(),
+        mark: None,
     };
     let line = run_line(
         &SMOKE,
