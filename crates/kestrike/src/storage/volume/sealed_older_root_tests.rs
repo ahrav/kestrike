@@ -16,7 +16,7 @@ pub(super) const ADMITTED: u32 = 262_144;
 
 pub(super) const REFUSED: u32 = 266_240;
 
-pub(super) fn older_root(recorded: u32, other_version: bool, slot: Slot) -> Vec<u8> {
+pub(crate) fn older_root(recorded: u32, other_version: bool, slot: Slot) -> Vec<u8> {
     let mut root = wide_root(16_384, other_version, slot);
     root.resize(recorded as usize, 0);
     root[12..16].copy_from_slice(&recorded.to_le_bytes());

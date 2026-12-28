@@ -2059,6 +2059,39 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     Some(volume.recovery_report().warm_reads_peak)
 }
 
+/// The cell's device directory, held by one descriptor. [`DeviceDir::open`] opens the entry at the directory's name itself (`O_NOFOLLOW`), and [`DeviceDir::path`] stays anchored to the held directory even if its original name refers to another entry.
+#[derive(Debug)]
+pub(crate) struct DeviceDir(bind::HeldDirectory);
+
+impl DeviceDir {
+    /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
+    pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let parent = bind::HeldDirectory::containing(dir);
+        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {
+            Ok(held) => Ok(Some(Self(held))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.0.metadata()
+    }
+
+    /// The returned path resolves to the held directory while `self` lives.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.0.anchored()
+    }
+}
+
+pub(crate) const FORMAT_IDS: bool = true;
+
+pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u128> {
+    (volume.format_id()).map(|format| u128::from_be_bytes(format.bytes()))
+}
+
 pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
 }
@@ -2138,10 +2171,16 @@ pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), Str
 pub(crate) fn warm_clock<D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> Option<String> {
+    let (cause, reason) = {
+        let warm = &volume.recovery_report().warm;
+        (warm.cause, warm.reason)
+    };
+    if cause != Some(crate::storage::LoadCause::Clock) {
+        return None;
+    }
     if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
         return Some(format!("{cause:?}"));
     }
-    let reason = volume.recovery_report().warm.reason;
     reason.map(|reason| format!("warm load {reason:?}"))
 }
 
@@ -2191,6 +2230,20 @@ pub(crate) fn shape_of(kind: DeviceKind) -> crate::storage::AttachShape {
     plan_of(kind).shaped().shape
 }
 
+/// The memory node of `processor`, where the host states one.
+pub(crate) fn node_of(processor: u32) -> Option<u32> {
+    bind::node_of(&bind::Host::system(), processor)
+}
+
+/// The platform of a storage on the memory node `node`: its mappings lie on the node they are bound to. A run
+/// whose processor names no node takes a heap that binds nothing.
+pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {
+    node.map_or_else(
+        || TestPlatform::heap(4096),
+        |_| TestPlatform::placed_heap(4096),
+    )
+}
+
 /// The storage poll of the host's plan for a volume of `kind`.
 pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
     let plan = |kind| plan_of(kind).tick();
@@ -2201,6 +2254,10 @@ pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
 pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
     let shaped = DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped());
     shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
+}
+
+pub(crate) fn puts(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
