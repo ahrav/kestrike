@@ -1846,20 +1846,21 @@ fn singles(catalog: &Value) -> [(String, String); 2] {
 /// `stopped` lays in `evidence` what a run of the workspace lane leaves where its suite's own
 /// judge turns the run down, and returns `credit`'s judgment of it by the read-only path, over
 /// the receipt that the lane's receipt step saves there. The lane stops at that judgment,
-/// ahead of its `contract` step, so the evidence holds every file of the steps up to the
-/// suite and no `contract.txt`: the pins, the two listings, the passing run of each case that
+/// ahead of its `contract` step, so the evidence holds each file that a completed receipt of
+/// the lane binds but `contract.txt`: the pins, the two listings, the passing run of each case that
 /// mounts outside the hold, as the lane's script lists them, the suite's output, in which the
 /// test `ok` passes and the test `red` fails under the first test process that the script
 /// names, its exit, a row of peak memory for each such process, the report that the suite's
 /// judge saved, which is not credited and gives [`TURNED_DOWN`] as its reason, and the line of
 /// the lane's failure. The saved report beside that line leaves the receipt completed. The
-/// listing names none of the tree's declared targets, so the receipt step's second judgment
-/// of the selection refuses it as well and counts no execution.
+/// listing holds the targets of those test processes alone and lacks the tree's other
+/// declared targets, so the receipt step's second judgment of the selection refuses it as
+/// well and counts no execution.
 ///
-/// `stopped` holds `credit`'s refusals under no record to the order and the words that a
-/// row's judgment of such a run rests on: the absent `contract.txt` is refused first, as an
-/// evidence file the receipt binds no digest for, ahead of the suite's own refusals, and
-/// last, as the contract case's missing line, and each refusal behind it names a record.
+/// `stopped` holds the refusals that `credit` returns ahead of the first under a record to
+/// the order and the words that a row's judgment of such a run rests on: the absent
+/// `contract.txt` is refused first, as an evidence file the receipt binds no digest for, the
+/// suite's own refusals stand behind it, and the contract case's missing line is the last.
 fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Judged {
     let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
     let mounted = mount_cases(&script).expect("the script lists the cases that mount");
@@ -2011,10 +2012,10 @@ fn a_row_whose_test_passed_in_a_run_its_suite_turned_down_is_refused_by_the_suit
 }
 
 /// A row whose own test failed in a run that its suite's judge turned down is a mismatch by
-/// that test, exit 1, as it is in a run that reached the lane's `contract` step: the refusals
-/// of the `contract.txt` that the stopped run never wrote decide no row. A judgment that lets
-/// one of them decide ends the row as a tool failure, exit 2, with a line that names the file
-/// and no test, so the run that shows a row's own check failing credits no mismatch.
+/// that test, exit 1: the refusals of the `contract.txt` that the stopped run never wrote
+/// decide no row. A judgment that lets one of them decide ends the row as a tool failure,
+/// exit 2, with a line that names the file and no test, so a run in which the row's own check
+/// failed gives no mismatch.
 #[test]
 fn a_row_whose_test_failed_in_a_run_its_suite_turned_down_is_a_mismatch_by_that_test() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
