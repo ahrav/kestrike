@@ -1129,7 +1129,10 @@ type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
     /// places it for a record read for `builds`, or `None` for a test that does and for a
-    /// case of a checker's declaration, which lists it. A test that no holder, no committed
+    /// case of a checker's declaration, which lists it. A unit test that names one function
+    /// where it is placed is refused all the same where the target it is placed in drops it,
+    /// or where no target is proved to keep it ([`Self::dropped`]). A test that no holder,
+    /// no committed
     /// list and no entry of its lane places is refused: no source answers for it, and none is
     /// searched for. A test whose
     /// place, a holder's, another crate's, that of a target no holder answers for or the one
@@ -1148,7 +1151,8 @@ impl Catalog<'_> {
     ///
     /// `unresolved` propagates the faults of a source read and the faults of [`Self::origin`]
     /// for the place of a test, among them a
-    /// crate without a manifest. A read of a tools package's `src/tools/mod.rs` or
+    /// crate without a manifest, and the faults of [`Self::dropped`] for a test that a root
+    /// declares. A read of a tools package's `src/tools/mod.rs` or
     /// `tests/tools.rs` also returns the faults of the splice of the build script's module
     /// lists, each with the path it implicates: the listed directory for a listing that fails,
     /// the entry for one the build script refuses or whose status lookup fails, and the
@@ -1255,9 +1259,11 @@ impl Catalog<'_> {
     /// Why the target of `place` is no target of the unit test `test`, which its root at
     /// `origin` declares, or `None` for a test that the target's build keeps. A root that
     /// brings in the unit-test attribute hands each test function to the `unit_test!` in
-    /// scope, which names the one target that keeps it, and every other target of the
-    /// crate drops the function ahead of type checking: the function stands in each such
-    /// root's text and is a test of one. The targets are those the selector's check holds
+    /// scope, which hands it to one root macro, and a target whose root expands that macro
+    /// to nothing drops the function ahead of type checking: the function stands in each
+    /// such root's text and is a test of one target, or of two for a direct test of a file
+    /// of commands, whose macro the library's root and `cell_unit`'s both expand to the
+    /// test. The targets are those the selector's check holds
     /// the crate's sources to, by [`Keepers`], and a test whose `unit_test!` definitions
     /// that check does not read is refused as kept by no proved target.
     ///

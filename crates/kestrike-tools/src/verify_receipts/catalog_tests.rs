@@ -5178,7 +5178,12 @@ fn a_gate_on_the_way_with_a_trailing_comma_is_weighed_and_an_applied_cfg_is_refu
 /// tree, and behind it the declaration that brings in the unit-test attribute.
 const SPLIT_ROOT: &str = "::core::include!(\"mod.rs\");\n\n#[cfg(test)]\n#[macro_use]\nextern crate unit_test_attribute;\n";
 
-/// The sources of a kernel crate split as the selector's check reads `net`: `net/mod.rs`
+/// The modules that the source root's `mod.rs` of [`split_sources`] declares below its
+/// `unit_test!`.
+const SPLIT_MODULES: &str = "pub mod net;\nmod plain {\n    #[test]\n    fn t() {}\n}\n";
+
+/// The sources of a kernel crate split as the selector's check reads `net`: the source
+/// root's `mod.rs` hands every test to the library's root macro, `net/mod.rs`
 /// declares `above_tests` ahead of its `unit_test!`, which hands the tests of each module
 /// below it to `net_unit`, and `net/client.rs` defines a `unit_test!` of its own that hands
 /// its tests to the macro `keeper` names. `plain` stands outside every split tree, and the
@@ -5201,7 +5206,7 @@ fn split_sources(keeper: &str) -> Vec<(&'static str, String)> {
         ("crates/kestrike/src/net_unit.rs", SPLIT_ROOT.to_owned()),
         (
             "crates/kestrike/src/mod.rs",
-            "pub mod net;\nmod plain {\n    #[test]\n    fn t() {}\n}\n".to_owned(),
+            format!("{}\n{SPLIT_MODULES}", hands("library_unit_test")),
         ),
         ("crates/kestrike/src/net/mod.rs", net),
         (
@@ -5276,15 +5281,20 @@ fn unproved(test: &str, target: &str, problem: &str) -> (String, String) {
 }
 
 /// A root that brings in the unit-test attribute hands each test function to the
-/// `unit_test!` in scope, and one target keeps it: the function stands in the text of each
-/// such root and is a test of one. The admission takes the keeping target from the routing
+/// `unit_test!` in scope, which hands it to one root macro, and a target whose root expands
+/// that macro to nothing drops it: the function stands in the text of each such root, and
+/// each test of this case is a test of one target. The admission takes the keeping target
+/// from the routing
 /// that the selector's check reads. `net/mod.rs` hands the tests below its `unit_test!` to
 /// `net_unit`, and a module that defines its own, as `client` does, or that stands above
 /// it, keeps its tests in the library. A citation placed in the target that keeps its test
 /// is admitted, and one placed in the other is refused with both targets, in each
 /// direction. Where a keeper's `unit_test!` stands in a form the check does not read, no
 /// target is proved to keep a test of `net`, and a test outside `net` is admitted; where a
-/// file outside the trees defines a `unit_test!`, none is proved for any test. A test of a
+/// file outside the trees defines a `unit_test!`, none is proved for any test. The one
+/// `unit_test!` of the source root's `mod.rs` decides for a test outside the trees and for
+/// a module of `net` above that tree's own: where it hands its tests to another macro than
+/// the library's, or the file defines none, no target is proved to keep either. A test of a
 /// root that brings in no unit-test attribute is a standard test of its own target, and a
 /// root of another crate that brings the attribute in has no routing the check reads. A
 /// record of a lane that runs the library is held to the library's tests the same way.
@@ -5341,6 +5351,32 @@ fn a_unit_test_is_admitted_in_the_target_whose_build_keeps_it_alone() {
         unproved(moved, "net_unit", defined),
     ];
     assert_eq!(found, expected);
+    let root = "crates/kestrike/src/mod.rs";
+    let rooted = |text: String| {
+        let mut sources = split_sources("library_unit_test");
+        sources.retain(|(name, _)| *name != root);
+        sources.push((root, text));
+        sources
+    };
+    let handing = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::net_unit_test! { $($test)* } };\n}\n";
+    let elsewhere = rooted(format!("{handing}\n{SPLIT_MODULES}"));
+    let found = split_judged(&elsewhere, &[above, plain], ("net_unit", &[]));
+    let handed = "the unit_test! of crates/kestrike/src/mod.rs hands its tests to another \
+                  macro than library_unit_test!";
+    let expected = [
+        unproved(above, "kestrike", handed),
+        unproved(plain, "kestrike", handed),
+    ];
+    assert_eq!(found, expected);
+    let undefined = rooted(SPLIT_MODULES.to_owned());
+    let found = split_judged(&undefined, &[above, plain], ("net_unit", &[]));
+    let none = "crates/kestrike/src/mod.rs defines no unit_test! of the modules declared \
+                below it";
+    let expected = [
+        unproved(above, "kestrike", none),
+        unproved(plain, "kestrike", none),
+    ];
+    assert_eq!(found, expected);
     let foreign = [
         ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
         (
@@ -5386,7 +5422,10 @@ fn copied(from: &Path, to: &Path) {
 /// the two and refused in `storage_unit`, which drops it, with both, where a test of that
 /// tree's `commands_tests` is `cell_unit`'s alone. A `unit_test!` in a file outside the
 /// trees, which a tree can mount by a path, and a keeper that hands its tests elsewhere
-/// than the tree's list says, each leave no test of `storage` with a proved target.
+/// than the tree's list says, each leave no test of `storage` with a proved target. So does
+/// a file beside the trees of `cell_unit` that names one of that target's root macros, and
+/// a tree of `cell_unit` whose `mod` line stands under an attribute the check does not
+/// read leaves no test of that tree with one.
 #[test]
 fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s() {
     let top = Scratch::new("catalog-split-storage");
@@ -5403,7 +5442,9 @@ fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s(
     for root in ["lib.rs", "storage_unit.rs", "cell_unit.rs"] {
         fs::write(source.join(root), SPLIT_ROOT).unwrap();
     }
-    fs::write(source.join("mod.rs"), "pub mod storage;\n").unwrap();
+    let definition = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    let root = format!("#[cfg(test)]\n{definition}\npub mod storage;\n");
+    fs::write(source.join("mod.rs"), root).unwrap();
     let commands = "device/spdk/hardware_tests/cell/commands.rs";
     let beside = "device/spdk/hardware_tests/cell/commands_tests.rs";
     for file in ["publication_tests.rs", "hit_tests.rs", commands, beside] {
@@ -5442,7 +5483,6 @@ fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s(
         ]
     );
     let outside = source.join("other.rs");
-    let definition = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
     fs::write(&outside, definition).unwrap();
     let defined = "crates/kestrike/src/other.rs defines a unit_test! outside failover, host, \
                    net and storage, the trees whose keepers this check reads";
@@ -5452,6 +5492,33 @@ fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s(
     ];
     assert_eq!(judged(&[kept], "storage_unit", &[moved]), expected);
     fs::remove_file(&outside).unwrap();
+    let tests = "storage/device/spdk/hardware_tests";
+    let parent = source.join(format!("{tests}.rs"));
+    let lines = fs::read_to_string(&parent).unwrap();
+    let gated = lines.replace("\nmod cell;\n", "\n#[cfg(all(test))]\nmod cell;\n");
+    assert_ne!(gated, lines);
+    fs::write(&parent, gated).unwrap();
+    let mounted = "the tree crates/kestrike/src/storage/device/spdk/hardware_tests/cell/mod.rs \
+                   has no mount this check reads: \
+                   crates/kestrike/src/storage/device/spdk/hardware_tests.rs declares the \
+                   keeper cell under attributes outside the forms this check reads";
+    assert_eq!(
+        judged(&[], "cell_unit", &[cell]),
+        [unproved(cell, "cell_unit", mounted)]
+    );
+    fs::write(&parent, lines).unwrap();
+    let beside_trees = source.join(format!("{tests}/io2_journal/mod.rs"));
+    let journal = fs::read_to_string(&beside_trees).unwrap();
+    fs::write(&beside_trees, format!("{journal}\ncell_unit_test! {{}}\n")).unwrap();
+    let named = "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_journal/mod.rs \
+                 names cell_unit_test!, a root macro of cell_unit, and its module's tests \
+                 build in the library's target";
+    let expected = [
+        unproved(kept, "kestrike", named),
+        unproved(moved, "storage_unit", named),
+    ];
+    assert_eq!(judged(&[kept], "storage_unit", &[moved]), expected);
+    fs::write(&beside_trees, journal).unwrap();
     let keeper = source.join("storage/publication_tests.rs");
     let text = fs::read_to_string(&keeper).unwrap();
     fs::write(

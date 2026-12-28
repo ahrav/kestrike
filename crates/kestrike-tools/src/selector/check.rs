@@ -2926,9 +2926,10 @@ impl TestPrefixes {
         name.starts_with(&self.module) && !self.kept(name)
     }
 
-    /// Whether the tree's own target builds `name`: each test of a tree of commands, whose
-    /// files hand their tests to a root macro that the library's root and the tree's own
-    /// both keep, and of any other tree each test that [`Self::builds`] selects.
+    /// Whether the tree's own target builds `name`, a test of the tree: each test of a tree
+    /// of commands, whose `mod.rs` hands its tests to the tree's own root macro and whose
+    /// `library` files hand theirs to one that the library's root and the tree's own both
+    /// expand to the test; and of any other tree each test that [`Self::builds`] selects.
     fn own(&self, name: &Text) -> bool {
         self.commands || self.builds(name)
     }
@@ -4395,8 +4396,23 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     keepers_outside(loaded.top)
 }
 
+/// The problems of the `unit_test!` definitions outside the four trees. The source root's
+/// `mod.rs` holds exactly one, at the file's top level in the ordinary build, that hands
+/// every test to `library_unit_test!`: it decides for each test outside the trees and for
+/// each module of `net` above that tree's own definition. No other file outside the trees
+/// defines one, since a tree can mount such a file by a path. The rule does not ask what
+/// stands above the root's definition: a module or a test there has no `unit_test!` in
+/// scope, and the build fails at its first test.
 fn keepers_outside(top: &Path) -> Result<Vec<Text>, Error> {
     let source = top.join(SOURCE);
+    let root = source.join("mod.rs");
+    let shown = format!("{SOURCE}/mod.rs");
+    let definitions = unit_tests(&root, &rust_source(&root)?)?;
+    let mut problems = match root_marker(&shown, &definitions) {
+        Ok(definition) if definition.rules == handing("library_unit_test") => Vec::new(),
+        Ok(_) => vec![misplaced(&shown, ELSEWHERE)],
+        Err(problem) => vec![problem],
+    };
     let mut files = Vec::new();
     let mut pending = vec![source.clone()];
     while let Some(directory) = pending.pop() {
@@ -4407,13 +4423,12 @@ fn keepers_outside(top: &Path) -> Result<Vec<Text>, Error> {
                     .any(|name| path.file_name().is_some_and(|last| last == *name));
             if kind.is_dir() && !tree {
                 pending.push(path);
-            } else if kind.is_file() && rust_file(&path) && path != source.join("mod.rs") {
+            } else if kind.is_file() && rust_file(&path) && path != root {
                 files.push(path);
             }
         }
     }
     files.sort();
-    let mut problems = Vec::new();
     for path in files {
         if !may_keep(&path) {
             continue;
@@ -5790,20 +5805,34 @@ pub(crate) enum Kept {
     Plain,
     /// The targets whose builds keep the test, the library's by the package's name.
     In(Vec<&'static str>),
-    /// A problem of the `unit_test!` definitions that decide for the test: they stand in a
-    /// form no rule of this check reads, so no target is proved to keep the test.
+    /// Why no target is proved to keep the test: the first problem that the rules
+    /// [`Keepers`] names report for the sources outside the trees or for the test's tree, or
+    /// that the root stands outside `crates/kestrike/src` and brings in the attribute, where
+    /// no rule of this check reads.
     Unread(Text),
 }
 
 /// `Keepers` answers which test targets of the kernel package keep a unit test that one of
 /// the package's roots declares, by the lists and the source forms that the rules of this
-/// check hold the package to: [`keepers_outside`] for a definition outside the trees, which
-/// can stand above a test of any module; [`net_library`] for `net`; and for each tree of a
+/// check hold the package to: [`keepers_outside`] for the one definition of the source root's
+/// `mod.rs`, which decides for each test outside the trees, and for a definition in any
+/// other file outside the trees, which can stand above a test of any module;
+/// [`net_library`] for `net`; and for each tree of a
 /// dedicated target [`Split::forms`], with [`Split::mount`] for a tree of `cell_unit` and
-/// [`later_roots`] for `storage`. It reads the sources outside the trees at its first test
-/// and a tree at the first test asked below it, and keeps each answer. The first read of a
+/// [`later_roots`] for `storage`. For a test of a root of the package's `src` that brings in
+/// the attribute, it reads the sources outside the trees at the first such test and a tree
+/// at the first such test asked below it, reads no tree while the sources outside the trees
+/// have a problem, and keeps each answer; for any other root it reads the root's own text
+/// alone. The first read of a
 /// tree of commands also reads every source of the package once, for the macros that
 /// [`module_below`] exempts.
+///
+/// `kept` answers by the test's name, so a file that defines a `unit_test!` and is mounted
+/// at a second place is answered there by the place and not by its definition; the check
+/// refuses such a mount inside `net` and on a keeper's own chain; elsewhere the build
+/// refuses it where the file's own `super::` paths do not resolve at the second place, and
+/// clippy's lint `duplicate_mod`, which the `workspace` lane's step `clippy` runs with
+/// warnings denied, refuses a file loaded as two modules.
 #[derive(Default)]
 pub(crate) struct Keepers {
     exempt: Exempt,

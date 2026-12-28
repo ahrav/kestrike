@@ -6119,10 +6119,21 @@ fn a_keeper_outside_the_four_trees_is_a_problem_by_name() {
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
     let net = with_net(&scratch);
-    let elsewhere = net
-        .parent()
-        .expect("the source directory")
-        .join("elsewhere");
+    let source = net.parent().expect("the source directory");
+    // The one definition of the source root's `mod.rs` decides for every test outside the trees.
+    let root = source.join("mod.rs");
+    let handing = KEEPER.replace("library_unit_test", "net_unit_test");
+    fs::write(&root, format!("#[cfg(test)]\n{handing}")).expect("the file is written");
+    assert_eq!(
+        rule(&scratch, super::outside_keepers),
+        [
+            "the unit_test! of crates/kestrike/src/mod.rs hands its tests to another macro than \
+          library_unit_test!"
+        ]
+    );
+    fs::write(&root, format!("#[cfg(test)]\n{KEEPER}")).expect("the file is written");
+    assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
+    let elsewhere = source.join("elsewhere");
     fs::create_dir(&elsewhere).expect("the directory is made");
     let keeper = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
     fs::write(elsewhere.join("kept.rs"), keeper).expect("the file is written");
