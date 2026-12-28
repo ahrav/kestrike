@@ -115,12 +115,12 @@ the cache's own owner.
   open by its owner and mode: a directory that passes both, and that the path came to name between the rule's
   read and their open, takes their records.
 
-  It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
-  it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
+  It lays once: beside an `authority` entry that stands when it looks, readable or not, or that takes the
+  name between its look and its publish, it leaves that entry as it stood and exits 1. Its publish is a
+  rename that replaces no entry, so the rule rests on that rename, whoever else writes the state directory.
+  The second `start` of a cycle so meets the record the first met, and a record lost
   between the two starts stays lost: the second open is refused `local`. Both hold for a cycle that runs its
-  steps in the order above, among commands that take the owner lock. The case cannot tell a wiped directory
-  from one whose record the cache removed, and its write replaces an entry that a writer outside the lock
-  places between its look and its write.
+  steps in the order above. The case cannot tell a wiped directory from one whose record the cache removed.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
@@ -1770,7 +1770,11 @@ exercise here ends the instance, so a value of true changes no row and leaves th
 asks nothing.
 
 The three files stand under the record's rule. `prepare` writes them only where the local source reports
-`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. `authority` is
+`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. An `authority`
+entry that takes the name between that look and the record's publish stays as it stood as well, and
+`prepare` exits 1 behind its writes of `host.key` and `assignment`. Those two writes are of the replacing
+form, which renames its file over whatever the name links: the rule holds no entry under `host.key` or
+`assignment`. `authority` is
 the last of the three writes, so a run that ends between two writes leaves no `authority`: a `start` is
 refused `local`, and the next `prepare` writes all three, under a key it draws. A run that ends inside a
 write can leave that write's staging entry; the next `prepare` then exits 1 at that file, and `wipe` clears
