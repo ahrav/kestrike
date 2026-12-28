@@ -27,8 +27,8 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, NamedCheckpoint, Namespace,
-    Reach, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
+    Ancestry, CodecError, CoveragePage, ERA, Host, Layout, MAX_ROOT_UNIT, NamedCheckpoint,
+    Namespace, Reach, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
@@ -44,7 +44,7 @@ use crate::host::recover::{Role, Sources, Tenure, recover};
 use crate::host::recover_reach_tests::{self, compared, mapped, recovered_clocked};
 use crate::host::recover_tests::{self, fresh_own, inputs, reached_over};
 use crate::host::renewal::Renewal;
-use crate::host::serve::loop_tests::ROUND_US;
+use crate::host::serve::loop_tests::{ROUND_US, end_second_use, journal_units};
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
 use crate::host::time_namespace::Source;
@@ -1884,6 +1884,19 @@ struct Round<'r, 'm> {
     reads: usize,
     /// `threaded` is true when the tenure's lane runs its jobs on the lane thread.
     threaded: bool,
+    layout: Layout,
+    once: &'r Cell<bool>,
+}
+
+impl Round<'_, '_> {
+    /// Successive rounds call [`end_second_use`] on each `write_journal_once` invocation until it returns `true` for
+    /// the tenure.
+    fn write_journal_once(&self) {
+        if !self.once.get() {
+            self.once
+                .set(end_second_use(self.control, &journal_units(&self.layout)));
+        }
+    }
 }
 
 /// A tenure must end before `turn` reaches `live + ROUNDS`.
@@ -2534,6 +2547,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         let mut free_at = 0_u64;
         let mut started = None::<Instant>;
         let pace = Cell::new(1_u64);
+        let once = Cell::new(false);
         let served = inline(|| {
             serve(
                 &gate,
@@ -2566,6 +2580,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         write_room,
                         reads,
                         threaded: held.is_some(),
+                        layout: plan.layout(),
+                        once: &once,
                     });
                     for net in &nets {
                         net.borrow_mut().advance(turn.get());
@@ -3537,6 +3553,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let (mut open, mut rest, mut cut) = (false, 0_u32, None::<Volume>);
     let mut rounds = 0_u64;
     let script = &mut |round: &mut Round<'_, '_>| {
+        round.write_journal_once();
         rounds += 1;
         if !open {
             let record = volume.shard();
@@ -4275,6 +4292,7 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
         let (mut upload, mut cut, mut rest) = (None, None::<Volume>, 0_u32);
         let mut published = 0_u32;
         let script = &mut |round: &mut Round<'_, '_>| {
+            round.write_journal_once();
             rounds += 1;
             if !open && rounds % 50 == 0 {
                 let record = volume.shard();
@@ -4467,6 +4485,7 @@ fn loaded_beside(
     let (mut began, mut ahead) = (None::<u64>, None::<u64>);
     let mut admitted = None::<u64>;
     let script = &mut |round: &mut Round<'_, '_>| {
+        round.write_journal_once();
         rounds += 1;
         let open = match stepping.threaded {
             true => began.is_some() || round.storage.with_suffix(|log| log.is_open()) == Ok(true),
@@ -4480,6 +4499,7 @@ fn loaded_beside(
         }
         let room = match admitted {
             Some(admitted) => Ok(admitted.saturating_sub(published)),
+            None if stepping.threaded && !round.storage.strayed() => Ok(u64::MAX),
             None => round.storage.with_suffix(|log| {
                 log.bound()
                     .saturating_sub(log.head() + 2 * plan.suffix.step)
@@ -4489,9 +4509,9 @@ fn loaded_beside(
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
-        // The threaded load fixes its PUT budget in the first open round with positive room and charges one unit
-        // per published PUT.
-        if stepping.threaded && admitted.is_none() {
+        // The threaded load fixes its PUT budget in the first open round on which the storage reads `strayed`, and
+        // charges one unit per published PUT.
+        if stepping.threaded && admitted.is_none() && round.storage.strayed() {
             admitted = room.ok().map(|room| published + room);
         }
         let began = *began.get_or_insert(rounds + stepping.load_after);
@@ -4920,6 +4940,7 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
     let (mut rounds, mut refused) = (0_u64, 0_u64);
     let (mut began, mut ended) = (None::<(u64, u64, u64)>, (0_u64, 0_u64));
     let script = &mut |round: &mut Round<'_, '_>| {
+        round.write_journal_once();
         rounds += 1;
         if !opened(&volume) {
             if rounds == CEILING_ROUNDS + 5_000 {
@@ -8225,6 +8246,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
         let (mut upload, mut open, mut taken) = (None, false, 0_u64);
         let mut resumed = None;
         let script = &mut |round: &mut Round<'_, '_>| {
+            round.write_journal_once();
             resumed = resumed.or(resumed_reason());
             if slow && starts() > 0 {
                 round.pace.set(SLOW);

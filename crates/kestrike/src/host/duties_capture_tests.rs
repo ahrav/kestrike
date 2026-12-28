@@ -4517,6 +4517,7 @@ fn a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open() 
 #[test]
 fn a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open() {
     staged_fresh(fresh_store(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
         let armed = Rc::clone(&unanswered.armed);
         let mut duties = capturing_on(&stage, unanswered, MemLog::default());
