@@ -1280,3 +1280,51 @@ fn a_continuing_poll_on_a_closed_volume_preempts_and_drops_nothing() {
     );
     assert_eq!(commands_since(&registry, before), Vec::<&str>::new());
 }
+
+/// The ended preempt is a command of the volume's table. While it is outstanding the volume's close reports
+/// `Draining` with that one command and the volume keeps its driver; the close that takes the preempt's completion
+/// reports `Quiesced`, and the driver is then lent.
+#[test]
+fn an_outstanding_ended_preempt_holds_the_volume_s_close_until_its_completion() {
+    use crate::storage::{QuiesceProgress, Quiesced};
+    let (storage, arena) = (super::gate_fixture::storage(), arena());
+    let record = with_ended(&[1]);
+    let (mut dev, _control, registry, _time) = serving_owner(&storage, &arena, &[ended_pair(1)]);
+    registry.borrow_mut().budget = Some(0);
+    let before = registry.borrow().log.len();
+    let _ = poll_and_reclaim(&mut dev, &record);
+    assert_eq!(
+        commands_since(&registry, before),
+        ["ended"],
+        "premise: the step submitted the ended preempt"
+    );
+    let table = dev.table_report();
+    assert_eq!(
+        (table.pending, table.abandoned),
+        (1, 0),
+        "premise: the preempt is the table's one outstanding command"
+    );
+    for close in 0..3 {
+        assert_eq!(
+            dev.close(),
+            QuiesceProgress::Draining { outstanding: 1 },
+            "close {close}: the outstanding preempt holds the close"
+        );
+        assert!(
+            dev.disk_mut().is_none(),
+            "close {close}: the volume keeps its driver"
+        );
+    }
+    registry.borrow_mut().budget = None;
+    assert_eq!(
+        dev.close(),
+        QuiesceProgress::Quiesced(Quiesced::AllReturned),
+        "the close that takes the preempt's completion ends the hold"
+    );
+    assert!(dev.disk_mut().is_some(), "the driver is lent");
+    assert_eq!(
+        commands_since(&registry, before),
+        ["ended"],
+        "the closed volume submits nothing behind the preempt"
+    );
+}
