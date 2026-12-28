@@ -2662,7 +2662,7 @@
     },
     {
      "path": "crates/kestrike/src/host/agent.rs",
-     "symbol": "fn keep_refused",
+     "symbol": "fn keep_last",
      "sha256": null
     },
     {
