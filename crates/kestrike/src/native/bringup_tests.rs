@@ -763,7 +763,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Native(libc::ENOMEM));
         }
         budget
-            .charge(POOL_CHARGES[0])
+            .charge(PacketMempool::ARENA_CHARGE)
             .map_err(MempoolError::Budget)?;
         all_free(arena, PoolKind::PacketHeader, Stage::HeaderPool);
         // SAFETY: as for the receive pool's mock: the assertion above shows every buffer of the header kind free, and the returned pool borrows the arena.
@@ -788,9 +788,9 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::PayloadPool) {
             return Err(MempoolError::Count);
         }
-        budget
-            .charge(POOL_CHARGES[1])
-            .map_err(MempoolError::Budget)?;
+        // A count of no descriptor has no size by the native pool's own function: the stage refuses it as the native pool does, ahead of its charge and of the check of the fixture's count.
+        let charge = PacketMempool::payload_charge(descriptors).ok_or(MempoolError::Count)?;
+        budget.charge(charge).map_err(MempoolError::Budget)?;
         assert_eq!(descriptors, config().descriptors);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
@@ -808,7 +808,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Kind);
         }
         budget
-            .charge(POOL_CHARGES[2])
+            .charge(PacketMempool::ARENA_CHARGE)
             .map_err(MempoolError::Budget)?;
         let mock = self.receive.take().expect("the view stage made the mock");
         // The mock is used only over the arena it was made over: its pool is the one this view holds. A mock that an earlier view stage cached over another arena is refused here, ahead of any use. The comparison of the two pools' addresses is sound because the mock's leaked state holds the anchor that owns its arena's pool records: they stay allocated at their address for as long as the mock exists, through that arena's release, so no other arena's pool can stand there.
@@ -1315,8 +1315,11 @@ pub(super) fn config() -> DataplaneConfig<'static> {
 /// What the scripted body charges the budget it is lent.
 const BODY_CHARGE: usize = 7;
 
-/// `POOL_CHARGES` lists byte charges in header, payload, and receive pool order.
-const POOL_CHARGES: [usize; 3] = [3, 5, 11];
+/// What the scripted payload pool charges for the fixture's `descriptors` descriptors: the bytes the native payload pool charges, by its own function. The scripted header and receive pools charge the native arena pool's own figure, so a scripted start charges for its three pools what a native one does.
+fn payload_charge(descriptors: u32) -> usize {
+    let charge = PacketMempool::payload_charge(descriptors);
+    charge.expect("a payload pool of at least one descriptor")
+}
 
 /// One process's scripted stages, its caller's stage and its supervisor.
 pub(super) struct Process {
@@ -1610,6 +1613,61 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     }
     let removed = std::fs::remove_dir_all(&root);
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+}
+
+/// Runs `body`, then runs test `id` again in a fresh child. The child's mode-0777 `TMPDIR` triggers the scratch-base fallback under `HOME`. Tests that compare a fixture root's parent with the checked base can therefore detect a root created under `TMPDIR`.
+///
+/// The helper removes the child's two directories once the child is reaped, whatever its outcome. Where `ExactChild::spawn` fails or `finish` returns `Outcome::Unreaped`, a process may still use them: the helper keeps both and names their root in the panic message.
+pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOnce()) {
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
+    use crate::scratch::{HOME_BASE, checked, own_dir};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let caller = std::thread::current();
+    let declared = "the test on this thread declares another ID";
+    assert_eq!(caller.name(), Some(id), "{declared}");
+    if is_child(id) {
+        report(&entered(id));
+        return body();
+    }
+    body();
+    let user = crate::bind::fixture::euid();
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    crate::bind::prepare_state_dir(&private, user).expect("premise: a private home fallback");
+    // `root` uses the fallback's canonical path, so `open` equals the level the check names on refusal.
+    let private = checked(&private, user).expect("premise: the home fallback passes the check");
+    let root = own_dir(&private, "refused-temp", 0o700);
+    let [open, stand_in] = ["open", "home"].map(|name| {
+        let dir = root.join(name);
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&dir).unwrap();
+        dir
+    });
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = checked(&open, user);
+    let env = [("TMPDIR", open.as_os_str()), ("HOME", stand_in.as_os_str())];
+    let within = Duration::from_secs(60);
+    let kept = || format!("its directories are kept at {}", root.display());
+    let started = ExactChild::spawn(id, &env);
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + within);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
+    let left = std::fs::read_dir(&open).map(Iterator::count);
+    let removed = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        refused,
+        Err(open),
+        "premise: the check refuses the child's temporary directory"
+    );
+    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    assert_eq!(
+        left.ok(),
+        Some(0),
+        "the refused temporary directory's entries"
+    );
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
 
@@ -4247,13 +4305,16 @@ fn native_state() -> PathBuf {
 #[test]
 fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
     use std::os::unix::fs::MetadataExt;
-    let state = native_state();
-    let base = crate::bind::fixture::disk_temp_base();
-    let mode = std::fs::metadata(&state).map(|entry| entry.mode());
-    let _ = std::fs::remove_dir_all(&state);
-    assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
-    let mode = mode.expect("the state directory reads");
-    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    const ID: &str = "native::bringup_tests::the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base";
+    also_under_a_refused_temporary_directory(ID, || {
+        let state = native_state();
+        let base = crate::bind::fixture::disk_temp_base();
+        let mode = std::fs::metadata(&state).map(|entry| entry.mode());
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
+        let mode = mode.expect("the state directory reads");
+        assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    });
 }
 
 /// The process's own binding through the public entry, in a child process,
@@ -4356,9 +4417,12 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
     });
 }
 
-fn charges(peers: usize) -> [usize; 4] {
+/// What a start over the fixture's dataplane with `peers` peers charges at the bring-up's stages, by the figures the scripted stages charge: the arena with its three pools, the wire, the peers' station table and the burst.
+pub(super) fn charges(peers: usize) -> [usize; 4] {
     let arena = config().arena.validate().unwrap().charge();
-    let ahead = arena + POOL_CHARGES.iter().sum::<usize>();
+    // The pools' figures are the ones the scripted stages charge: the arena pool's for the header and the receive pool, and the payload pool's for the fixture's descriptors.
+    let pools = 2 * PacketMempool::ARENA_CHARGE + payload_charge(config().descriptors);
+    let ahead = arena + pools;
     let wire = Wire::charge(peers).unwrap();
     let table = peers * size_of::<Station>();
     let translations = POOLS[0].count as usize;
@@ -4460,6 +4524,47 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
     assert_eq!(downs(&log), down);
     assert_eq!(process.unmaps(), 1);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A line the native stages note goes where their start puts the
+/// environment's native log. Stages that keep that log, as a hosted start's
+/// do, put the line at the end of the kept log and write nothing, and the
+/// start takes the line with the log. The line stands in the slot itself,
+/// behind the environment's log: a sharer of the slot that takes it once,
+/// as a supervisor does ahead of a park, has the log first and the line
+/// behind it, and the stages then have none. Stages that keep none hand the
+/// line to the write and keep nothing. Stages that wrote the line under a
+/// kept log would put it ahead of the log it stands behind and outside the
+/// rule by which their start writes that log; ones that kept it and wrote
+/// nothing where no log is kept, or dropped it, would lose the line; and
+/// ones that kept noted lines beside the slot, for their own take alone,
+/// would hand the slot's sharer the log without them.
+#[test]
+fn the_native_stages_note_a_line_in_the_kept_log_or_write_it_where_none_is_kept() {
+    let taken = |stages: &mut Native| Stages::<TestPlatform>::native_log(stages);
+    let mut written = Vec::new();
+
+    let mut keeping = Native::keeping_log();
+    keeping.note("first\n", |line| written.push(line.to_owned()));
+    keeping.note("second\n", |line| written.push(line.to_owned()));
+    assert_eq!(written, [""; 0], "a write under a kept log");
+    assert_eq!(taken(&mut keeping).as_deref(), Some("first\nsecond\n"));
+
+    let mut shared = Native::keeping_log();
+    shared.kept_log().keep("probe".to_owned());
+    shared.note("noted\n", |line| written.push(line.to_owned()));
+    assert_eq!(
+        shared.kept_log().take().as_deref(),
+        Some("probe\nnoted\n"),
+        "the slot's sharer takes the log without the noted line"
+    );
+    assert_eq!(written, [""; 0], "a write under a kept log");
+    assert_eq!(taken(&mut shared), None, "a log that goes out twice");
+
+    let mut plain = Native::default();
+    plain.note("first\n", |line| written.push(line.to_owned()));
+    assert_eq!(written, ["first\n"]);
+    assert_eq!(taken(&mut plain), None, "a line kept where no log is kept");
 }
 
 /// A start gives the port it attaches the start's writer, and a start that has none leaves the port its

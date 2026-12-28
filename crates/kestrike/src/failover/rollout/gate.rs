@@ -284,6 +284,10 @@ impl Action {
         }
     }
 
+    fn reported(&self) -> bool {
+        (self.seen).is_none_or(|(boot, sequence)| boot != [0; 16] && sequence >= 1)
+    }
+
     fn compared(&self, shard: Shard, running: Option<[u8; 32]>) -> [Option<End>; 2] {
         let own = (Some(self.host), running);
         match self.kind {
@@ -1919,6 +1923,13 @@ impl Gate {
             self.rebuilt = false;
             return Err(RebuildError::Unfit(reason));
         }
+        let unreported = (earlier.as_deref())
+            .and_then(|gate| gate.actions.iter().find(|row| !row.action.reported()))
+            .map(|row| row.action.id);
+        if let Some(id) = unreported {
+            self.rebuilt = false;
+            return Err(RebuildError::Malformed(id));
+        }
         let taken = earlier.map(|earlier| self.succeed(*earlier, now_us));
         let handed = taken.is_some();
         let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us, handed);
@@ -2266,6 +2277,9 @@ impl Gate {
             }
             let (_, _, attempts) = action.shard;
             if !action.well_formed() || action.seen.is_none() || attempts > ATTEMPTS_MAX {
+                return Err(RebuildError::Malformed(action.id));
+            }
+            if !action.reported() {
                 return Err(RebuildError::Malformed(action.id));
             }
             let logged_us = action.admitted_us;
@@ -3845,6 +3859,7 @@ impl Gate {
         self.owners.remove(&shard);
         self.kept.remove(&shard);
         self.debts.remove(&shard);
+        self.last_read.remove(&shard);
         if let Some(started) = self.wave.as_mut() {
             started.members.remove(&shard);
         }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 74 |
+| Revision | 77 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -113,6 +113,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   | The owner's entry reads check `recorded-holder` of kind `lineage` | [Step L1](#step-l1-read-the-arms-refusal) |
   | The owner's entry reads check `driver`, and the shard record states single reach | [A recorded acceptance output](#a-recorded-acceptance-output): retain the volume, open no provider case for it, and escalate to `{escalation_owner}` with the entry |
   | The owner's entry reads a check outside the nine, such as `bump` with a store label or `coverage`, or reads `entries.phase` held with no check | A check outside the nine: [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), and leave this section. No check: by the entry's labels, as the Action's last sentences state |
+  | The owner's entry reads check `host-id` | [Step H1](#step-h1-watch-the-starts-for-the-longest-run-that-was-read) |
   | The owner's entry reads one of the nine checks (`driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved`) and no row above matches | [Step D2](#step-d2-watch-the-hold-end) |
 
   Read the holding host's `entries.recovery.check`, `.attempts`, `.next` and its host part's `health`
@@ -120,7 +121,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   address or lock, or a binding other than the userspace driver (`restart::Driver`), and on a shard whose record
   states single reach also an attach error the driver returned, the acceptance record's refusal among them (the
   route below); `ready` the controller's
-  ready wait; `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
+  ready wait; `host-id` the host ID set, whose Set Features can pass the driver's limit
+  ([a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)); `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
   registrations under ended keys, with the own pair, account for every listed one, so the Report is no observation
@@ -282,6 +284,95 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record reads.
+
+## A host ID step past the driver limit
+
+A restart or a takeover held at check `host-id` behind a Host Identifier command that passed the driver's admin
+limit of 30 s (the plan's `timeout_admin_us`): the Set Features of the connect's install got no answer
+inside the limit, the connect returned its driver unready, and the sequence refused at its host ID step with
+no flip (`Check::HostId` in `failover/restart.rs`; the fencer's `connect` keeps of such a refusal that it
+is one of the host identifier). A controller that read
+back another host identifier than the one sent reads the same check, and step H1 tells the two apart by the
+next reruns.
+
+What was measured, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
+doubles behind each disable of the volume's controller that found 16 or more writes open, and 8 open writes
+showed no doubling in ten rounds. An owner's own stop makes such a disable, since it disables its controller
+at once with its writes open (`CommandTable::quiesce`): a clean stop, a withdrawal
+and a serving window that ended. A killed owner, a crash and a panic make none at their own end, and the start behind a kill
+with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. The next start's connect makes one where the dead
+owner's commands are still open at the volume by then. In rounds of a small program on two `io2` volumes of one
+host such a connect took its usual time, and the first read behind it then waited above 1 s in 43 kills, up to
+279 s: on one volume 3, 9, 23, 48, 96 and 197 s in six rounds one behind another. No owner was started in that
+state. The wait read 103 ms behind the first such stop
+and passed 30 s behind the tenth. Four readings say what follows a refusal. The owner's starts were refused
+for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
+each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. A detach and an
+attach of the volume to the same host, with the owner stopped, cleared the wait at once: the three waits
+behind one read 92, 195 and 321 ms. A second host attached the same volume 65 times, each in 96 to 127 ms,
+while the first host's starts were refused, so a standby takes over with no wait. And the volume keeps what
+the stops left: a minute between two rounds did not lessen the next round's wait, and a volume that had been
+refused once was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
+
+The detach is a reading of the wait alone: no start was read to serve behind it, and no step of this section
+orders one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
+detach, to end the holder's registration and the reservation it held
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The owner's attachment is the
+volume's last one wherever no other host is attached, as on a shard with no standby. The start behind such a
+detach passes its host ID step, reads nobody holding at its first Report and parks with check `unheld`. The
+service has no exit from that park, and its operator exit reads `TBD - BLOCKS EXECUTION`
+([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). A detach
+can so turn a hold that ended by itself in six runs of six into a shard that no start serves.
+
+### Step H1: Watch the starts for the longest run that was read
+
+- **Effect:** READ-ONLY
+- **Precondition:** [step D1](#step-d1-read-the-hold) read the owner's entry with check `host-id` and next `hold`.
+- **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
+  active volume, as step D1 read them.
+- **Action:** read the owner's entry on each report for 288 s behind the first refusal. The supervisor starts
+  each rerun by itself, 1 to 8 s behind the refusal, and a rerun that refuses again does so 30 s or more behind
+  its start. An entry that reads `serving` shows a start that came through with no act, and the hold is over.
+  An entry that still reads `host-id` past the 288 s goes to
+  [step H2](#step-h2-escalate-with-the-owners-unit-running). Where the record names a standby on another host, the
+  host's health bit reads false from the rerun's `Starting` status, and the standby's takeover ends the hold
+  with no act of this procedure and meets no wait
+  ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)).
+- **Expected invariant:** the volume stays active and retained, and `E` stands, since the refusal comes ahead
+  of the bump.
+- **Timeout:** 288 s behind the first refusal, the longest of the six runs that were read.
+- **Deviation:** the entry reads another check on a rerun: route that check by step D1's table. The shard
+  record names another owner at a later `E`: a takeover ended the hold; record the successor and stop.
+- **Retry or reconcile:** the reads may repeat.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the entries read, each with its time behind the first refusal.
+
+### Step H2: Escalate with the owner's unit running
+
+- **Effect:** READ-ONLY
+- **Precondition:** step H1 read `host-id` past 288 s behind the first refusal, and no standby took over.
+- **Target proof:** the shard record, read again at this step: it names that host owner of that active volume
+  at the generation and the `E` that step H1 read.
+- **Action:** escalate to `{escalation_owner}` with the entries of step H1, and keep the owner's unit running:
+  the supervisor starts a rerun behind each refusal, and each such start may still come through, since no
+  bound of the wait is known. Order no detach of the volume: on a volume with no other attachment a detach
+  ends the owner's registration, and the start behind it parks with check `unheld`
+  ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). Then read
+  whether another host stands enrolled for the shard, since a takeover meets no wait: the shard record's
+  standby and the shard's row in `status.json` (`state`, `blocker`, `target`), as
+  [RB-blocker step H1](RB-blocker.md#step-h1-read-the-holds-cause-and-the-standbys-readiness) reads them. A
+  standby named on another host ends the hold by its takeover, and a row that reads `Enrolling` shows a
+  standby's enrollment under way. A record with no standby and a row with no enrollment leave the owner's
+  starts as the one end of the hold: name that in the escalation.
+- **Expected invariant:** the volume stays active, retained and attached to the owner's host, and this step
+  changes no record and no attachment. A standby's enrollment and a takeover write the records by themselves.
+- **Timeout:** none.
+- **Deviation:** the owner's entry reads `serving` on a later report: a start came through, and the hold is
+  over; record its time behind the first refusal. The shard record names another owner at a later `E`: a
+  takeover ended the hold; record the successor and stop.
+- **Retry or reconcile:** the reads may repeat.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the escalation, the shard record and the row read.
 
 ## The lineage arm refused
 

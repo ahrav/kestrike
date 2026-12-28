@@ -20,7 +20,9 @@ use crate::hit_gate::run_support::{Arranged, EPISODE, client_named, text as gate
 use crate::hit_gate::test_support::{
     CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, repeated, top,
 };
-use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document, render};
+use crate::hit_gate::{
+    Form, Lane, ObligationIds, READ_LIMIT, Refusal, parse_unique, read_document, read_file, render,
+};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::binding::tests::COMMIT;
@@ -37,7 +39,9 @@ use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, held, holding, id_at, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
-use crate::measurement_frame::test_support::{Opens, counts, items, members, shell_word};
+use crate::measurement_frame::test_support::{
+    Opens, counts, items, members, padded_key, shell_word,
+};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
@@ -2742,4 +2746,94 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         b"earlier\n"
     );
     assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+}
+
+/// The decode of a target's cell key that finds no room ends `report` as a failed reservation of
+/// the campaign's JSON parse does: exit 2, the refusal line with an empty sentence, and the earlier
+/// receipt as it stood. The campaign's policy pin stands above the last version whose ids leave the
+/// target out, so its id takes the key's term and the decode stands ahead of every receipt. The
+/// preflight reads and parses this fixture's campaign file under the same limit, which rules out
+/// the parse of the file, the other failure that prints this line; it rules out no later fault.
+/// With room the padded key names the same term, so the id stands, and the cited receipt holds no
+/// such cell.
+#[test]
+fn a_target_whose_cell_key_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let mut twin = Twin::new(&valued(regressing));
+    let campaign = twin.scratch.0.join("campaign.json");
+    let mut args = twin.staged("report");
+    args.extend(["--output".into(), twin.receipt().into()]);
+    let mut sources = twin.tree.sources();
+    let mut limited_run = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(UNFIT_LIMIT, || {
+            command(
+                &top(),
+                &args,
+                &mut sources,
+                &mut standing,
+                &mut out,
+                &mut err,
+            )
+        });
+        (exit, out, String::from_utf8(err).expect("UTF-8"))
+    };
+    assert_eq!(
+        limited_run(),
+        (1, Vec::new(), String::new()),
+        "the campaign as built is reported under the limit"
+    );
+    let padded = padded_key(&TARGET);
+    object(at_mut(&mut twin.campaign.value, "target")).insert("cell", word(&padded));
+    replaced(&campaign, json::line(&twin.campaign.value).as_bytes());
+    replaced(&twin.receipt(), b"earlier\n");
+    let read = limited(UNFIT_LIMIT, || {
+        let data = read_file(&campaign, Form::Text, &Text::from("campaign"), None)?;
+        parse_unique(&data, &Text::from("campaign")).map(|_| data)
+    });
+    let Ok(data) = read else {
+        panic!("the read and the parse of the padded campaign fit under the limit");
+    };
+    let (exit, out, err) = limited_run();
+    assert!(
+        exit == 2 && out.is_empty() && err == "measurement-frame: refused: \n",
+        "under the limit: exit {exit}, {} bytes of standard output, {} of standard error",
+        out.len(),
+        err.len()
+    );
+    let kept = std::fs::read(twin.receipt()).expect("the receipt reads");
+    assert!(
+        kept == b"earlier\n",
+        "the earlier receipt changed and holds {} bytes",
+        kept.len()
+    );
+    let entries = ["campaign.json", "receipt.json", "records"];
+    assert_eq!(names(&twin.scratch.0), entries);
+    let whole = ran_by(&args, &mut twin.tree.sources(), &mut standing);
+    assert!(
+        whole.exit == 1 && whole.out.is_empty() && whole.err.is_empty(),
+        "with room: exit {}, {} bytes of standard output, {} of standard error",
+        whole.exit,
+        whole.out.len(),
+        whole.err.len()
+    );
+    assert_eq!(names(&twin.scratch.0), entries);
+    let receipt = twin.read_receipt();
+    assert_eq!(
+        at(&receipt, "campaign_sha256"),
+        &word(&hexdigest(&data)),
+        "the receipt is the padded campaign's"
+    );
+    let id_reason = Text::from("the campaign id is not ");
+    assert!(
+        !items(at(&receipt, "reasons"))
+            .iter()
+            .any(|reason| string(reason).starts_with(&id_reason)),
+        "the padded key names the term the id was built from"
+    );
+    let absent = word(&format!("the target receipt holds no cell {padded}"));
+    let ticket = at(at(&receipt, "comparison"), "ticket");
+    assert!(
+        items(at(ticket, "reasons")).contains(&absent),
+        "the ticket names the padded cell as one the target receipt lacks"
+    );
 }

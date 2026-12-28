@@ -632,7 +632,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         }
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 
@@ -1216,6 +1216,8 @@ fn cell<'a, 'l>(
         cycle: 1,
         bytes: BYTES,
         depth: QUEUE,
+        tick: super::super::TICK,
+        bounded: false,
         budget: owner::ENGINE_BUDGET,
         unstopped: false,
         io: None,

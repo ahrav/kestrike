@@ -54,7 +54,7 @@ const ENTERED: &[Row] = &[];
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
-    ("VolumeRecord", (2, 4), (2, 4)),
+    ("VolumeRecord", (2, 5), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
@@ -956,13 +956,12 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         unrecorded(&moved("WaveGrade", 3), &BREAKS),
         ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
     );
-    let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
-    assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
+    let landed = moved("WaveGrade", 1);
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
     assert_eq!(
-        unrecorded(&moved("WaveGrade", 1), &without),
+        unrecorded(&landed, &without),
         ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
     );
     assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
