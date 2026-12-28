@@ -1416,25 +1416,39 @@ pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Re
     (Plan::starting(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
 }
 
+/// The reader's end of a composition's asks: each ask carries its number, and the answer carries it back.
 pub struct Reader {
-    asks: Receiver<()>,
-    told: SyncSender<Result<(), String>>,
+    asks: Receiver<u64>,
+    told: SyncSender<(u64, Result<(), String>)>,
 }
 
 impl Reader {
+    const UNWOUND: &str = "the judgment of the configuration unwound";
+
+    /// Answers each ask with `judge`'s judgment until the composition is dropped. A judgment that unwinds is
+    /// answered as a refusal, and the reader takes the next ask.
     pub fn run(self, mut judge: impl FnMut() -> Result<(), String>) {
-        while self.asks.recv().is_ok() && self.told.send(judge()).is_ok() {}
+        while let Ok(ask) = self.asks.recv() {
+            let judged = crate::storage::contain(&mut judge);
+            let judged = judged.unwrap_or_else(|_| Err(Self::UNWOUND.to_owned()));
+            if self.told.send((ask, judged)).is_err() {
+                return;
+            }
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn answer(&self, judge: impl FnOnce() -> Result<(), String>) -> bool {
-        self.asks.try_recv().is_ok() && self.told.try_send(judge()).is_ok()
+        (self.asks.try_recv()).is_ok_and(|ask| self.told.try_send((ask, judge())).is_ok())
     }
 }
 
 struct Asking {
-    asks: SyncSender<()>,
-    told: Receiver<Result<(), String>>,
+    asks: SyncSender<u64>,
+    told: Receiver<(u64, Result<(), String>)>,
+    /// The number of the ask that stands. [`Asking::dropped`] raises it, and an answer to another number is no
+    /// judgment of the ask that stands.
+    ask: u64,
     outstanding: bool,
     taken: bool,
     last: Option<Result<(), String>>,
@@ -1446,7 +1460,7 @@ impl Asking {
 
     fn filed(&mut self, again: bool) -> Filed {
         let arrived = match self.told.try_recv() {
-            Ok(judged) => Some(judged),
+            Ok((ask, judged)) => (ask == self.ask).then_some(judged),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err(Self::ENDED.to_owned())),
         };
@@ -1455,9 +1469,11 @@ impl Asking {
         }
         if again && !self.taken {
             if !self.outstanding {
-                match self.asks.try_send(()) {
-                    Ok(()) | Err(TrySendError::Full(())) => self.outstanding = true,
-                    Err(TrySendError::Disconnected(())) => {
+                match self.asks.try_send(self.ask) {
+                    Ok(()) => self.outstanding = true,
+                    // The reader has not taken an earlier ask: a later call sends this one.
+                    Err(TrySendError::Full(_)) => {}
+                    Err(TrySendError::Disconnected(_)) => {
                         return Filed::Refused(Self::ENDED.to_owned());
                     }
                 }
@@ -1470,6 +1486,13 @@ impl Asking {
             Some(Err(words)) => Filed::Refused(words.clone()),
             None => Filed::Refused(Self::UNREAD.to_owned()),
         }
+    }
+
+    /// Drops the ask that stands and the judgment held for it: the next ask takes the next number, so the
+    /// reader's answer to the dropped one is taken by no later call.
+    fn dropped(&mut self) {
+        self.ask = self.ask.wrapping_add(1);
+        (self.outstanding, self.taken, self.last) = (false, false, None);
     }
 }
 
@@ -1502,6 +1525,7 @@ impl Hosted {
         self.file = Some(Asking {
             asks,
             told: tells,
+            ask: 0,
             outstanding: false,
             taken: false,
             last: None,
@@ -1577,6 +1601,12 @@ impl Composes for Next {
 
     fn filed(&mut self, again: bool) -> Filed {
         (self.hosted.file.as_mut()).map_or(Filed::Admitted, |file| file.filed(again))
+    }
+
+    fn unasked(&mut self) {
+        if let Some(file) = self.hosted.file.as_mut() {
+            file.dropped();
+        }
     }
 }
 

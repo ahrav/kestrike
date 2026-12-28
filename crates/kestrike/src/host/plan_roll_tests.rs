@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    ALLOWANCE, JUDGE, LAB, LINES, Plan, READS, READS_FROM, REFUSED, Round, Stepping, Volume, WORDS,
-    configured, cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on, put,
-    single_reach_served, six_keys, tenure, tenure_by_margin, tenure_under,
+    ALLOWANCE, JUDGE, LAB, LINES, Plan, READER, READS, READS_FROM, REFUSED, Round, Stepping,
+    Volume, WORDS, configured, cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on,
+    put, single_reach_served, six_keys, tenure, tenure_by_margin, tenure_under,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
@@ -24,9 +24,11 @@ use crate::host::duties::roll_tests;
 use crate::host::fencer_tests::shared_table;
 use crate::host::plan::judged;
 use crate::host::recover::Role;
+use crate::host::recover_reach_tests::mapped;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
+use crate::storage::store::sim::Arm;
 use crate::storage::{AttachError, StartRefusal};
 
 const KEYS: u64 = 1_000;
@@ -573,6 +575,162 @@ fn a_roll_waits_for_the_reader_s_judgment_and_a_reader_that_ended_holds_it() {
         Some("the reader of the configuration ended")
     );
 }
+
+/// A judgment admits the roll that asked for it and no later one. The roll asks, the store goes away for a
+/// second, and the reader answers in that second that the file is good. The file then changes, and the store
+/// answers again. The roll asks again, and is held with the changed file's words: duties that took the first
+/// answer behind the gap start a roll whose next start refuses its file.
+#[test]
+fn a_judgment_that_arrived_while_the_store_was_away_admits_no_roll_and_the_roll_asks_again() {
+    const CHANGED: &str = "the file changed behind its first read";
+    let (away_from, answers_from) = (LEAST_US + 1_000_000, LEAST_US + 1_300_000);
+    let (changes_at, back_at) = (LEAST_US + 1_600_000, LEAST_US + 2_000_000);
+    JUDGE.set(Some(Box::new(move |now| match now < changes_at {
+        true => Ok(()),
+        false => Err(CHANGED.to_owned()),
+    })));
+    READS_FROM.set(answers_from);
+    let (plan, bytes, volume) = no_standby_named();
+    let mut away = None::<bool>;
+    let mut first_read = None::<u64>;
+    let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+        let outage = &mut |round: &mut Round<'_, '_>| {
+            match away {
+                None if round.now >= away_from => {
+                    (0..100_000).for_each(|_| volume.store.schedule(Arm::Unavailable));
+                    away = Some(true);
+                }
+                Some(true) if round.now >= back_at => {
+                    volume.store.0.borrow_mut().unschedule();
+                    away = Some(false);
+                }
+                _ => {}
+            }
+            let (read_at, reads) = READS.get();
+            if reads == 1 {
+                first_read.get_or_insert(read_at);
+            }
+            // The stream's script reads the shard record through the store, so it rests while the store is away.
+            if away != Some(true) {
+                script(round);
+            }
+        };
+        tenure_under(&plan, bytes, (Role::Fresh, &volume), (1, Some(LAB)), outage).0
+    };
+    let until = (Cut::At(LEAST_US + 5_000_000), 1);
+    let left = stream_of(KEYS, &volume, (0, 1), until, run);
+    assert_eq!(left.exit, Exit::Stopped);
+    let first_read = first_read.expect("premise: the reader answered the first ask");
+    assert!(
+        (answers_from..changes_at).contains(&first_read) && away == Some(false),
+        "premise: the first answer came while the store was away and ahead of the change: {first_read}"
+    );
+    assert_eq!(
+        (left.started.len(), left.first_start_us),
+        (0, None),
+        "no roll starts on the judgment from before the gap"
+    );
+    assert_eq!(REFUSED.get(), Some(StartRefusal::File));
+    assert_eq!(WORDS.take().as_deref(), Some(CHANGED));
+    let (_, reads) = READS.get();
+    assert!(reads >= 2, "the roll asked again behind the gap: {reads}");
+}
+
+/// A reader whose judgment unwinds tells that judgment as a refusal and answers the next ask. A reader that
+/// ends with the unwind answers every later ask as ended, also behind a corrected file.
+#[test]
+fn a_reader_whose_judgment_unwinds_tells_it_as_a_refusal_and_answers_the_next_ask() {
+    use std::time::{Duration, Instant};
+
+    use crate::host::duties::{Composes, Filed};
+    use crate::host::plan::Next;
+
+    JUDGE.set(Some(Box::new(|_| Ok(()))));
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let mut next = Next::of(&plan, super::hosted(&plan, &Rc::default()));
+    let reader = READER.take().expect("the composition's reader");
+    let mut judgments = 0_u32;
+    let reading = std::thread::spawn(move || {
+        reader.run(|| {
+            judgments += 1;
+            assert!(judgments > 1, "the first judgment unwinds");
+            Ok(())
+        });
+    });
+    let mut judged = || {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            match next.filed(true) {
+                Filed::Awaited if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                filed => return filed,
+            }
+        }
+    };
+    let unwound = "the judgment of the configuration unwound".to_owned();
+    assert_eq!(judged(), Filed::Refused(unwound));
+    assert_eq!(judged(), Filed::Admitted);
+    drop(next);
+    reading
+        .join()
+        .expect("the reader ends with its composition");
+}
+
+/// The reader judges the next start's file by the start's own rule on the owner's mapped device. A file of 6
+/// keys over 16 MiB plans with no mapped device and is refused on a local NVMe disk, whose plan holds more
+/// PUTs. A reader that judges on that disk holds the roll with the start's words, and one that judges with no
+/// device lets the roll go, toward a start that refuses the file.
+#[test]
+fn a_file_that_a_start_on_the_mapped_device_refuses_holds_the_roll_of_a_reader_that_judges_on_it() {
+    let scratch = Scratch::new("next-start");
+    let small = edited(&planned_file(), "volume_bytes", Some("16777216"));
+    let small = edited(&small, "keys_max", Some("6"));
+    let path = scratch.file("owner.conf", small.as_bytes(), 0o600);
+    let nvme = mapped(DeviceKind::Nvme);
+    let config = Config::load(&path).expect("the loader takes the file");
+    let start = |mapped| Plan::starting(&config, cpus(), mapped).map(drop);
+    assert_eq!(
+        start(None).map_err(|refused| refused.to_string()),
+        Ok(()),
+        "premise: a start with no mapped device takes the file"
+    );
+    let refused = start(Some(&nvme)).expect_err("premise: a start on the disk refuses the file");
+    let refused = refused.to_string();
+    assert!(
+        refused.starts_with("the values of volume_bytes, keys_max, object_bytes are refused"),
+        "{refused}"
+    );
+    let (file, on) = (path.clone(), nvme.clone());
+    JUDGE.set(Some(Box::new(move |_| judged(&file, cpus(), Some(&on)))));
+    let (plan, bytes, volume) = no_standby_named();
+    let until = (Cut::At(LEAST_US + 5_000_000), false);
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), until);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(
+        (left.started.len(), left.first_start_us),
+        (0, None),
+        "no roll starts over a file that the start on the mapped device refuses"
+    );
+    assert_eq!(REFUSED.get(), Some(StartRefusal::File));
+    assert_eq!(WORDS.take(), Some(refused));
+
+    judging(path);
+    let (plan, bytes, volume) = no_standby_named();
+    let left = stream(
+        &plan,
+        bytes,
+        (Role::Fresh, &volume),
+        (0, 1),
+        (Cut::Never, false),
+    );
+    assert_eq!(
+        left.exit,
+        Exit::Rerun(Rerun::Planned),
+        "a reader that judges with no device admits the file"
+    );
+}
+
 #[test]
 fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_roll_and_restarts_warm()
  {
