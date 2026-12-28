@@ -380,7 +380,7 @@ fn the_entries_of_a_filled_page_leave_with_the_next_move_while_the_page_reads_cl
         coverage.insert((*key, interval(1, 1)));
     }
     assert!(coverage.saturated[0], "301 entries pass a page of 300");
-    let table = coverage.slots.as_ptr();
+    let (table, groups) = (coverage.slots.as_ptr(), coverage.control.len());
     let mut others = 0;
     while coverage.slots.as_ptr() == table || coverage.full_slots().count() != coverage.full {
         assert!(others < 4_096, "the move that follows the fill has no end");
@@ -388,6 +388,11 @@ fn the_entries_of_a_filled_page_leave_with_the_next_move_while_the_page_reads_cl
         let page = 1 + others % (MANY.get() - 1);
         coverage.insert((key_among(&mut rng, MANY, page), interval(1, 1)));
         others += 1;
+        assert!(
+            coverage.control.len() >= groups,
+            "insert {others}: a table of {} groups replaced the table of {groups}",
+            coverage.control.len()
+        );
         let placed = coverage.full_slots().count().saturating_sub(before);
         assert!(placed <= 65, "insert {others} placed {placed} entries");
         for key in [filled[0], filled[300], key_among(&mut rng, MANY, 0)] {
@@ -874,6 +879,93 @@ fn a_move_releases_the_draining_slots_where_they_stand() {
         capacities.len() == 2 && capacities[1] <= 4096,
         "one release at 512 copied groups: {capacities:?}"
     );
+}
+
+#[test]
+fn a_same_size_move_that_takes_new_entries_places_at_most_sixty_four_moved_entries_beside_each() {
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0007);
+    let mut coverage = Coverage::new(MANY, limits);
+    for n in 0..448u16 {
+        let page = if n < 2 { 0 } else { 1 + n % 63 };
+        coverage.insert((key_among(&mut rng, MANY, page), interval(1, 1)));
+    }
+    let saturated = CoveragePage {
+        saturated: true,
+        ..CoveragePage::default()
+    };
+    assert!(coverage.absorb(0, &saturated));
+    assert!(
+        coverage.control.len() == 64
+            && coverage.old.control.is_empty()
+            && (coverage.full, coverage.deleted) == (446, 2),
+        "premise: 446 held entries and two deleted slots fill 64 groups to their limit, with no move in progress"
+    );
+    let mut inserts = 0;
+    loop {
+        let (table, before) = (coverage.slots.as_ptr(), coverage.full_slots().count());
+        coverage.insert((key_among(&mut rng, MANY, 1 + inserts % 63), interval(1, 1)));
+        inserts += 1;
+        let after = coverage.full_slots().count();
+        let placed = if coverage.slots.as_ptr() == table {
+            after - before
+        } else {
+            after
+        };
+        assert!(placed <= 65, "insert {inserts} placed {placed} entries");
+        assert_eq!(
+            coverage.control.len(),
+            64,
+            "insert {inserts}: the move runs in a table of the old one's 64 groups"
+        );
+        if coverage.old.control.is_empty() {
+            break;
+        }
+    }
+    assert!(inserts > 1, "the move ended at its first entry");
+    assert_eq!(coverage.entries().len(), 446 + usize::from(inserts));
+}
+
+#[test]
+fn a_reservation_of_several_entries_that_arrives_while_a_move_runs_keeps_every_entry_held() {
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0008);
+    let mut coverage = Coverage::new(MANY, limits);
+    let mut held: Vec<Entry> = (0..452u16)
+        .map(|n| (key_among(&mut rng, MANY, 1 + n % 63), interval(1, 1)))
+        .collect();
+    for &entry in &held {
+        coverage.insert(entry);
+    }
+    assert!(
+        coverage.control.len() == 128 && coverage.old.slots.len() == 60 * 8,
+        "premise: the table of 64 groups drains, 60 of them still held"
+    );
+    let arriving: Vec<Entry> = (0..500)
+        .map(|_| (key_among(&mut rng, MANY, 0), interval(1, 1)))
+        .collect();
+    let page = CoveragePage {
+        entries: encode_entries(&arriving),
+        ..CoveragePage::default()
+    };
+    assert!(coverage.absorb(0, &page));
+    assert_eq!(
+        coverage.control.len(),
+        256,
+        "952 entries pass the 896 that 128 groups hold within seven eighths"
+    );
+    held.extend(&arriving);
+    held.sort_unstable();
+    assert_eq!(coverage.entries(), held);
+    for (key, _) in &held {
+        assert!(coverage.covers(key, CacheVersion(1)));
+    }
 }
 
 /// `decoded_merge` replaces the key's intervals contained in the maximal run with the run itself.
