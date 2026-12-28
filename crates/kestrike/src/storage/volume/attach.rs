@@ -2094,6 +2094,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.table.tokens()
     }
 
+    /// The work of one poll, the table depth, the write share and the bound on open writes this volume runs under.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn run_bounds(&self) -> (TickConfig, u32, u32, u32) {
+        let depth = self.tokens.len() as u32;
+        (self.tick, depth, self.write_commands, self.open_writes)
+    }
+
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn table_mut(&mut self) -> &mut CommandTable<'a, D> {
         &mut self.table

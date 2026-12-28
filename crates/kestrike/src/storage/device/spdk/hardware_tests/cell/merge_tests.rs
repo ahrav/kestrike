@@ -97,6 +97,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
+        concurrency: 2,
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -2861,7 +2862,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 49] = [
+const RECORD_KEYS: [&str; 51] = [
     "form",
     "run",
     "cycle",
@@ -2906,6 +2907,8 @@ const RECORD_KEYS: [&str; 49] = [
     "clock",
     "clock_cause",
     "shape_selected",
+    "shape_run",
+    "shape_product",
     "compare",
     "pool_bytes",
     "concurrency",
@@ -5126,6 +5129,8 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
         "hugepages",
         "clock_cause",
         "shape_selected",
+        "shape_run",
+        "shape_product",
     ];
     let phase = [
         "phase",
@@ -7220,6 +7225,11 @@ fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
     drop(counted);
     let refusal = form_refused("concurrency", json!(0));
     assert!(refusal.ends_with(other), "no request in flight: {refusal}");
+    let refusal = form_refused("concurrency", Value::Null);
+    assert!(
+        refusal.ends_with(other),
+        "no count beside exit 0: {refusal}"
+    );
     let refusal = form_refused("pool_bytes", json!(1_u64 << 31));
     assert!(
         refusal.ends_with(other),

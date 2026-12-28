@@ -197,7 +197,8 @@ one unit begins a phase before another unit ended the phase ahead of it; and a m
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
 The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
-cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause and shape_selected; for each phase and
+cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
+shape_product; for each phase and
 unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
@@ -852,10 +853,15 @@ struct Record {
     clock_cause: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape_selected: Option<bool>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
     compare: String,
     #[serde(deserialize_with = "stated")]
     pool_bytes: Option<u64>,
-    concurrency: u32,
+    #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
     phases: Vec<String>,
     journal: String,
     cpus: Keyed<Owned>,
@@ -927,6 +933,10 @@ struct MergedUnit {
     clock_cause: Option<String>,
     #[serde(rename = "shape_selected", deserialize_with = "stated")]
     _shape_selected: Option<bool>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -1342,6 +1352,8 @@ impl Shaped {
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join.unwrap_or(0),
+            read_buffers: None,
+            write_buffers: None,
         }
     }
 
@@ -1455,7 +1467,7 @@ impl Record {
             && paired(&self.class, &self.compare)
             && trusted(&self.class, &self.clock)
             && drawn(&self.compare, self.pool_bytes)
-            && self.concurrency > 0
+            && self.concurrency.is_some_and(|slots| slots > 0)
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),
@@ -1954,6 +1966,8 @@ pub(crate) fn record(
             "hugepages": unit.record["hugepages"],
             "clock_cause": unit.record["clock_cause"],
             "shape_selected": unit.record["shape_selected"],
+            "shape_run": unit.record["shape_run"],
+            "shape_product": unit.record["shape_product"],
         })
     });
     record.insert("units".to_owned(), Value::Array(each.collect()));

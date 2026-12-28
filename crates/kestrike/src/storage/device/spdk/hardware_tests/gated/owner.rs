@@ -97,6 +97,7 @@ use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::device::ShapeHeld;
 use crate::storage::device::spdk::connect::{
     Compared, ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
@@ -470,7 +471,10 @@ pub(crate) fn shaped<'a, R: CellRig<'a>>(
     storage: &Stored,
 ) -> Result<(R::Disk, Attacher), Refused> {
     let depth = rig.planner().table_depth;
-    match AttachShape::admit_granted(storage, rig.arena(), &disk, depth) {
+    let held = ShapeHeld::of(storage, rig.arena());
+    let kind = disk.attach_facts().map(|facts| facts.kind);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    match AttachShape::admit_derived(&held, driver, kind, depth, &sizing::grant()) {
         Ok(_) => Ok((disk, attacher)),
         Err(refusal) => {
             let refused = Refused {

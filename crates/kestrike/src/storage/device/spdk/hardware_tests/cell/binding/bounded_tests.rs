@@ -53,6 +53,8 @@ fn drawn(bounded: bool) -> (ServingAuthority, ReservationLimits) {
         cycle: 1,
         bytes: 0,
         depth: DEPTH,
+        tick: TICK,
+        bounded: false,
         budget: 0,
         unstopped: false,
         io: None,

@@ -13,8 +13,8 @@ use super::clocked::{Clocked, Clocks};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
-    open, stop, warm_reads_peak, zero, zero_held,
+    Attach, CellRig, Cut, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle, open, stop,
+    warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -60,6 +60,7 @@ pub(crate) struct Ran {
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
     pub(crate) busy: Vec<(&'static str, Busy)>,
+    pub(crate) concurrency: u32,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -711,8 +712,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if self.step.is_none() {
             return Ok(tenure);
         }
-        let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
+        let mut out = Vec::with_capacity(super::binding::events(volume));
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
         live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }
@@ -1130,6 +1131,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
+            concurrency: plan.shape.concurrency,
             cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
@@ -1167,6 +1169,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         written: runner.written,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
+        concurrency: plan.shape.concurrency,
         cut,
     }
 }

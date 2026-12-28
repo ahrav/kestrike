@@ -566,6 +566,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let (volume, marks) = tenure.parts();
         let (commands, members) = super::binding::payload_written(&volume.report());
         let begun = Written { commands, members };
+        let events = Vec::with_capacity(super::binding::events(volume));
         Some(Self {
             rig,
             storage,
@@ -580,7 +581,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             drained: Drained::default(),
             begun,
             settling: Vec::new(),
-            events: Vec::with_capacity(16),
+            events,
             departed: true,
             staged: 0,
             staged_limit: STAGED_LIMIT,

@@ -10,7 +10,7 @@ use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 use super::super::super::native::Native;
-use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
+use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
     Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
 };
@@ -35,7 +35,7 @@ use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
     AttachFacts, AttachShape, BufferArena, Disk, EngineBudget, PoolKind, QueueGrant, QuiesceStatus,
-    ReadEvent, ReservationLimits, ServingAuthority, Storage, Volume,
+    ReadEvent, ReservationLimits, ServingAuthority, Storage, TickConfig, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -239,6 +239,13 @@ pub(crate) fn io_shape(
         "reservation_commands": reservation_commands,
         "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
     })
+}
+
+/// `polled` states in `io` the commands that one storage poll of the attach submits and takes.
+pub(crate) fn polled(mut io: serde_json::Value, tick: TickConfig) -> serde_json::Value {
+    io["submit_burst"] = serde_json::json!(tick.submit_burst);
+    io["terminal_burst"] = serde_json::json!(tick.terminal_burst);
+    io
 }
 
 pub(crate) fn noted(step: &str, detail: &dyn std::fmt::Debug) {
@@ -651,6 +658,8 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
@@ -701,6 +710,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            tick: self.tick,
+            bounded: self.bounded,
             budget: self.budget,
             unstopped: false,
             io: None,
@@ -779,6 +790,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
@@ -1016,7 +1029,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     fn planner(&self) -> Planner {
         Planner {
             table_depth: self.depth,
-            tick: TICK,
+            tick: self.tick,
             budget: self.budget,
         }
     }
@@ -1060,7 +1073,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        let io = io_shape(storage, self.arena, table_depth, reserved);
+        let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
         let (io, short) = queued(io, granted(disk.attach_facts()));
         self.io = Some(io);
         if short {
@@ -1078,7 +1091,12 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             tick,
             &mut budget,
         ) {
-            Ok(volume) => Ok(volume),
+            Ok(mut volume) => {
+                if self.bounded {
+                    super::binding::bounded(&mut volume);
+                }
+                Ok(volume)
+            }
             Err((error, disk)) => {
                 let _ = self.stop_driver(disk);
                 Err(Refused::new(variant(&error)))

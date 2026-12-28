@@ -254,7 +254,7 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     };
     let product = Record::selected("ebs").unwrap();
     assert_eq!(selected(product.clone()), Some(true));
-    let members = serde_json::json!(product.unwrap().values());
+    let members = binding::selected("ebs").unwrap();
     for (member, other) in [("read_commands", 9), ("read_ahead", 1), ("table_depth", 17)] {
         let mut changed = members.clone();
         changed[member] = other.into();
@@ -275,6 +275,62 @@ fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
     let (_, nvme) = crate::host::plan::planned_shape("nvme");
     let counts = (nvme.table_depth, nvme.read_ops, nvme.read_commands);
     assert_eq!(counts, (96, 72, 72));
+}
+
+#[test]
+fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_own_as_equal_objects() {
+    use super::clocked::Clocked;
+    use super::owner::CellRig;
+    use super::shape::Record;
+    use crate::storage::volume_fixture::{TICK, facts_for};
+    use crate::storage::{AttachFacts, QueueGrant};
+    fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
+        let (kind, shape) = crate::host::plan::planned_shape(word);
+        let mut facts = facts_for(capacity, shape.buffer_bytes);
+        facts.kind = kind;
+        facts.identify.grant(QueueGrant {
+            entries: 128,
+            commands: 96,
+            pairs: crate::storage::AttachShape::queue_pairs(kind),
+        });
+        Some(facts)
+    }
+    let compared = |word: &str, change: &dyn Fn(&mut Sim<'_>)| {
+        let mut shape = plan().shape;
+        shape.record = Record::selected(word).unwrap();
+        let arena = shape.cell_arena(TestPlatform::heap(4096));
+        let storage = shape.storage(false).unwrap();
+        let mut rig = Sim::shaped(&arena, &shape);
+        rig.facts = Some(match word {
+            "nvme" => |capacity| facts_of("nvme", capacity),
+            "hdd" => |capacity| facts_of("hdd", capacity),
+            _ => |capacity| facts_of("ebs", capacity),
+        });
+        change(&mut rig);
+        let clocks = Clocks::scripted();
+        let mut clocked = Clocked::over(&mut rig, &clocks);
+        let authority = clocked.authority().unwrap();
+        let volume = clocked.try_attach(&storage, authority).unwrap();
+        super::owner::shut(&mut clocked, volume).unwrap();
+        clocks.compared().expect("both objects")
+    };
+    for word in ["ebs", "nvme", "hdd"] {
+        let (ran, product) = compared(word, &|_| ());
+        assert_eq!(ran, product, "{word}");
+        let (ran, product) = compared(word, &|rig| rig.bounded = false);
+        assert_ne!(ran["open_writes"], product["open_writes"], "{word}");
+        let (ran, product) = compared(word, &|rig| rig.tick.submit_burst = 1);
+        assert_ne!(ran["submit_burst"], product["submit_burst"], "{word}");
+    }
+    let (ran, product) = compared("nvme", &|rig| rig.tick = TICK);
+    assert_ne!(ran, product, "the poll of the harness");
+    let stated = serde_json::json!({
+        "queue_pairs": 2, "table_depth": 96, "read_ops": 72, "read_commands": 72, "read_ahead": 1,
+        "metadata_commands": 1, "write_commands": 23, "open_writes": 24, "write_join": 0,
+        "buffer_bytes": 131_072, "read_buffers": 256, "write_buffers": 64, "maintenance_buffers": 16,
+        "submit_burst": 96, "terminal_burst": 96, "validate_bytes": 1_048_576, "events": 146,
+    });
+    assert_eq!(product, stated);
 }
 
 #[test]
