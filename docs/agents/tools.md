@@ -4984,7 +4984,9 @@ The cases stand beside the tool's files and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape
 of a small workload of the kind `io2-served` and a file in the hit gate's form for the same workload, in
 a scratch directory; the cases of `driver_file_tests.rs` and `held_slot_tests.rs` read a file that the
-measuring driver itself wrote on its stand-in. `schedule_tests.rs` and `gate_tests.rs` change one point of a file for each refusal,
+measuring driver itself wrote on its stand-in, and one case of `gate_tests.rs` reads the file that the
+hit gate's cell wrote in a simulated run, kept as
+`crates/kestrike/src/net/host_pair_tests/fixtures/hit-gate-samples.jsonl`. `schedule_tests.rs` and `gate_tests.rs` change one point of a file for each refusal,
 `rows_tests.rs` holds each figure to the samples of the file, and `schedule_tests.rs` and
 `rows_tests.rs` each hold one control, a case that plants a fault and must fail by its named assertion.
 The cases of `measure_pair::` of the crate's integration target
