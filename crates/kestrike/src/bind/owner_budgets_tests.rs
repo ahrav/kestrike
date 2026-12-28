@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::fixture::Fixture;
 use super::host::Host;
-use super::owner_budgets::{BudgetsRefusal, OwnerBudgets, Running, Seating, TABLE_LOCK};
+use super::owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seating, TABLE_LOCK};
 use super::replay_control;
 
 const A: &str = "/etc/kestrike-owner/a.conf";
@@ -543,6 +543,32 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_for_node_0() {
         "at 2 bytes a node the controller's node decides"
     );
     drop(earlier);
+}
+
+#[test]
+fn the_change_of_each_node_s_free_hugepages_between_two_readings_is_one_line() {
+    let (fixture, _locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let none = NodePages::read(host);
+    assert_eq!(
+        none.fall(&none),
+        "the free 2 MiB hugepages across the bring-up: no node states a count"
+    );
+    pages(host, 0, "64\n");
+    pages(host, 1, "16\n");
+    pages(host, 2, "x\n");
+    let ahead = NodePages::read(host);
+    pages(host, 0, "43\n");
+    pages(host, 1, "18\n");
+    pages(host, 3, "5\n");
+    let behind = NodePages::read(host);
+    assert_eq!(
+        ahead.fall(&behind),
+        "the free 2 MiB hugepages across the bring-up: node 0 fell by 21 to 43, node 1 rose by 2 to 18, node 3 \
+         read once",
+        "a line that takes the later count from the earlier one, that leaves out a node one reading names, \
+         or that names node 2, whose count reads in neither"
+    );
 }
 
 #[test]

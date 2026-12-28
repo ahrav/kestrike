@@ -7046,6 +7046,12 @@ fn a_seated_plan_places_its_storage_and_its_arena_on_the_seat_s_node_and_recover
         (vec![0], Ok(vec![0]))
     );
     assert_eq!(unstated.storage.volume().recovery.cpus, recovery);
+    let home = plan.clone().seated(cpus(), Some(0)).expect("node 0");
+    assert_eq!(
+        format!("{home:?}"),
+        format!("{plan:?}"),
+        "a plan seated on node 0 with its own recovery CPUs is the plan that names no seat, member for member"
+    );
     let beyond = plan.seated(recovery, Some(1024));
     assert_eq!(
         beyond.expect_err("a node beyond the mask"),

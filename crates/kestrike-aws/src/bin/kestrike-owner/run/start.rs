@@ -77,8 +77,8 @@ use std::sync::Arc;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, OwnerBudgets, OwnerLock,
-    Seat, Seating, mappings_path,
+    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, OwnerBudgets,
+    OwnerLock, Seat, Seating, mappings_path,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -695,6 +695,7 @@ impl Start<'_> {
             };
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan.allowance());
+            let ahead = NodePages::read(host);
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -727,7 +728,10 @@ impl Start<'_> {
                         LinuxPlatform,
                         &mut budget,
                         &mut stage,
-                        |dataplane, stage| incarnation(parts, dataplane, stage),
+                        |dataplane, stage| {
+                            lines.say(ahead.fall(&NodePages::read(host)));
+                            incarnation(parts, dataplane, stage)
+                        },
                     )
                 })
             });

@@ -353,6 +353,52 @@ fn free_pages(host: &Host, node: u32) -> Option<u64> {
     super::canonical_number(stated.as_bytes())
 }
 
+/// `NodePages` maps each node number to its free 2 MiB hugepage count when `read` can read and parse that
+/// count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodePages(BTreeMap<u32, u64>);
+
+impl NodePages {
+    pub fn read(host: &Host) -> Self {
+        let mut nodes = Vec::new();
+        let directory = HeldDirectory::open(&host.sys.join("devices/system/node"));
+        let listed = directory.and_then(|directory| {
+            directory.names_where(|name| {
+                let node = name.strip_prefix(b"node");
+                nodes.extend(node.and_then(super::canonical_number::<u32>));
+                false
+            })
+        });
+        let nodes = listed.map_or(Vec::new(), |_| nodes);
+        let read = nodes.into_iter();
+        Self(
+            read.filter_map(|node| Some((node, free_pages(host, node)?)))
+                .collect(),
+        )
+    }
+
+    /// `fall` summarizes both snapshots on one line: it reports the count change for nodes in both maps and
+    /// `read once` for nodes in exactly one.
+    pub fn fall(&self, later: &Self) -> String {
+        let nodes: BTreeSet<u32> = self.0.keys().chain(later.0.keys()).copied().collect();
+        let change = |node: &u32| match (self.0.get(node), later.0.get(node)) {
+            (Some(ahead), Some(behind)) if behind <= ahead => {
+                format!("node {node} fell by {} to {behind}", ahead - behind)
+            }
+            (Some(ahead), Some(behind)) => {
+                format!("node {node} rose by {} to {behind}", behind - ahead)
+            }
+            _ => format!("node {node} read once"),
+        };
+        let changes: Vec<String> = nodes.iter().map(change).collect();
+        let changes = match changes.is_empty() {
+            true => "no node states a count".to_owned(),
+            false => changes.join(", "),
+        };
+        format!("the free 2 MiB hugepages across the bring-up: {changes}")
+    }
+}
+
 fn spread(
     host: &Host,
     arena: u64,
