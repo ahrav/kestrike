@@ -528,6 +528,38 @@ fn two_laps_behind_a_warm_restart_fill_whole_stretches() {
     }
 }
 
+/// A warm load at least half a lap past the payload's end restores the cursor between two members. The queue
+/// runs from the first member above the cursor, over the payload's end, to the last member below it, so the
+/// hand takes the members in the order the placements reach them.
+#[test]
+fn two_laps_behind_a_warm_restart_inside_a_lap_fill_whole_stretches() {
+    for seed in 1..=3 {
+        let (first, second) = (storage(), storage());
+        let mut fills = Fills::new(&first, seed);
+        fills.fill_volume();
+        let mut units = 0;
+        while units < UNITS / 2 {
+            fills.fill();
+            units += fills.placed.last().expect("a placement").1 as usize;
+        }
+        let mut fills = restart(fills, &second);
+        let live = second.live_pool().expect("a live storage");
+        let mut access = live.lock().expect("the pool gate");
+        let mut tables = access.tables();
+        let queue: Vec<u64> = (tables.queue().members().iter().rev())
+            .map(|&slot| tables.held_locator(slot).start_unit())
+            .collect();
+        access.release();
+        let descents = queue.windows(2).filter(|pair| pair[1] < pair[0]).count();
+        assert_eq!(
+            descents, 1,
+            "seed {seed}: premise: the queue passes the payload's end once, between two members"
+        );
+        let placed = fills.laps(2, |_| {});
+        assert_whole(&placed, 0, &format!("seed {seed}"));
+    }
+}
+
 /// The oldest member's key has an open fill attempt, so its commit is refused `Replacing` and it stays a member.
 /// The step behind the refusal takes the next member. The step behind that eviction starts at the tail and
 /// meets the refused member again, and the one behind it takes the third. With the attempt ended, the step
