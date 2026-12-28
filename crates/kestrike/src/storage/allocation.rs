@@ -444,6 +444,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         let bind =
             |linked| word::move_state(ident, SlotState::Filling, SlotState::Resident, linked);
         tables.queue().link_with(slot, bind);
+        tables.domain.bound_since = tables.domain.bound_since.saturating_add(1);
         tables.bind_naming(slot, key, expiry, naming);
         if tables.state.note_deadline(expires_at_s) {
             pool.publish_deadline_bound(tables.state.earliest_deadline);

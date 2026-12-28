@@ -32,6 +32,10 @@ use crate::failover::serving::State;
 /// The serving clock's reading while the gate runs.
 const START: u64 = 10;
 
+/// The gate submits its Report at `START`. The fixture's `u64::MAX` window limit saturates the end at `u64::MAX`,
+/// and the last close reads `None`.
+const STANDING: (Option<u64>, Option<u64>, Option<u64>) = (Some(START), Some(u64::MAX), None);
+
 /// How the one periodic Report shows its retiring condition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Condition {
@@ -58,6 +62,8 @@ struct Shown {
     held: usize,
     /// `VolumeReport::stale` above its value when the periodic Report was submitted.
     stale: u64,
+    /// `Volume::serving_window`.
+    window: (Option<u64>, Option<u64>, Option<u64>),
 }
 
 /// The two points a history records.
@@ -156,8 +162,15 @@ fn history(condition: Condition, collected: bool) -> Result<Seen, String> {
             logged: registry.borrow().log.len(),
             held: volume.scratch.len(),
             stale: volume.report().stale - stale,
+            window: volume.serving_window(),
         }
     };
+
+    let window = volume.serving_window();
+    assert!(
+        window.1.is_some_and(|end| end > submitted + deadline + 1),
+        "premise: the window outlasts the Report's deadline, {window:?}"
+    );
 
     // Step 4: the deadline pass, under an output with no room.
     time.set(submitted + deadline + 1);
@@ -165,6 +178,11 @@ fn history(condition: Condition, collected: bool) -> Result<Seen, String> {
     control.tick(64);
     let _ = volume.poll_storage(0, &mut full);
     let expired = shown(&volume);
+    assert_eq!(
+        volume.serving_window(),
+        window,
+        "the deadline pass leaves the window of a Recovering tenure as it stood"
+    );
 
     // Step 5: the clock stays, and a poll with room applies what the table holds.
     registry.borrow_mut().budget = None;
@@ -183,6 +201,7 @@ fn waiting(held: usize) -> Shown {
         logged: 4,
         held,
         stale: 0,
+        window: STANDING,
     }
 }
 
@@ -204,6 +223,7 @@ fn a_collected_expired_report_withheld_for_its_own_host_id_withdraws_when_its_te
                 logged: 4,
                 held: 0,
                 stale: 0,
+                window: (None, None, None),
             },
         }),
         "a deadline pass keeps the retiring refusal of a collected Report"
@@ -227,6 +247,7 @@ fn a_collected_expired_report_naming_a_foreign_holder_withdraws_when_its_termina
                 logged: 4,
                 held: 0,
                 stale: 0,
+                window: (None, None, None),
             },
         }),
         "a deadline pass keeps the retiring refusal of a collected Report"
@@ -239,15 +260,26 @@ fn a_collected_expired_report_naming_a_foreign_holder_withdraws_when_its_termina
 #[test]
 fn an_uncollected_expired_report_is_cancelled_and_withdraws_nothing() {
     let seen = history(Condition::Withheld, false);
+    // Step 4 reads the clock one tick after the Report deadline, which falls one Report period plus one Report
+    // deadline after `START`. The fixture sets both intervals to 100. Step 4 submits the next Report, whose
+    // terminal renews the window from `next`.
+    let next = START + 100 + 100 + 1;
     assert_eq!(
         seen,
         Ok(Seen {
-            expired: waiting(0),
+            expired: Shown {
+                logged: 5,
+                ..waiting(0)
+            },
             applied: Shown {
+                logged: 5,
                 stale: 1,
+                window: (Some(next), Some(u64::MAX), None),
                 ..waiting(0)
             },
         }),
-        "a Report the table has not collected at its deadline is cancelled"
+        "a Report the table has not collected at its deadline is cancelled and that turn submits the next one; \
+         the Recovering tenure's window keeps both bounds through the deadline pass with no close recorded, and \
+         the next Report's terminal renews it from that Report's submission"
     );
 }

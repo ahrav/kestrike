@@ -33,10 +33,20 @@ impl Admitted {
     /// Extents the object needs, at least one.
     #[inline]
     pub fn extents(&self) -> u32 {
+        self.geometry().extents()
+    }
+
+    /// The object charges these units across all extents. A single-extent claim requests all units in one free run.
+    #[inline]
+    pub(crate) fn units(&self) -> u64 {
+        self.geometry().total_units()
+    }
+
+    #[inline]
+    fn geometry(&self) -> ObjectGeometry {
         let len = self.metadata_len as u64 + self.body_len as u64;
         ObjectGeometry::new(len, &self.record)
             .expect("an admitted object is within the object limit")
-            .extents()
     }
 
     /// Whether `self` was decided for these lengths under this record format.

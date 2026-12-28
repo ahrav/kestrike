@@ -330,7 +330,10 @@ pub(super) fn isolated_on(root: u64) {
 /// successor's takeover wrote: the authority withdraws on `NewerFence`, the duties end `Exit::Deposed`, and they
 /// acknowledge nothing.
 pub(super) fn stale_view_on(root: u64) {
-    let report = passing(&Config::successive(root, Cell::StaleView));
+    let config = Config::successive(root, Cell::StaleView);
+    let ran = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(judged(&ran), None, "root {root}");
+    let report = passing(&config);
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     let deposed = &report.degraded.successive.deposed;
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
@@ -1682,7 +1685,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let mut script = super::successive::script(Cell::Returning);
     script[1].heal = Some(super::degraded::FAULT_ROUNDS);
     let config = Config::successive(1, Cell::Returning);
-    let stopped = super::host_tests::scripted_with(&config, script, false);
+    let stopped = super::host_tests::scripted(&config, script);
     assert_eq!(oracles::successive_verdict(&stopped), None);
     assert_eq!(judged(&stopped), Some(oracles::UNSCRIPTED));
     let all = of_shard(&stopped);

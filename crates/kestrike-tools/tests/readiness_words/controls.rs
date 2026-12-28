@@ -506,6 +506,32 @@ fn a_field_ends_at_text_left_of_its_item_where_the_line_above_leaves_no_paragrap
             "the line {line:?} is a paragraph's text"
         );
     }
+    let blocks = [
+        ("\n      code", "read the gate code"),
+        ("\n      code\n      more", "read the gate code more"),
+        ("\n\t\tcode", "read the gate code"),
+        ("\n  - part\n\n        code", "read the gate - part code"),
+    ];
+    for (lines, cut) in blocks {
+        assert_eq!(
+            action(&page(lines)),
+            cut,
+            "the lines {lines:?} end in an indented code block, which takes no line left of its item"
+        );
+    }
+    let paragraphs = [
+        ("\n    text", "read the gate text"),
+        ("      text", "read the gate text"),
+        ("\n  - part\n\n      text", "read the gate - part text"),
+        ("\n      code\n\n  text", "read the gate code text"),
+    ];
+    for (lines, cut) in paragraphs {
+        assert_eq!(
+            action(&page(lines)),
+            format!("{cut} The order stands here."),
+            "the lines {lines:?} end in a paragraph's text"
+        );
+    }
 }
 
 #[test]

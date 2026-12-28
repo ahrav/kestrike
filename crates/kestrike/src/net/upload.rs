@@ -451,7 +451,12 @@ impl<'a> UploadCore<'a> {
         self.results
     }
 
-    /// `new` charges `budget` for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core.
+    /// Bytes a core over a table of `slots` request slots charges: a live index entry, a runnable entry, a timer and two due bits for each slot.
+    pub fn charge(slots: u32) -> usize {
+        2 * slots as usize * size_of::<u16>() + Timers::charge(slots) + 2 * Marks::charge(slots)
+    }
+
+    /// `new` charges `budget` [`charge`](Self::charge) bytes, for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core.
     ///
     /// # Errors
     ///
@@ -471,11 +476,7 @@ impl<'a> UploadCore<'a> {
         }
         let table = requests.table().slots();
         budget
-            .charge(
-                2 * table as usize * size_of::<u16>()
-                    + Timers::charge(table)
-                    + 2 * Marks::charge(table),
-            )
+            .charge(Self::charge(table))
             .map_err(FetchCoreError::Budget)?;
         requests.serve(Operation::Put);
         let count = slots.len() as u32;
@@ -1126,7 +1127,7 @@ impl<'a> UploadCore<'a> {
                 upload.handed = true;
             }
             // The READY, ACK and RESULT arms below require the shape fixed by PREPARE. Canonical frames bound their receipt index and grant by their fragment count, so matching shapes bound both by the prepared count.
-            (Kind::PutReady, Phase::Ready) if upload.fits(header) => {
+            (Kind::PutReady, Phase::Ready | Phase::Received) if upload.fits(header) => {
                 upload.sends = 0;
                 upload.grant = upload.grant.max(header.grant);
             }

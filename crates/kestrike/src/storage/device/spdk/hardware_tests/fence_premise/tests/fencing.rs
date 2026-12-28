@@ -23,8 +23,8 @@ use crate::storage::device::sim::{Fault, SimControl, Stage};
 use crate::storage::gate_fixture::{Control, Reserving};
 use crate::storage::{
     Admission, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, Fenced, LossWord, Operation, QuiesceStatus, ReportError, ReservationCommand,
-    ReservationLimits, SingleReach, SubmitRefusal,
+    DmaRange, Fenced, LossWord, Operation, QuiesceStatus, RefusalReason, ReportError,
+    ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// The issuer's trial `number` over its host double, and the double back where its table ended idle.
@@ -359,6 +359,11 @@ fn a_report_with_another_holder_fails_and_a_further_registrant_is_recorded_apart
     );
     let last = usurped.trial.reports.last().map(|(step, ..)| *step);
     assert_eq!((last, usurped.clean), (Some("confirming"), false));
+    assert_eq!(
+        usurped.trial.fault.as_deref(),
+        Some("the confirming Report does not show the issuer as the one holder"),
+        "the refusal names the issuer's pair"
+    );
     let recorded = &usurped.record[1]["fence"];
     assert_eq!(
         (&recorded["status"], &recorded["issuer_is_the_one_holder"]),
@@ -536,19 +541,79 @@ fn a_failed_scan_reads_failure_and_the_side_still_closes_its_record() {
     assert!(said.contains(
         "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=0 record-sha256="
     ));
-    // Trial 8's region starts past the volume's last byte, so the device refuses the first scan's first read.
+    // The device refuses the first scan's first read, of a region that lies whole on the volume. The issuer's
+    // reservation commands end in the rig's double, so the next submit its device takes is that read.
     let (rig, [holder, issuer]) = Rig::new();
     let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
     let mut table = rig.table(holder, 1);
     take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
-    let (_, trial) = fenced(&rig, &mut issuing, issuer, 8);
+    rig.pace.devices[1].refuse_next(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
     let scans = trial.scans.as_ref().unwrap();
     let failure = scans.failure.as_deref().expect("the refused read");
     assert!(
-        failure.starts_with("a scan failed: Refused { start: 1064960, "),
+        failure.starts_with("a scan failed: Refused { start: 16384, "),
         "{failure}"
     );
     assert_eq!((trial.word(), scans.scans.len()), (Word::Failure, 0));
+}
+
+/// A run whose regions do not lie whole on the volume takes no step of the issuer, at any of its trials. The
+/// volume holds 1,048,576 bytes. The issuing side plans nine trials: the region of its first lies on the
+/// volume, and the ninth's starts past the volume's last byte. The holder's pair holds the reservation. The
+/// issuer's first trial reads `failure` in the check's words, with no Report kept, no fence and no scan, and
+/// hands its driver back. The double's log holds no command behind the holder's, and no medium command was
+/// submitted: the holder still holds, with the issuer's pair unregistered. An issuer without the check, and
+/// one that checked the region of its trial alone, registers and preempts the holder at this trial.
+#[test]
+fn regions_past_the_volume_fail_the_issuers_trial_with_no_reservation_command_sent() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    issuing.inputs.trials = 9;
+    let capacity = issuer.geometry().capacity;
+    let ends = |trial: u32| issuing.inputs.region_of(trial) + issuing.inputs.region_bytes;
+    assert!(
+        ends(0) <= capacity && issuing.inputs.region_of(8) > capacity,
+        "the first trial's region lies on the volume and the ninth's starts past it"
+    );
+    let mut table = rig.table(holder, 1);
+    take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let sent = {
+        let registry = rig.registry.borrow();
+        (registry.log.len(), registry.medium)
+    };
+    let (driver, trial) = fenced(&rig, &mut issuing, issuer, 0);
+    assert_eq!(
+        (trial.fault.as_deref(), trial.word()),
+        (
+            Some("the trials' regions do not lie whole on the volume"),
+            Word::Failure
+        )
+    );
+    assert!(
+        trial.reports.is_empty() && trial.fence.is_none() && trial.scans.is_none(),
+        "the trial holds no Report, no fence and no scan"
+    );
+    assert!(driver.is_some(), "the idle table released its driver");
+    let registry = rig.registry.borrow();
+    assert_eq!(
+        (registry.log.len(), registry.medium),
+        sent,
+        "the issuer sent no reservation command and no medium command"
+    );
+    let rows: Vec<_> = registry
+        .entries
+        .iter()
+        .map(|row| (row.pair, row.holder))
+        .collect();
+    assert_eq!(
+        rows,
+        [(pair(1), true)],
+        "the holder still holds, and the issuer's pair is unregistered"
+    );
 }
 
 /// The slots that passed ahead of a failed scan's start are recorded as missed. On a window of 10 ms and an
@@ -1125,6 +1190,10 @@ unsafe impl Disk for Preparing<'_> {
         self.disk.pick_completions(sink);
     }
 
+    fn drained(&self) -> bool {
+        self.disk.drained()
+    }
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
     }
@@ -1162,6 +1231,32 @@ fn the_preparing_double_forwards_its_simulated_device_s_loss_and_word() {
         let (clock, due) = (&rig.pace, &due);
         Subject::simulated(Preparing { disk, clock, due }, control)
     });
+}
+
+/// The preparing double hands on its driver's answer on a drained pick. Over an idle simulated device behind
+/// the rig's double, the double answers `false` ahead of any pick and `true` behind a pick that found nothing
+/// ready, as its driver does. A double that left the forward out answers the trait's default, `false`, behind
+/// that pick as well.
+#[test]
+fn the_preparing_double_hands_on_its_driver_s_answer_on_a_drained_pick() {
+    let (rig, _) = Rig::new();
+    let due = Cell::new(0);
+    let config = crate::storage::volume_fixture::config_for(7);
+    let (disk, _control) = crate::storage::volume_fixture::attached(config);
+    let disk = crate::storage::gate_fixture::reserving(disk).0;
+    let mut preparing = Preparing {
+        disk,
+        clock: &rig.pace,
+        due: &due,
+    };
+    assert!(!preparing.drained(), "no pick came yet");
+    let mut picked = Vec::with_capacity(4);
+    preparing.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+    assert!(picked.is_empty(), "an idle device holds no completion");
+    assert!(
+        preparing.drained(),
+        "a pick that found nothing ready on an idle device reads as drained"
+    );
 }
 
 /// The waits behind a fence that a case names, each by its ordinal and its nanoseconds.

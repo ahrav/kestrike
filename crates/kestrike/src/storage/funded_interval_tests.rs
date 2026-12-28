@@ -318,7 +318,7 @@ fn the_same_interval_with_a_missed_lookup_fails_the_named_rule() {
         panic!("the oracle accepted a funded interval whose lookup missed");
     };
     assert_eq!(
-        (violation.obligation, violation.rule, violation.op),
+        (violation.obligation, violation.rule.text(), violation.op),
         (Obligation::Progress, RULE, attempt)
     );
 }

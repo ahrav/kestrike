@@ -16,7 +16,7 @@ use super::super::NAME;
 use super::super::bounded::{unfinished, within};
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
-use super::climb::{Bound, climbed, holds, rises};
+use super::climb::{Bound, climbed, reaches, rises};
 use super::drive::{Counts, Drive, Host, held_name};
 use super::rung::{Block, Group, Job, Load, Side, groups};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
@@ -651,14 +651,14 @@ impl Command<'_> {
         let near = climb
             .rungs
             .iter()
-            .filter(|rung| holds(held, rung.bytes_per_s));
+            .filter(|rung| reaches(held, rung.bytes_per_s));
         let mut leaner: Vec<_> = near.map(|rung| (rung.in_flight(), rung.shape)).collect();
         leaner.retain(|rung| rung.0 < flight);
         leaner.sort_unstable();
         leaner.dedup();
         for (_, shape) in leaner {
             let rate = self.again(climb, shape)?;
-            if holds(held, rate) && !rises(held, rate) {
+            if reaches(held, rate) && !rises(held, rate) {
                 return Ok(climb.rungs.len() - 1);
             }
         }
@@ -776,7 +776,7 @@ impl Climb {
                 let near = self
                     .rungs
                     .iter()
-                    .filter(|rung| holds(best, rung.bytes_per_s));
+                    .filter(|rung| reaches(best, rung.bytes_per_s));
                 near.map(Rung::in_flight).min()
             }),
         };
@@ -950,11 +950,15 @@ fn admitted<'c>(
     Ok(command)
 }
 
+fn holds(path: &Path, record: &File) -> io::Result<bool> {
+    let (made, named) = (record.metadata()?, fs::symlink_metadata(path)?);
+    Ok((made.dev(), made.ino()) == (named.dev(), named.ino()))
+}
+
 fn published(record: &File, directory: &File, path: &Path) -> io::Result<()> {
     record.sync_all()?;
     directory.sync_all()?;
-    let (made, named) = (record.metadata()?, fs::symlink_metadata(path)?);
-    match (made.dev(), made.ino()) == (named.dev(), named.ino()) {
+    match holds(path, record)? {
         true => Ok(()),
         false => Err(io::Error::other(
             "the name holds another file than the one made",
@@ -993,8 +997,16 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let name = asked.record.file_name();
     let name = name.ok_or_else(|| named(io::ErrorKind::InvalidFilename.into()))?;
     let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
-    let mut record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
-    published(&record, &directory, &asked.record).map_err(named)?;
+    let made = Path::new(&within).join(name);
+    let mut record = measure_judge::fresh(&made, false).map_err(named)?;
+    published(&record, &directory, &asked.record).map_err(|error| {
+        let removed = || fs::remove_file(&made).and_then(|()| directory.sync_all());
+        let left = match holds(&made, &record).is_ok_and(|own| own && removed().is_ok()) {
+            true => "",
+            false => ", and the empty file that the command made may stay",
+        };
+        format!("{}{left}", named(error))
+    })?;
     let mut log = Log::default();
     let worked = command.worked(word, &mut log);
     let text = command.text(&head, &log, worked.as_ref().err());

@@ -1,6 +1,6 @@
 //! The completion table's cases: each refusal and what it leaves, one request from its submit to its entry's next generation, the terminals a take, a stop and an unstarted deadline write, a cancel in each state, a discharge behind the stop, and a buffer that moves and is never copied. One case holds the refusals to their order, one the dropped results to the count of the late ones, and one the calls to the allocation count read after `Table::new`.
 
-use super::operation::{Limits, Object, Outcome, Refusal, Request, Submit, Terminal};
+use super::operation::{Limits, Object, Outcome, Refusal, Request, Submit, Terminal, place_of};
 use super::table::{Counters, Done, Started, Table, Taken, Ticket, Work};
 use crate::net::frame::Status;
 
@@ -10,7 +10,15 @@ const LIMITS: Limits = Limits {
     body_cap: 12,
 };
 
+/// The caps of a table whose buffers hold no byte, so that every buffer of it stands at one place.
+const EMPTY: Limits = Limits {
+    metadata_cap: 0,
+    body_cap: 0,
+};
+
 const KEY: [u8; 32] = [7; 32];
+
+const INVALIDATE: Request = Request::Invalidate { low: 1, high: 2 };
 
 /// A get of [`KEY`] submitted at `now_us` with its deadline `wait_us` later, marked by `intended_us`.
 fn get(table: &mut Table, intended_us: u64, now_us: u64, wait_us: u64) -> Result<Ticket, Refusal> {
@@ -48,6 +56,22 @@ fn stamps(done: &Done) -> (Outcome, u64, u64, Option<u64>) {
     )
 }
 
+/// The two instants a terminal carries from its request's caller: the intended time and the attempt's.
+fn instants(done: &Done) -> (u64, u64) {
+    (done.terminal().intended_us, done.terminal().attempted_us)
+}
+
+/// Everything a submit holds: its key, its request, its three instants and the place of its buffer.
+fn whole(submit: &Submit) -> ([u8; 32], Request, [u64; 3], (usize, usize)) {
+    let instants = [submit.intended_us, submit.attempted_us, submit.deadline_us];
+    (
+        submit.key,
+        submit.request,
+        instants,
+        place_of(&submit.buffer),
+    )
+}
+
 fn put(metadata_len: u32, body_len: u32, ttl_ms: u32) -> Request {
     Request::Put {
         version: crate::storage::CacheVersion(1),
@@ -55,6 +79,23 @@ fn put(metadata_len: u32, body_len: u32, ttl_ms: u32) -> Request {
         body_len,
         ttl_ms,
     }
+}
+
+/// `request` of [`KEY`], marked by the intended time 1, queued at `now_us` with its deadline `wait_us` later: a put through a buffer lent at that time, a get or an invalidate through `submit`.
+fn queue(table: &mut Table, request: Request, now_us: u64, wait_us: u64) -> Ticket {
+    let deadline_us = now_us + wait_us;
+    if !matches!(request, Request::Put { .. }) {
+        return (table.submit(KEY, request, 1, deadline_us, now_us)).unwrap();
+    }
+    let lent = table.lend(now_us).unwrap();
+    (table.put(lent, KEY, request, 1, deadline_us, now_us))
+        .unwrap()
+        .unwrap()
+}
+
+/// A put of two bytes, queued as [`queue`] queues it.
+fn queue_put(table: &mut Table, now_us: u64, wait_us: u64) -> Ticket {
+    queue(table, put(1, 1, 1), now_us, wait_us)
 }
 
 fn counters(entries_in_use: u32, busy: u64, late_results: u64) -> Counters {
@@ -130,7 +171,7 @@ fn each_refusal_names_its_cause_and_returns_the_entry_at_its_generation() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
-/// One request from its submit to its entry's next generation: the polling side starts it, its terminal is read once with the buffer the request carried, and the entry takes another request only once that terminal was released and the request reported retired.
+/// One request from its submit to its entry's next generation: the polling side starts it, its terminal is read once with the buffer the request carried, and the entry takes another request only once that terminal was released and the request reported retired, in either order. The entry's next request publishes a terminal the polling side scripted with an object, an endpoint and an admission, and its ticket reads all three. A ticket of another generation neither takes nor cancels that request, pending or published.
 #[test]
 fn a_request_ends_once_and_its_entry_serves_again_only_once_released_and_retired() {
     let mut table = Table::starting_at(1, LIMITS, 5);
@@ -202,20 +243,48 @@ fn a_request_ends_once_and_its_entry_serves_again_only_once_released_and_retired
         entry: 0,
         generation: 7,
     };
-    for other in [ticket, later] {
-        assert!(matches!(table.take(other, 1_000), Taken::Gone));
-        assert!(!table.cancel(other), "{other:?}");
-    }
+    let stale = |table: &mut Table, state: &str| {
+        for other in [ticket, later] {
+            assert!(
+                matches!(table.take(other, 1_000), Taken::Gone),
+                "{state}: {other:?}"
+            );
+            assert!(!table.cancel(other), "{state}: {other:?}");
+        }
+    };
+    stale(&mut table, "pending");
     assert!(
         matches!(table.take(next, 702), Taken::Pending { deadline_us: 900 }),
         "the live request is as it was"
     );
-    let (started, terminal) = start(&mut table, 703, Outcome::Complete);
+    let (started, mut terminal) = start(&mut table, 703, Outcome::Complete);
     assert_eq!(
         (started.entry, terminal.intended_us),
         (0, 4),
         "and it starts"
     );
+    let object = Object {
+        metadata_len: 1,
+        body_len: 1,
+        allocation: Some(9),
+    };
+    let scripted = (Some(object), Some(2), Some(703));
+    (terminal.object, terminal.endpoint, terminal.admitted_us) = scripted;
+    assert_eq!(table.publish(started, terminal, 704), Ok(true));
+    stale(&mut table, "published");
+    let read = done(table.take(next, 705));
+    let terminal = read.terminal();
+    assert_eq!(
+        (terminal.object, terminal.endpoint, terminal.admitted_us),
+        scripted,
+        "the ticket reads what the polling side published"
+    );
+
+    // The release ahead of the retirement frees the entry no sooner than the retirement ahead of the release did.
+    table.release(read).unwrap();
+    assert_eq!(get(&mut table, 5, 706, 100), Err(Refusal::Busy));
+    assert!(table.retired(started));
+    assert_eq!(table.counters(), counters(0, 3, 0));
 }
 
 /// A take at or after the deadline writes `Expired` with its own clock read, once: a queued request never starts, and a driven one's later result is dropped, counted where it is a result, and never read.
@@ -229,6 +298,7 @@ fn a_take_at_the_deadline_writes_expired_once_and_a_later_result_is_dropped() {
     ));
     let expired = done(table.take(queued, 100));
     assert_eq!(stamps(&expired), (Outcome::Expired, 100, 100, None));
+    assert_eq!(instants(&expired), (1, 10), "the request's own instants");
     assert!(
         table.next(101).is_none(),
         "the expired request never starts"
@@ -259,7 +329,7 @@ fn a_take_at_the_deadline_writes_expired_once_and_a_later_result_is_dropped() {
     }
 }
 
-/// A cancel ends a request once and unread in each state: a queued one never starts and frees its entry at once, a driven one is handed to the polling side and its result dropped, and a published terminal is discarded; a second cancel and a take find nothing.
+/// A cancel ends a request once and unread in each state: a queued one never starts and frees its entry at once, a driven one is handed to the polling side and its result dropped, and a published terminal is discarded, as is one the table built for a queued request at its deadline, which carried no buffer and leaves the entry its own; a second cancel and a take find nothing.
 #[test]
 fn a_cancel_ends_a_request_unread_in_each_state() {
     let mut table = Table::new(1, LIMITS);
@@ -289,6 +359,13 @@ fn a_cancel_ends_a_request_unread_in_each_state() {
     assert!(matches!(table.take(published, 33), Taken::Gone));
     assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 1, 0));
+
+    let built = get(&mut table, 5, 40, 10).unwrap();
+    assert!(matches!(table.next(50), Some(Work::Expired { .. })));
+    assert!(table.cancel(built), "so is one the table built");
+    assert!(matches!(table.take(built, 51), Taken::Gone));
+    let mut lent = table.lend(52).unwrap();
+    assert_eq!(lent.buffer().len(), 16, "the entry kept its own buffer");
 }
 
 /// A cancel the polling side never took does not reach the entry's next request: the retirement of the cancelled request drops it.
@@ -309,15 +386,18 @@ fn a_cancel_left_untaken_does_not_reach_the_entry_s_next_request() {
     assert_eq!(done(table.take(second, 24)).terminal().intended_us, 2);
 }
 
-/// An entry leaves the middle of the inbox and of the cancel list with both neighbours kept in order.
+/// An entry leaves the middle of the inbox and of the cancel list with both neighbours kept in order, and the tail of the inbox leaves behind its predecessor, which a later request is then queued behind.
 #[test]
 fn an_entry_leaves_the_middle_of_a_list_and_its_neighbours_stay_in_order() {
-    let mut table = Table::new(4, LIMITS);
+    let mut table = Table::new(5, LIMITS);
     let first = get(&mut table, 1, 10, 100).unwrap();
     let middle = get(&mut table, 2, 11, 100).unwrap();
     let last = get(&mut table, 3, 12, 100).unwrap();
     assert!(table.cancel(middle), "the middle of three queued requests");
     let fourth = get(&mut table, 4, 13, 100).unwrap();
+    let tail = get(&mut table, 5, 13, 100).unwrap();
+    assert!(table.cancel(tail), "the tail, behind the fourth request");
+    let fifth = get(&mut table, 6, 13, 100).unwrap();
     let mut starts = Vec::new();
     while let Some(work) = table.next(14) {
         match work {
@@ -328,11 +408,11 @@ fn an_entry_leaves_the_middle_of_a_list_and_its_neighbours_stay_in_order() {
     let order: Vec<u32> = starts.iter().map(|(started, _)| started.entry).collect();
     assert_eq!(
         order,
-        [first.entry, last.entry, fourth.entry],
-        "the inbox keeps submit order around the entry that left"
+        [first.entry, last.entry, fourth.entry, fifth.entry],
+        "the inbox keeps submit order around the entries that left"
     );
 
-    for ticket in [first, last, fourth] {
+    for ticket in [first, last, fourth, fifth] {
         assert!(table.cancel(ticket));
     }
     let (started, submit) = starts.remove(1);
@@ -347,10 +427,10 @@ fn an_entry_leaves_the_middle_of_a_list_and_its_neighbours_stay_in_order() {
     .collect();
     assert_eq!(
         cancels,
-        [first.entry, fourth.entry],
+        [first.entry, fourth.entry, fifth.entry],
         "the retired request's cancel left the middle of the list"
     );
-    assert_eq!(table.counters(), counters(2, 0, 0));
+    assert_eq!(table.counters(), counters(3, 0, 0));
 }
 
 /// A publication for an entry that owes no terminal, or under a key of no request, is refused and changes nothing, and the refused terminal comes back whole: a lent entry, one whose terminal was published, a free one, an index past the table, and the publishing request's own entry under another generation.
@@ -434,6 +514,7 @@ fn a_queued_request_at_its_deadline_never_starts() {
         (Outcome::Expired, 25, 25, None),
         "both stamps are the turn's time, five past the deadline"
     );
+    assert_eq!(instants(&expired), (1, 10), "the request's own instants");
     table.release(expired).unwrap();
     assert_eq!(table.counters(), counters(1, 0, 0));
 }
@@ -580,6 +661,40 @@ fn a_buffer_holds_exactly_both_caps() {
     };
     assert_eq!(submit.buffer.len(), 16);
     table.unlend(lent).unwrap();
+}
+
+/// A start hands its request out whole. A get, a put and an invalidate, each of a key and of instants of its own, are queued through a loan: the submit `next` returns for each holds the key, the request, the three instants and the entry's own buffer it was queued with, with the byte its loan wrote, under the key of its entry and its generation.
+#[test]
+fn a_start_hands_out_every_field_its_request_was_queued_with() {
+    let mut table = Table::starting_at(3, LIMITS, 4);
+    let requests = [
+        Request::Get,
+        put(1, 2, 3),
+        Request::Invalidate { low: 5, high: 6 },
+    ];
+    let mut queued = Vec::new();
+    for (mark, request) in (1u8..).zip(requests) {
+        let (key, intended_us) = ([mark; 32], u64::from(mark));
+        let (attempted_us, deadline_us) = (10 * intended_us, 100 + intended_us);
+        let mut lent = table.lend(attempted_us).unwrap();
+        lent.buffer()[0] = mark;
+        let instants = [intended_us, attempted_us, deadline_us];
+        let handed = (key, request, instants, place_of(lent.buffer()));
+        let ticket = (table.put(lent, key, request, intended_us, deadline_us, 50))
+            .unwrap()
+            .unwrap();
+        queued.push((mark, ticket, handed));
+    }
+    for (mark, ticket, handed) in queued {
+        let (started, submit) = begin(&mut table, 60);
+        assert_eq!(
+            (started.entry, started.generation),
+            (ticket.entry, 4),
+            "{mark}"
+        );
+        assert_eq!(whole(&submit), handed, "{mark}");
+        assert_eq!(submit.buffer[0], mark, "{mark}: the byte its loan wrote");
+    }
 }
 
 /// An entry at the last generation serves its one request and takes no other: a later ticket could not differ from that one.
@@ -792,129 +907,108 @@ fn a_refusal_and_an_unlend_leave_an_entry_at_its_last_generation_usable() {
     );
 }
 
-/// `publish` drops a terminal that arrives after a cancel. `late_results` stays unchanged for a cancelled put's `NotStarted` and for `Expired`, `Cancelled` and `OwnerUnavailable`, rises by one for each of the five outcomes an owner's reply decides, a dropped `Complete`, `Missing`, `Published`, `Acknowledged` and `Pressure`, and stays unchanged for a get's `Failed` that names no deciding endpoint and for an `Unknown`.
-#[test]
-fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
-    let mut table = Table::new(1, LIMITS);
-    let lent = table.lend(10).unwrap();
-    let cancelled = table
-        .put(lent, KEY, put(1, 1, 1), 1, 200, 11)
-        .unwrap()
-        .unwrap();
-    let (started, terminal) = start(&mut table, 12, Outcome::NotStarted);
-    assert!(table.cancel(cancelled));
-    assert_eq!(
-        table.publish(started, terminal, 13),
-        Ok(false),
-        "the ending is dropped"
-    );
-    assert!(table.retired(started));
-    assert_eq!(table.counters(), counters(0, 0, 0));
+/// What ends a request here ahead of the polling side's publication, so that the publication is dropped.
+#[derive(Debug, Clone, Copy)]
+enum Ahead {
+    /// The caller's cancel.
+    Cancel,
+    /// A take at the deadline, which writes the request's terminal.
+    Deadline,
+}
 
-    let endings = [
-        (Outcome::Expired, 0),
-        (Outcome::Cancelled, 0),
-        (Outcome::OwnerUnavailable, 0),
-        (Outcome::Complete, 1),
-        (Outcome::Missing, 2),
-        (Outcome::Published, 3),
-        (Outcome::Acknowledged, 4),
-        (Outcome::Pressure, 5),
-        (Outcome::Failed, 5),
-        (Outcome::Unknown, 5),
-    ];
-    for (outcome, late) in endings {
-        let ticket = get(&mut table, 2, 20, 100).unwrap();
-        let (started, mut terminal) = start(&mut table, 21, outcome);
-        // A get the engine failed carries the engine's status, here its caller's cancel.
-        terminal.status = (outcome == Outcome::Failed).then_some(Status::Cancelled);
-        assert!(table.cancel(ticket));
-        assert_eq!(
-            table.publish(started, terminal, 22),
-            Ok(false),
-            "{outcome:?}"
-        );
-        assert!(table.retired(started));
-        assert_eq!(table.counters(), counters(0, 0, late), "{outcome:?}");
+/// What a dropped terminal reads: its outcome, its status and its deciding endpoint.
+type Reads = (Outcome, Option<Status>, Option<u32>);
+
+/// One dropped publication: the request, whether a turn's admission of it was reported, what ended it here, what the dropped terminal reads, and the late count behind the drop.
+type Dropped = (Request, bool, Ahead, Reads, u64);
+
+/// Holds each dropped publication to its late count, each in a table of one entry of its own. The request starts, its admission is reported where the row says so, the row's ending comes ahead, and the polling side then publishes a terminal that reads as the row says. The publication is dropped and the count is read behind that drop. The retirement comes ahead of the release of a terminal the take wrote, which carries no buffer, and the entry stays in use between the two.
+fn the_late_count_behind_each(dropped: &[Dropped]) {
+    for &(request, admitted, ahead, reads, late) in dropped {
+        let row = format!("{request:?}, admitted: {admitted}, behind {ahead:?}, {reads:?}");
+        let mut table = Table::new(1, LIMITS);
+        let ticket = queue(&mut table, request, 10, 90);
+        let (started, mut terminal) = start(&mut table, 20, reads.0);
+        (terminal.status, terminal.endpoint) = (reads.1, reads.2);
+        if admitted {
+            table.admitted(started, 20);
+        }
+        let written = match ahead {
+            Ahead::Cancel => {
+                assert!(table.cancel(ticket), "{row}");
+                None
+            }
+            Ahead::Deadline => Some(done(table.take(ticket, 100))),
+        };
+        assert_eq!(table.publish(started, terminal, 101), Ok(false), "{row}");
+        assert_eq!(table.counters().late_results, late, "{row}");
+        assert!(table.retired(started), "{row}");
+        if let Some(written) = written {
+            assert_eq!(
+                table.counters().entries_in_use,
+                1,
+                "{row}: the taken terminal holds the entry behind the retirement"
+            );
+            table.release(written).unwrap();
+        }
+        assert_eq!(table.counters(), counters(0, 0, late), "{row}");
     }
 }
 
-/// A dropped `Failed` is a late result where a reply decided it: a get's whose terminal names the deciding endpoint, and a sent invalidate's, which the activation of a later session decided and whose terminal names no endpoint.
+/// `publish` drops a terminal that arrives after a cancel, and the count follows what the dropped terminal reads. `late_results` stays unchanged for a cancelled put's `NotStarted` and for `Expired`, `Cancelled`, `OwnerUnavailable` and `Stopped`, none of which a reply of the owner decided; for an `Unknown`, whatever its request, here a get's; and for a get's `Failed` that names no deciding endpoint, here one the engine's wait ended with no answer. It rises by one for each of the five outcomes an owner's reply decides, a dropped `Complete`, `Published`, `Missing`, `Pressure` and `Acknowledged`; the last three count with their deciding endpoint and with none.
 #[test]
-fn a_dropped_failed_get_with_a_deciding_endpoint_and_a_failed_invalidate_are_late_results() {
-    let mut table = Table::new(1, LIMITS);
-    let ticket = get(&mut table, 1, 10, 100).unwrap();
-    let (started, mut failed) = start(&mut table, 11, Outcome::Failed);
-    (failed.endpoint, failed.status) = (Some(0), Some(Status::DeviceError));
-    assert!(table.cancel(ticket));
-    assert_eq!(table.publish(started, failed, 12), Ok(false));
-    assert!(table.retired(started));
-    assert_eq!(
-        table.counters(),
-        counters(0, 0, 1),
-        "the owner's reply failed the get"
-    );
-
-    let invalidate = Request::Invalidate { low: 1, high: 2 };
-    let ticket = table.submit(KEY, invalidate, 2, 120, 20).unwrap();
-    let (started, failed) = start(&mut table, 21, Outcome::Failed);
-    assert_eq!(failed.endpoint, None);
-    assert!(table.cancel(ticket));
-    assert_eq!(table.publish(started, failed, 22), Ok(false));
-    assert!(table.retired(started));
-    assert_eq!(
-        table.counters(),
-        counters(0, 0, 2),
-        "a later session's activation failed the invalidate"
-    );
+fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
+    let (get, put, cancel) = (Request::Get, put(1, 1, 1), Ahead::Cancel);
+    let bare = |outcome| (outcome, None, None);
+    let replied = |outcome, status| (outcome, status, Some(0));
+    let unanswered = (Outcome::Failed, Some(Status::OwnerUnavailable), None);
+    let pressure = replied(Outcome::Pressure, Some(Status::ReceivePressure));
+    let acknowledged = replied(Outcome::Acknowledged, None);
+    the_late_count_behind_each(&[
+        (put, false, cancel, bare(Outcome::NotStarted), 0),
+        (get, false, cancel, bare(Outcome::Expired), 0),
+        (get, false, cancel, bare(Outcome::Cancelled), 0),
+        (get, false, cancel, bare(Outcome::OwnerUnavailable), 0),
+        (get, false, cancel, bare(Outcome::Stopped), 0),
+        (get, true, cancel, bare(Outcome::Complete), 1),
+        (get, true, cancel, bare(Outcome::Published), 1),
+        (get, true, cancel, unanswered, 0),
+        (get, true, cancel, bare(Outcome::Unknown), 0),
+        (get, true, cancel, replied(Outcome::Missing, None), 1),
+        (get, true, cancel, pressure, 1),
+        (INVALIDATE, true, cancel, acknowledged, 1),
+        (get, false, cancel, bare(Outcome::Missing), 1),
+        (get, false, cancel, bare(Outcome::Acknowledged), 1),
+        (get, false, cancel, bare(Outcome::Pressure), 1),
+    ]);
 }
 
-/// The late count rises only where a reply of the owner decided the dropped result. A cancelled put that the engine settles `Unknown` under a silent owner, a get the engine failed behind its caller's cancel and a get it failed behind its caller's expiry, each with no deciding endpoint, are no late results; the `Published` that an owner's reply gave a cancelled put is the one that counts.
+/// A dropped `Failed` is a late result where a reply decided it. A get's counts with its deciding endpoint and not without: both terminals carry `TooLarge`, which the driver writes for an owner's refusal of the object's size and for the engine's own refusal of an object above the caps, so the endpoint alone decides. A sent invalidate's counts, though its terminal names no endpoint: the activation of a later session decided it. A cancelled, admitted put's counts as the owner settled it, with the cancel's status and its endpoint.
+#[test]
+fn a_dropped_failed_get_with_a_deciding_endpoint_and_a_failed_invalidate_are_late_results() {
+    let (get, put, cancel) = (Request::Get, put(1, 1, 1), Ahead::Cancel);
+    let failed = |status, endpoint| (Outcome::Failed, status, endpoint);
+    let (too_large, cancelled) = (Some(Status::TooLarge), Some(Status::Cancelled));
+    the_late_count_behind_each(&[
+        (get, true, cancel, failed(too_large, Some(0)), 1),
+        (get, true, cancel, failed(too_large, None), 0),
+        (INVALIDATE, true, cancel, failed(None, None), 1),
+        (put, true, cancel, failed(cancelled, Some(0)), 1),
+    ]);
+}
+
+/// The late count rises only where a reply of the owner decided the dropped result, and each row reads it behind its own drop. The caller's cancel drops the `Unknown` that the engine settles for an admitted put under a silent owner, and the `Failed` of a get whose session ended. A take at the deadline drops the `Failed` of a get the engine's wait ended with no answer within its attempts. Each `Failed` carries the status the driver writes with it and names no deciding endpoint, and none of the three counts; the `Published` that an owner's reply gave a cancelled put is the one that does.
 #[test]
 fn a_dropped_ending_that_no_reply_decided_is_no_late_result() {
-    let mut table = Table::new(1, LIMITS);
-    let lent = table.lend(10).unwrap();
-    let silent = table
-        .put(lent, KEY, put(1, 1, 1), 1, 200, 11)
-        .unwrap()
-        .unwrap();
-    let (started, unknown) = start(&mut table, 12, Outcome::Unknown);
-    assert!(table.cancel(silent));
-    assert_eq!(table.publish(started, unknown, 13), Ok(false));
-    assert!(table.retired(started));
-
-    let cancelled = get(&mut table, 2, 20, 100).unwrap();
-    let (started, mut failed) = start(&mut table, 21, Outcome::Failed);
-    failed.status = Some(Status::Cancelled);
-    assert!(table.cancel(cancelled));
-    assert_eq!(table.publish(started, failed, 22), Ok(false));
-    assert!(table.retired(started));
-
-    let overdue = get(&mut table, 3, 30, 10).unwrap();
-    let (started, mut failed) = start(&mut table, 31, Outcome::Failed);
-    failed.status = Some(Status::TimedOut);
-    let expired = done(table.take(overdue, 40));
-    assert_eq!(expired.terminal().outcome, Outcome::Expired);
-    assert_eq!(table.publish(started, failed, 41), Ok(false));
-    table.release(expired).unwrap();
-    assert!(table.retired(started));
-
-    let lent = table.lend(50).unwrap();
-    let answered = table
-        .put(lent, KEY, put(1, 1, 1), 4, 200, 51)
-        .unwrap()
-        .unwrap();
-    let (started, mut published) = start(&mut table, 52, Outcome::Published);
-    published.endpoint = Some(0);
-    assert!(table.cancel(answered));
-    assert_eq!(table.publish(started, published, 53), Ok(false));
-    assert!(table.retired(started));
-
-    assert_eq!(
-        table.counters(),
-        counters(0, 0, 1),
-        "the owner's answer to the cancelled put is the one late result"
-    );
+    let (get, put) = (Request::Get, put(1, 1, 1));
+    let (cancel, deadline) = (Ahead::Cancel, Ahead::Deadline);
+    let failed = |status| (Outcome::Failed, Some(status), None);
+    the_late_count_behind_each(&[
+        (put, true, cancel, (Outcome::Unknown, None, None), 0),
+        (get, true, cancel, failed(Status::SessionMismatch), 0),
+        (get, true, deadline, failed(Status::OwnerUnavailable), 0),
+        (put, true, cancel, (Outcome::Published, None, Some(0)), 1),
+    ]);
 }
 
 /// A dropped `Stopped` is no late result: the stop is the runtime's own ending, and no reply of the owner decided it. Behind the stop's terminal, which the table wrote, the polling side's `Stopped` for the same request is dropped with the request's own buffer, and the count stays.
@@ -941,7 +1035,7 @@ fn a_dropped_stopped_publication_is_no_late_result() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
-/// BOUNDED: the tested calls preserve the thread's allocation count measured after `Table::new`.
+/// BOUNDED: the tested calls preserve the thread's allocation count measured after `Table::new`, a start's return and a refused publication among them.
 #[test]
 fn no_call_behind_the_construction_allocates() {
     let mut table = Table::new(3, LIMITS);
@@ -1009,6 +1103,20 @@ fn no_call_behind_the_construction_allocates() {
     assert!(matches!(table.take(unread, 38), Taken::Gone));
     assert!(table.retired(started));
 
+    let returned = get(&mut table, 39, 39, 100).unwrap();
+    let (started, submit) = begin(&mut table, 39);
+    assert!(table.unstarted(started, submit).is_ok());
+    let (started, terminal) = start(&mut table, 39, Outcome::Complete);
+    let stale = Started {
+        generation: started.generation + 1,
+        ..started
+    };
+    let terminal = (table.publish(stale, terminal, 39)).expect_err("a key of no request");
+    assert_eq!(table.publish(started, terminal, 39), Ok(true));
+    let read = done(table.take(returned, 39));
+    table.release(read).unwrap();
+    assert!(table.retired(started));
+
     let lent = table.lend(40).unwrap();
     let driven = get(&mut table, 41, 41, 100).unwrap();
     let (started, terminal) = start(&mut table, 42, Outcome::Complete);
@@ -1042,7 +1150,7 @@ fn no_call_behind_the_construction_allocates() {
     );
 }
 
-/// No formatter of the table's values prints a byte of a buffer. A lent buffer, a started request and a taken terminal each show the buffer's length, so bytes an earlier request left in it reach no log line: here a `Missing` terminal, whose own bytes are none, stands on a buffer full of an earlier loan's marker.
+/// No formatter of the table's values prints a byte of a buffer. A lent buffer, a started request and a taken terminal each show the buffer's length, so bytes an earlier request left in it reach no log line: here a `Missing` terminal, whose own bytes are none, stands on a buffer full of an earlier loan's marker, and a `Complete` one shows neither that marker nor the two bytes that are its own.
 #[test]
 fn no_formatted_value_shows_a_byte_of_its_buffer() {
     let mut table = Table::new(1, LIMITS);
@@ -1081,6 +1189,27 @@ fn no_formatted_value_shows_a_byte_of_its_buffer() {
         2,
         "the formatted terminal is the request's own"
     );
+    table.release(read).unwrap();
+    assert!(table.retired(started));
+
+    // A `Complete` terminal's own bytes, which differ from the marker, are printed no more than the marker is.
+    let ticket = get(&mut table, 3, 8, 100).unwrap();
+    let (started, mut submit) = begin(&mut table, 9);
+    submit.buffer[..2].fill(0xCD);
+    let mut complete = Terminal::of(submit, Outcome::Complete, 10);
+    complete.object = Some(Object {
+        metadata_len: 1,
+        body_len: 1,
+        allocation: None,
+    });
+    assert_eq!(table.publish(started, complete, 11), Ok(true));
+    let taken = table.take(ticket, 12);
+    let shown = format!("{taken:?}");
+    assert!(
+        shown.contains("room: 16") && !shown.contains("171") && !shown.contains("205"),
+        "{shown}"
+    );
+    assert_eq!(done(taken).terminal().bytes(), [0xCD; 2]);
 }
 
 /// A `Lent` or a `Done` that another table issued names no entry its receiver lent or took a terminal from. Each call that takes one hands it back whole ahead of any change, and the table that issued it then takes it: the receiver's queued request keeps its own buffer, its free entry stays free once, and its counters stand. The loan offered to `unlend` is of the entry that holds the receiver's queued request; the loan offered to `put` and the terminal offered to `release` are of the entry that stands free there.
@@ -1140,9 +1269,9 @@ fn a_token_of_another_table_is_refused_ahead_of_any_change() {
     table.unlend(free).unwrap();
 }
 
-/// A terminal taken from entry 1 of another table of two entries, which carries that entry's buffer where `carried`, with the table it was taken from, which alone takes it back.
-fn a_done_of_another_table(carried: bool) -> (Table, Done) {
-    let mut source = Table::new(2, LIMITS);
+/// A terminal taken from entry 1 of another table of two entries with the caps `limits`, which carries that entry's buffer where `carried`, with the table it was taken from, which alone takes it back.
+fn a_done_of_another_table(limits: Limits, carried: bool) -> (Table, Done) {
+    let mut source = Table::new(2, limits);
     let _first = source.lend(30).unwrap();
     let theirs = get(&mut source, 2, 31, 9).unwrap();
     assert_eq!(theirs.entry, 1);
@@ -1154,10 +1283,16 @@ fn a_done_of_another_table(carried: bool) -> (Table, Done) {
     (source, done)
 }
 
-/// A token is held to the kind of hold its entry stands under. A `Lent` of another table is refused at an entry whose own taken terminal is out, by `unlend` and by `put`. A `Done` of another table, with a buffer or without, is refused at an entry that is lent, and one without a buffer at an entry whose own taken terminal carries it. A token whose entry lies past the table is refused. Each refusal leaves the table as it was: its own `Lent` and `Done` return, and each entry's next request takes the generation it would have taken.
+/// A token is held to the kind of hold its entry stands under. A `Lent` of another table is refused at an entry whose own taken terminal is out, by `unlend` and by `put`. A `Done` of another table, with a buffer or without, is refused at an entry that is lent, and one without a buffer at an entry whose own taken terminal carries it. A token whose entry lies past the table is refused. Each refusal leaves the table as it was: its own `Lent` and `Done` return, and the lent entry serves next at its first generation, the taken one behind it at its second. The case runs on sixteen-byte buffers and again with zero caps on both sides, where every buffer stands at one place, so no refusal rests on the buffer's place: the kind of hold refuses each token but two, the `Done` with no buffer at the taken entry, which the record of what that entry's terminal carried refuses, and the token past the table, which names no entry.
 #[test]
 fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
-    let mut table = Table::new(2, LIMITS);
+    for limits in [LIMITS, EMPTY] {
+        a_token_of_the_other_kind_is_refused(limits);
+    }
+}
+
+fn a_token_of_the_other_kind_is_refused(limits: Limits) {
+    let mut table = Table::new(2, limits);
     let ticket = get(&mut table, 1, 10, 100).unwrap();
     let (started, terminal) = start(&mut table, 11, Outcome::Complete);
     assert_eq!(table.publish(started, terminal, 12), Ok(true));
@@ -1167,15 +1302,20 @@ fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
     assert_eq!(ticket.entry, 0, "entry 0 stands taken and entry 1 lent");
     let before = table.counters();
 
-    let mut source = Table::new(2, LIMITS);
-    let lent = source.lend(20).unwrap();
+    let mut source = Table::new(2, limits);
+    let mut lent = source.lend(20).unwrap();
+    assert_eq!(
+        own_done.terminal().stands_at(place_of(lent.buffer())),
+        limits == EMPTY,
+        "the premise: only buffers that hold no byte share the place the taken entry recorded"
+    );
     let lent = table.unlend(lent).expect_err("a loan at a taken entry");
     let lent =
         (table.put(lent, KEY, Request::Get, 1, 100, 22)).expect_err("a loan at a taken entry");
     source.unlend(lent).expect("its own table takes the loan");
 
     for carried in [true, false] {
-        let (mut source, theirs) = a_done_of_another_table(carried);
+        let (mut source, theirs) = a_done_of_another_table(limits, carried);
         let Err(theirs) = table.release(theirs) else {
             panic!("a terminal that carries its buffer ({carried}) at a lent entry");
         };
@@ -1184,7 +1324,7 @@ fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
             .expect("its own table takes the terminal");
     }
 
-    let mut source = Table::new(1, LIMITS);
+    let mut source = Table::new(1, limits);
     let theirs = get(&mut source, 3, 50, 5).unwrap();
     let bare = done(source.take(theirs, 55));
     let bare = table
@@ -1194,7 +1334,7 @@ fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
         .release(bare)
         .expect("its own table takes the terminal");
 
-    let mut source = Table::new(3, LIMITS);
+    let mut source = Table::new(3, limits);
     let held = [source.lend(60).unwrap(), source.lend(61).unwrap()];
     let past = source.lend(62).unwrap();
     let past = table
@@ -1206,17 +1346,15 @@ fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
     table.unlend(own_lent).unwrap();
     table.release(own_done).unwrap();
     assert_eq!(table.counters(), counters(0, 0, 0));
-    for marker in [4, 5] {
-        let next = get(&mut table, marker, 70, 100).unwrap();
-        let expected = if next.entry == ticket.entry { 2 } else { 1 };
-        assert_eq!(
-            next.generation, expected,
-            "the taken entry served one request and the lent one none"
-        );
-    }
+    let served = [4, 5].map(|marker| get(&mut table, marker, 70, 100).unwrap());
+    assert_eq!(
+        served.map(|next| (next.entry, next.generation)),
+        [(1, 1), (0, 2)],
+        "the lent entry came back first and served no request, and the taken one served one"
+    );
 }
 
-/// A `Lent` of another table is refused at an entry that stands lent here too: the buffer it brings is not the one this table lent. With entry 0 lent in a table of sixteen-byte buffers, a `Lent` of entry 0 of a table of two-byte buffers comes back from `put` and from `unlend` with its two bytes, ahead of any change: the counters stand, a later get takes the other entry with a whole buffer, and the entry's own `Lent` returns.
+/// A `Lent` of another table is refused at an entry that stands lent here too: the buffer it brings is not the one this table lent. With entry 0 lent in a table of sixteen-byte buffers, a `Lent` of entry 0 of a table of two-byte buffers, and one of a table of the same caps, whose buffer has the recorded length at another address, comes back whole from `put` with a valid get and from `unlend`, ahead of any change: the counters stand, a later get takes the other entry with a whole buffer, a further lend finds no free entry, and the entry's own `Lent` returns.
 #[test]
 fn a_lent_of_another_table_is_refused_at_a_lent_entry() {
     let small = Limits {
@@ -1227,28 +1365,43 @@ fn a_lent_of_another_table_is_refused_at_a_lent_entry() {
     let mut own = table.lend(10).unwrap();
     let before = table.counters();
 
-    let mut source = Table::new(1, small);
-    let theirs = source.lend(11).unwrap();
-    let mut theirs =
-        (table.put(theirs, KEY, Request::Get, 1, 100, 12)).expect_err("a loan of another table");
-    assert_eq!(theirs.buffer().len(), 2, "the put moved no buffer");
-    assert_eq!(table.counters(), before, "the refused put moved no count");
+    for caps in [small, LIMITS] {
+        let room = caps.metadata_cap as usize + caps.body_cap as usize;
+        let mut source = Table::new(1, caps);
+        let theirs = source.lend(11).unwrap();
+        let Err(mut theirs) = table.put(theirs, KEY, Request::Get, 1, 100, 12) else {
+            panic!("{caps:?}: a loan of another table");
+        };
+        assert_eq!(
+            theirs.buffer().len(),
+            room,
+            "{caps:?}: the put moved no buffer"
+        );
+        assert_eq!(table.counters(), before, "the refused put moved no count");
 
-    let theirs = table.unlend(theirs).expect_err("a loan of another table");
-    assert_eq!(
-        table.counters(),
-        before,
-        "the refused unlend moved no count"
-    );
-    source.unlend(theirs).expect("its own table takes the loan");
+        let Err(theirs) = table.unlend(theirs) else {
+            panic!("{caps:?}: a loan of another table");
+        };
+        assert_eq!(
+            table.counters(),
+            before,
+            "the refused unlend moved no count"
+        );
+        source.unlend(theirs).expect("its own table takes the loan");
+    }
 
     let later = get(&mut table, 2, 14, 100).unwrap();
     assert_eq!(later.entry, 1, "the lent entry is not free");
     let (_, submit) = begin(&mut table, 15);
     assert_eq!(submit.buffer.len(), 16, "the get took a whole buffer");
+    assert_eq!(
+        table.lend(16).unwrap_err(),
+        Refusal::Busy,
+        "no refused return freed the lent entry"
+    );
     assert_eq!(own.buffer().len(), 16);
     table.unlend(own).unwrap();
-    assert_eq!(table.counters(), counters(1, 0, 0));
+    assert_eq!(table.counters(), counters(1, 1, 0));
 }
 
 /// A `Done` of another table that carries a buffer is refused at an entry whose own taken terminal carries its buffer too: the buffer it brings is not the one this table's terminal took out. The release hands it back ahead of any change: the counters stand, the entry's own `Done` returns, and the entry's next request starts with the entry's own buffer.
@@ -1265,7 +1418,7 @@ fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
     let own = done(table.take(ticket, 13));
     let before = table.counters();
 
-    let (mut source, theirs) = a_done_of_another_table(true);
+    let (mut source, theirs) = a_done_of_another_table(LIMITS, true);
     let theirs = table
         .release(theirs)
         .expect_err("a terminal of another table");
@@ -1293,18 +1446,14 @@ fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
 /// A `Done` that carries a buffer is refused at an entry whose own taken terminal carried none, where the buffer's place tells nothing. In tables whose buffers hold no byte every buffer stands at one address, so the entry's record of what its terminal carried alone refuses a `Done` of another table that carries its buffer, at an entry whose own terminal a take at the deadline wrote. A `Lent` of such a table is refused at that entry by the kind of hold the entry stands under, which alone tells it there. The release hands it back ahead of any change, and its own table takes it: the counters stand, the entry's own `Done` returns, and the entry is free once its request's dropped publication and retirement came.
 #[test]
 fn a_done_that_carries_a_buffer_is_refused_at_an_entry_whose_terminal_carried_none() {
-    let empty = Limits {
-        metadata_cap: 0,
-        body_cap: 0,
-    };
-    let mut table = Table::new(1, empty);
+    let mut table = Table::new(1, EMPTY);
     let ticket = get(&mut table, 1, 10, 5).unwrap();
     let (started, submit) = begin(&mut table, 11);
     let own = done(table.take(ticket, 15));
     assert_eq!(own.terminal().outcome, Outcome::Expired);
     let before = table.counters();
 
-    let mut source = Table::new(1, empty);
+    let mut source = Table::new(1, EMPTY);
     let loan = source.lend(19).unwrap();
     let loan =
         (table.unlend(loan)).expect_err("a loan at a taken entry, where the place tells nothing");
@@ -1313,6 +1462,10 @@ fn a_done_that_carries_a_buffer_is_refused_at_an_entry_whose_terminal_carried_no
     let (published, terminal) = start(&mut source, 21, Outcome::Complete);
     assert_eq!(source.publish(published, terminal, 22), Ok(true));
     let carrying = done(source.take(theirs, 23));
+    assert!(
+        carrying.terminal().stands_at(place_of(&submit.buffer)),
+        "the premise: the buffer it carries stands at the place of this entry's own"
+    );
     let carrying = table
         .release(carrying)
         .expect_err("a terminal that carries a buffer");
@@ -1332,6 +1485,50 @@ fn a_done_that_carries_a_buffer_is_refused_at_an_entry_whose_terminal_carried_no
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
+/// A closed table holds a token to its entry's buffer ahead of any answer. With entry 0 taken with its buffer and entry 1 lent, a `Done` of a table of two-byte buffers that carries its buffer comes back from `release`, and a `Lent` of that table comes back from `put` with its two bytes, ahead of the `Stopped` a closed table answers a put with. Nothing changed: each of the two goes home to its own table, the table's own `Lent` goes home through its refused put, its own `Done` through its release, and every count reads zero.
+#[test]
+fn a_shorter_buffer_of_another_table_is_refused_on_a_closed_table_ahead_of_stopped() {
+    let small = Limits {
+        metadata_cap: 1,
+        body_cap: 1,
+    };
+    let mut table = Table::new(2, LIMITS);
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (started, terminal) = start(&mut table, 11, Outcome::Complete);
+    assert_eq!(table.publish(started, terminal, 12), Ok(true));
+    assert!(table.retired(started));
+    let own_done = done(table.take(ticket, 13));
+    let own_lent = table.lend(14).unwrap();
+    table.close();
+
+    let mut source = Table::new(2, small);
+    let theirs = get(&mut source, 2, 20, 100).unwrap();
+    let (published, terminal) = start(&mut source, 21, Outcome::Complete);
+    assert_eq!(source.publish(published, terminal, 22), Ok(true));
+    let short_done = done(source.take(theirs, 23));
+    let short_lent = source.lend(24).unwrap();
+    let short_done = table
+        .release(short_done)
+        .expect_err("a terminal of another table, on a closed table");
+    let mut short_lent = (table.put(short_lent, KEY, Request::Get, 1, 100, 25))
+        .expect_err("a loan of another table, ahead of the close's answer");
+    assert_eq!(short_lent.buffer().len(), 2, "the put moved no buffer");
+    source
+        .release(short_done)
+        .expect("its own table takes the terminal");
+    source
+        .unlend(short_lent)
+        .expect("its own table takes the loan");
+
+    assert_eq!(
+        table.put(own_lent, KEY, Request::Get, 1, 100, 26).unwrap(),
+        Err(Refusal::Stopped),
+        "the table's own loan reads the close"
+    );
+    table.release(own_done).unwrap();
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
 /// A start the polling side's driver does not take returns through `unstarted`: the request waits in its entry again under its own ticket, first in the inbox and with its own buffer, and a take at its deadline ends it there, so its entry serves again with no report of the polling side. A key of no request gets its submit back whole.
 #[test]
 fn a_start_that_returns_unstarted_waits_in_its_entry_again() {
@@ -1344,8 +1541,9 @@ fn a_start_that_returns_unstarted_waits_in_its_entry_again() {
         generation: started.generation + 1,
         ..started
     };
+    let was = whole(&submit);
     let submit = (table.unstarted(stale, submit)).expect_err("a key of no request returns nothing");
-    assert_eq!((submit.intended_us, submit.buffer.as_ptr()), (1, home));
+    assert_eq!(whole(&submit), was, "the submit comes back whole");
     assert!(table.unstarted(started, submit).is_ok());
     assert!(table.waiting(), "the returned request is work again");
     assert!(
@@ -1380,7 +1578,7 @@ fn a_start_that_returns_unstarted_waits_in_its_entry_again() {
     table.unlend(lent).unwrap();
 }
 
-/// A request that ended while its start was out stays ended when the start returns: a take at the deadline and a cancel each keep their ending, the entry is free once the start is back, and a cancel's notice goes with it.
+/// A request that ended while its start was out stays ended when the start returns: a take at the deadline and a cancel each keep their ending, the entry is free once the start is back, and a cancel's notice goes with it. Where the start returns while the taken terminal is still held, that terminal keeps the entry until its release.
 #[test]
 fn a_start_that_returns_behind_its_request_s_end_frees_the_entry() {
     let mut table = Table::new(1, LIMITS);
@@ -1395,6 +1593,18 @@ fn a_start_that_returns_behind_its_request_s_end_frees_the_entry() {
     );
     assert!(table.unstarted(started, submit).is_ok());
     assert!(table.next(22).is_none(), "an ended request waits no more");
+    assert_eq!(table.counters(), counters(0, 1, 0));
+
+    let held = get(&mut table, 7, 23, 5).unwrap();
+    let (started, submit) = begin(&mut table, 24);
+    let expired = done(table.take(held, 28));
+    assert!(table.unstarted(started, submit).is_ok());
+    assert_eq!(
+        table.counters(),
+        counters(1, 1, 0),
+        "the taken terminal keeps the entry behind the start's return"
+    );
+    table.release(expired).unwrap();
     assert_eq!(table.counters(), counters(0, 1, 0));
 
     let cancelled = get(&mut table, 5, 30, 100).unwrap();
@@ -1413,20 +1623,9 @@ fn a_start_that_returns_behind_its_request_s_end_frees_the_entry() {
 #[test]
 fn a_start_whose_admission_was_reported_does_not_go_back() {
     let mut table = Table::new(1, LIMITS);
-    let lent = table.lend(10).unwrap();
-    let ticket = table
-        .put(lent, KEY, put(1, 1, 1), 1, 100, 11)
-        .unwrap()
-        .unwrap();
-    let (started, submit) = begin(&mut table, 20);
-    let home = submit.buffer.as_ptr();
+    let (ticket, started, submit) = a_started_put(&mut table);
     table.admitted(started, 21);
-    let submit = (table.unstarted(started, submit)).expect_err("an admitted start is the driver's");
-    assert_eq!(
-        (submit.intended_us, submit.buffer.as_ptr()),
-        (1, home),
-        "the submit comes back whole"
-    );
+    let submit = the_start_stays_out(&mut table, started, submit);
     assert!(!table.waiting(), "the put waits for no second start");
     let expired = done(table.take(ticket, 100));
     assert_eq!(
@@ -1435,35 +1634,26 @@ fn a_start_whose_admission_was_reported_does_not_go_back() {
         "the admitted put ends as a driven one"
     );
     table.release(expired).unwrap();
-    let submit = (table.unstarted(started, submit))
-        .expect_err("an admitted start stays the driver's behind its request's end");
+    let submit = the_start_stays_out(&mut table, started, submit);
     let unknown = Terminal::of(submit, Outcome::Unknown, 101);
     assert_eq!(table.publish(started, unknown, 102), Ok(false));
     assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
-/// A put of [`KEY`] with the polling side, in a table of one entry: its ticket, the key of its start and the start's submit.
+/// A put with the polling side, in a table of one entry: queued at 10 for the deadline 100 and started at 20. Its ticket, the key of its start and the start's submit.
 fn a_started_put(table: &mut Table) -> (Ticket, Started, Submit) {
-    let lent = table.lend(10).unwrap();
-    let ticket = table
-        .put(lent, KEY, put(1, 1, 1), 1, 100, 11)
-        .unwrap()
-        .unwrap();
+    let ticket = queue_put(table, 10, 90);
     let (started, submit) = begin(table, 20);
     (ticket, started, submit)
 }
 
-/// `unstarted` refuses the start of [`a_started_put`] and hands its submit back whole, and the table's one entry stays in use.
+/// `unstarted` refuses the start of a table's one request and hands its submit back whole, and the table's one entry stays in use.
 fn the_start_stays_out(table: &mut Table, started: Started, submit: Submit) -> Submit {
-    let home = submit.buffer.as_ptr();
+    let was = whole(&submit);
     let submit = (table.unstarted(started, submit))
         .expect_err("a start whose admission was reported is the driver's");
-    assert_eq!(
-        (submit.intended_us, submit.buffer.as_ptr()),
-        (1, home),
-        "the submit comes back whole"
-    );
+    assert_eq!(whole(&submit), was, "the submit comes back whole");
     assert_eq!(table.counters().entries_in_use, 1);
     submit
 }
@@ -1530,6 +1720,67 @@ fn a_start_admitted_behind_the_stop_does_not_go_back() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
+/// A reported admission bars its start's return whatever ended the request ahead of the report and wherever that ending's terminal went: a get behind its cancel, a put behind a cancel of the unread terminal the stop wrote, and a put behind the release of the terminal a take at the deadline wrote. The report names the turn at 21, between the start at 20 and the stop at 50 or the take at 100, so the admission's own time decides nothing. Each start is refused whole, no take gets a terminal, and the entry settles only behind the dropped publication and the retirement, when nothing is owed.
+#[test]
+fn a_start_admitted_behind_its_request_s_discarded_ending_does_not_go_back() {
+    type Ending = fn(&mut Table, Ticket);
+    let endings: [(Request, Ending); 3] = [
+        (Request::Get, |table, ticket| assert!(table.cancel(ticket))),
+        (put(1, 1, 1), |table, ticket| {
+            table.stop(50);
+            assert!(table.cancel(ticket), "the stop's terminal is unread");
+        }),
+        (put(1, 1, 1), |table, ticket| {
+            let expired = done(table.take(ticket, 100));
+            table.release(expired).unwrap();
+        }),
+    ];
+    for (at, (request, ending)) in endings.into_iter().enumerate() {
+        let mut table = Table::new(1, LIMITS);
+        let ticket = queue(&mut table, request, 10, 90);
+        let (started, submit) = begin(&mut table, 20);
+        ending(&mut table, ticket);
+        table.admitted(started, 21);
+        let submit = the_start_stays_out(&mut table, started, submit);
+        assert!(matches!(table.take(ticket, 101), Taken::Gone), "{at}");
+        let unknown = Terminal::of(submit, Outcome::Unknown, 102);
+        assert_eq!(table.publish(started, unknown, 102), Ok(false), "{at}");
+        assert_eq!(table.counters().entries_in_use, 1, "{at}");
+        assert!(table.retired(started), "{at}");
+        assert_eq!(table.counters(), counters(0, 0, 0), "{at}");
+    }
+}
+
+/// An admission reported behind its start's return is ignored: the entry owes no terminal then. The put starts again as another start, under another dispatch number, and returns again, and it ends `NotStarted` at its deadline with no admission.
+#[test]
+fn an_admission_reported_behind_a_start_s_return_is_ignored() {
+    let mut table = Table::new(1, LIMITS);
+    let (ticket, started, submit) = a_started_put(&mut table);
+    assert!(table.unstarted(started, submit).is_ok());
+    assert!(
+        !table.admitted(started, 21),
+        "an admission behind the start's return names no start"
+    );
+    let (again, submit) = begin(&mut table, 22);
+    assert_eq!(
+        (again.entry, again.generation),
+        (started.entry, started.generation),
+        "the put starts again in its entry at its generation"
+    );
+    assert_ne!(
+        again.dispatch, started.dispatch,
+        "as another start, under another dispatch number"
+    );
+    assert!(
+        table.unstarted(again, submit).is_ok(),
+        "the ignored report bars no later return"
+    );
+    let unsent = done(table.take(ticket, 100));
+    assert_eq!(stamps(&unsent), (Outcome::NotStarted, 100, 100, None));
+    table.release(unsent).unwrap();
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
 /// A returned start is held to its entry's own request and buffer. Two puts of one key, request and instants differ in their bytes alone, and each start returned under the other's key is refused: its buffer is not the one that entry's turn handed out. A submit that carries the entry's own buffer and differs in its key, its request or one of its three instants is refused as well, and so is one that carries a copy of the buffer. Each comes back whole and nothing changes; each start then returns under its own key, and its put starts again with its own bytes. The entry's own buffer cut one byte short is refused at the end, whether or not the cut kept its address.
 #[test]
 fn a_start_returned_as_another_request_s_is_refused() {
@@ -1545,14 +1796,15 @@ fn a_start_returned_as_another_request_s_is_refused() {
     let (a, of_a) = begin(&mut table, 20);
     let (b, of_b) = begin(&mut table, 20);
     assert_eq!((of_a.buffer[0], of_b.buffer[0]), (0xA, 0xB));
+    let was = (whole(&of_a), whole(&of_b));
 
     let of_b =
         (table.unstarted(a, of_b)).expect_err("the second request's buffer under the first's key");
     let mut of_a =
         (table.unstarted(b, of_a)).expect_err("the first request's buffer under the second's key");
     assert_eq!(
-        (of_a.buffer[0], of_b.buffer[0]),
-        (0xA, 0xB),
+        (whole(&of_a), whole(&of_b), of_a.buffer[0], of_b.buffer[0]),
+        (was.0, was.1, 0xA, 0xB),
         "each comes back whole"
     );
 
@@ -1570,7 +1822,10 @@ fn a_start_returned_as_another_request_s_is_refused() {
             ..of_a
         };
         change(&mut other);
-        of_a.buffer = (table.unstarted(a, other)).expect_err(field).buffer;
+        let was = whole(&other);
+        let other = (table.unstarted(a, other)).expect_err(field);
+        assert_eq!(whole(&other), was, "{field}: it comes back whole");
+        of_a.buffer = other.buffer;
     }
     let copy = Submit {
         buffer: of_a.buffer.clone(),
@@ -1604,17 +1859,18 @@ fn a_start_returned_as_another_request_s_is_refused() {
 /// The debt alone refuses a start that is published, and a second publication; a start that is back is refused by its debt and by its cleared dispatch. In a table whose buffers hold no byte every buffer stands at one address, so a second return of a start, a return behind its publication and a second terminal carry a buffer the address does not tell from the entry's own: each is refused because the entry owes no start, or no terminal.
 #[test]
 fn the_debt_alone_refuses_a_second_return_and_a_second_publication() {
-    let empty = Limits {
-        metadata_cap: 0,
-        body_cap: 0,
-    };
-    let mut table = Table::new(1, empty);
+    let mut table = Table::new(1, EMPTY);
     let _ticket = get(&mut table, 1, 10, 100).unwrap();
     let (started, submit) = begin(&mut table, 20);
     let twin = Submit {
         buffer: Box::default(),
         ..submit
     };
+    assert_eq!(
+        place_of(&twin.buffer),
+        place_of(&submit.buffer),
+        "the premise: the twin's buffer stands at the place of the entry's own"
+    );
     assert!(table.unstarted(started, submit).is_ok());
     let twin = (table.unstarted(started, twin)).expect_err("the start is back already");
 
@@ -1688,22 +1944,27 @@ fn a_terminal_published_under_another_live_request_s_key_is_refused() {
     );
 }
 
-/// A start that returns waits in its entry for the next terminal writer, also where it returns at or after its deadline. A put that returned ends `NotStarted` at the stop: the driver did not take it. A get that returned past its deadline ends `Expired` at the next turn of the open table. A start that returns behind the stop leaves the stop's terminal as written, readable, and its entry in use until that terminal is taken and released.
+/// A start that returns waits in its entry for the next terminal writer, also where it returns at or after its deadline. A get whose start is still out when a turn passes its deadline returns behind that turn, waits with no terminal, and ends `Expired` at the next turn of the open table. A put whose start returns behind the close draws no further start and ends `NotStarted` at the stop: the driver did not take it. A start that returns behind the stop leaves the stop's terminal as written, readable, and its entry in use until that terminal is taken and released.
 #[test]
 fn a_returned_start_ends_at_the_next_terminal_writer() {
     let mut table = Table::new(3, LIMITS);
-    let lent = table.lend(10).unwrap();
-    let returned = table
-        .put(lent, KEY, put(1, 1, 1), 1, 100, 11)
-        .unwrap()
-        .unwrap();
+    let returned = queue_put(&mut table, 10, 90);
     let overdue = get(&mut table, 2, 12, 20).unwrap();
     let stopped = get(&mut table, 3, 13, 100).unwrap();
     let (of_put, put_back) = begin(&mut table, 20);
     let (of_overdue, overdue_back) = begin(&mut table, 20);
     let (of_stopped, stopped_back) = begin(&mut table, 20);
 
+    assert!(
+        table.next(33).is_none(),
+        "a turn past the get's deadline, with its start still out"
+    );
     assert!(table.unstarted(of_overdue, overdue_back).is_ok());
+    assert_eq!(
+        table.pending(overdue.entry),
+        Some((overdue.generation, 32)),
+        "the returned get waits with no terminal past its deadline"
+    );
     let expired = table.next(40);
     assert!(
         matches!(expired, Some(Work::Expired { entry }) if entry == overdue.entry),
@@ -1713,7 +1974,12 @@ fn a_returned_start_ends_at_the_next_terminal_writer() {
     assert_eq!(stamps(&expired), (Outcome::Expired, 40, 40, None));
     table.release(expired).unwrap();
 
+    table.close();
     assert!(table.unstarted(of_put, put_back).is_ok());
+    assert!(
+        table.next(45).is_none(),
+        "a start returned behind the close draws no further start"
+    );
     table.stop(50);
     assert!(table.unstarted(of_stopped, stopped_back).is_ok());
     assert_eq!(
@@ -1900,28 +2166,25 @@ fn negative_control_a_table_started_at_zero_issues_the_all_zero_ticket() {
     the_zero_ticket_beside_the_first(Table::starting_at(1, LIMITS, 0));
 }
 
-/// A put of two bytes queued at `now_us` through a buffer lent at that time, with its deadline `wait_us` later.
-fn queue_put(table: &mut Table, now_us: u64, wait_us: u64) -> Ticket {
-    let lent = table.lend(now_us).unwrap();
-    let (request, deadline_us) = (put(1, 1, 1), now_us + wait_us);
-    (table.put(lent, KEY, request, 1, deadline_us, now_us))
-        .unwrap()
-        .unwrap()
-}
-
-/// A take at or after the deadline ends a put that still waits in its entry `NotStarted`, stamped with the take's time: no send call was offered a frame of it.
+/// A take at or after the deadline ends a put that still waits in its entry `NotStarted`, stamped with the take's time: no send call was offered a frame of it. A queued invalidate beside it ends `Expired` there, as a get does: the exception is a put's alone. Each terminal carries its request's own two instants.
 #[test]
 fn a_take_at_the_deadline_ends_a_queued_put_not_started() {
-    let mut table = Table::new(1, LIMITS);
+    let mut table = Table::new(2, LIMITS);
     let queued = queue_put(&mut table, 10, 90);
+    let beside = queue(&mut table, INVALIDATE, 11, 89);
     assert!(matches!(
         table.take(queued, 99),
         Taken::Pending { deadline_us: 100 }
     ));
     let ended = done(table.take(queued, 100));
     assert_eq!(stamps(&ended), (Outcome::NotStarted, 100, 100, None));
-    assert!(table.next(101).is_none(), "the put never starts");
+    assert_eq!(instants(&ended), (1, 10));
+    let expired = done(table.take(beside, 100));
+    assert_eq!(stamps(&expired), (Outcome::Expired, 100, 100, None));
+    assert_eq!(instants(&expired), (1, 11));
+    assert!(table.next(101).is_none(), "neither ever starts");
     table.release(ended).unwrap();
+    table.release(expired).unwrap();
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
@@ -1936,19 +2199,25 @@ fn a_turn_at_the_deadline_ends_a_queued_put_not_started() {
     ));
     let ended = done(table.take(queued, 105));
     assert_eq!(stamps(&ended), (Outcome::NotStarted, 100, 100, None));
+    assert_eq!(instants(&ended), (1, 10), "the request's own instants");
 }
 
-/// A stop ends a queued put `NotStarted`, stamped with the stop's time, beside a queued get that it ends `Stopped`.
+/// A stop ends a queued put `NotStarted`, stamped with the stop's time, beside a queued get and a queued invalidate that it ends `Stopped`. Each terminal carries its request's own two instants.
 #[test]
 fn a_stop_ends_a_queued_put_not_started() {
-    let mut table = Table::new(2, LIMITS);
+    let mut table = Table::new(3, LIMITS);
     let queued = queue_put(&mut table, 10, 90);
     let beside = get(&mut table, 2, 11, 90).unwrap();
+    let unsent = queue(&mut table, INVALIDATE, 12, 90);
     table.stop(50);
     let ended = done(table.take(queued, 51));
     assert_eq!(stamps(&ended), (Outcome::NotStarted, 50, 50, None));
-    let stopped = done(table.take(beside, 52));
-    assert_eq!(stamps(&stopped), (Outcome::Stopped, 50, 50, None));
+    assert_eq!(instants(&ended), (1, 10));
+    for (ticket, own) in [(beside, (2, 11)), (unsent, (1, 12))] {
+        let stopped = done(table.take(ticket, 52));
+        assert_eq!(stamps(&stopped), (Outcome::Stopped, 50, 50, None));
+        assert_eq!(instants(&stopped), own);
+    }
 }
 
 /// A take at or after the deadline ends a put the polling side holds `Expired`, as it ends every driven request: a frame of it may have been sent.
@@ -1959,6 +2228,7 @@ fn a_take_at_the_deadline_ends_a_driven_put_expired() {
     let _held = begin(&mut table, 20);
     let ended = done(table.take(driven, 100));
     assert_eq!(stamps(&ended), (Outcome::Expired, 100, 100, None));
+    assert_eq!(instants(&ended), (1, 10), "the request's own instants");
 }
 
 /// A stop ends a put the polling side holds `Stopped`, as it ends every driven request.
@@ -1970,6 +2240,7 @@ fn a_stop_ends_a_driven_put_stopped() {
     table.stop(50);
     let ended = done(table.take(driven, 51));
     assert_eq!(stamps(&ended), (Outcome::Stopped, 50, 50, None));
+    assert_eq!(instants(&ended), (1, 10), "the request's own instants");
 }
 
 /// A put the polling side drained and reported no admission of is driven, whatever its absent admission stamp: a waiter at the deadline reads `Expired` at its own time with no polling turn, a stop that comes first writes `Stopped` at the stop's time, and a publication behind either rewrites neither and is counted late.

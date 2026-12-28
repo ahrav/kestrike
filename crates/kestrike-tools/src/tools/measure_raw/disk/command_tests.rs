@@ -416,6 +416,7 @@ fn a_shape_or_a_record_s_place_that_cannot_serve_writes_no_drive() {
         assert!(refusal.contains(cause), "{refusal}");
     }
     assert_eq!(cell.starts(), 0);
+    assert!(!cell.at("made").exists());
 }
 
 #[test]

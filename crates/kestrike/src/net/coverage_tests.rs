@@ -648,7 +648,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
 pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerConfig {
     let slots = derived.request_slots as u32;
     OwnerConfig {
-        caps: Caps { slots, window: 4 },
+        caps: Caps {
+            slots: derived.peer_requests as u32,
+            window: 4,
+        },
         serve: ServeConfig {
             slots,
             ..OWNER.serve
@@ -663,6 +666,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             puts: derived.puts as u32,
             peer_puts: derived.peer_puts as u32,
             run_waiters: derived.puts as u32,
+            run_wait_us: 30_000_000,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: derived.put_command_bytes as usize,

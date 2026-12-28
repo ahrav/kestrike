@@ -162,7 +162,10 @@ fn the_uploaders_get_is_admitted_inside_its_reserve_and_a_full_share_refuses_the
             ran.seen[own[1].issued].live, 2,
             "the refused GET meets a full share"
         );
-        assert!(own[1].issued < own[0].decided);
+        assert!(
+            own[0].decided < own[1].issued,
+            "the refused GET is issued on the wire slot the collected GET left"
+        );
         assert_eq!(ran.own_get, Some(Some(Outcome::Complete)));
         assert!(accepted(&ran, super::super::bundle::FRAGMENTS));
         assert_eq!(ran.get, Some((Some(Outcome::Complete), true)));
@@ -872,7 +875,7 @@ fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
 fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
         Obligation::History,
-        "a hit of a version no linearized fill published",
+        rule!("a hit of a version no linearized fill published"),
     );
     let planted = super::super::Plan {
         plant: Plant::UnpublishedHit,
@@ -905,7 +908,7 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
 fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
         Obligation::History,
-        "a hit of a version no linearized fill published",
+        rule!("a hit of a version no linearized fill published"),
     );
     let (ran, first, [relaunched, served, judged]) = restart_ran(ROOT, true, Plant::UnpublishedHit);
     assert!(ran.acted, "the plant acted on the stranger's read");
@@ -1586,7 +1589,7 @@ fn reproduced(bytes: &[u8], _: &super::super::replay::Identity) -> Result<bool, 
 fn changed_record() -> [u8; PAYLOAD] {
     failure_code(&Failure::Violation(
         Obligation::Bytes,
-        "a bound slot's record fails its header or chunk checks",
+        rule!("a bound slot's record fails its header or chunk checks"),
     ))
 }
 

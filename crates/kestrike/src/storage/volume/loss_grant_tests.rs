@@ -1264,6 +1264,11 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
             storage_closed: machine == serving::State::Withdrawn,
             ..bootstrapping(machine, readiness, 1)
         };
+        let stopped = || Gate {
+            phase_ended: true,
+            storage_closed: true,
+            ..bootstrapping(serving::State::Withdrawn, State::Withheld, 1)
+        };
         let not_holder = || Gate {
             outcome: MetadataOutcome::Unfenced(GateRefusal::NotHolder),
             ..refused_gate()
@@ -1273,7 +1278,7 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
                 "7 gate",
                 restart_gate(own(), latched),
                 admitted(),
-                unformatted(serving::State::Withdrawn, State::Withheld),
+                stopped(),
             ),
             (
                 "7 gate judged by its own Report",

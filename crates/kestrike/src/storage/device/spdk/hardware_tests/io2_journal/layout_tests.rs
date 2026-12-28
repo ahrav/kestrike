@@ -5,13 +5,13 @@ use super::super::cell::ops::Class;
 use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
 use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
-use super::layout::{Planned, arena, blocks};
+use super::layout::{Planned, arena, blocks, record};
 use super::tenure_tests::shape;
 use super::volume_form::{join_of, volume_on};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
-use crate::storage::{CpuSet, EXTENT_PAYLOAD, IO_UNIT, Storage};
+use crate::storage::{CpuSet, EXTENT_PAYLOAD, IO_UNIT, Storage, suffix_payload_cap};
 
 /// At the cell's thirty-two delta units the plan's layout is the cell's. At each count from 1 to 40 and at 1,000 the slots, slot units and entries are the cell's, and the prefix is the floor of the cell's slots, the journal blocks and the rounding to a root block.
 #[test]
@@ -476,7 +476,7 @@ fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_the
     assert_eq!(blocks(&shape, 4), Ok(2));
 }
 
-/// At the sizes of the workload of the binder's kind `ebs`, which the kind `io2` shares, and at the request rate of `ebs`, a tenure of the population and of both spans' misses is planned with journal blocks for the load's records and both spans': 600,000 objects on 64 GiB, and 18,000 misses a span, the mean count at 1,200 requests a second over 300 s with a miss share of 0.05. The kind `io2` takes its rate from a workload file of its own, which this case reads no line of. The plan is admitted, its prefix holds the cell's slots and the journal where the cell's layout holds 33 blocks, and its payload is the volume less that prefix.
+/// At the sizes of the workload of the binder's kind `ebs`, which the kind `io2` shares, and at the request rate of `ebs`, a tenure of the population and of both spans' misses is planned with journal blocks for the load's records and both spans': 600,000 objects on 64 GiB, and 18,000 misses a span, the mean count at 1,200 requests a second over 300 s with a miss share of 0.05. The kind `io2` takes its rate from a workload file of its own, which this case reads no line of. The plan is admitted, its prefix holds the cell's slots and the journal where the cell's layout holds 33 blocks, and its payload is the volume less that prefix. The product's log admits `suffix_payload_cap()` bytes of parts in one tenure, so the region's blocks hold the load's records while one tenure's log records `suffix_payload_cap() / record` of them.
 #[test]
 fn the_workloads_population_and_both_spans_fit_one_journal() {
     const POPULATION: u64 = 600_000;
@@ -512,4 +512,11 @@ fn the_workloads_population_and_both_spans_fit_one_journal() {
     assert!(units * IO_UNIT as u64 * 100 < shape.bytes, "{units} units");
     let mean = shape.classes.iter().map(Class::staged).sum::<usize>() / shape.classes.len();
     assert!(payload / records > (mean + 2 * IO_UNIT) as u64);
+    let fill = record(&shape).unwrap() as u64;
+    let held = suffix_payload_cap() / fill;
+    assert_eq!(
+        (fill, suffix_payload_cap()),
+        (16 + 57 + 72 + 8 * 2, 4_087_460)
+    );
+    assert_eq!((held, records.div_ceil(held)), (25_387, 26));
 }

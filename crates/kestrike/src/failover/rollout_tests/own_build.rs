@@ -376,9 +376,9 @@ fn rule(family: Family, version: u32) -> FormatSet {
 }
 
 #[test]
-fn this_build_keeps_the_fence_at_version_2_and_the_grade_at_version_1() {
+fn this_build_keeps_the_fence_at_version_2_and_the_grade_at_version_2() {
     let current = FormatSet::current();
-    for (family, version) in [(FENCE, 2), (GRADE, 1)] {
+    for (family, version) in [(FENCE, 2), (GRADE, 2)] {
         assert!(family.loop_rule(), "{family:?}");
         assert_eq!(current, rule(family, version), "{family:?}");
     }
@@ -393,7 +393,7 @@ fn compared(family: Family, kind: &str) -> bool {
 #[test]
 fn a_target_that_requires_a_later_rule_of_the_loop_is_refused_and_one_at_or_below_is_admitted() {
     let current = FormatSet::current();
-    for (family, own) in [(FENCE, 2), (GRADE, 1)] {
+    for (family, own) in [(FENCE, 2), (GRADE, 2)] {
         let (below, above) = (rule(family, own - 1), rule(family, own + 1));
         for other in [below, above] {
             for rollback in [false, true] {
@@ -689,7 +689,7 @@ fn refused_by_one_row() -> Vec<(Family, Listed, Option<Detail>)> {
         (request, vec![(OLD, present), (NEW, later)], writes(request)),
         (era, both(with_row(current, era, earlier)), reads(era)),
         (FENCE, both(rule(FENCE, 3)), writes(FENCE)),
-        (GRADE, both(rule(GRADE, 2)), writes(GRADE)),
+        (GRADE, both(rule(GRADE, 3)), writes(GRADE)),
     ]
 }
 
