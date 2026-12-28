@@ -83,12 +83,13 @@
   `null`. A start for a shard that no host serves waits behind a full window as every other start that opens a
   new attach does: the plan's order, fresh first, ranks the new starts of one tick, and a window that earlier
   ticks filled stops a fresh start too (`Bar::Window` in `Zone::admit`). The first enrollment of a zone is a
-  wave of all its shards, since each starts with no standby, so a host lost in the zone's first hour meets a
-  full window. In 1,692 runs of the owners' fleet, each with one lost host among twelve hosts in six partitions
+  wave of all its shards, since each starts with no standby, and a host that is lost while that wave fills the window
+  meets a full one. In 1,692 runs of the owners' fleet, each with one lost host among twelve hosts in six partitions
   of two and 24 shards, under a start window of 100 detector windows that admits 16 starts, the fresh host of
   such a shard was named at most 105 detector windows behind the loss, against 43 where the window admits 64
-  starts. For that hour hold `attach_starts_per_window` to at least the zone's count of shards. An operator
-  changes either field in `{config}`, and the service takes the file at its next start. The limits are members
+  starts. Until that enrollment has ended, hold `attach_starts_per_window` to the zone's count of shards with room for
+  the shards that one lost host starts again. The runs read 16 and 64 starts for 24 shards and no count between
+  the two. An operator changes either field in `{config}`, and the service takes the file at its next start. The limits are members
   of `status.json` and of the status line alone: `status.sealed` holds neither, and the alarm rows read neither.
 
 ### Step 1: Read the census

@@ -2750,7 +2750,12 @@ Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
 stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
-`crates/kestrike/src/host/agent.rs`). Past that loss the zone host hold
+`crates/kestrike/src/host/agent.rs`). A third host in a partition ends that,
+whatever the count of partitions: three lost peers reach the threshold, each
+survivor that watches them suspects itself, and the shards of that partition
+wait for a person. So a zone that has to recover the loss of a partition by
+itself grows by a partition of two hosts and keeps two hosts in each. Past
+that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
 loop starts no new standby attach until those hosts read live again or a
