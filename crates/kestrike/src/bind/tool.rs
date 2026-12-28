@@ -88,7 +88,7 @@
 //! that others wait for. The capture of an ENI's
 //! network state finishes each program it has fed and leaves no fed
 //! program to that drop; a capture that refuses ahead of its feed leaves
-//! both of its listing runs to theirs. Behind a failed
+//! each of its listing runs to theirs. Behind a failed
 //! read of standard output, a failed `poll` or `fcntl` of the capture and
 //! an error of the wait for the exit, the run awaits the tool it killed in `poll` on
 //! the confirmed descriptor, as a stop does. Where that wait cannot be

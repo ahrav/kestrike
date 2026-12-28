@@ -716,7 +716,9 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   first survey behind a directory snapshot and on a survey that reads an
   active volume of a single-reach shard for the first time or changed. It
   keeps each answer, a record, an absence or bytes that do not decode,
-  and reads no disk twice that has one. A read that fails ends the pass's
+  and reads no disk twice that has one. A survey that reads a changed
+  active volume of a single-reach shard keeps no earlier answer. A read
+  that fails ends the pass's
   reads of that tick, as a shard's reads end, and the next tick reads the
   disks that have no answer yet, from the disk behind the failed one
   round the list. The pass ends on the tick on which every listed disk
@@ -726,13 +728,17 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   reads that record again on its next tick. On each survey on which the
   replacement of a single-reach shard stands at `Open` or `Issued` the
   pass keeps no earlier answer and reads each listed disk's record again,
-  to the first read that fails. So the list adds one failed read to a
-  tick at most, sent twice where its request was lost
+  to the first read that fails. Where reads fail, such a survey holds the
+  answers of one part of the list, from the disk behind the last failed
+  read to the next read that fails. At `Issued` the receipt takes the disk that its create
+  left on the first survey whose part holds that disk, and until then its
+  row reads `Replacing` with the blocker `StoreUnavailable` and that
+  disk's host counts no role for the receipt, so the host can take a
+  standby role past `host_roles_max`. At `Open` the pick is made among
+  the disks of that part, so it can give a disk on the owner's own host
+  while a free disk on another host has no answer. So the list adds one
+  failed read to a tick at most, sent twice where its request was lost
   ([Store reads](#store-reads)).
-  Where reads fail, such a tick sees the disks up to the first failure
-  alone. A receipt at `Issued` whose create landed then waits for the tick
-  that reads its disk, and a receipt at `Open` can take a disk that is not
-  the first of the order of choice.
 
 Each listing has
 a deadline of 10 s and each store read one of 1 s
@@ -1259,7 +1265,11 @@ tick's status goes by the read (`ZoneLoop::observe` in
   as the tick's other reads left them, but for a shard whose replacement
   waits for that record. Its row reads `Replacing` with the blocker
   `StoreUnavailable` and prints no source. The tick reads no further
-  listed disk's record, and the next tick reads on behind that disk.
+  listed disk's record, and the next tick reads on behind that disk. A
+  record that never reads keeps the pass open, and the failed read of it
+  that each tick's `store:` line and the sealed status's
+  `zones.store.outcomes.unavailable` count is the only sign of the open
+  pass.
 - A read of the restart read: `complete.store` and every row stand as the
   tick's other reads left them, and the volume stays due
   ([Tick timing](#tick-timing)). While that read is owed every host owes
@@ -1627,10 +1637,16 @@ the host's CPU with a set of features of the executable's native install.
 On a host whose CPU lacks one, the process prints one line on standard
 error and exits 126:
 `kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`.
-The features stand under the kernel's names for them in the `Features`
-line of `/proc/cpuinfo`. The same file is refused at every start on that
-host. The remedy is the service on a host whose CPU has those features,
-or an executable built for that host's CPU;
+The line opens with the name the file was started under, the last part of
+the first word of its command line: `kestrike-reconciler` for the file at
+the shipped unit's path, and the file's own name for a staged or a kept
+file that is started by its path, as
+`kestrike-reconciler.staged: refused: ...`. Where the program names
+itself in a line of its own, it prints `kestrike-reconciler` under any
+file name. The features stand under the kernel's names for them in the
+`Features` line of `/proc/cpuinfo`. The same file is refused at every
+start on that host. The remedy is the service on a host whose CPU has
+those features, or an executable built for that host's CPU;
 [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 states the cores the tree holds an install record for and the host on
 which no build helps.
@@ -5062,15 +5078,19 @@ deaths of 9, and the journal's line of its end read `code=killed`; under
 `LimitCORE=0` each of 9 left an entry with no core file, and the line read
 `code=dumped`. The process was a `sleep` under a user's service manager,
 and a host of another kernel or collector is read on that host. The
-program sets the same limit for itself first in `main`, ahead of its read
-of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by
+program sets the same limit for itself in `main`, behind its disposition
+of `SIGXFSZ` and ahead of its read of the command line, so `init`,
+`verdict`, `check`, `install` and `marks` run by
 hand hold it whatever limit their shell holds, and so does a `run` under a
 unit whose limit a drop-in raised. A shell's own word sets another value:
 `ulimit -c 1` of Bash 5.2 sets 1,024 bytes, and 512 in its POSIX mode,
 where `prlimit --core=1:1` sets 1 byte (one run each on that host). Where
 the hard limit is zero and the process may not raise it, as under a
 drop-in's `LimitCORE=0`, the limit stays zero, under which the kernel
-writes no core file and still starts a collector. A dump for a diagnosis
+writes no core file and still starts a collector. A `run` then writes
+one line on standard error ahead of its read of the configuration,
+`kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`,
+and goes on, and each other command goes on with no line of it. A dump for a diagnosis
 therefore takes a privileged change of the running process's limit
 (prlimit(2)), which no run here made, on an
 isolated host whose directory file, status key and credentials are

@@ -176,7 +176,8 @@ fn exact(object: &Object, keys: &[&str]) -> bool {
     object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
 }
 
-fn among(value: &Value, names: &[&str]) -> bool {
+/// Whether `value` is a text that equals one of `names`.
+pub(super) fn among(value: &Value, names: &[&str]) -> bool {
     matches!(value, Value::String(found) if names.iter().any(|name| *found == *name))
 }
 

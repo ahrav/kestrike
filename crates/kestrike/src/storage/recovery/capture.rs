@@ -25,6 +25,7 @@
 use crate::net::ownership::Shard;
 
 use super::super::allocation::AllocationId;
+use super::checkpoint::Counted;
 
 /// Whether the planted defect that drops the side-list bound is set; false outside tests.
 fn uncapped_side_list() -> bool {
@@ -111,6 +112,46 @@ impl CaptureEntry {
 pub struct SideCap {
     pub entries: usize,
     pub words: usize,
+}
+/// `SideList` preserves removal order and maintains a running row count.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SideList {
+    entries: Vec<CaptureEntry>,
+    counted: Counted,
+}
+impl SideList {
+    fn push(&mut self, entry: CaptureEntry) {
+        self.counted.add(entry.allocation, entry.extents.len());
+        self.entries.push(entry);
+    }
+    fn words(&self) -> usize {
+        usize::try_from(self.counted.rows).unwrap_or(usize::MAX)
+    }
+    pub(crate) fn into_counted(self) -> (Vec<CaptureEntry>, Counted) {
+        (self.entries, self.counted)
+    }
+}
+impl std::ops::Deref for SideList {
+    type Target = [CaptureEntry];
+    fn deref(&self) -> &[CaptureEntry] {
+        &self.entries
+    }
+}
+impl IntoIterator for SideList {
+    type Item = CaptureEntry;
+    type IntoIter = std::vec::IntoIter<CaptureEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+#[cfg(test)]
+impl From<Vec<CaptureEntry>> for SideList {
+    fn from(entries: Vec<CaptureEntry>) -> Self {
+        Self {
+            counted: Counted::of(&entries),
+            entries,
+        }
+    }
 }
 /// Refusals of the capture core, its policy and the `Storage` capture surface. `Unavailable` is the only retryable access refusal; `Closed` and `Poisoned` are terminal, and `Drained` is terminal for every start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,10 +242,8 @@ struct Pass {
     // next slot `visit` accepts; slots below it are done
     cursor: usize,
     cap: usize,
-    // `word_cap` bounds the side list's total extent words; `words` tracks that total.
     word_cap: usize,
-    words: usize,
-    saved: Vec<CaptureEntry>,
+    saved: SideList,
     // `abandon` and a removal that would take the side list past `cap` or `word_cap` set `abandoned`. The flag stays set until `finish`.
     abandoned: bool,
     // A removal that would take the side list past `cap` or `word_cap` sets `overflowed` together with `abandoned`. `abandon` leaves `overflowed` unchanged.
@@ -364,8 +403,8 @@ impl Capture {
             .checked_add(1)
             .filter(|c| *c < 1 << 32)
             .ok_or(CaptureError::CounterExhausted)?;
-        let mut saved = Vec::new();
-        saved
+        let mut saved = SideList::default();
+        (saved.entries)
             .try_reserve_exact(cap.entries.min(entries))
             .map_err(|_| CaptureError::Allocation)?;
         self.counter = counter;
@@ -376,7 +415,6 @@ impl Capture {
             cursor: 0,
             cap: cap.entries,
             word_cap: cap.words,
-            words: 0,
             saved,
             abandoned: false,
             overflowed: false,
@@ -429,11 +467,10 @@ impl Capture {
         let Ok(pass) = self.active_mut() else {
             return;
         };
-        let words = pass.words.saturating_add(entry.extents.len());
+        let words = pass.saved.words().saturating_add(entry.extents.len());
         if (pass.saved.len() == pass.cap || words > pass.word_cap) && !uncapped_side_list() {
             (pass.abandoned, pass.overflowed) = (true, true);
         } else {
-            pass.words = words;
             pass.saved.push(entry);
         }
     }
@@ -492,13 +529,13 @@ impl Capture {
         pass.cursor = end;
         Ok(())
     }
-    /// Takes the side list, leaving it empty.
+    /// Takes the side list with its row count, leaving an empty one.
     ///
     /// # Errors
     ///
     /// - `Idle` with no pass in flight; `Abandoned` after a side-list overflow or a restored install.
     /// - `Incomplete` while the cursor has not reached `slots`.
-    pub fn take_saved(&mut self) -> Result<Vec<CaptureEntry>, CaptureError> {
+    pub fn take_saved(&mut self) -> Result<SideList, CaptureError> {
         let pass = self.active_mut()?;
         if pass.cursor != pass.slots {
             return Err(CaptureError::Incomplete);
@@ -616,7 +653,9 @@ impl Capture {
     #[must_use]
     pub fn finish(&mut self) -> Vec<CaptureEntry> {
         self.suffix.hold(false);
-        self.pass.take().map_or_else(Vec::new, |pass| pass.saved)
+        self.pass
+            .take()
+            .map_or_else(Vec::new, |pass| pass.saved.entries)
     }
     #[cfg(test)]
     pub(crate) fn at_counter(counter: u64) -> Self {

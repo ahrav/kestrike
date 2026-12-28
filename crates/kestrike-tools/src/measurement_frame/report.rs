@@ -74,7 +74,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// every block's order seeded with that id. Where the campaign's policy pin names a version above
 /// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
 /// the field and the projected stratum of the cell key its `target` names, where that key passes the
-/// test [`cited`] applies to a cited cell's key. The pin decides the id's form, whatever policy
+/// test [`cited`] applies to those three words of a cited cell's key. For such a campaign [`cited`]
+/// also resolves the target only where the cited receipt's entry for the cell holds one of the four
+/// evidence kinds and the key names the receipt's campaign as a nonempty text; those three words
+/// are all that the id takes from the target. The pin decides the id's form, whatever policy
 /// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
 /// which strata are phases can change it. A pin whose version differs from the one the policy record
 /// at the campaign's commit states is a reason of the receipt, and so is a pin above
@@ -700,7 +703,7 @@ fn report_with(
                 }
             };
             if revision_contrast {
-                let (target, problem) = match cited(get("target"))? {
+                let (target, problem) = match cited(get("target"), targeted)? {
                     Ok(target) => (Value::Object(target), None),
                     Err(problem) => (Value::Null, Some(problem)),
                 };

@@ -1515,7 +1515,7 @@ impl<'m> Inbox<'_, 'm> {
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
     fn alone<'f, 'b>(&self, frame: &'f Frame<'b>) -> Option<Authenticated<'f, 'b>> {
         self.ring
-            .authenticate(frame, OWNER, self.endpoint, Direction::OwnerToClient)
+            .authenticate_with_crc(frame, OWNER, self.endpoint, Direction::OwnerToClient)
             .ok()
     }
 
@@ -1631,9 +1631,8 @@ impl<'m> Inbox<'_, 'm> {
                 match header.kind {
                     Kind::Start => self.fetch.start(self.requests, session, &header, now_us),
                     Kind::Data => {
-                        // The request check precedes the body crc: a fragment the window refuses drops before its body is summed, and a frame whose body crc failed drops after the session admitted it, so its sequence counts as seen.
                         let wanted = self.fetch.wants(self.requests, session, &header);
-                        if wanted.is_some() && frame.frame().check_body(self.crc).is_err() {
+                        if wanted.is_some() && frame.check_body(self.crc).is_err() {
                             return Taken::Dropped;
                         }
                         return Taken::Data(session, wanted);
