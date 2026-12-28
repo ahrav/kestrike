@@ -2,9 +2,9 @@
 //! record that answers it and prints that record as its one line.
 //!
 //! A command exits 2 for a word it cannot take, a word that is not the form of the cycle's last start, a state
-//! directory it cannot hold and a last start whose records it refuses, and 1 with no line where the state it waits
-//! for does not come inside its limit. It exits 1 with its line where a named extent is not equal to its verified
-//! block, by a failed command or by another byte.
+//! directory it cannot hold and a last start whose records it refuses, and 1 with no line at once behind a refused open
+//! and where the state it waits for does not come inside its limit, which bounds each of its waits by itself. It exits
+//! 1 with its line where a named extent is not equal to its verified block, by a failed command or by another byte.
 
 use std::io::Write;
 use std::time::Duration;
@@ -20,7 +20,8 @@ use super::super::super::cell::tools::Printed;
 use super::super::commands::usage;
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
-use super::form::{Form, TAKEOVER, matched};
+use super::block::extents;
+use super::form::{Form, TAKEOVER, UNIT, matched};
 use super::records::{ASK, Answer, Ask, Of, Overwrite, Pending, Readback};
 
 /// The short name of the variable that states how long `readback` waits behind the overwrite, in milliseconds.
@@ -54,9 +55,9 @@ impl Asked {
         let held = commands::state_held(&exercise.base.state, owner).map_err(refused)?;
         let mut exercise = exercise.clone();
         exercise.base.state = commands::pinned(&held);
-        matched(&exercise.base, Some(form)).map_err(refused)?;
-        let workload = exercise.snapshot().map_err(refused)?;
+        let workload = commands::admitted_workload(&exercise).map_err(refused)?;
         let (ordinal, open) = last_open(&exercise, &workload).map_err(refused)?;
+        matched(&exercise.base, ordinal, Some(form)).map_err(refused)?;
         reserved(&exercise.base.state, "the takeover's command", RESERVE).map_err(refused)?;
         let accepted = open.session.filter(|_| open.open != Opened::Refused);
         let session =
@@ -70,8 +71,9 @@ impl Asked {
     }
 
     /// `quiet` waits until the owner's record shows its journal idle: every block that the journal holds is written
-    /// and certified, every acknowledged act lies below that end, and no act is in flight. The owner then writes no
-    /// store record until a client asks it for another act.
+    /// and certified to the journal's end, which counts the records of the block still open, every acknowledged act
+    /// lies below that end, and no act is in flight. A record that states no end shows no idle journal. It shows
+    /// nothing of a checkpoint's capture or publication, which can still run or start behind it.
     fn quiet(&self, (clock, pause): Timing<'_>) -> Result<(), Cut> {
         let base = &self.exercise.base;
         let limit_us = window(clock, base.limit_s).map_err(unmet)?;
@@ -82,9 +84,11 @@ impl Asked {
             let Journal {
                 certified,
                 persisted,
-                head,
+                end,
+                ..
             } = record.journal;
-            let written = (certified, persisted) == (head, head) && record.owed == record.acked;
+            let written =
+                [certified, persisted].map(Some) == [end; 2] && record.owed == record.acked;
             if written && record.in_flight.is_none() {
                 return Ok(());
             }
@@ -92,14 +96,25 @@ impl Asked {
         }
     }
 
-    /// `ask` publishes an ask for the act that `T` answers and waits for the record that answers it.
+    /// `ask` publishes an ask for the act that `T` answers and waits for the record that answers it. The ask's number is
+    /// one above the standing ask's and each answer's that stands, so no record that stands answers it, also where the
+    /// ask is lost. One command at a time asks a start.
+    ///
+    /// A record of this ask answers it only while [`Answer::answers`] holds for it.
     fn ask<T: Answer>(&self, (clock, pause): Timing<'_>) -> Result<T, Cut> {
         let base = &self.exercise.base;
         let (dir, ordinal) = (base.state.as_path(), self.ordinal);
         let limit_us = window(clock, base.limit_s).map_err(unmet)?;
-        let standing = recorded::<Ask>(dir, ASK, ordinal, base).map_err(unmet)?;
-        let number = standing.map_or(0, |ask| ask.of.ask).saturating_add(1);
         let act = T::ACT;
+        let standing = recorded::<Ask>(dir, ASK, ordinal, base).map_err(unmet)?;
+        let asked = standing.map_or(0, |ask| ask.of.ask);
+        let streamed = self.numbered::<Pending>()?;
+        let checked = self
+            .numbered::<Overwrite>()?
+            .max(self.numbered::<Readback>()?);
+        let number = asked.max(streamed).max(checked).checked_add(1);
+        let number =
+            number.ok_or_else(|| unmet(format!("start {ordinal} takes no further ask")))?;
         let of = Of {
             form: FORM,
             run: base.run.clone(),
@@ -109,28 +124,51 @@ impl Asked {
             ask: number,
         };
         let name = record_name(ASK, ordinal);
-        state::publish(dir, &name, line(&Ask { of, act }).as_bytes())
-            .map_err(|error| unmet(format!("{name}: {:?}", error.kind())))?;
+        state::publish(
+            dir,
+            &name,
+            line(&Ask {
+                of: of.clone(),
+                act,
+            })
+            .as_bytes(),
+        )
+        .map_err(|error| unmet(format!("{name}: {:?}", error.kind())))?;
         loop {
-            let record = self.stands::<T>()?;
+            let record = self.read::<T>()?;
             if !inside(clock(), limit_us) {
                 return Err(unmet(format!(
                     "the disk of start {ordinal} stated no {} record for ask {number} inside the limit",
                     act.kind()
                 )));
             }
-            match record.filter(|record| record.of().ask == number) {
-                Some(record) => return Ok(record),
-                None => pause(WATCH),
+            let Some(record) = record.filter(|record| record.of().ask == number) else {
+                pause(WATCH);
+                continue;
+            };
+            if *record.of() == of && record.answers() {
+                return Ok(record);
             }
+            return Err(unmet(format!(
+                "{} is no answer to ask {number}",
+                record_name(act.kind(), ordinal)
+            )));
         }
+    }
+
+    fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
+        let base = &self.exercise.base;
+        recorded::<T>(&base.state, T::ACT.kind(), self.ordinal, base).map_err(unmet)
+    }
+
+    /// `numbered` is the ask that the standing record of `T`'s act answers, or 0 where none stands.
+    fn numbered<T: Answer>(&self) -> Result<u64, Cut> {
+        Ok(self.read::<T>()?.map_or(0, |record| record.of().ask))
     }
 
     /// The record of the last start that answers `T`'s act, where it is of this tenure's session.
     fn stands<T: Answer>(&self) -> Result<Option<T>, Cut> {
-        let base = &self.exercise.base;
-        let record = recorded::<T>(&base.state, T::ACT.kind(), self.ordinal, base);
-        let record = record.map_err(unmet)?;
+        let record = self.read::<T>()?;
         Ok(record.filter(|record| record.of().session == self.session))
     }
 
@@ -169,15 +207,23 @@ fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
     printed.unwrap_or_else(cut)
 }
 
+/// `pending` asks the disk of the last start for its stream over the four named extents below `bound`, the owner's byte
+/// bound, and prints the record of one that runs.
 pub(super) fn pending(
     exercise: &Exercise,
     by: (u32, Form),
+    bound: u64,
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
     let asked = Asked::of(exercise, by).and_then(|asked| {
         asked.quiet((&mut *clock, &mut *pause))?;
-        asked.ask::<Pending>((clock, pause))
+        let record = asked.ask::<Pending>((clock, pause))?;
+        let ranges = extents(bound).map(|starts| starts.map(|start| [start, start + UNIT as u64]));
+        match ranges.is_some_and(|ranges| record.extents == ranges) {
+            true => Ok(record),
+            false => Err(unmet("the stream runs over other extents".to_owned())),
+        }
     });
     answered(asked, out)
 }
@@ -256,7 +302,7 @@ fn run(
 
 pub(crate) fn pending_command(var: Var<'_>) -> i32 {
     run(var, |exercise, by, timing, out| {
-        Ok(pending(exercise, by, timing, out))
+        Ok(pending(exercise, by, exercise.base.bytes, timing, out))
     })
 }
 

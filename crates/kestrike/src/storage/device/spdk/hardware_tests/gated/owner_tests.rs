@@ -129,6 +129,23 @@ impl Doubled {
             at_connect: None,
         }
     }
+
+    /// The double of a rig whose driver's stop is never proven.
+    pub(super) fn unproven_at_stop() -> Self {
+        Self {
+            unstopped: Unstopped::AtStop,
+            ..Self::new()
+        }
+    }
+
+    /// A double over this one's registry whose stop reads as this one's.
+    pub(super) fn again(&self) -> Self {
+        Self {
+            registry: Rc::clone(&self.registry),
+            unstopped: self.unstopped,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -1479,8 +1496,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let read = tree.iter().find(|(path, _)| path == "owner.rs");
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
-    // The takeover's adapter hands on its inner adapter's driver behind a look at the driver's queue.
-    let roomed = "{letdisk=self.inner.gated(rig)?;roomy(rig,disk)}";
+    // The takeover's adapter hands on its inner adapter's driver behind a look at the driver's queue and cap.
+    let roomed = "{letdisk=self.inner.gated(rig)?;roomy(rig,disk,self.ends)}";
     let (mut starts, mut forwards) = (0, 0);
     let (mut restarts, mut inner_restarts) = (0, 0);
     let (mut freshes, mut inner_freshes) = (0, 0);

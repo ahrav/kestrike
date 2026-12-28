@@ -19,7 +19,9 @@ use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::Systemd;
 use super::commands::{self, Records, usage};
+use super::instant::once;
 use super::relay::Tap;
+use super::takeover::{self, Form};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
@@ -1352,8 +1354,22 @@ fn taken(var: Var<'_>, takes: bool) -> Result<Option<Words>, String> {
     }
 }
 
+/// `unarmed` refuses each form of a takeover's word. These commands take over behind the provider's detach. This
+/// host's directory holds no record of the former's form, so no rule here could hold a start of theirs to it.
+pub(super) fn unarmed(var: Var<'_>) -> Result<(), String> {
+    match Form::read(var)? {
+        None => Ok(()),
+        Some(form) => Err(Reader::refused(
+            takeover::TAKEOVER,
+            form.word(),
+            "the second host's commands take no form of a takeover",
+        )),
+    }
+}
+
 fn owner_of(var: Var<'_>, takes: bool) -> i32 {
-    let words = match taken(var, takes) {
+    let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
+    let words = match unarmed(var).and_then(|()| taken(var, takes)) {
         Ok(words) => words,
         Err(why) => return usage(&why),
     };
@@ -1404,6 +1420,10 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
     let var: Var<'_> = &cell::passed_once(var);
+    let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
+    if let Err(why) = unarmed(var) {
+        return usage(&why);
+    }
     let read = taken(var, takes).and_then(|words| match words {
         Some(_) => Words::passed(var),
         None => Ok(Vec::new()),

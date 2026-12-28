@@ -87,8 +87,9 @@ pub(super) struct Pending {
     pub(super) ended: Option<Ended>,
 }
 
-/// What the stream left: `outstanding` counts the writes whose terminal the disk did not take. The driver's stop
-/// ended them, and each may have landed.
+/// What the stream left. `submitted` counts the writes that the driver took and those whose submit unwound.
+/// `outstanding` counts the writes whose terminal the disk did not take: each may have landed, and may still land
+/// until the driver's stop is proven.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Ended {
     pub(super) submitted: u64,
@@ -143,6 +144,11 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
 
     fn of(&self) -> &Of;
 
+    /// Whether the record answers the ask it names: the stream's does so only while its stream runs.
+    fn answers(&self) -> bool {
+        true
+    }
+
     /// The reads of the named extents that the record states.
     fn reads(&self) -> impl Iterator<Item = &Reread> {
         std::iter::empty()
@@ -160,6 +166,10 @@ impl Answer for Pending {
 
     fn of(&self) -> &Of {
         &self.of
+    }
+
+    fn answers(&self) -> bool {
+        self.ended.is_none() && self.first > 0
     }
 }
 

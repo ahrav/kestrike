@@ -1,19 +1,24 @@
-//! The exercise "a takeover" on the gated owner: a former keeps writes of known bytes out up to its end, and a
+//! The exercise "a takeover" on the gated owner: a former keeps writes of known bytes in flight up to its end, and a
 //! successor preempts its registration. `KESTRIKE_CELL_TAKEOVER` arms it for every start of a cycle.
 //!
 //! Invariants:
 //!
 //! - ARMED-ONLY: the word names the form of the takeover. With the word unset a tenure runs the adapter it would
 //!   run without this module, over the shape and the queue depth it would have, and leaves no record of it.
-//! - SAME-FORM: every start of a cycle takes the word of the cycle's first accepted start, or no word where that
-//!   start took none. A start of another word is refused ahead of its launch, and its owner ahead of its
-//!   tenure: a tenure over the longer shape could place an object in the named extents.
+//! - SAME-FORM: every start of a cycle takes the word of each earlier start whose owner entered a tenure, or no word
+//!   where those took none. A start of another word is refused ahead of its launch, and its owner ahead of its
+//!   tenure: a tenure over the longer shape could place an object in the named extents. A start reads the history that
+//!   stands ahead of its launch, and its owner reads it again. The rule compares the records of one state directory.
+//! - OWN-RECORD: the owner that enters a start writes the record of its form, under the owner lock and ahead of its
+//!   tenure record, or refuses a record of a form that it was not given. So the record beside a tenure states that
+//!   tenure's form, and shows by itself no entered tenure.
 //! - APART: the named extents are the four units directly below the owner's byte bound. An armed tenure's
-//!   shape ends below them, so no extent of the cache's layout names one.
+//!   shape ends below them, so no extent of the cache's layout names one. The driver's cap stays at the byte bound.
 //! - PASS-THROUGH: the recording disk hands each command of the cache to the driver, and each terminal of one
 //!   to the cache, unchanged and in the driver's order. It keeps the terminals of its own commands, which
 //!   carry tokens that no command table issues. An armed driver starts with a queue slot for each of its own
-//!   commands beside the cache's table, and an armed arena holds a buffer for each beside the cache's fills.
+//!   commands beside the cache's table, and an armed arena holds a buffer for each beside the cache's fills. The driver
+//!   of a kind that one host alone reaches gets no such slots: a start and an owner of that kind refuse the word.
 //! - BEHIND-OPEN: the disk writes a record only for a command that asks, and a command asks only behind the
 //!   start's accepted open record. So a record of the disk stands beside that open record.
 

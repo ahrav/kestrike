@@ -13,7 +13,7 @@ use super::super::owner_tests::{Doubled, shape};
 use super::commands::pending;
 use super::disk_tests::{OWN, roomy};
 use super::form::Form;
-use super::records::{ASK, Ask, Pending};
+use super::records::{ASK, Ask, Ended, Pending};
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The state directory of a cycle whose first tenure filled the pattern and stopped clean, with the last answer its
@@ -33,12 +33,19 @@ fn filled() -> (Cycle, Record) {
 }
 
 /// `answering` runs `pending` over the state directory of `cycle` with this case in the owner's place. In each pause
-/// it answers a standing ask for the owner's record with the next of `answers`, and one for the stream with a
-/// record of the disk's where `streams`. It returns the exit, the output and how many answers stood when the ask for
-/// the stream first did. The clock runs by the pauses alone.
-fn answering(cycle: &Cycle, answers: &[Record], streams: bool) -> (i32, String, Option<usize>) {
+/// it answers a standing ask for the owner's record with the next of `answers`, and one for the stream with the record
+/// that `streams` makes of the one a running stream states, where it makes one. It returns the exit, the output and
+/// how many answers stood when the ask for the stream first did. The clock runs by the pauses alone.
+fn answering(
+    cycle: &Cycle,
+    answers: &[Record],
+    streams: impl Fn(Pending) -> Option<Pending>,
+) -> (i32, String, Option<usize>) {
     let (dir, base) = (cycle.dir(), cycle.base());
     let (now, given, stream) = (Cell::new(1), Cell::new(0), Cell::new(None));
+    let stood = recorded::<Ask>(dir, ASK, 1, base)
+        .unwrap()
+        .map(|ask| ask.of.ask);
     let last = answers[0].ask;
     let mut pause = |pause: Duration| {
         now.set(now.get() + pause.as_micros() as u64);
@@ -57,15 +64,16 @@ fn answering(cycle: &Cycle, answers: &[Record], streams: bool) -> (i32, String, 
             given.set(given.get() + 1);
         }
         let ask = recorded::<Ask>(dir, ASK, 1, base).unwrap();
-        if let Some(ask) = ask.filter(|_| stream.get().is_none()) {
+        let fresh = ask.filter(|ask| stream.get().is_none() && Some(ask.of.ask) != stood);
+        if let Some(ask) = fresh {
             stream.set(Some(given.get()));
-            let record = Pending {
+            let running = Pending {
                 of: ask.of,
-                extents: vec![[0, 4096]],
+                extents: RANGES.to_vec(),
                 first: 1,
                 ended: None,
             };
-            if streams {
+            if let Some(record) = streams(running) {
                 let name = record_name("pending", 1);
                 state::publish(dir, &name, line(&record).as_bytes()).unwrap();
             }
@@ -75,32 +83,59 @@ fn answering(cycle: &Cycle, answers: &[Record], streams: bool) -> (i32, String, 
     exercise.base.limit_s = 1;
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut || Some(now.get()), &mut pause);
-    let exit = pending(&exercise, (own_euid(), Form::Own), timing, &mut out);
+    let exit = pending(
+        &exercise,
+        (own_euid(), Form::Own),
+        shape().bytes,
+        timing,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap(), stream.get())
 }
 
-#[test]
-fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle() {
+/// The four named extents below the fixture's 64 MiB, by hand.
+const RANGES: [[u64; 2]; 4] = [
+    [67_092_480, 67_096_576],
+    [67_096_576, 67_100_672],
+    [67_100_672, 67_104_768],
+    [67_104_768, 67_108_864],
+];
+
+/// The cycle of [`filled`] with the owner's answer that shows its journal idle.
+fn idle() -> (Cycle, Record) {
     let (cycle, mut idle) = filled();
     let head = idle.journal.head;
     idle.journal = Journal {
         certified: head,
         persisted: head,
         head,
+        end: Some(head),
     };
     assert!(idle.acked > 0 && idle.owed == idle.acked && idle.in_flight.is_none());
-    let mut busy = [idle.clone(), idle.clone(), idle.clone(), idle.clone()];
-    busy[0].journal.head += 1;
-    busy[1].journal.certified -= 1;
-    busy[2].owed -= 1;
-    busy[3].in_flight = Some(Flight {
+    (cycle, idle)
+}
+
+/// The journal is idle where its certified end, its persisted prefix and its end are one. A `quiet` that compared the
+/// head in the end's place would pass the first answer, whose open block holds a record, and one that took a record
+/// with no end for idle would pass the second, which is of the shape from before the member.
+#[test]
+fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle() {
+    let (cycle, idle) = idle();
+    let mut busy = vec![idle.clone(); 6];
+    busy[0].journal.end = Some(idle.journal.head + 1);
+    busy[1].journal.end = None;
+    (busy[2].journal.head, busy[2].journal.end) =
+        (idle.journal.head + 1, Some(idle.journal.head + 1));
+    busy[3].journal.certified -= 1;
+    busy[4].owed -= 1;
+    busy[5].in_flight = Some(Flight {
         op: "fill".to_owned(),
         key: 0,
         version: 9,
     });
-    let answers = [&busy[..], &[idle.clone()]].concat();
-    let (exit, out, stream) = answering(&cycle, &answers, true);
-    assert_eq!((exit, stream), (0, Some(5)), "{out}");
+    let answers = [&busy[..], std::slice::from_ref(&idle)].concat();
+    let (exit, out, stream) = answering(&cycle, &answers, Some);
+    assert_eq!((exit, stream), (0, Some(7)), "{out}");
     let line = tagged(&out, "PENDING").expect("the line");
     let record = recorded::<Pending>(cycle.dir(), "pending", 1, cycle.base());
     assert_eq!(serde_json::from_value(line).ok(), record.unwrap());
@@ -108,14 +143,102 @@ fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle
     let timing: Timing<'_> = (&mut || Some(1), &mut |_| panic!("no wait"));
     let another = (own_euid(), Form::Foreign);
     assert_eq!(
-        pending(&cycle.exercise, another, timing, &mut out),
+        pending(&cycle.exercise, another, shape().bytes, timing, &mut out),
         2,
         "another form's word"
     );
     // Each state missing at the limit is exit 1 with no line, and the first of them asks the disk for nothing.
     let (cycle, _) = filled();
-    let never = vec![busy[1].clone(); 100];
-    assert_eq!(answering(&cycle, &never, true), (1, String::new(), None));
-    let (exit, out, stream) = answering(&cycle, &[idle], false);
+    let never = vec![busy[3].clone(); 100];
+    assert_eq!(answering(&cycle, &never, Some), (1, String::new(), None));
+    let (exit, out, stream) = answering(&cycle, &[idle], |_| None);
     assert_eq!((exit, out.as_str(), stream), (1, "", Some(1)));
+}
+
+/// The command prints the record of a stream that runs for its own ask over the named extents, and ends with 1 and no
+/// line at once behind another record of that ask: one that has ended, one of another session, one of other extents
+/// and one with no first sequence number. The number of an ask is above the last ask's and the last answer's, so an
+/// answer that stands from before answers nothing, also where the ask it answered is lost, and the last number is
+/// used once.
+#[test]
+fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
+    let (cycle, idle) = idle();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let ended = Ended {
+        submitted: 4,
+        terminals: Vec::new(),
+        outstanding: 4,
+    };
+    let others: [&dyn Fn(&mut Pending); 5] = [
+        &|record| record.ended = Some(ended.clone()),
+        &|record| record.of.session += 1,
+        &|record| record.extents = vec![[0, 4096]],
+        &|record| record.extents.truncate(3),
+        &|record| record.first = 0,
+    ];
+    let mut answer = idle;
+    let mut run = |streams: &dyn Fn(Pending) -> Option<Pending>| {
+        let given = answering(&cycle, &[answer.clone()], streams);
+        answer.ask = Record::read(dir, base, 1).unwrap().unwrap().ask;
+        given
+    };
+    for (at, change) in others.into_iter().enumerate() {
+        let changed = |mut record: Pending| {
+            change(&mut record);
+            Some(record)
+        };
+        let (exit, out, _) = run(&changed);
+        assert_eq!((exit, out.as_str()), (1, ""), "record {at}");
+    }
+    let number = || {
+        recorded::<Ask>(dir, ASK, 1, base)
+            .unwrap()
+            .map(|ask| ask.of.ask)
+    };
+    assert_eq!((run(&Some).0, number()), (0, Some(6)));
+    std::fs::remove_file(dir.join(record_name(ASK, 1))).unwrap();
+    let (exit, out, _) = run(&|_| None);
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "the answer to the ask 6 stands"
+    );
+    assert_eq!(number(), Some(7));
+    let mut standing = recorded::<Pending>(dir, "pending", 1, base)
+        .unwrap()
+        .unwrap();
+    standing.of.ask = u64::MAX - 1;
+    state::publish(dir, "cell-pending.1", line(&standing).as_bytes()).unwrap();
+    assert_eq!((run(&Some).0, number()), (0, Some(u64::MAX)));
+    let (exit, out, _) = run(&Some);
+    assert_eq!((exit, out.as_str(), number()), (1, "", Some(u64::MAX)));
+}
+
+/// A workload in the state directory is refused with 2 ahead of each ask, whatever its bytes: the disk's record takes
+/// the name `cell-pending.<start>`, where this one stands, and would replace the file.
+#[test]
+fn pending_refuses_a_workload_that_lies_in_the_state_directory_ahead_of_its_asks() {
+    let (cycle, idle) = idle();
+    let mut inside = cycle.exercise.clone();
+    inside.workload = cycle.dir().join("cell-pending.1");
+    std::fs::copy(&cycle.exercise.workload, &inside.workload).unwrap();
+    let stood = |kind: &str| state::read(cycle.dir(), &record_name(kind, 1)).unwrap();
+    let before = ["ask", ASK, "pending"].map(stood);
+    let mut out = Vec::new();
+    let timing: Timing<'_> = (&mut || Some(1), &mut |_| panic!("no wait"));
+    let exit = pending(
+        &inside,
+        (own_euid(), Form::Own),
+        shape().bytes,
+        timing,
+        &mut out,
+    );
+    assert_eq!((exit, out.len()), (2, 0));
+    assert_eq!(["ask", ASK, "pending"].map(stood), before);
+    std::fs::remove_file(&inside.workload).unwrap();
+    assert_eq!(
+        answering(&cycle, &[idle], Some).0,
+        0,
+        "the same bytes outside"
+    );
 }

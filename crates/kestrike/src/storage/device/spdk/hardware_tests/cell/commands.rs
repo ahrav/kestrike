@@ -1343,9 +1343,19 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
     Extending::begin(socket.as_deref(), timeout)
 }
 
+/// What an owner's command has its entry do under the owner lock, ahead of the tenure record: one step, or none.
+pub(crate) type Step<'s> = Option<&'s dyn Fn() -> Result<(), String>>;
+
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
+/// `step` runs behind that admission and ahead of the tenure record. An owner whose step fails leaves no tenure
+/// record, and an owner that is refused ahead of it takes no step.
+pub(crate) fn entered(
+    base: &Base,
+    ordinal: u64,
+    lock: OwnerLock,
+    step: Step<'_>,
+) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
     if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
         told(format_args!("{reason}"));
@@ -1357,6 +1367,11 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("history"));
+    }
+    if let Some(Err(reason)) = step.map(|step| step()) {
+        drop(lock);
+        told(format_args!("{reason}"));
+        return Err(Refused::new("step"));
     }
     let line = tenure_record(base, ordinal);
     let entry = state::publish(dir, &record_name("tenure", ordinal), line.as_bytes());
@@ -1684,6 +1699,7 @@ impl From<bool> for Parted {
 pub(crate) fn owned<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
@@ -1695,7 +1711,9 @@ pub(crate) fn owned<P: Into<Parted>>(
             held.map(|_| lock)
                 .map_err(|cut| format!("start {ordinal}: {}", cut.what))
         })
-        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| another(&refused.code)));
+        .and_then(|lock| {
+            entered(base, ordinal, lock, step).map_err(|refused| another(&refused.code))
+        });
     match claimed {
         Ok(lock) => {
             let Parted { clean, cause } = tenure(lock).into();
@@ -2014,7 +2032,7 @@ fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
 ) -> i32 {
-    owner_held(&exercise.base, ordinal, |lock| {
+    owner_held(&exercise.base, ordinal, None, |lock| {
         tenure(exercise, (ordinal, lock), loaded, shape, binder)
     })
 }
@@ -2022,6 +2040,7 @@ fn served(
 pub(crate) fn owner_held<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let (serving, banner) = super::binding::serving();
@@ -2031,7 +2050,7 @@ pub(crate) fn owner_held<P: Into<Parted>>(
     if let Some(banner) = banner {
         super::said::said(format_args!("{banner}"));
     }
-    let exit = owned(base, ordinal, tenure);
+    let exit = owned(base, ordinal, step, tenure);
     drop(said);
     drop(held);
     drop(serving);
