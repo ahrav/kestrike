@@ -622,3 +622,63 @@ fn failed_fills_of_one_extent_record_no_range_and_each_is_held_on_its_mark() {
     storage.holdings_into(&mut holdings);
     assert_eq!(holdings.judge(&[]), Ok(()));
 }
+
+#[test]
+fn a_landed_failure_past_a_full_hold_set_hands_its_range_out_before_a_proven_stop() {
+    let body = 2 * super::volume_fixture::BUFFER as usize + 1000;
+    let storage = wide_over(2, 8, 256);
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::new(&storage, &buffers);
+    fill_holds(&storage, HOLD_LIMIT);
+    let mut fill = reserve(&storage, &key(1), 0, body).expect("premise: the reservation");
+    let (start, len) = held_units(&storage, fill.id());
+    let before = dev.control.device(0, super::volume_fixture::MEDIA as usize);
+    let cursor = dev.control.logged();
+    let payload = bytes(body, 1);
+    assert_eq!(
+        fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+        Ok(body),
+        "premise: the fill takes its whole payload"
+    );
+    let first = super::owner_fixture::writes_logged_from(&dev.control, cursor)[0];
+    dev.control.fault(first, Fault::LandedStatus(EIO));
+    settle(&mut dev.volume, &dev.control);
+    assert!(
+        fill.progress(&dev.volume).failed,
+        "premise: the landed status fails the fill"
+    );
+    fill.abort();
+    storage
+        .service(&mut WorkBudget::new(1 << 12))
+        .expect("premise: service runs");
+    super::attempt_tests::service(&storage);
+    let failed = (start, u64::from(len));
+    let after = dev.control.device(0, super::volume_fixture::MEDIA as usize);
+    let changed = (after.iter())
+        .zip(before.iter())
+        .position(|(next, prev)| next != prev);
+    assert!(
+        changed.is_some(),
+        "premise: the failed write left its bytes on the device"
+    );
+    assert!(
+        write_holds(&storage)
+            .0
+            .iter()
+            .all(|extent| *extent != failed),
+        "premise: the full hold set did not keep the failed range {failed:?}"
+    );
+    let next = reserve(&storage, &key(2), 0, body).expect("premise: the next reservation");
+    let (next_start, next_len) = held_units(&storage, next.id());
+    let next_end = next_start + u64::from(next_len);
+    let failed_end = start + u64::from(len);
+    let overlaps = next_start < failed_end && start < next_end;
+    assert!(
+        dev.control.device(0, super::volume_fixture::MEDIA as usize) == after,
+        "premise: the failed write's bytes are still the bytes on the device"
+    );
+    assert!(
+        !overlaps,
+        "S2: the next reservation took units {next_start}..{next_end} of the failed write at {start}..{failed_end}; the first changed device byte is {changed:?}; this run never proved the device stopped"
+    );
+}
