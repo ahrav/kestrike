@@ -3289,6 +3289,7 @@ pub(crate) fn native_stages() -> Native {
 /// Before running `program`, `stop` reads the run and both counts of a complete ready record with [`served_start`]. It treats the end record as absent only when the lookup reports a missing entry.
 /// `stop` reads the end record by STATUS when `program` exits 0 and the pre-run checks found a complete ready record and a missing end entry. The end record must match the ready record on `run`, `first`, and `second`.
 /// A stop that found no complete ready record before `program` has no start to bind the end record to and ends at 1.
+/// A stop whose state directory is refused runs `program` as every stop does and reads no record: behind the refusal's line it says how `program` ended, so the refusal is not read as a stop that was not sent.
 /// `program` runs before every line `stop` writes on the error stream, so a reader that takes none of that stream delays no stop.
 /// The state directory keeps one end record: a start that begins there between `program`'s return and the read of the end record removes it, and the stop of a start that met its rule then ends at 1.
 fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
@@ -3305,13 +3306,15 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             None
         }
     };
-    match ran {
-        Ok(status) if status.success() => {}
+    let status = match ran {
+        Ok(status) if status.success() => status,
         Ok(status) => return failed(format_args!("the stop's words ended at {status}")),
         Err(error) => return failed(format_args!("the stop's words did not run: {error}")),
-    }
+    };
     let Some((state, trusted, up, stood)) = before else {
-        return 1;
+        return failed(format_args!(
+            "the stop's words ended at {status}, and no record was read behind them"
+        ));
     };
     match stood {
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => {}

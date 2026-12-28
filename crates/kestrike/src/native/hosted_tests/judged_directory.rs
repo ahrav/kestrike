@@ -473,11 +473,14 @@ fn a_stop_reads_the_records_of_the_directory_its_walk_judged() {
 
         let file = root.join("file");
         std::fs::write(&file, "").unwrap();
+        // A refused state directory: the words ran, here `true`, and the second line says so.
+        let ran = "the stop's words ended at exit status: 0, and no record was read behind them";
+        let refused = |line: &str| (1, vec![line.to_owned(), ran.to_owned()]);
         let unheld = "--state: Not a directory (os error 20)";
-        assert_eq!(stop_of(&file), answer(unheld), "a regular file");
+        assert_eq!(stop_of(&file), refused(unheld), "a regular file");
         UNFOLLOWED.set(Some(libc::ELOOP));
         let unfollowed = "--state: Too many levels of symbolic links (os error 40)";
-        assert_eq!(stop_of(&link), answer(unfollowed), "a declined lookup");
+        assert_eq!(stop_of(&link), refused(unfollowed), "a declined lookup");
         assert_eq!(UNFOLLOWED.take(), None, "the stop made its lookup");
         let _ = std::fs::remove_dir_all(&root);
     });
