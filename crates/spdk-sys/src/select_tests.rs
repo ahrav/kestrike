@@ -3087,9 +3087,7 @@ fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String
 #[test]
 fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let asked = crate::answer::asked(&install_metadata(), &crate::answer::BUILD);
-    let install =
-        crate::metadata::answers(asked).unwrap_or_else(|refusal| std::panic!("{refusal}"));
+    let install = crate::generated_tests::install_answers();
     let (includedir, cflags) = (install.includedir.as_str(), install.cflags);
     let digested = reached("bindings.h", includedir, &cflags);
     assert!(
@@ -5421,8 +5419,7 @@ impl Warm {
             }
         }
         let pc = install_metadata();
-        let install = crate::metadata::answers(crate::answer::asked(&pc, &crate::answer::BUILD));
-        let install = install.unwrap_or_else(|refusal| std::panic!("{refusal}"));
+        let install = crate::generated_tests::install_answers();
         let (libdir, includedir) = (
             PathBuf::from(&install.libdir),
             PathBuf::from(&install.includedir),
