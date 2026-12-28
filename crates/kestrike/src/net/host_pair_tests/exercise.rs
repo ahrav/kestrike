@@ -179,12 +179,11 @@ fn stated() -> Load {
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
 }
 
-/// The bytes of the object of key `n` at `generation`, `bytes` long, the same in every process.
+/// The bytes of the object of key `n` at `generation`, `bytes` long, the same in every process. The seed
+/// keeps every bit of the generation beside the key's number, so for one key two generations never share
+/// their bytes' seed.
 fn object(n: u8, generation: u64, bytes: usize) -> Vec<u8> {
-    payload(
-        bytes,
-        generation.wrapping_mul(256).wrapping_add(u64::from(n)),
-    )
+    payload(bytes, generation.rotate_left(8) ^ u64::from(n))
 }
 
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
@@ -823,7 +822,9 @@ fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_
 /// that waited behind each pass, or ahead of its last pass's PUTs, fails here. A load whose generation is
 /// the greatest of 64 bits wraps to generation 0 in its second pass.
 /// An object's bytes differ by its key's number and by its generation, so an owner that answered one
-/// key with another's object, or with another pass's, would give no exact read.
+/// key with another's object, or with another pass's, would give no exact read; and a check at a
+/// generation 2^56 above the one the keys stand at reads other bytes, where a seed that dropped the
+/// generation's top bits would read them as exact.
 #[test]
 fn two_passes_end_at_the_second_generation() {
     let of = |n, generation| object(n, generation, 64);
@@ -866,6 +867,15 @@ fn two_passes_end_at_the_second_generation() {
         let at_first = found(client, pump, &load_of(0, 2), &line);
         assert_eq!(
             (at_first.ok, at_first.reason_code.as_str()),
+            (false, "check:bytes")
+        );
+        let far = Load {
+            generation: 8 + (1 << 56),
+            ..load_of(0, 2)
+        };
+        let at_far = found(client, pump, &far, &line);
+        assert_eq!(
+            (at_far.ok, at_far.reason_code.as_str()),
             (false, "check:bytes")
         );
         let wrapped = Load {
