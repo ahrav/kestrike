@@ -122,54 +122,56 @@ fn reached() -> Vec<(bool, u64)> {
 }
 
 #[test]
-fn on_nvme_the_second_of_two_reads_that_touch_reaches_the_native_layer_ahead_of_the_first() {
+fn on_nvme_a_pick_sends_a_turn_s_reads_in_the_reverse_of_their_submits_with_each_object_on_one_pair()
+ {
     use Kind::{Read, Write};
     let mut pages = vec![0u8; 8 * PAGE];
     let disk = driver("scripted:pairs-turned", limits_of(8, 10, 2), 2, &mut pages);
     let mut disk = of_kind(disk, DeviceKind::Nvme);
-    let steps = [
-        (
-            Read,
-            0,
-            vec![],
-            "a read waits for the next read or the next pick",
-        ),
-        (
-            Read,
-            1,
-            vec![(false, 1), (false, 0)],
-            "the read behind it goes ahead of it",
-        ),
-        (Read, 5, vec![], "a read alone waits"),
-        (
-            Read,
-            9,
-            vec![(false, 5)],
-            "a read that touches none sends the waiting one",
-        ),
-        (
-            Write,
-            20,
-            vec![(true, 20)],
-            "a write goes at once, past the waiting read",
-        ),
+    let turn = [
+        (Read, 0, "the first object's first piece"),
+        (Read, 8, "the second object's first piece"),
+        (Read, 20, "the third object's first piece"),
+        (Read, 1, "the first object's second piece"),
+        (Read, 9, "the second object's second piece"),
+        (Write, 30, "a write"),
+        (Read, 21, "the third object's second piece"),
     ];
-    let mut expected = Vec::new();
-    for (token, (kind, unit, sent, why)) in steps.into_iter().enumerate() {
+    for (token, (kind, unit, why)) in turn.into_iter().enumerate() {
         let taken = submit_at(&mut disk, kind, (token as u64, unit), &mut pages);
         assert_eq!(taken, Ok(()), "{why}");
-        expected.extend(sent);
-        assert_eq!(reached(), expected, "{why}");
     }
-    let mut picked = pick(&mut disk, 8);
-    picked.sort_unstable();
-    expected.push((false, 9));
     assert_eq!(
         reached(),
-        expected,
-        "a pick sends the waiting read ahead of its polls"
+        [(true, 30)],
+        "the write goes at its submit, and each read waits for the pick"
     );
-    assert_eq!(picked, [0, 1, 2, 3, 4], "each command is reported once");
+    let mut picked = pick(&mut disk, 8);
+    picked.sort_unstable();
+    let sent = [
+        (true, 30),
+        (false, 21),
+        (false, 9),
+        (false, 1),
+        (false, 20),
+        (false, 8),
+        (false, 0),
+    ];
+    assert_eq!(
+        reached(),
+        sent,
+        "the pick sends the reads in the reverse of their submits: each second piece ahead of its first"
+    );
+    assert_eq!(
+        placed(),
+        [0, 0, 1, 0, 0, 1, 0],
+        "each second piece is on the pair of its first, with two other reads submitted between them"
+    );
+    assert_eq!(
+        picked,
+        [0, 1, 2, 3, 4, 5, 6],
+        "each command is reported once"
+    );
 
     let mut pages = vec![0u8; 8 * PAGE];
     let mut ebs = driver(
@@ -189,40 +191,55 @@ fn on_nvme_the_second_of_two_reads_that_touch_reaches_the_native_layer_ahead_of_
 }
 
 #[test]
-fn on_nvme_a_refused_second_read_leaves_the_first_waiting_and_a_failed_late_submit_ends_the_driver()
-{
+fn on_nvme_a_read_that_the_native_layer_refuses_at_the_pick_turns_the_driver_gone() {
     use Kind::Read;
-    let mut pages = vec![0u8; 8 * PAGE];
-    let disk = driver("scripted:pairs-late", limits_of(8, 10, 2), 2, &mut pages);
-    let mut disk = of_kind(disk, DeviceKind::Nvme);
-    assert_eq!(submit_at(&mut disk, Read, (0, 0), &mut pages), Ok(()));
-    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
-    assert_eq!(
-        submit_at(&mut disk, Read, (1, 1), &mut pages),
-        Err(RefusalReason::QueueFull),
-        "the native layer refused the read that goes ahead"
-    );
-    assert!(reached().is_empty(), "the first read still waits");
-    assert_eq!(submit_at(&mut disk, Read, (1, 1), &mut pages), Ok(()));
-    assert_eq!(
-        reached(),
-        [(false, 1), (false, 0)],
-        "the refused token is taken again"
-    );
-    assert_eq!(submit_at(&mut disk, Read, (2, 5), &mut pages), Ok(()));
-    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
-    let mut picked = pick(&mut disk, 8);
-    picked.sort_unstable();
-    assert!(
-        disk.lost(),
-        "the native layer refused a read the driver had accepted"
-    );
-    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
-    assert!(picked.is_empty(), "a gone driver polls no pair");
-    assert_eq!(
-        submit_at(&mut disk, Read, (3, 9), &mut pages),
-        Err(RefusalReason::DeviceGone)
-    );
+    for code in [libc::ENOMEM, libc::ENXIO, libc::EINVAL] {
+        let mut pages = vec![0u8; 8 * PAGE];
+        let address = format!("scripted:pairs-late-{code}");
+        let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, DeviceKind::Nvme);
+        for (token, unit) in [(0, 0), (1, 5)] {
+            assert_eq!(
+                submit_at(&mut disk, Read, (token, unit), &mut pages),
+                Ok(())
+            );
+        }
+        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-code));
+        let picked = pick(&mut disk, 8);
+        assert!(disk.lost(), "{code}: the driver had answered the read Ok");
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+        assert!(picked.is_empty(), "{code}: a gone driver polls no pair");
+        assert!(
+            reached().is_empty(),
+            "{code}: the read behind the refused one is not sent"
+        );
+        assert_eq!(
+            submit_at(&mut disk, Read, (2, 9), &mut pages),
+            Err(RefusalReason::DeviceGone),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn on_nvme_a_read_alone_in_a_turn_leaves_at_the_turn_s_pick_and_ends_in_it_as_on_ebs() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:pairs-alone-{kind}");
+        let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, kind);
+        let read = submit_at(&mut disk, Kind::Read, (0, 3), &mut pages);
+        assert_eq!(read, Ok(()), "{kind}");
+        let sent = usize::from(kind != DeviceKind::Nvme);
+        assert_eq!(reached().len(), sent, "{kind}: sent at the submit");
+        assert_eq!(
+            pick(&mut disk, 8),
+            [0],
+            "{kind}: the first pick behind the submit reports the read"
+        );
+        assert_eq!(reached(), [(false, 3)], "{kind}");
+        assert_eq!(count(Call::Poll), 1, "{kind}: one poll, of the read's pair");
+    }
 }
 
 #[test]
@@ -263,28 +280,32 @@ fn a_read_goes_to_the_pair_with_the_fewest_commands_out_and_a_write_or_a_registe
 }
 
 #[test]
-fn a_read_beside_a_pair_s_last_read_stays_on_that_pair_while_it_has_room() {
+fn a_read_beside_a_read_that_is_out_stays_on_its_pair_while_the_pair_has_room() {
     let mut pages = vec![0u8; 12 * PAGE];
     let mut disk = driver("scripted:pairs-pieces", limits_of(8, 12, 2), 2, &mut pages);
     let order = [
         (0, 0, "both pairs hold none: the lower index"),
-        (9, 1, "beside no pair's last read: 1 and none"),
+        (9, 1, "beside no read: 1 and none"),
         (
             8,
             1,
-            "it ends where the second pair's last read began: 1 and 1",
+            "it ends where a read of the second pair began: 1 and 1",
         ),
         (
             7,
             1,
-            "it ends where the second pair's last read began: 1 and 2",
+            "it ends where a read of the second pair began: 1 and 2",
         ),
-        (1, 0, "it begins where the first pair's last read ended"),
-        (20, 0, "beside no pair's last read: 2 and 3"),
+        (
+            1,
+            0,
+            "it begins where the first pair's read ended, three reads on",
+        ),
+        (20, 0, "beside no read: 2 and 3"),
         (
             21,
             0,
-            "it begins where the first pair's last read ended: 3 and 3",
+            "it begins where a read of the first pair ended: 3 and 3",
         ),
         (22, 0, "the same: 4 and 3"),
         (23, 0, "the same, the sixth command of the first pair"),
@@ -299,7 +320,7 @@ fn a_read_beside_a_pair_s_last_read_stays_on_that_pair_while_it_has_room() {
 }
 
 #[test]
-fn a_read_the_native_layer_refused_leaves_its_pair_s_last_read_as_it_was() {
+fn a_read_the_native_layer_refused_is_no_neighbour_and_its_retry_goes_beside_the_read_it_touches() {
     let mut pages = vec![0u8; 4 * PAGE];
     let mut disk = driver("scripted:pairs-refused", limits_of(8, 10, 2), 2, &mut pages);
     assert_eq!(submit_at(&mut disk, Kind::Read, (0, 0), &mut pages), Ok(()));
@@ -312,7 +333,7 @@ fn a_read_the_native_layer_refused_leaves_its_pair_s_last_read_as_it_was() {
     assert_eq!(
         placed(),
         [0, 0, 0],
-        "the retry begins where the first pair's last accepted read ended, as the refused submit did"
+        "the retry begins where the first pair's accepted read ended, as the refused submit did"
     );
 }
 

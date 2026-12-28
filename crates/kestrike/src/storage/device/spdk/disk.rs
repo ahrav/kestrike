@@ -37,6 +37,7 @@ use super::super::identify::{
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
+use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
@@ -45,7 +46,7 @@ use super::checks::{
     recorded_geometry, recorded_identity, recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
-use super::limits::{Limits, LimitsError, NVME_QUEUE_ENTRIES, NamespaceFacts, completion_cap};
+use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{
@@ -379,7 +380,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     turn: usize,
-    held: Option<HeldRead>,
+    held: Vec<HeldRead>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
     /// The picks with room in their sink that remain before the next removal-flag read.
@@ -513,7 +514,6 @@ struct HeldRead {
     lba: u64,
     count: u32,
     payload: *mut c_void,
-    end: u64,
 }
 
 /// Whether `memory` lies in the arena backing at `base` with `extent` bytes:
@@ -1011,8 +1011,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // it until `release`.
         let ctrlr = unsafe {
             N::connect_options(&mut opts, sent.map(Exhid::bytes));
-            if binding.kind == DeviceKind::Nvme {
-                opts.io_queue_size = NVME_QUEUE_ENTRIES;
+            if let Some(entries) = AttachShape::queue_entries(binding.kind) {
+                opts.io_queue_size = entries;
             }
             // `disable_read_changed_ns_list_log_page` at 1 makes SPDK's handler of a Namespace Attribute Changed notice
             // skip its Get Log Page of the Changed Namespace List, whose late completion the pinned release copies into
@@ -1595,7 +1595,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ns: configured.ns,
             pairs: configured.pairs,
             turn: 0,
-            held: None,
+            held: Vec::with_capacity(configured.limits.depth as usize),
             pci: configured.pci,
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
@@ -1998,7 +1998,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                 .map(|handle| NonNull::new(handle).unwrap())
                 .collect(),
             turn: 0,
-            held: None,
+            held: Vec::with_capacity(limits.depth as usize),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(Slots::over(limits.depth, pairs, limits.commands)),
@@ -2769,15 +2769,15 @@ impl<N: Native> SpdkDisk<'_, N> {
         );
         let payload = memory.addr().as_ptr().cast::<c_void>();
         if !write && self.facts.kind == DeviceKind::Nvme {
-            let read = HeldRead {
+            (self.staging()).keep_read(index, (device.start(), device.end()));
+            self.held.push(HeldRead {
                 index,
                 pair: placed,
                 lba,
                 count,
                 payload,
-                end: device.end(),
-            };
-            return self.issue_read(read, device.start());
+            });
+            return Ok(());
         }
         let Some(slots) = &self.slots else {
             unreachable!("slots live until the driver detaches")
@@ -2815,34 +2815,16 @@ impl<N: Native> SpdkDisk<'_, N> {
         refusal(reason, Some(-rc))
     }
 
-    fn issue_read(&mut self, read: HeldRead, start: u64) -> Result<(), SubmitRefusal> {
-        let behind = (self.held).filter(|held| held.end == start && held.pair == read.pair);
-        if behind.is_none() {
-            self.submit_held();
-            if self.state != State::Running {
-                self.staging().refuse(read.index);
-                return Err(self.gone_refusal());
-            }
-            self.staging().keep_read(read.index, (start, read.end));
-            self.held = Some(read);
-            return Ok(());
-        }
-        let rc = self.native_read(read);
-        if rc != 0 {
-            return Err(self.refused_native(read.index, rc));
-        }
-        self.staging().keep_read(read.index, (start, read.end));
-        self.submit_held();
-        Ok(())
-    }
-
     fn submit_held(&mut self) {
-        let Some(held) = (self.held.take()).filter(|_| self.state == State::Running) else {
-            return;
-        };
-        let rc = self.native_read(held);
-        if rc != 0 {
-            self.failed(ControllerEvent::Reset, Some(-rc));
+        while let Some(read) = self.held.pop() {
+            if self.state != State::Running {
+                self.held.clear();
+                return;
+            }
+            let rc = self.native_read(read);
+            if rc != 0 {
+                self.failed(ControllerEvent::Reset, Some(-rc));
+            }
         }
     }
 
@@ -3241,7 +3223,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.
         (self.pairs.iter()).for_each(|pair| _ = unsafe { N::free_io_qpair(pair.as_ptr()) });
         self.staging().discard();
-        self.held = None;
+        self.held.clear();
         self.state = State::Stopped;
         self.abandon_statistics();
         self.statistics.stop();

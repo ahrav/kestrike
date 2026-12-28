@@ -6,8 +6,6 @@ use super::super::config::IO_UNIT;
 /// Largest command the driver issues.
 pub(crate) const MAX_COMMAND: u32 = 256 << 10;
 
-pub(crate) const NVME_QUEUE_ENTRIES: u32 = 1024;
-
 /// The completion headroom of a PCIe qpair of `entries` entries.
 #[inline]
 pub(crate) fn completion_cap(entries: u32) -> u32 {

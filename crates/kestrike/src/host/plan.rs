@@ -169,7 +169,7 @@ use super::config::Config;
 use super::duties::Periods;
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
     Layout, MAX_ROOT_UNIT, Reach, ShardRecord, UNIT_ENTRIES, VolumeRecord, prefix_floor, slot_units,
@@ -695,10 +695,7 @@ impl Plan {
             AttachShape::expected(entry.kind, CHUNK)
         });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
-        let queue_pairs = match mapped.map(|entry| entry.kind) {
-            Some(DeviceKind::Nvme) => 2,
-            Some(DeviceKind::Ebs | DeviceKind::Hdd) | None => 1,
-        };
+        let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
