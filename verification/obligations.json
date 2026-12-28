@@ -4647,6 +4647,46 @@
       "reference": "the two keys and the object's bytes that the test-only function scenario generates from the seed and holds apart from the driver, against the outcome and the bytes of each step's terminal; the link's own delivery log (Net::deliveries), a digest of each datagram as its receiving end holds it, compared between runs in one process; the control plants a copy-out that skips a get's last fragment (Plant::LastFragmentDropped), and the scenario's byte comparison fails; the runs are over the simulated link and the simulated owner on heap arenas, with fixed boot nonces and a storage hasher keyed from the seed, and no device, no second endpoint, no cluster profile and no hosted shell is part of this record"
     },
     {
+      "id": "b-driver-runs-in-a-swept-cluster-run",
+      "property": "b-driver-runs-in-a-swept-cluster-run",
+      "transition": "one cluster-broad manifest at the sample root, whose two logical clients are each one request driver (net::driver::Driver) over the test transport Mux, recorded by two fresh worker processes and replayed by a third; then the recorded bundle with one draw changed, its first selection among several candidates moved to the next candidate, replayed by a fourth",
+      "invariant": "the two fresh processes record bundles of one digest, one decision count and one passing terminal, and the third replays one of them to a bundle of the same three and reports that it reproduced; the bundle with one changed draw does not replay: its process exits with the status of a divergence and reports where it diverged",
+      "job": "campaigns",
+      "tests": [
+        "cluster::two_fresh_processes_record_and_replay_one_bundle"
+      ],
+      "controls": [],
+      "no_control": "Its negative form runs inside the cited case on every run: behind the replay that reproduces, the case seals the recorded bundle again with its first selection among several candidates moved to the next candidate (sim::trace::reseal), replays it in a fresh process and fails unless that process exits 1 and prints a line that starts with replay: diverged (worker.rs, cluster_bundles_agree). A replay that took the changed draw for the recorded one exits 0 there and fails the case.",
+      "reference": "the digest, the decision count and the terminal of each bundle as the loader reads them from the bundle's bytes, compared between the processes; the exit status and the first output line of each replaying process; the manifest's capacity, under which the changed bundle is sealed again; the runs are of the simulation worker's executable in fresh processes over the simulated owners and links, and no device and no hosted shell is part of this record"
+    },
+    {
+      "id": "b-driver-runs-under-cluster-profiles",
+      "property": "b-driver-runs-under-cluster-profiles; b-cluster-profiles-drive-the-driver",
+      "transition": "the generated cluster world (net/world_tests/cluster.rs) under generator version 5, whose two logical clients are each one request driver (net::driver::Driver) over the test transport Mux with endpoint i the owner of cell i, every session opened by the drivers in the run and every key routed by the key function the run gives both: the five live profiles at pinned roots, cluster-broad at roots 1 and 2, cluster-pressure at root 11, cluster-long at root 1, cluster-swarm at roots 8, 9 and 17 and cluster-extent at roots 2, 3 and 4; the controls cluster-wrong-owner over roots 1 to 8 and cluster-swarm-wrong-owner over roots 1 to 24, whose drivers are given a key function that sends key 0 to the next owner; two cells whose second owner announces a shard no slot declares, and then the first slot's declared shard, and two cells that declare one shard; swarm root 1, which holds a get that ended incomplete behind bytes an engine handed it, with and without the driver's test record of its own takes armed; a broad run of two owners whose second owner never answers; and one logical client handed the handle the other client's driver issued",
+      "invariant": "each live profile's run at its pinned roots passes every check of the cluster checker and every audit and heals each of its phases, with no engine client in the cluster world outside the two drivers; the first violation among each wrong-owner control's roots is the routing rule's, a key was served from an owner its routing contract does not name, which the checker reads from the endpoint whose reply decided the operation; the endpoint whose READY names another shard than its slot declares holds that shard as its slot's fault in the driver's peer row, a get and a put of a key of that slot end OwnerUnavailable by no endpoint and no frame that asks something of an owner leaves toward either owner, and a driver over two slots of one declared shard does not build; the checker reads an incomplete get's bytes through the armed record and the run passes, and with no record armed the same root ends under an incomplete GET exposed no bytes; while an owner never answers, the first fault phase issues no operation at any owner and the controller's no-progress limit ends the run inconclusive, which counts as no pass; a handle of another client's driver reaches no driver, and the operation of the same id that the client's own driver holds stands uncancelled",
+      "job": "workspace",
+      "tests": [
+        "net::world_tests::cluster::tests::a_broad_cluster_run_crosses_owners_and_heals_on_one_world",
+        "net::world_tests::cluster::tests::a_pressure_run_reuses_storage_and_heals",
+        "net::world_tests::cluster::tests::two_virtual_years_stay_bounded_on_one_world",
+        "net::world_tests::cluster::tests::swarm_roots_run_the_members_they_select_to_a_counted_pass",
+        "net::world_tests::cluster::tests::an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals",
+        "net::world_tests::cluster::tests::wrong_owner_and_stale_read_controls_fail_their_checks",
+        "net::put_tests::a_slot_whose_owner_announces_another_shard_is_sent_nothing",
+        "net::put_tests::two_cells_that_declare_one_shard_are_refused_at_the_drivers_build",
+        "net::world_tests::cluster::tests::an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone",
+        "net::world_tests::cluster::tests::a_run_whose_owner_never_answers_issues_nothing_and_ends_at_the_no_progress_limit",
+        "net::world_tests::cluster::clients::tests::a_handle_of_another_clients_driver_reaches_no_driver"
+      ],
+      "controls": [
+        {
+          "test": "net::world_tests::cluster::tests::negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_broad_run",
+          "violation": "a key was served from an owner its routing contract does not name"
+        }
+      ],
+      "reference": "the cluster checker, which holds each upload's key, version and owner apart from the drivers and judges every collected read and outcome against them; the serving owner as the driver's terminal names the deciding endpoint, against the contract's owner, the key number modulo the owner count, which the checker computes itself; the driver's peer rows and the frames on each link toward an owner, decoded apart from the driver; the turn controller's report of the run's end and progress; the control gives the broad profile's drivers, at root 1, the wrong-owner controls' key function (Plant::WrongOwner), and the assertion of a pass fails under the routing rule; the runs are over simulated owners, devices and links in virtual time on one thread, and no device, no hosted shell and no sweep is part of this record"
+    },
+    {
       "id": "b-every-request-ends-once",
       "property": "b-every-request-ends-once",
       "transition": "one operation of the request driver, a get, a put or an invalidate, submitted under an active session with its deadline, through one of six endings: an owner that takes no turn, a link that loses every datagram, a second session whose READY replaces the first, a shard route raised above the session's tenure, the caller's cancel, and the request's own result; then the drain of the driver; and two invalidates of one key and interval, the first cancelled by the caller behind the turn that sent its INVALIDATE, which the link carries, and the second submitted with that cancel, whose own INVALIDATE the link loses; and a get of a key the owner holds no object of, submitted through the handle of a hosted runtime (native/hosted/runtime.rs) whose polling thread turns this driver over the simulated link",

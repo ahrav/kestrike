@@ -601,14 +601,15 @@ included. Link draws and the turn controller's clock rule decide when a
 read or the publication report becomes ready. A GET accepted before P
 completes with version 0 when the owner serves its read after the
 publication, as when the links delay the read past it. In one probe of these three controls, roots 1 to 300 of each
-at generator version 4 and the default counts, the plant acted in 14, 5
-and 3 runs, and each of those runs was caught under the rule.
+at generator version 5 and the default counts, the plant acted in 30, 12
+and 6 runs, and each of those runs was caught under the rule; at
+generator version 4 it acted in 14, 5 and 3.
 
 One order of the cache code was observed in no run of this controller: a
 read of version 0 that completes before P. Earlier plants, whose premise
 was that order and which this tree does not hold, acted in 0 of 300
-`cluster-broad` roots and in 0 of 60,000 runs at the same generator
-version and counts. That is a measurement over those roots, not a proof
+`cluster-broad` roots and in 0 of 60,000 runs at generator version 4
+and the same counts. That is a measurement over those roots, not a proof
 that no selection reaches the order. The reason offered is the clock
 rule: the clock moves only when nothing is runnable, and the collection
 of an upload's outcome is runnable from the client poll that took the
