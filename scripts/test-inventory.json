@@ -5843,6 +5843,8 @@
             "net::driver_tests::owners::negative_control_one_host_id_for_two_attachments_lets_a_retired_former_owner_darken_its_successor",
             "net::driver_tests::owners::negative_control_the_pair_a_former_owner_named_reads_conflict_under_another_host_id_until_the_next_pair",
             "net::driver_tests::owners::negative_control_with_no_reset_of_the_slots_other_peers_the_standby_serves_late",
+            "net::driver_tests::owners::the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_transport_back",
+            "net::driver_tests::owners::the_fold_of_two_close_reports_sums_each_count_and_keeps_the_later_client_s_word",
             "net::driver_tests::owners::the_hub_files_each_datagram_for_its_own_port_and_holds_no_lease_behind_a_turn",
             "net::driver_tests::owners::the_key_function_gives_each_stored_key_and_slot_count_its_stored_slot",
             "net::driver_tests::owners::the_key_functions_base_is_the_cluster_profiles_base",
