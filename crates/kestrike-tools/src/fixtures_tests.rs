@@ -106,6 +106,7 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::capture_fixtures::MODEL, Style::Record, Some(60)),
         (tools::suffix_fixtures::MODEL, Style::Record, Some(60)),
         (tools::coverage_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::prefix_fixtures::MODEL, Style::Record, Some(60)),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
