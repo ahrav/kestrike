@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 86 |
+| Revision | 87 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1102,6 +1102,8 @@ later record that closed either. With no such record, or where one of the reads 
   condition's read on the instance, and a release that printed the skip's line of the Expected invariant and
   exited 0. A run over a record that reads `eni.id=none` lifts the mark for a release over a record that
   names no ENI, and for no other: a record that names an ENI is a stop, as the ENI condition below states.
+  The run that lifts the mark is a rehearsal and no run of this step: while the mark stands,
+  `{runbook_owner}` approves it, on an instance that serves no shard, and no approval of this step covers it.
   Stop here and escalate to `{escalation_owner}` with the listing before and after the detach. This
   step runs no release while the mark stands: the approval of the detach does not cover it, and the
   conditions below, once confirmed, do not lift the mark. This revision fixes the rest of what a release
