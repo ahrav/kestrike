@@ -543,6 +543,7 @@ const MODELS: [(&str, &[&str]); 50] = [
         "window.qnt",
         &[
             "BoundManifest",
+            "ClosedOwesNothing",
             "CompleteNeedsAll",
             "ExposedIsIncomplete",
             "InOrder",
