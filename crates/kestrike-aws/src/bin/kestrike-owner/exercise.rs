@@ -67,8 +67,10 @@
 //!   change of its phase or of its withdrawal label, and none for a status of a period, so
 //!   `last_status_us` is the time of the killed child's last such change and no time of its last status
 //!   period. `successor`, `started_us` and `serving_us` are of the first child behind the killed one that
-//!   reached `Serving`; `first_status_us` is the first `status` line behind the killed child's end,
-//!   whichever child wrote it, which is an earlier child than the successor where one ended short.
+//!   reached `Serving`, whether or not that child still runs; `first_status_us` is the first `status`
+//!   line behind the killed child's end, whichever child wrote it, which is an earlier child than the
+//!   successor where one ended short. The times of a restart's line compare within one boot: the record
+//!   holds no mark of its boot, so a boot between the kill and the report voids the line.
 //!
 //! The statuses stand in one table ([`STATUSES`]), which the usage text prints.
 
@@ -146,7 +148,8 @@ supervised-restart starts nothing and reads the record as it stands, so a cycle'
 it. Behind a kill it prints `supervised-restart volume=V killed=N successor=M signal_sent_us=A..B \
 end_seen_us=T started_us=T serving_us=T last_status_us=T first_status_us=T`: A and B are the kill's two \
 readings; end_seen_us is the time of the killed child's end line; successor, started_us and serving_us \
-are of the first child behind it that reached the phase Serving; last_status_us is the time of the killed \
+are of the first child behind it that reached the phase Serving, whether or not that child still runs; \
+last_status_us is the time of the killed \
 child's last status line, its last change of phase or of withdrawal label and no time of its last status \
 period, or `none` for a child killed ahead of its first status; first_status_us is the time of the first \
 status line behind the killed child's end, whichever child wrote it. It ends at status 1 where the \
@@ -158,7 +161,9 @@ process running at that look.
 stop prints `stop unit=U state=inactive`.
 The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
 them is not seen.
-Every time is a reading of this host's boot clock in microseconds. start and supervised-restart wait \
+Every time is a reading of this host's boot clock in microseconds, and the times of a restart's line \
+compare within one boot: a boot between the kill and the report voids the line. start and \
+supervised-restart wait \
 with no bound of their own, and their caller's deadline ends them. The one step with a bound is a \
 request of the unit, 30 s: a start that ends at status 1 there can leave the unit's start queued.
 statuses:";
