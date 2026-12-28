@@ -57,7 +57,9 @@ use crate::net::{
     Status, UploadOutcome,
 };
 use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
-use crate::storage::device::identify_fixture::{HDD_8061, NVME_CD01, facts_sized};
+use crate::storage::device::identify_fixture::{
+    Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
+};
 use crate::storage::device::sim::{
     Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media,
     sim_attached,
@@ -2646,15 +2648,7 @@ fn an_owner_from_an_nvme_plan_over_a_driver_that_keeps_48_or_24_commands_is_live
     );
 }
 
-fn hdd_facts(capacity: u64) -> AttachFacts {
-    let facts = facts_sized(HDD_8061, capacity / 512);
-    let (name, pci) = (String::new, mapped(DeviceKind::Hdd).pci);
-    DeviceAcceptance::form_over(DeviceKind::Hdd, name(), name(), pci, facts, true).0
-}
-
-#[test]
-fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publishes_a_second_later()
- {
+fn put_behind_a_held_read(entry: NvmeBinding, fields: Fields) -> u64 {
     use crate::storage::device::Operation;
     use crate::storage::owner_fixture::last_read;
     let config = Config {
@@ -2662,13 +2656,14 @@ fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publ
         object_bytes: 253_888,
         ..six_keys()
     };
-    let plan = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
+    let plan = Plan::of(&config, cpus(), Some(&entry)).expect("the configuration plans");
     assert_eq!((plan.owner.put.puts, plan.owner.put.peer_puts), (32, 16));
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
     };
-    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Attached));
+    let reach = crate::bind::identity_reach(entry.kind, entry.pci);
+    let shard = first_generation(single(fresh_tests::shard_record(0), reach));
     let volume = Volume {
         store: created(shard, |shared| fresh_tests::store(shared, record)),
         media: media(config.volume_bytes),
@@ -2723,7 +2718,10 @@ fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publ
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    let device = (DeviceKind::Hdd, hdd_facts(config.volume_bytes));
+    let facts = facts_sized(fields, config.volume_bytes / 512);
+    let name = String::new;
+    let facts = DeviceAcceptance::form_over(entry.kind, name(), name(), entry.pci, facts, true).0;
+    let device = (entry.kind, facts);
     let exit = single_reach_tenure_on(device, &plan, config.volume_bytes, &volume, script);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(
@@ -2733,13 +2731,29 @@ fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publ
             Some(UploadOutcome::Published)
         )
     );
-    let waited = ended - begun;
+    let fetched = fetched.map(|(outcome, bytes)| (outcome, bytes == objects[0]));
+    assert_eq!(fetched, Some((Fetched::Complete, true)));
+    ended - begun
+}
+
+#[test]
+fn a_put_on_the_plan_of_an_hdd_disk_keeps_its_ready_behind_a_read_that_does_not_end_and_publishes_a_second_later()
+ {
+    let durable = Fields { vwc: 0, ..HDD_CD02 };
+    let waited = put_behind_a_held_read(direct_hdd(), durable);
     assert!(
         (1_000_000..1_010_000).contains(&waited),
         "the PUT ends {waited} us behind the hold of the read command"
     );
-    let fetched = fetched.map(|(outcome, bytes)| (outcome, bytes == objects[0]));
-    assert_eq!(fetched, Some((Fetched::Complete, true)));
+}
+
+#[test]
+fn a_put_on_the_plan_of_an_attached_hdd_volume_publishes_beside_a_read_that_does_not_end() {
+    let waited = put_behind_a_held_read(mapped(DeviceKind::Hdd), HDD_8061);
+    assert!(
+        waited < 10_000,
+        "the PUT ends {waited} us behind the hold of the read command"
+    );
 }
 
 /// An owner started from the plan's values takes a PUT past its fill records and a key past its key count in
@@ -6966,6 +6980,12 @@ fn beside_the_attach(
         + peers * size_of::<Station>()
         + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
     arena.config().charge() + native + endpoint + side.used()
+}
+
+fn hdd_facts(capacity: u64) -> AttachFacts {
+    let facts = facts_sized(HDD_8061, capacity / 512);
+    let (name, pci) = (String::new, mapped(DeviceKind::Hdd).pci);
+    DeviceAcceptance::form_over(DeviceKind::Hdd, name(), name(), pci, facts, true).0
 }
 
 pub(super) fn cold_start_charge(config: &Config, kind: Option<DeviceKind>) -> usize {
