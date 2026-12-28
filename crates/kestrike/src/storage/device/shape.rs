@@ -41,7 +41,7 @@ use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
 use super::geometry::{DeviceGeometry, ValidDeviceGeometry};
-use super::identify::AttachFacts;
+use super::identify::{AttachFacts, ReadShare};
 use super::reservation::ReservationLimits;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
@@ -85,6 +85,8 @@ pub enum ShapeMember {
     WriteBuffers,
     /// [`Shaped::puts`].
     Puts,
+    /// [`Shaped::open_writes`].
+    OpenWrites,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +147,9 @@ pub(crate) struct KindFacts {
     /// keeps as completion headroom.
     pub(crate) queue: u32,
     pub(crate) follows: Follows,
+    /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
+    /// `DeviceAcceptance::read_share` for the kind.
+    pub(crate) read_share: ReadShare,
 }
 
 /// Where a kind's shape follows its grants.
@@ -231,6 +236,9 @@ pub struct HostGrant {
     pub bytes: Option<u64>,
     /// The owner's clients: the rule leaves a write command for each.
     pub clients: u16,
+    /// The most writes the host lets stand open at once, lent read slots counted. `None` leaves the count to the
+    /// rule. A caller sets it below the table's write share where a full table of writes delays a Report.
+    pub open_writes: Option<u32>,
 }
 
 impl HostGrant {
@@ -242,6 +250,7 @@ impl HostGrant {
         operations: None,
         bytes: None,
         clients: 0,
+        open_writes: None,
     };
 
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
@@ -270,23 +279,32 @@ pub struct Shaped {
     pub gets: u32,
     /// PUTs the owner holds at once.
     pub puts: u32,
+    /// The most writes that stand open at the device at once: the write share, the metadata slots a write may
+    /// take while no metadata command claims them and, on a kind that lends them, the idle read slots but one.
+    /// The count stands inside the table, which [`report_bound`] holds on a device with Reports whose volume
+    /// states a rate, and a caller's [`HostGrant::open_writes`] holds it to its own.
+    /// `Volume::bound_open_writes` holds a volume to it.
+    pub open_writes: u32,
 }
 
 impl Shaped {
     /// `shape` with the counts that stand beside the shape of [`AttachShape::granted`]: the write share its table
-    /// leaves beside `report`, a GET for each read operation, and [`TODAY`].
-    fn today(shape: AttachShape, report: Option<ReportShare>) -> Self {
+    /// leaves beside `report`, a GET for each read operation, [`TODAY`], and the open writes the lending of
+    /// `read_share` gives that shape.
+    fn today(shape: AttachShape, report: Option<ReportShare>, read_share: ReadShare) -> Self {
         let held = (shape.read_commands)
             .saturating_add(shape.metadata_commands)
             .saturating_add(report.map_or(0, |report| report.commands));
         let (read_buffers, write_buffers, puts) = TODAY;
+        let write_commands = u32::from(shape.table_depth).saturating_sub(held);
         Self {
             shape,
-            write_commands: u32::from(shape.table_depth).saturating_sub(held),
+            write_commands,
             read_buffers,
             write_buffers,
             gets: shape.read_ops,
             puts,
+            open_writes: lent_to(&shape, write_commands, read_share),
         }
     }
 
@@ -294,6 +312,19 @@ impl Shaped {
     pub fn maintenance_buffers(&self) -> u32 {
         self.shape.maintenance()
     }
+}
+
+/// The most writes the volume's own lending lets stand open over `shape` with a write share of `write_commands`:
+/// the share, the metadata slots, and under [`ReadShare::Lent`] every read slot but one, which stays for an
+/// arriving read.
+fn lent_to(shape: &AttachShape, write_commands: u32, read_share: ReadShare) -> u32 {
+    let lent = match read_share {
+        ReadShare::Lent => shape.read_commands.saturating_sub(1),
+        ReadShare::Kept => 0,
+    };
+    write_commands
+        .saturating_add(shape.metadata_commands)
+        .saturating_add(lent)
 }
 
 /// The most commands a table holds on a device whose Report returns inside `deadline_us` microseconds, where the
@@ -472,16 +503,19 @@ impl AttachShape {
                 transfer: 262_144,
                 queue: 192,
                 follows: Follows::Stated,
+                read_share: ReadShare::Lent,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
                 queue: 192,
                 follows: Follows::Never,
+                read_share: ReadShare::Kept,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
                 queue: 192,
                 follows: Follows::Never,
+                read_share: ReadShare::Kept,
             },
         }
     }
@@ -514,7 +548,8 @@ impl AttachShape {
     /// # Errors
     ///
     /// [`ShapeRefusal::HeaderFit`] as [`select`](Self::select) returns it; then, for a kind that follows its grants,
-    /// [`ShapeRefusal::ReportBound`] and [`ShapeRefusal::BelowToday`] in the order [`follow`](Self::follow) gives.
+    /// [`ShapeRefusal::ReportBound`] and [`ShapeRefusal::BelowToday`] in the order [`follow`](Self::follow) gives;
+    /// then `BelowToday` of the open writes for a caller's bound of zero, under the one write a PUT needs.
     pub fn derive(
         kind: Option<DeviceKind>,
         driver: &DriverGrant,
@@ -525,7 +560,8 @@ impl AttachShape {
         Self::derive_by(facts.as_ref(), kind, driver, chunk, host)
     }
 
-    /// [`derive`](Self::derive) with `facts` as the row of `kind`.
+    /// [`derive`](Self::derive) with `facts` as the row of `kind`. The result's open writes are at most the
+    /// caller's [`HostGrant::open_writes`], for a result of today's shape as for a derived one.
     pub(crate) fn derive_by(
         facts: Option<&KindFacts>,
         kind: Option<DeviceKind>,
@@ -533,11 +569,26 @@ impl AttachShape {
         chunk: u32,
         host: &HostGrant,
     ) -> Result<Shaped, ShapeRefusal> {
-        let today = Shaped::today(Self::today(kind, driver.transfer, chunk)?, driver.report);
-        match facts {
-            Some(facts) => Self::follow(facts, today, driver, host),
-            None => Ok(today),
+        let shape = Self::today(kind, driver.transfer, chunk)?;
+        let read_share = facts.map_or(ReadShare::Kept, |facts| facts.read_share);
+        let today = Shaped::today(shape, driver.report, read_share);
+        let shaped = match facts {
+            Some(facts) => Self::follow(facts, today, driver, host)?,
+            None => today,
+        };
+        // The caller's bound holds every result, the kind's shape of today among them.
+        let open_writes = shaped.open_writes.min(host.open_writes.unwrap_or(u32::MAX));
+        if open_writes == 0 {
+            return Err(ShapeRefusal::BelowToday {
+                member: ShapeMember::OpenWrites,
+                derived: 0,
+                today: 1,
+            });
         }
+        Ok(Shaped {
+            open_writes,
+            ..shaped
+        })
     }
 
     /// The rule's body over one kind's row and that kind's `today`.
@@ -558,6 +609,8 @@ impl AttachShape {
     ///   [`PUTS_MAX`]. The writes take the slots the reads leave, at most the write buffers the PUTs leave: a
     ///   write command holds a buffer to its end, so a slot past them would stand empty.
     /// - A GET holds one read command at the least, so the GETs are the backed ones, at most the read commands.
+    /// - The open writes are what the kind's lending gives the derived shares. They stand in slots of the table,
+    ///   so the Report bound on the table bounds them.
     ///
     /// # Errors
     ///
@@ -630,19 +683,24 @@ impl AttachShape {
         below(ShapeMember::WriteCommands, writes, today.write_commands)?;
         below(ShapeMember::Puts, puts, today.puts)?;
         let depth = reads + shape.metadata_commands + reserved + writes;
+        let shape = Self {
+            read_ops: gets,
+            read_commands: reads,
+            read_ahead: ahead as u8,
+            table_depth: depth as u16,
+            ..shape
+        };
+        // Each open write is a command the device ends ahead of a Report that arrives behind it. The lending
+        // gives the writes slots of this table alone, so the bound on the table holds the open writes too.
+        let open_writes = lent_to(&shape, writes, facts.read_share);
         Ok(Shaped {
-            shape: Self {
-                read_ops: gets,
-                read_commands: reads,
-                read_ahead: ahead as u8,
-                table_depth: depth as u16,
-                ..shape
-            },
+            shape,
             write_commands: writes,
             read_buffers,
             write_buffers,
             gets,
             puts,
+            open_writes,
         })
     }
 

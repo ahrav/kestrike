@@ -137,6 +137,7 @@ fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
         operations,
         bytes,
         clients: 2,
+        open_writes: None,
     }
 }
 
@@ -328,16 +329,21 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant()
             {
                 let derived =
                     AttachShape::derive(kind, &driver(queue, transfer, report), CHUNK, &host);
+                let write_commands =
+                    u32::from(shape.table_depth) - shape.read_commands - 1 - reserved;
+                // The `ebs` kind alone lends its idle read slots but one to its writes.
+                let lent = match kind {
+                    Some(DeviceKind::Ebs) => shape.read_commands - 1,
+                    _ => 0,
+                };
                 let today = Shaped {
                     shape,
-                    write_commands: u32::from(shape.table_depth)
-                        - shape.read_commands
-                        - 1
-                        - reserved,
+                    write_commands,
                     read_buffers: 64,
                     write_buffers: 8,
                     gets: 8,
                     puts: 4,
+                    open_writes: write_commands + 1 + lent,
                 };
                 assert_eq!(derived, Ok(today), "{kind:?} at {transfer} and {queue}");
             }
@@ -346,14 +352,75 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant()
     let unstated = ebs(192, &HostGrant::UNSTATED).expect("the ebs shape");
     assert_eq!((unstated.shape, unstated.write_commands), (EBS, 5));
     assert_eq!(unstated.shape, AttachShape::EBS);
+    // Five write slots, the metadata slot and seven of the eight read slots: the 13 the lending gives today.
+    assert_eq!(unstated.open_writes, 13);
+}
+
+/// The open writes of a result, lent read slots counted, each worked by hand. The io2 row lends its 61 writes
+/// the metadata slot and 127 of its 128 read slots: 189 of its 192 slots. The gp3 row's 5 + 1 + 16 = 22 stand
+/// in its table of 25, and by its operations alone 36 + 1 + 110 = 147 in 150. A volume of 3,700 operations a
+/// second ends 185 commands in half the deadline: 128 reads and 54 writes beside the three other slots, so
+/// 54 + 1 + 127 = 182 open writes, inside the bound that holds the table. A caller's bound of 46 holds 46 and
+/// changes no other member; with no rate stated a bound of 6 holds 6 and one of 46 leaves the 13 of the `ebs`
+/// shape. A bound of zero is refused, since a PUT needs one write. A local drive keeps its read slots: 47 + 1
+/// and 160 + 1.
+#[test]
+fn the_open_writes_are_what_the_lending_gives_under_the_report_bound_and_the_caller_s_own() {
+    let open = |host: &HostGrant| ebs(192, host).map(|shaped| shaped.open_writes);
+    let io2 = host(Some(16_000), None);
+    assert_eq!(open(&io2), Ok(189));
+    assert_eq!(open(&host(Some(3_000), Some(125 * MIB))), Ok(22));
+    assert_eq!(open(&host(Some(3_000), None)), Ok(147));
+    let bounded = host(Some(3_700), None);
+    let shaped = ebs(192, &bounded).expect("a volume of 3,700 operations a second");
+    assert_eq!(row(&shaped), [185, 128, 54, 0, 128, 32]);
+    assert_eq!(shaped.open_writes, 182);
+    let capped = |host: HostGrant, most| HostGrant {
+        open_writes: Some(most),
+        ..host
+    };
+    let held = ebs(192, &capped(io2, 46)).expect("a bound of 46");
+    let free = ebs(192, &io2).expect("no bound");
+    assert_eq!(
+        held,
+        Shaped {
+            open_writes: 46,
+            ..free
+        }
+    );
+    assert_eq!(open(&capped(HostGrant::UNSTATED, 6)), Ok(6));
+    assert_eq!(open(&capped(HostGrant::UNSTATED, 46)), Ok(13));
+    for host in [io2, HostGrant::UNSTATED] {
+        assert_eq!(
+            open(&capped(host, 0)),
+            Err(ShapeRefusal::BelowToday {
+                member: ShapeMember::OpenWrites,
+                derived: 0,
+                today: 1,
+            })
+        );
+    }
+    let local = |queue| {
+        let (facts, driver) = (following(DeviceKind::Nvme), driver(queue, 262_144, None));
+        let derived = AttachShape::derive_by(
+            Some(&facts),
+            Some(DeviceKind::Nvme),
+            &driver,
+            CHUNK,
+            &host(None, None),
+        );
+        derived.map(|shaped| shaped.open_writes)
+    };
+    assert_eq!((local(192), local(896)), (Ok(48), Ok(161)));
 }
 
 /// Over seeded grants of every kind's row, with and without Reports: a result's shares sum to its table, which
 /// fits the queue and the Report bound; the writes hold a command for each client, as far as the write buffers
 /// back one; the read buffers back each GET
 /// with two buffers and one for each command ahead; each PUT has a write command and a write buffer beside the
-/// commands' own; the PUTs stop at 32; and no member stands under the shape the kind is granted today. A refusal
-/// names a bound or a member that is under that shape's.
+/// commands' own; the PUTs stop at 32; the open writes stand between one and what the kind's lending gives, under
+/// the Report bound and the caller's own; and no member stands under the shape the kind is granted today. A
+/// refusal names a bound or a member that is under that shape's.
 #[test]
 fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_below_today() {
     let mut stream = SplitMix64::new(0x5EED_0F5A_4B1E);
@@ -373,15 +440,21 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             operations: (stream.below(4) > 0).then(|| 1 + stream.below(300_000)),
             bytes: (stream.below(4) == 0).then(|| 1 + stream.below(8_000 * MIB)),
             clients: stream.below(40) as u16,
+            open_writes: (stream.below(4) == 0).then(|| stream.below(300) as u32),
         };
         let today =
             AttachShape::derive(Some(kind), &driver, CHUNK, &HostGrant::UNSTATED).expect("today");
         let result =
             AttachShape::derive_by(Some(&following(kind)), Some(kind), &driver, CHUNK, &host);
         let stated = host.operations.is_some() || host.bytes.is_some();
+        let most = host.open_writes.unwrap_or(u32::MAX);
         let shaped = match result {
             Ok(shaped) if report.is_some() && !stated => {
-                assert_eq!(shaped, today, "{driver:?} {host:?}");
+                let held = Shaped {
+                    open_writes: today.open_writes.min(most),
+                    ..today
+                };
+                assert_eq!(shaped, held, "{driver:?} {host:?}");
                 continue;
             }
             Ok(shaped) => shaped,
@@ -458,6 +531,22 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         assert!(
             u64::from(shaped.write_buffers) * u64::from(shape.buffer_bytes) <= host.write_bytes
         );
+        let lent = match kind {
+            DeviceKind::Ebs => shape.read_commands - 1,
+            DeviceKind::Nvme | DeviceKind::Hdd => 0,
+        };
+        let lending = shaped.write_commands + shape.metadata_commands + lent;
+        assert!(
+            (1..=lending.min(most)).contains(&shaped.open_writes),
+            "{context}"
+        );
+        if let (Some(report), Some(operations)) = (report, host.operations) {
+            let ended = report.deadline_us * operations;
+            assert!(
+                u64::from(shaped.open_writes) * 2_000_000 <= ended,
+                "{context}"
+            );
+        }
         let floor = today.shape;
         assert_eq!(
             (

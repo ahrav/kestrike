@@ -12,7 +12,8 @@
 //! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver, the table
 //!   depth and the host's grant before [`Volume::attach`]. The gate derives the shape from what the driver grants
 //!   and from that grant, and holds the other three to it. A refusal yields [`Exit::Fault`] and returns the
-//!   driver in [`Custody::Driver`].
+//!   driver in [`Custody::Driver`]. Behind the attach the bring-up holds the volume to the open writes of the
+//!   derived shape (`Volume::bound_open_writes`), ahead of the owner's start and so of the first fill.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -974,13 +975,16 @@ where
             resume_unwind(payload)
         }
     };
-    if let Err(refused) = admitted {
-        let refused = fault(
-            format!("attach shape: {refused:?}"),
-            Custody::Driver { disk, transport },
-        );
-        return Err(unattached((authority, fencing, enrolled, named), refused));
-    }
+    let shaped = match admitted {
+        Ok(shaped) => shaped,
+        Err(refused) => {
+            let refused = fault(
+                format!("attach shape: {refused:?}"),
+                Custody::Driver { disk, transport },
+            );
+            return Err(unattached((authority, fencing, enrolled, named), refused));
+        }
+    };
     // The attach reads the driver and the clock too, ahead of its claim of the storage, and takes the authority
     // out of `lent` only at that claim. A refusal ahead of it and an unwind ahead of it therefore both leave the
     // authority here: the refusal ends through `unattached` with its typed cause, and the unwind is caught as the
@@ -995,7 +999,7 @@ where
         let budget = (&mut *budget, later);
         Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
     }));
-    let volume = match attached {
+    let mut volume = match attached {
         Ok(Ok(volume)) => volume,
         Ok(Err((error, disk))) => {
             let mut refused = fault(
@@ -1010,6 +1014,11 @@ where
             resume_unwind(payload)
         }
     };
+    // The derived shape's open writes bound the volume from its first write on: no fill is admitted ahead of
+    // the owner's start below.
+    if let Some(shaped) = shaped {
+        volume.bound_open_writes(shaped.open_writes);
+    }
     let issued = storage
         .issue_cache()
         .map_err(|error| format!("{error:?}"))

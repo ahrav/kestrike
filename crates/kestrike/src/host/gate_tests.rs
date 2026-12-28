@@ -469,7 +469,9 @@ fn a_largest_transfer_below_one_unit_is_refused_as_the_geometry_s_ahead_of_the_h
     let (disk, _control) = device(&registry, 16, 4095);
     let (storage, arena) = (storage_of(EBS), arena(262_144, 262_144));
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &disk, 16, &HostGrant::UNSTATED),
+        HostGate::serving()
+            .admit(&storage, &arena, &disk, 16, &HostGrant::UNSTATED)
+            .map(drop),
         Err(ShapeRefusal::Table(TableError::Geometry(
             DeviceGeometryError::ZeroMaxTransfer { max_transfer: 4095 }
         )))
@@ -526,13 +528,15 @@ fn the_serving_gate_admits_the_composition_a_196_608_grant_selects() {
     let shape = selected(131_072);
     let (storage, arena) = (storage_of(shape), arena(131_072, 131_072));
     assert_eq!(
-        HostGate::serving().admit(
-            &storage,
-            &arena,
-            &disk,
-            shape.table_depth,
-            &HostGrant::UNSTATED
-        ),
+        HostGate::serving()
+            .admit(
+                &storage,
+                &arena,
+                &disk,
+                shape.table_depth,
+                &HostGrant::UNSTATED
+            )
+            .map(drop),
         Ok(())
     );
 }
@@ -639,7 +643,8 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
     let buffer = shape.buffer_bytes;
     let (storage, arena, depth) = (storage_of(shape), arena(buffer, buffer), shape.table_depth);
     assert_eq!(
-        gate.admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
+        gate.admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED)
+            .map(drop),
         Ok(())
     );
 
@@ -693,7 +698,8 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
         (&joined, ShapeMember::WriteJoin, 262_144, shape.write_join),
     ] {
         assert_eq!(
-            gate.admit(storage, &arena, &disk, depth, &HostGrant::UNSTATED),
+            gate.admit(storage, &arena, &disk, depth, &HostGrant::UNSTATED)
+                .map(drop),
             departs(member, held, held_by_shape),
             "{member:?}"
         );
@@ -706,7 +712,8 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
             &disk,
             depth,
             &HostGrant::UNSTATED
-        ),
+        )
+        .map(drop),
         departs(ShapeMember::ReadBuffer, half, buffer)
     );
     assert_eq!(
@@ -716,12 +723,14 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
             &disk,
             depth,
             &HostGrant::UNSTATED
-        ),
+        )
+        .map(drop),
         departs(ShapeMember::ReceiveBuffer, half, buffer)
     );
     for depth in [depth - 1, depth + 1] {
         assert_eq!(
-            gate.admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
+            gate.admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED)
+                .map(drop),
             departs(
                 ShapeMember::TableDepth,
                 u32::from(depth),
@@ -730,7 +739,8 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
         );
     }
     assert_eq!(
-        gate.admit(&more_ops, &arena, &disk, depth - 1, &HostGrant::UNSTATED),
+        gate.admit(&more_ops, &arena, &disk, depth - 1, &HostGrant::UNSTATED)
+            .map(drop),
         departs(ShapeMember::ReadOps, shape.read_ops + 1, shape.read_ops)
     );
 }
@@ -751,7 +761,9 @@ fn an_ebs_composition_over_a_131_072_grant_departs_at_its_first_member() {
     let (disk, _control) = device(&registry, 16, 131_072);
     let (storage, arena) = (storage_of(EBS), arena(262_144, 262_144));
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &disk, 16, &HostGrant::UNSTATED),
+        HostGate::serving()
+            .admit(&storage, &arena, &disk, 16, &HostGrant::UNSTATED)
+            .map(drop),
         Err(ShapeRefusal::Departs {
             member: ShapeMember::ReadCommands,
             held: 8,
@@ -766,11 +778,15 @@ fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses()
     let (disk, _control) = device(&registry, 8, 16_384);
     let (storage, arena) = (crate::storage::warm_sim::storage(1), arena(16_384, 16_384));
     assert_eq!(
-        HostGate::qualified().admit(&storage, &arena, &disk, 8, &HostGrant::UNSTATED),
+        HostGate::qualified()
+            .admit(&storage, &arena, &disk, 8, &HostGrant::UNSTATED)
+            .map(drop),
         Ok(())
     );
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &disk, 8, &HostGrant::UNSTATED),
+        HostGate::serving()
+            .admit(&storage, &arena, &disk, 8, &HostGrant::UNSTATED)
+            .map(drop),
         Err(ShapeRefusal::Departs {
             member: ShapeMember::ReadOps,
             held: 4,
@@ -790,7 +806,9 @@ fn the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_
     let registry = shared_table(Vec::new());
     let (ebs, _control) = device_of(DeviceKind::Ebs, &registry, queue, grant);
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &ebs, depth, &HostGrant::UNSTATED),
+        HostGate::serving()
+            .admit(&storage, &arena, &ebs, depth, &HostGrant::UNSTATED)
+            .map(drop),
         Ok(()),
         "premise: the composition holds the ebs shape"
     );
@@ -799,24 +817,32 @@ fn the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_
         let (disk, _control) = device_of(kind, &registry, queue, grant);
         let refusal = ShapeRefusal::Kind(kind);
         assert_eq!(
-            HostGate::serving().admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
+            HostGate::serving()
+                .admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED)
+                .map(drop),
             Err(refusal),
             "{kind}: a gate that admits by the attach shape alone passes this driver"
         );
         assert!(
             matches!(
-                HostGate::serving().admit(&storage, &arena, &ebs, depth - 1, &HostGrant::UNSTATED),
+                HostGate::serving()
+                    .admit(&storage, &arena, &ebs, depth - 1, &HostGrant::UNSTATED)
+                    .map(drop),
                 Err(ShapeRefusal::Departs { .. })
             ),
             "premise: one slot below the shape's depth the shape refuses the ebs driver"
         );
         assert_eq!(
-            HostGate::serving().admit(&storage, &arena, &disk, depth - 1, &HostGrant::UNSTATED),
+            HostGate::serving()
+                .admit(&storage, &arena, &disk, depth - 1, &HostGrant::UNSTATED)
+                .map(drop),
             Err(refusal),
             "{kind}: a gate that checks the shape ahead of the kind reads the shape's refusal here"
         );
         assert_eq!(
-            HostGate::qualified().admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
+            HostGate::qualified()
+                .admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED)
+                .map(drop),
             Ok(()),
             "{kind}: the fixture gate"
         );
@@ -1266,6 +1292,7 @@ fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_
         operations: Some(16_000),
         bytes: None,
         clients: 2,
+        open_writes: None,
     };
     let shape = |reads, table_depth| AttachShape {
         read_ops: reads,
@@ -1289,13 +1316,15 @@ fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_
         (64, large, departs(128, 46)),
         (192, EBS, departs(8, 128)),
     ] {
-        let admitted = gate.admit(
-            &storage_of(held),
-            &arena,
-            &driver(queue),
-            held.table_depth,
-            &io2,
-        );
+        let admitted = gate
+            .admit(
+                &storage_of(held),
+                &arena,
+                &driver(queue),
+                held.table_depth,
+                &io2,
+            )
+            .map(drop);
         assert_eq!(admitted, expected, "{held:?} over a queue of {queue}");
     }
     let slow = HostGrant {
@@ -1303,7 +1332,8 @@ fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_
         ..io2
     };
     assert_eq!(
-        gate.admit(&storage_of(EBS), &arena, &driver(192), 16, &slow),
+        gate.admit(&storage_of(EBS), &arena, &driver(192), 16, &slow)
+            .map(drop),
         Err(ShapeRefusal::ReportBound {
             bound: 5,
             today: 16
@@ -1312,10 +1342,13 @@ fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_
     for queue in [64, 192] {
         let unstated = HostGrant::UNSTATED;
         assert_eq!(
-            gate.admit(&storage_of(EBS), &arena, &driver(queue), 16, &unstated),
+            gate.admit(&storage_of(EBS), &arena, &driver(queue), 16, &unstated)
+                .map(drop),
             Ok(())
         );
-        let raised = gate.admit(&storage_of(large), &arena, &driver(queue), 192, &unstated);
+        let raised = gate
+            .admit(&storage_of(large), &arena, &driver(queue), 192, &unstated)
+            .map(drop);
         assert_eq!(raised, departs(128, 8), "a queue of {queue}");
     }
 }

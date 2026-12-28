@@ -1467,6 +1467,7 @@ fn a_start_on_a_smaller_queue_derives_its_shape_from_its_own_grant_and_is_admitt
         operations: Some(256_000),
         bytes: None,
         clients: 2,
+        open_writes: None,
     };
     let shaped = |(reads, depth): (u32, u16), queue: u32| {
         let pools = specs_with((4, 262_144), (9, 262_144), maintenance_len(), 0);

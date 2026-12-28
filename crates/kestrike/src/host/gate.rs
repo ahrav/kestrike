@@ -21,7 +21,9 @@
 
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
-use crate::storage::{AttachShape, BufferArena, Disk, HostGrant, Platform, ShapeRefusal, Storage};
+use crate::storage::{
+    AttachShape, BufferArena, Disk, HostGrant, Platform, ShapeRefusal, Shaped, Storage,
+};
 
 // `env!` refuses an unset marker when the macro expands, and the assertion refuses an empty one when the constant
 // is evaluated, each with the guard's one message. Both macros are named through `::core`, so a macro that a
@@ -121,10 +123,13 @@ impl HostGate {
         Self(Held::Serving)
     }
 
+    /// The shape [`AttachShape::admit_serving`] derived and held the start to, or `None` from a gate of
+    /// `HostGate::qualified`, which holds a start to no shape.
+    ///
     /// # Errors
     ///
-    /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::admit_serving`].
+    /// A gate from `HostGate::qualified` always returns `Ok(None)`. All other gates propagate any
+    /// [`ShapeRefusal`] from [`AttachShape::admit_serving`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
@@ -132,10 +137,10 @@ impl HostGate {
         disk: &D,
         depth: u16,
         host: &HostGrant,
-    ) -> Result<(), ShapeRefusal> {
+    ) -> Result<Option<Shaped>, ShapeRefusal> {
         match self.shaped() {
-            true => AttachShape::admit_serving(storage, arena, disk, depth, host).map(|_| ()),
-            false => Ok(()),
+            true => AttachShape::admit_serving(storage, arena, disk, depth, host).map(Some),
+            false => Ok(None),
         }
     }
 

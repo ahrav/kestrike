@@ -372,6 +372,10 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
+    /// The most write commands `write_held` counts at once, lent read slots among them (OPEN-WRITES-BOUND in the
+    /// `write` module). An attach leaves it at `u32::MAX`, under which the shares and the lending alone bound the
+    /// writes; [`bound_open_writes`](Self::bound_open_writes) sets it.
+    pub(super) open_writes: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
     /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
@@ -666,6 +670,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             order,
             write_held: 0,
+            open_writes: u32::MAX,
             write_ends: 0,
             refusal_saved: false,
             ready: SlotSet::new(read_ops),
@@ -718,6 +723,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             asked: std::cell::Cell::new(super::metadata::Sample::NONE),
             following,
         })
+    }
+
+    /// Holds the write commands that stand open at once to `most`, lent read slots counted
+    /// (OPEN-WRITES-BOUND in the `write` module). The serving start calls it behind the attach with the open
+    /// writes of the shape its gate derived. Writes already open keep their slots to their ends, and the room
+    /// reads zero while they number `most` or more.
+    pub(crate) fn bound_open_writes(&mut self, most: u32) {
+        self.open_writes = most;
     }
 
     /// `shape_ahead` returns the pre-attachment [`ReadShape`], or `None` if `CommandTable::check_driver` rejects
