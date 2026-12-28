@@ -103,11 +103,12 @@ module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that 
 two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
-nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in two
-cases of rule 5 (`cell/rules_tests.rs`).
-The first item of the binding cases is the five block-device methods of the case
-kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
-start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`
+nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in three
+cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`).
+The first item of the binding cases is six methods of the case kernel `Settled`: the start of a settled listing
+(`start_settled_listing`) and the five block-device methods (`open_device`, `device_geometry`, `block_size`,
+`set_block_size` and `sync_device`). The start commit's `Kernel` declares none of the six, so the start tree
+compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
 of `hardware_tests/gated/`, a module the start tree does not hold. The three cases of the write room are the
 commands in flight at the cut of
@@ -132,16 +133,17 @@ of several slot reads outstanding at once, a depth that the volume of the start 
 in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, each a test function whose body stands inside the
 macro, since the start form refuses such a join at the plan; the start form declares each such case with an empty
 body. The start form runs the measure case's load at a `write_join` of 0, with its check of one member a command,
-which stand outside the macro. The two cases of rule 5 are
-`rules_tests::rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_every_other_refusal`
-and `rules_tests::a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone`. The first
-states the start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the
-start form's order for a gated record, none. Each sets the head form's answer inside the macro.
+which stand outside the macro. The three cases of rule 5 are
+`rules_tests::rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_every_other_refusal`,
+`rules_tests::a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone` and
+`returned_tests::a_return_to_the_gated_owner_passes_its_stated_code_alone`. The first and the third state the
+start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the start form's
+order for a gated record, none. Each sets the head form's answer inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
 `cell/commands_tests.rs`, one in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
-`cell/measure_tests.rs`, three in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, six in
-`cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
+`cell/measure_tests.rs`, three in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, one in
+`cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
 `cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
 other `.rs` file of this directory beside the two binding files.
 The capped driver (`cell/cap.rs`) names
