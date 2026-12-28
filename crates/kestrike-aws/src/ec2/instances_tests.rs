@@ -623,13 +623,14 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
 /// A zone field lists only where its text is exactly the listing's name.
 /// A field that reads the name padded or in upper case, an empty field, a
 /// field that holds an element beside the name, and a second field of
-/// another zone beside one of the zone's own each leave the listing
-/// unlisted at the row that holds it, the first of the second page, and
-/// the read sends no page after that one. The case rejects a read that
-/// compares the text trimmed or without its letter case, one that takes an
-/// empty field for an omitted one, and one that takes the field as the
-/// row's one child of that name with text alone, which finds no field in
-/// the last two forms.
+/// another zone beside one of the zone's own, in either order, each leave
+/// the listing unlisted at the row that holds it, the first of the second
+/// page, and the read sends no page after that one. The case rejects a
+/// read that compares the text trimmed or without its letter case, one
+/// that takes an empty field for an omitted one, one that takes the first
+/// or the last field alone, and one that takes the field as the row's one
+/// child of that name with text alone, which finds no field in the last
+/// three forms.
 #[test]
 fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_instances_unlisted() {
     let forms = [
@@ -638,6 +639,7 @@ fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_instances_un
         "<availabilityZone/>",
         "<availabilityZone>us-east-1a<name/></availabilityZone>",
         &format!("{NAMED}{OTHER}"),
+        &format!("{OTHER}{NAMED}"),
     ];
     for form in forms {
         let mut bodies = bodies();
