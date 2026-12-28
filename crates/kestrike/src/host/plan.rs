@@ -386,14 +386,15 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
     margin: 32,
 };
 
-pub(crate) fn suffix_bounds(flush_ns: u64, region: u64) -> SuffixBounds {
-    let bounds = match SUFFIX_REGION <= region {
-        true => SUFFIX,
-        false => SUFFIX_SMALL,
+pub(crate) fn suffix_bounds(flush_ns: u64, queue: usize, region: u64) -> SuffixBounds {
+    let (bounds, queue_blocks) = match SUFFIX_REGION <= region {
+        true => (SUFFIX, queue),
+        false => (SUFFIX_SMALL, SUFFIX_SMALL.limits.queue_blocks),
     };
     SuffixBounds {
         limits: SuffixLimits {
             flush_ns,
+            queue_blocks,
             ..bounds.limits
         },
         ..bounds
@@ -991,7 +992,7 @@ impl Plan {
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
-        let suffix = suffix_bounds(flush_ns, region);
+        let suffix = suffix_bounds(flush_ns, AttachShape::suffix_queue(kind), region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so

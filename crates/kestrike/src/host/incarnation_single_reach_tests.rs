@@ -501,6 +501,8 @@ where
             return None;
         }
         let idle = (volume.with_suffix(|log| log.is_open() && log.idle())).unwrap_or(false);
+        let waits = volume.with_suffix(|log| log.is_open() && !log.idle());
+        let waits = waits.unwrap_or(false);
         let step = steps.get(at).copied();
         let done = match step {
             None => {
@@ -509,13 +511,15 @@ where
                     let behind = std::mem::replace(&mut dropped, true);
                     served.set(status.filter(|status| behind && status.entry.is_some()));
                 }
-                let told = !failing.get() || served.get().is_some();
+                let drained = failing.get() || !waits;
+                let told = (!failing.get() || served.get().is_some()) && drained;
                 if told && ends.get().is_none() {
                     ends.set(Some((rig.writes(), shard_now(store))));
                 }
                 stop.store(told, Ordering::Release);
                 false
             }
+            Some(Step::Drops) if waits => false,
             Some(Step::Drops) => {
                 ends.set(Some((rig.writes(), shard_now(store))));
                 std::panic::resume_unwind(Box::new("the owner is dropped"))

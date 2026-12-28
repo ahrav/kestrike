@@ -386,18 +386,19 @@ impl Journal {
     ) -> Option<Planned> {
         use crate::host::plan::{SUFFIX, capture, suffix_bounds};
         let region = delta_blocks(&layout);
-        let (flush_ns, pass) = facts.map_or(
-            (SUFFIX.limits.flush_ns, AttachShape::SHARED_PASS),
+        let (flush_ns, queue, pass) = facts.map_or(
+            (SUFFIX.limits.flush_ns, SUFFIX.limits.queue_blocks, AttachShape::SHARED_PASS),
             |facts| {
                 let kind = facts.kind;
                 (
                     AttachShape::suffix_flush_ns(kind),
+                    AttachShape::suffix_queue(kind),
                     AttachShape::pass_share(kind),
                 )
             },
         );
         let capture = capture(storage.pool().records().len(), pass);
-        Some((layout, suffix_bounds(flush_ns, region), capture))
+        Some((layout, suffix_bounds(flush_ns, queue, region), capture))
     }
 
     pub(crate) fn members(storage: &Storage<TestPlatform>) -> usize {
