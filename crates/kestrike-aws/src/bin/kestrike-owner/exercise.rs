@@ -369,8 +369,9 @@ impl Exercise<'_> {
             (None, Some(signal)) => format!("signal:{signal}"),
             (None, None) => format!("wait:{:#x}", status.into_raw()),
         };
-        if self.told("start", format_args!("bind status={ended} line={line}")) != DONE {
-            return FAILED;
+        let told = self.told("start", format_args!("bind status={ended} line={line}"));
+        if told != DONE {
+            return told;
         }
         if status.code() != Some(0) {
             let line = "the bind command's status is not 0, and the unit is not asked for";
