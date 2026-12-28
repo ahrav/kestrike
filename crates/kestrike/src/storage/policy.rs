@@ -79,7 +79,9 @@
 //!
 //! SIEVE's visited bit lives in each slot's lifetime word (see the `word`
 //! module), beside the incarnation it describes: the registered retain sets
-//! it in the exchange that takes its right, the hand clears it under the
+//! it in the exchange that takes its right, or leaves it as found where the
+//! object is longer than the Headroom stage's size threshold and the
+//! lookup's draw keeps the hit out (`evict::trains`); the hand clears it under the
 //! pool gate with a `fetch_and`, and the extent's return clears it with the
 //! other flags. It holds no gate-owned state and is advisory input to victim
 //! selection only.

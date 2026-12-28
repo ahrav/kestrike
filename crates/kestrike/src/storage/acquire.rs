@@ -149,6 +149,10 @@ pub(super) enum Hit {
     /// [`LeaseCounters::visit`] once the verdict that follows its right
     /// grants the lease, so a right returned on a refusal leaves no hit.
     OnGrant,
+    /// The exchange leaves the bit as found and nothing sets it later: the
+    /// lookup's size draw kept this hit out of the policy's training
+    /// ([`trains`](super::evict::trains)).
+    Untrained,
 }
 
 /// Adds one external right to `slot_word`, expecting `current`, the word
@@ -180,7 +184,7 @@ pub(super) fn retain_right(
     // the count past the word's width.
     let next = match hit {
         Hit::WithRight => word::retained,
-        Hit::OnGrant => word::counted,
+        Hit::OnGrant | Hit::Untrained => word::counted,
     };
     let admit = |current| match next(current, incarnation) {
         None => Err(LeaseRefusal::Retired),

@@ -25,6 +25,9 @@
 //!
 //! The pass keeps the members that `newest_kept` names.
 //!
+//! Training. A lookup's retain sets a member's visited bit, and for a member longer than the Headroom
+//! stage's size threshold it sets the bit with the chance [`trains`] gives the hit.
+//!
 //! Retained members keep their visited bit and their place. A word with a
 //! reserved bit set panics under the gate and poisons it. A pass is the
 //! domain's member count once the pending mark is applied, in visits. A
@@ -98,6 +101,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, retire_held};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
+use super::held::DIRECT_UNITS;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::policy::{MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
@@ -1323,6 +1327,28 @@ fn clearable(current: u64) -> bool {
 fn candidate(current: u64) -> bool {
     current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()
         && word::refs(current) == 1
+}
+
+/// Whether a hit on an object of `units` units sets its visited bit, under `threshold`, the size threshold that
+/// the Headroom stage stored ([`MaintainCursor::train_threshold`](super::maintain::MaintainCursor)), and the
+/// lookup's `draw`, a word spread evenly over `u64`.
+///
+/// SIEVE gives a hit one bit whatever the object's length, so it keeps a long object for the same hits as a
+/// short one. On a volume whose units bind, an eviction returns units, and the residents to keep are those
+/// with the most hits a unit (the density order of the fractional knapsack: Dantzig, *Discrete-Variable
+/// Extremum Problems*, 1957). A hit on an object longer than the threshold therefore sets the bit with chance
+/// `threshold / units`: over `h` hits between two visits of the hand the bit is set with chance
+/// `1 - (1 - threshold / units)^h`, which rises with the object's hits a unit, and the word keeps its one bit.
+///
+/// Every hit sets the bit while `threshold` is zero and on an object of at most `threshold` units, so a volume of
+/// objects of one length selects the victims SIEVE selects. An object of several extents holds a tagged
+/// length above [`DIRECT_UNITS`], which is no unit count, and its every hit sets the bit.
+#[inline(always)]
+pub(super) fn trains(threshold: u32, units: u32, draw: u64) -> bool {
+    threshold == 0
+        || units <= threshold
+        || units > DIRECT_UNITS
+        || (u128::from(draw) * u128::from(units)) >> 64 < u128::from(threshold)
 }
 
 /// The first three steps of a visit to a resident whose word is `current`,

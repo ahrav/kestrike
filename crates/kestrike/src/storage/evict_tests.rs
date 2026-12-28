@@ -2296,3 +2296,84 @@ fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
     assert_eq!((members, in_flight), (vec![other], 1));
     assert_eq!(victim(&evict(storage)), Some(other));
 }
+
+/// [`trains`](super::evict::trains) at its boundaries, each worked by hand from the rule: a draw `d` of an
+/// object of `u` units falls in part `floor(d * u / 2^64)` of `u` equal parts of the word, and trains below
+/// the threshold. Of four parts under a threshold of one, `2^62 - 1` is the last draw of part zero and
+/// `2^62` the first of part one; under a threshold of three, `3 * 2^62 - 1` is the last of part two. A rule
+/// that compares `units / threshold`, that never trains a long object, or that draws for an object at the
+/// threshold fails a line here.
+#[test]
+fn a_hit_trains_by_the_threshold_over_the_object_s_units() {
+    use super::evict::trains;
+    use super::held::DIRECT_UNITS;
+
+    const QUARTER: u64 = 1 << 62;
+    for draw in [0, QUARTER, u64::MAX] {
+        assert!(trains(0, 63, draw), "a zero threshold trains every hit");
+        assert!(trains(4, 4, draw), "an object at the threshold");
+        assert!(trains(4, 1, draw), "an object under the threshold");
+        assert!(trains(1, DIRECT_UNITS + 2, draw), "a tagged length");
+    }
+    assert!(trains(1, 4, 0));
+    assert!(trains(1, 4, QUARTER - 1));
+    assert!(!trains(1, 4, QUARTER));
+    assert!(!trains(1, 4, u64::MAX));
+    assert!(trains(3, 4, 3 * QUARTER - 1));
+    assert!(!trains(3, 4, 3 * QUARTER));
+    // Draws at equal steps over the word train `threshold / units` of them, exactly.
+    for (threshold, units) in [(1u32, 4u32), (3, 4), (5, 63), (62, 63)] {
+        let steps = 1000 * u64::from(units);
+        let step = u64::MAX / steps + 1;
+        let trained = (0..steps)
+            .filter(|&n| trains(threshold, units, n * step))
+            .count();
+        assert_eq!(
+            trained as u64,
+            1000 * u64::from(threshold),
+            "{threshold} of {units}"
+        );
+    }
+}
+
+/// A reader's hits on an object of four units under a threshold of one unit set the visited bit at a quarter
+/// of its lookups: of 4,000, each read behind a cleared bit, 1,000 by the rule, and the bound of 137 is five
+/// standard deviations of 4,000 draws at one in four, `sqrt(4000 * 1/4 * 3/4) = 27.4`. The same reader's
+/// hits on an object of one unit set the bit every time, and so do its hits on the long object while the
+/// threshold is zero. A lookup that draws one word for every hit of a key sets the bit at none or all of
+/// the 4,000.
+#[test]
+fn a_lookup_trains_a_long_object_at_the_threshold_over_its_units() {
+    use std::sync::atomic::Ordering;
+
+    use super::maintain_tests::storage_capped;
+    use super::word::VISITED;
+
+    let long = vec![4u8; 3 * crate::storage::IO_UNIT + 100];
+    let storage = storage_capped(16, None, long.len());
+    let long_slot = super::lookup_tests::publish(&storage, key(1), DEADLINE, &long).slot_index();
+    let short_slot = publish(&storage, 2);
+    let pool = storage.live_pool().unwrap();
+    assert_eq!(pool.records()[long_slot].locator().len_units(), 4);
+    assert_eq!(pool.records()[short_slot].locator().len_units(), 1);
+    let mut reader = storage.register().unwrap();
+    let mut trained = |n: u8, slot: usize| {
+        (0..4000)
+            .filter(|_| {
+                pool.records()[slot]
+                    .ident
+                    .fetch_and(!VISITED, Ordering::Relaxed);
+                drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+                pool.word(slot) & VISITED != 0
+            })
+            .count()
+    };
+    assert_eq!(trained(1, long_slot), 4000, "no threshold");
+    storage.maintain.train_threshold.store(1, Ordering::Relaxed);
+    let quarter = trained(1, long_slot);
+    assert!(
+        (1000 - 137..=1000 + 137).contains(&quarter),
+        "{quarter} of 4000"
+    );
+    assert_eq!(trained(2, short_slot), 4000, "an object at the threshold");
+}

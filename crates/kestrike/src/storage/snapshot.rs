@@ -56,6 +56,7 @@ use super::os::Platform;
 use super::owner::Storage;
 use super::probe::{self, Primitive};
 use super::register::Protected;
+use super::seeded::SplitMix64;
 use super::shards::{ShardControl, Tables};
 use super::tables::RetainCounters;
 use crate::index::{
@@ -145,6 +146,8 @@ pub(super) struct Observation<'p> {
     credit: Credit,
     /// The pinned reader's record's counters of failed right reservations.
     retains: &'p RetainCounters,
+    /// The reader's interval count at this lookup, which [`draw`](Self::draw) reads.
+    intervals: u64,
 }
 
 impl<'p> Observation<'p> {
@@ -224,6 +227,7 @@ impl<'p> Observation<'p> {
             fingerprint: route.fingerprint(),
             credit,
             retains: &reader.record().retains,
+            intervals: reader.record().intervals.load(Ordering::Relaxed),
         })
     }
 
@@ -243,6 +247,16 @@ impl<'p> Observation<'p> {
     #[inline(always)]
     pub(super) fn retains(&self) -> &'p RetainCounters {
         self.retains
+    }
+
+    /// This lookup's draw for its hit's training ([`trains`](super::evict::trains)), a word spread evenly
+    /// over `u64`. The record's interval count rises by one at each pin and only the reader's handle writes
+    /// it, so a reader's lookups of one key draw different words, and SplitMix64's output function spreads
+    /// the count and the fingerprint over the word. Two readers at one count draw the same word for one
+    /// key, which the training's chance over many hits does not depend on.
+    #[inline(always)]
+    pub(super) fn draw(&self) -> u64 {
+        SplitMix64::new(self.fingerprint ^ self.intervals).next_u64()
     }
 
     /// The scan's upper bound, prepaid before every attempt: every bucket

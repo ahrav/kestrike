@@ -3916,3 +3916,42 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
 }
+
+/// The Headroom reading stores the training threshold of [`trains`](super::evict::trains). Four objects of
+/// three units hold twelve of the volume's sixteen units, so four are free under a low-unit mark of five:
+/// the reading is short of units and stores the mean, three. A reading that is not short leaves the word,
+/// and a reading short of slots alone stores zero. A store of the free units, of the longest member or of
+/// the mean under every reading fails one of the three.
+#[test]
+fn headroom_stores_the_mean_member_units_while_units_are_short() {
+    let threshold = |storage: &Storage<TestPlatform>| {
+        storage
+            .maintain
+            .train_threshold
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let three_units = vec![7u8; 2 * crate::storage::IO_UNIT + 100];
+    let short_of_units = storage_capped(16, Some(watermarks(5, 1)), three_units.len());
+    for n in 1..=4 {
+        super::lookup_tests::publish(&short_of_units, key(n), u64::MAX, &three_units);
+    }
+    assert_eq!(threshold(&short_of_units), 0);
+    let report = maintain(&short_of_units);
+    assert_eq!(report.domain.unwrap().free_units, 4, "{report:?}");
+    assert_eq!(threshold(&short_of_units), 3);
+
+    let at_rest = storage_with(Some(watermarks(2, 1)));
+    publish_big(&at_rest, 1);
+    let planted = std::sync::atomic::Ordering::Relaxed;
+    at_rest.maintain.train_threshold.store(7, planted);
+    assert!(!maintain(&at_rest).domain.unwrap().short());
+    assert_eq!(threshold(&at_rest), 7);
+
+    let short_of_slots = storage_with(Some(watermarks(2, SLOTS - 1)));
+    publish_big(&short_of_slots, 1);
+    publish_big(&short_of_slots, 2);
+    short_of_slots.maintain.train_threshold.store(7, planted);
+    let report = maintain(&short_of_slots);
+    assert_eq!(report.domain.unwrap().free_units, 14, "{report:?}");
+    assert_eq!(threshold(&short_of_slots), 0);
+}

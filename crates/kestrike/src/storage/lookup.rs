@@ -60,7 +60,10 @@
 //! expecting the word the validation read, so a retain that meets a moved
 //! incarnation fails; the retain sets the word's visited bit in the same
 //! exchange, which is the hit's SIEVE record, and a retain the final
-//! bracket then refuses leaves it set. Then the final bracket: one fresh sample and the cutoff read,
+//! bracket then refuses leaves it set. A hit on an object longer than the
+//! Headroom stage's size threshold sets the bit with the chance
+//! [`trains`](super::evict::trains) gives it, and its retain otherwise leaves
+//! the bit as found. Then the final bracket: one fresh sample and the cutoff read,
 //! followed by the sequence load that must still show the copy's value. The
 //! deadline is compared only against that sample, after the reservation, so
 //! an expired object costs its lookup the reservation and its refund, and
@@ -194,6 +197,7 @@ use std::sync::atomic::Ordering;
 use super::acquire::{Hit, LeaseCounters, LeaseRefusal};
 use super::allocation::AllocationId;
 use super::budget::{WorkBudget, WorkKind};
+use super::evict::trains;
 use super::image::RootDescriptor;
 use super::lease::{Credit, ExtentLease, ReadRight};
 use super::os::Platform;
@@ -209,7 +213,7 @@ use crate::index::{HASH_CHARGE, Identity, Key, KeyRoute};
 /// Why no lease was acquired. Every reservation the call made was refunded
 /// and its protected interval ended before the error was returned. Mappings,
 /// counts and sequences are as before; a retain that succeeded before the
-/// refusal leaves the object's visited bit set.
+/// refusal leaves the object's visited bit as that retain left it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LookupError {
     /// A stable, complete search of the key's chain found no object with the
@@ -593,10 +597,21 @@ fn acquire<'s, P: Platform>(
     };
     #[cfg(test)]
     interpose(Pause::Retain);
+    // The record's length and the threshold are advisory input to the policy alone, so both loads are
+    // relaxed and neither joins the bracket: a stale threshold or a length read beside a racing return
+    // moves one hit's training and nothing else.
+    let threshold = storage.maintain.train_threshold.load(Ordering::Relaxed);
+    let units = validated.record.locator().len_units();
+    let hit = if trains(threshold, units, observation.draw()) {
+        Hit::WithRight
+    } else {
+        Hit::Untrained
+    };
     match Reserved::take(
         validated,
         observation.credit(),
         observation.retains(),
+        hit,
         budget,
     ) {
         Ok(reserved) => {
@@ -682,12 +697,14 @@ struct Reserved<'s, P: Platform> {
 impl<'s, P: Platform> Reserved<'s, P> {
     /// Reserves the credit, from `credit`, and the right on `validated`'s
     /// object, whose anchor the pinned interval keeps counted, the retain
-    /// expecting the word the validation read.
+    /// expecting the word the validation read and landing its hit as `hit`
+    /// says.
     #[inline(always)]
     fn take(
         validated: Validated<'s, P>,
         credit: Credit,
         retains: &RetainCounters,
+        hit: Hit,
         budget: &mut WorkBudget,
     ) -> Result<Self, LeaseRefusal> {
         let incarnation = validated.id.incarnation();
@@ -697,7 +714,7 @@ impl<'s, P: Platform> Reserved<'s, P> {
             retains,
             incarnation,
             validated.word,
-            Hit::WithRight,
+            hit,
             budget,
         )?;
         Ok(Self {

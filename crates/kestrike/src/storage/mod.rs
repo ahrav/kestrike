@@ -245,7 +245,9 @@
 //!   of the word, never unlinks the current occupant; a free slot is never
 //!   linked. A registered hit
 //!   records SIEVE's visited bit in the retain's exchange that takes its
-//!   right, and a refusal before the retain records nothing. No correctness
+//!   right, a hit on an object longer than the Headroom stage's size threshold
+//!   with the chance `evict::trains` gives it, and a refusal before the retain
+//!   records nothing. No correctness
 //!   check reads the bit. The `policy` module states why a reused slot never
 //!   inherits a stale hit.
 //! - One internal eviction step selects a victim in the domain by SIEVE

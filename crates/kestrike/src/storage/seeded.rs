@@ -1,4 +1,4 @@
-//! A seeded SplitMix64 generator for replayable tests (Steele, Lea and Flood, *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014).
+//! A seeded SplitMix64 generator for replayable tests, whose output function also spreads a lookup's training draw (Steele, Lea and Flood, *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014).
 
 /// SplitMix64: every seed yields one fixed sequence, so a failing run replays from its seed.
 #[derive(Debug, Clone)]

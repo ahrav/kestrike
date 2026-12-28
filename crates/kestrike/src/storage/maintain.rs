@@ -88,6 +88,11 @@
 //! after crediting in-flight units and `free_slots + filling_slots +
 //! in_flight` reaches `min_free_slots`.
 //!
+//! A Headroom reading that finds LOW-UNITS or KEPT-RUN short stores the mean units a member holds as the
+//! size threshold of a hit's training ([`trains`](super::evict::trains)), and a reading that finds
+//! FREE-SLOTS alone short stores zero, under which every hit trains: an eviction for a slot returns one
+//! slot whatever the member's length.
+//!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
 //! storage's tables and lives in memory alone. Three operations raise it
 //! under the pool gate: a claim of one extent that the allocator refuses for
@@ -235,6 +240,12 @@ pub(super) struct MaintainCursor {
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at `u32::MAX`.
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
+    /// The size threshold of a hit's training, in units ([`trains`](super::evict::trains)): zero until a
+    /// Headroom reading finds the units short, then the mean units a member held at the last such reading,
+    /// and zero again from a reading that finds the slots short and the units not. A reading that is not
+    /// short leaves it. The Headroom stage stores it under the pool gate and a lookup loads it without one:
+    /// it is advisory, as the visited bit it gates.
+    pub(super) train_threshold: std::sync::atomic::AtomicU32,
     /// `met_step` holds `u64::MAX` until the Headroom stage's first reading, then
     /// stores the pool's insertion clock at that reading and at each later
     /// reading that is not short while the longest free run holds the kept run.
@@ -259,6 +270,7 @@ impl MaintainCursor {
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
+            train_threshold: std::sync::atomic::AtomicU32::new(0),
             met_step: AtomicU64::new(u64::MAX),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
@@ -387,6 +399,24 @@ impl DomainReport {
 
     pub(super) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
+    }
+
+    /// The training threshold this reading sets over a payload of `payload_units`: the mean units a member
+    /// holds while the units are short, zero while the slots alone are, and `None` for a reading that is not
+    /// short. Units of retired and in-flight extents count as held, so the mean is an upper estimate.
+    fn train_threshold(&self, payload_units: u64) -> Option<u32> {
+        if !self.short() {
+            return None;
+        }
+        if !self.units_short() {
+            return Some(0);
+        }
+        let held = payload_units.saturating_sub(self.free_units);
+        Some(
+            u32::try_from(held / self.members as u64)
+                .unwrap_or(u32::MAX)
+                .max(1),
+        )
     }
 
     fn admit(&self) -> Admit {
@@ -1069,6 +1099,11 @@ impl<P: Platform> Storage<P> {
                 short = read.short();
                 let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
                 self.maintain.kept_limit.store(limit, Ordering::Relaxed);
+                if let Some(threshold) = read.train_threshold(tables.extents().payload_units()) {
+                    self.maintain
+                        .train_threshold
+                        .store(threshold, Ordering::Relaxed);
+                }
                 let met = !short && read.longest_run >= read.kept_run;
                 if met {
                     tables.domain.bound_since = 0;
