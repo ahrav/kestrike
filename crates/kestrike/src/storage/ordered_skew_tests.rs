@@ -1,5 +1,4 @@
-//! A measurement of an outside seat's prototype, and no case of the suite: its one test is ignored and prints
-//! its figures.
+//! A measurement, and no case of the suite: its one test is ignored, prints its figures and asserts none.
 //!
 //! The question is what a skewed load loses on a volume that joins its writes, where the hand takes the oldest
 //! member whether it was read or not, and what copying a read member forward gives back. Copying forward is
@@ -11,7 +10,7 @@
 //! `Load` drives the storage's lookup, reservation, publication and eviction calls with requests drawn from a
 //! Zipf law over `keys` keys. A miss fills its key. Ahead of each placement the load evicts until `FREE` units
 //! are free, as the fills of `ordered_volume_tests` do, and evicts once more behind each refused reservation.
-//! Four rules are compared:
+//! The rules:
 //!
 //! - `Sieve`: a volume of no place, best fit and the read marks. It is the reference for the hits and it does
 //!   not keep its placements adjoining.
@@ -28,8 +27,8 @@
 //! - `MarkAtFront(n)`: `Ordered`, and ahead of an eviction the member the hand takes next is published again
 //!   at the cursor through `Completed::replace` where the storage's own read mark stands on it and it holds at
 //!   most `n` units. The replacement retires the incumbent, so its units come free where an eviction would
-//!   have freed them. The rule reads no count of the load's: it shows `AtFront { small: 1 }` on the mark the
-//!   storage keeps today.
+//!   have freed them. The rule reads no count of the load's, so it is `AtFront { small: 1, large: 1 }` held to
+//!   `n` units, on the mark the storage keeps.
 //!
 //! Beside a rule a run may hold an admission at the second miss: a miss fills its key only where an earlier
 //! miss of it is remembered, by an exact ghost of `ghost` keys in the order of their first misses or by the

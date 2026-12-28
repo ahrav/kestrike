@@ -1,5 +1,4 @@
-//! A second-miss admission filter, an outside seat's prototype that no fill calls: it is compiled for tests
-//! alone.
+//! A second-miss admission filter. The module is compiled for tests alone.
 //!
 //! A miss that asks the filter is admitted only where an earlier miss of the same key is still remembered, so
 //! an object is written at its second miss and a key that is requested once is never written. This is the
