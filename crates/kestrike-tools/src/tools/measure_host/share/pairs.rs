@@ -159,8 +159,10 @@ impl Series {
                     );
                     return Err(refusal("order", why));
                 }
+                let failed = cut(side).map_err(unread)?.is_some();
                 let ended = side.record.number("phases.2.end_us").unwrap_or(0);
-                last = side.first_us.max(ended);
+                let work = side.first_us.max(ended);
+                last = if failed { side.conditioned_us } else { work };
             }
         }
         Ok(())
