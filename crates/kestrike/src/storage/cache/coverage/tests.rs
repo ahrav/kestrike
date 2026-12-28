@@ -742,6 +742,99 @@ fn a_reservation_for_a_load_s_pages_leaves_one_table() {
     assert_eq!(coverage.entries().len(), 448);
 }
 
+/// At the single 64-group table's 448-entry limit, rereading page 0's 100 held entries preserves `heap_bytes()` and `entries()`. Adding three fresh entries to that reread starts a 128-group table.
+#[test]
+fn a_reread_of_held_entries_keeps_one_table() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0004);
+    let mut coverage = Coverage::new(MANY, limits);
+    let mut held = Vec::new();
+    for n in 0..448u16 {
+        let page = if n < 100 { 0 } else { 1 + n % 63 };
+        let entry = (key_among(&mut rng, MANY, page), interval(1, 1));
+        coverage.insert(entry);
+        if n < 100 {
+            held.push(entry);
+        }
+    }
+    assert!(
+        coverage.control.len() == 64 && coverage.old.control.is_empty(),
+        "premise: 448 entries fill 64 groups to their limit, with no move in progress"
+    );
+    let (bytes, entries) = (coverage.heap_bytes(), coverage.entries());
+    let mut page = CoveragePage {
+        entries: encode_entries(&held),
+        ..CoveragePage::default()
+    };
+    assert!(coverage.absorb(0, &page));
+    assert_eq!(
+        coverage.heap_bytes(),
+        bytes,
+        "a reread of held entries keeps the one table"
+    );
+    assert_eq!(coverage.entries(), entries);
+    let fresh: Vec<Entry> = (0..3)
+        .map(|_| (key_among(&mut rng, MANY, 0), interval(1, 1)))
+        .collect();
+    held.extend(&fresh);
+    page.entries = encode_entries(&held);
+    assert!(coverage.absorb(0, &page));
+    assert_eq!(
+        coverage.control.len(),
+        128,
+        "three entries past the limit begin the next table"
+    );
+    assert_eq!(coverage.entries().len(), 451);
+    for (key, _) in &fresh {
+        assert!(coverage.covers(key, CacheVersion(1)));
+    }
+}
+
+/// While the 1,024-group table drains, `old.slots` retains its base address and its capacity drops once, from 8,192 slots to at most 4,096.
+#[test]
+fn a_move_releases_the_draining_slots_where_they_stand() {
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0005);
+    let mut coverage = Coverage::new(MANY, limits);
+    let mut next = |coverage: &mut Coverage| {
+        coverage.insert((key_among(&mut rng, MANY, 0), interval(1, 1)));
+    };
+    while coverage.control.len() < 2048 {
+        next(&mut coverage);
+    }
+    let at = coverage.old.slots.as_ptr();
+    let mut capacities = vec![coverage.old.slots.capacity()];
+    assert!(
+        coverage.old.control.len() == 1024 && capacities == [8192],
+        "premise: the table of 1,024 groups drains, its slots unreleased"
+    );
+    loop {
+        next(&mut coverage);
+        if coverage.old.control.is_empty() {
+            break;
+        }
+        assert_eq!(
+            coverage.old.slots.as_ptr(),
+            at,
+            "the draining slots moved at {} of them",
+            coverage.old.slots.len()
+        );
+        if capacities.last() != Some(&coverage.old.slots.capacity()) {
+            capacities.push(coverage.old.slots.capacity());
+        }
+    }
+    assert!(
+        capacities.len() == 2 && capacities[1] <= 4096,
+        "one release at 512 copied groups: {capacities:?}"
+    );
+}
+
 /// `decoded_merge` replaces the key's intervals contained in the maximal run with the run itself.
 fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<CoveragePage> {
     let mut entries = decode_entries(&page.entries)?;

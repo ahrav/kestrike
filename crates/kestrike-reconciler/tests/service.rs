@@ -194,6 +194,19 @@ fn hard_core_limit() -> libc::rlim_t {
     limit.rlim_max
 }
 
+fn raises_a_zero_core_limit() -> bool {
+    let mut probe = Command::new("/bin/true");
+    core_limit_child(&mut probe, 0, 0);
+    core_limit_child(&mut probe, 1, 1);
+    match probe.status() {
+        Ok(status) => status.success(),
+        Err(refused) => {
+            assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+            false
+        }
+    }
+}
+
 /// Returns the soft and hard core limits from `/proc/<pid>/limits`.
 fn core_limit(pid: u32) -> Option<(String, String)> {
     let limits = fs::read_to_string(format!("/proc/{pid}/limits")).ok()?;
@@ -526,6 +539,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "verdicts::child",
         "long_ticks::child",
         "unread_shards::child",
+        "listed_disks::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -1281,7 +1295,13 @@ mod init {
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
         let hard = hard_core_limit();
-        let bound = hard.min(1).to_string();
+        if hard == 0 {
+            println!(
+                "skipped: the hard core limit of this process is zero, the state of the hard-zero case"
+            );
+            return;
+        }
+        let bound = "1".to_owned();
         let (mut reader, mut writer) = UnixStream::pair().unwrap();
         writer.set_nonblocking(true).unwrap();
         for piece in [&[b'.'; 4096][..], b"."] {
@@ -1315,17 +1335,51 @@ mod init {
         assert!(String::from_utf8_lossy(&printed).ends_with("(in the source repository)\n"));
     }
 
-    /// A hard `RLIMIT_CORE` of zero fixes an unprivileged child's soft limit at zero.
     #[test]
-    fn the_program_runs_its_command_under_a_hard_core_limit_of_zero() {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        command.arg("--help");
-        core_limit_child(&mut command, 0, 0);
-        let output = command.output().unwrap();
+    fn a_run_says_that_a_hard_core_limit_of_zero_stays_and_no_other_command_does() {
+        use std::os::unix::process::ExitStatusExt;
+        if raises_a_zero_core_limit() {
+            println!("skipped: a child of this process may raise a hard core limit of zero");
+            return;
+        }
+        let said = "kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may not \
+                    raise it: where the core pattern pipes to a collector, the kernel still hands it this \
+                    process's memory\n";
+        let scratch = Scratch::new("core-zero-limit");
+        let config = scratch.config(|config| config["format"] = json!(1));
+        let at_zero = |name: &str| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            command.args([name.as_ref(), "--config".as_ref(), config.as_os_str()]);
+            core_limit_child(&mut command, 0, 0);
+            command
+        };
+        let control = command("init", &config);
+        let refusal = stderr(&control);
         assert_eq!(
-            (output.status.code(), stderr(&output).as_str()),
-            (Some(0), "")
+            (control.status.code(), refusal.lines().count()),
+            (Some(2), 1)
         );
+        for name in ["init", "run", "verdict"] {
+            let output = at_zero(name).output().unwrap();
+            let line = if name == "run" { said } else { "" };
+            assert_eq!(
+                (output.status.code(), stderr(&output)),
+                (Some(2), format!("{line}{refusal}")),
+                "{name}"
+            );
+        }
+        let full = "x".repeat(LIMIT as usize);
+        let log = scratch.write("said", &full);
+        let at_limit = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let mut limited = at_zero("run");
+        limit_child(&mut limited);
+        let limited = limited.stderr(at_limit).output().unwrap();
+        assert_eq!(
+            (limited.status.signal(), limited.status.code()),
+            (None, Some(2)),
+            "the line's write at the file size limit fails as a write"
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), full);
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
@@ -5869,3 +5923,6 @@ mod unread_shards {
         assert_eq!(pages("volume-lost", &parts), [22]);
     }
 }
+
+#[path = "service/listed_disks.rs"]
+mod listed_disks;

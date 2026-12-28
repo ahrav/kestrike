@@ -122,7 +122,7 @@ pub struct ZoneLoop<S, L> {
     hold_barred: replace::HoldBarred,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
-    swept: Option<BTreeMap<Shard, crate::failover::records::VolumeId>>,
+    swept: Option<disks::Sweep>,
     omitted: BTreeMap<crate::failover::records::VolumeId, u64>,
     named: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     barriers: std::collections::BTreeMap<Shard, usize>,
