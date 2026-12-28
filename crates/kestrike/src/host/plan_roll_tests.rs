@@ -717,8 +717,12 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
     assert_eq!(next.next_start().reservation, None);
 }
 
+/// Eight REMOVEs of 73 bytes a round share the blocks of the flush's wait, 16 a block. The tenure rolls at its
+/// journal's last blocks, behind more than four times the 4,087,460 bytes of parts that the room of 1,027 blocks
+/// holds: a log that held its parts to that room above each settled cut rolls behind its fourth slot, inside four
+/// rooms.
 #[test]
-fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_sooner() {
+fn a_tenure_whose_blocks_hold_sixteen_records_each_rolls_at_its_journal_s_end_and_no_sooner() {
     const ROOM: u64 = 4_087_460 / 73;
     roll_tests::reset();
     let config = Config {
@@ -744,9 +748,10 @@ fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_soo
     let fresh = (Role::Fresh, &volume);
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
     assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    let region = crate::failover::records::delta_blocks(&plan.layout());
     assert!(
-        (3 * ROOM..=4 * ROOM).contains(&taken),
-        "{taken} REMOVEs of 73 bytes: four checkpoint slots give four rooms of {ROOM} at the most"
+        (4 * ROOM + 1..=17 * region).contains(&taken),
+        "{taken} REMOVEs of 73 bytes in {region} blocks, past four rooms of {ROOM}"
     );
 }
 
@@ -1216,4 +1221,58 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
              a quarter view period at the least"
         );
     }
+}
+
+const CEILING_US: u64 = 60_000_000;
+
+#[test]
+fn a_tenure_of_one_change_a_second_outlives_five_ceilings_on_the_checkpoint_of_its_open() {
+    let (plan, bytes, volume) = standby_named();
+    assert_eq!(delta_blocks(&plan.layout()), 4_099);
+    roll_tests::reset();
+    let (mut named, mut checkpoints) = (volume.shard().checkpoint, 0_u32);
+    let (mut upload, mut sent, mut rounds) = (None, 0_u64, 0_u64);
+    let mut opened_us = None::<u64>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if rounds.is_multiple_of(100) {
+            let now = volume.shard().checkpoint;
+            if now != named {
+                (named, checkpoints) = (now, checkpoints + 1);
+            }
+        }
+        if round.now >= 5 * CEILING_US + 1_000_000 {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        if !matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true)) {
+            return;
+        }
+        let opened = *opened_us.get_or_insert(round.now);
+        let client = &mut round.clients[0];
+        let due = upload.is_some() || round.now >= opened + sent * 1_000_000;
+        if !due || client.state() != SessionState::Active {
+            return;
+        }
+        let named = (key(sent % 16), sent / 16);
+        let object = object(sent % 16, sent / 16);
+        if let Some(outcome) = put(client, &mut upload, named, &object, round.now).0 {
+            assert_eq!(outcome, UploadOutcome::Published, "change {sent}");
+            sent += 1;
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(&plan, bytes, fresh, (1, Some(LAB)), script);
+    assert_eq!(
+        exit,
+        Exit::Stopped,
+        "the tenure serves past its fifth ceiling: {checkpoints} checkpoints behind {sent} changes"
+    );
+    assert_eq!(
+        (checkpoints, roll_tests::starts()),
+        (1, 0),
+        "the checkpoint of the open and no roll: {sent} changes stand in 1,024 blocks or fewer, a quarter of \
+         the region's 4,099"
+    );
+    assert!(sent >= 295, "{sent} changes in five ceilings");
 }
