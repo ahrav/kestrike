@@ -9801,12 +9801,34 @@ fn the_table_of_an_answer_refuses_an_escaped_space_a_nul_byte_an_answer_above_it
     );
 }
 
-/// The build's `normalized` parts a record's target line at single spaces and the install
-/// script's `normalize` at every blank, so a line with a tab between two flags names one include
-/// root to the first and another form to the second. A record is read only where its target line is words of the answers' word
-/// bytes parted by single spaces: one with a tab, two spaces together, a space at its end, a byte
-/// above ASCII or a backslash is refused as invalid data by a text that names the target line,
-/// and the same record with single spaces is read.
+/// What the word `target-line` of the tool `native-install` gives for the install record
+/// `record`, started through the checkout's launcher as `native/install.sh record` and the lane
+/// script start it: its exit status and what it printed.
+fn target_line(record: &Path) -> (Option<i32>, String) {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let output = Command::new("bash")
+        .arg(launcher)
+        .args(["native-install", "target-line"])
+        .arg(record)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+    )
+}
+
+/// The form of a record's target line has two holders: `spaced` for the build, which reads a
+/// record only where its target line is words of the answers' word bytes parted by single
+/// spaces, and the word `target-line` of the tool `native-install`, from which
+/// `native/install.sh record` and the lane script take a record's line. Each row gives one
+/// record to both. A line of single spaces is read by the build and printed by the word, also
+/// where a carriage return ends it ahead of its line feed. One with a tab, two spaces together,
+/// a space at its end, a byte above ASCII, a backslash or a NUL byte is refused by the build as
+/// invalid data, by a text that names the target line, and by the word at exit 1 with no line
+/// printed: the install script's `normalize` parts a line at every blank, and a command
+/// substitution drops a NUL byte, so a script that read such a line itself took it for the line
+/// of single spaces.
 #[test]
 fn a_record_whose_target_line_holds_a_tab_is_refused_when_it_is_read() {
     let tree = Tree::new("record-target-line");
@@ -9818,24 +9840,31 @@ fn a_record_whose_target_line_holds_a_tab_is_refused_when_it_is_read() {
         std::fs::write(&record, text).unwrap();
         recorded(&tree.0)
     };
-    let plain = read("-I/a/include -Inative").unwrap();
-    assert_eq!(
-        plain
-            .iter()
-            .map(|install| &install.target)
-            .collect::<Vec<_>>(),
-        ["Target: x. Flags: -I/a/include -Inative"]
-    );
+    for flags in ["-I/a/include -Inative", "-I/a/include -Inative\r"] {
+        let plain = read(flags).unwrap();
+        assert_eq!(
+            plain
+                .iter()
+                .map(|install| &install.target)
+                .collect::<Vec<_>>(),
+            ["Target: x. Flags: -I/a/include -Inative"],
+            "{flags:?}"
+        );
+        let printed = "Target: x. Flags: -I/a/include -Inative\n".to_string();
+        assert_eq!(target_line(&record), (Some(0), printed), "{flags:?}");
+    }
     for flags in [
         "-I/a/include\t-Inative",
         "-I/a/include  -Inative",
         "-I/a/include -Inative ",
         "-I/a/inclu\u{e9}de -Inative",
         "-I/a/include\\ -Inative",
+        "-I/a/inc\0lude -Inative",
     ] {
         let refused = read(flags).expect_err(flags);
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{flags:?}");
         let reason = refused.to_string();
         assert!(reason.contains("target line"), "{flags:?}: {reason}");
+        assert_eq!(target_line(&record), (Some(1), String::new()), "{flags:?}");
     }
 }

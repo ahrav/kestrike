@@ -385,6 +385,18 @@ fn preflight_under(
     patches: Option<&[(&str, &str)]>,
     pins: &[(&str, Option<&str>)],
 ) -> (Run, PathBuf, PathBuf) {
+    let (root, record, evidence) = preflight_tree(lane, machine, lineage, patches);
+    (preflight_run(lane, &root, pins), record, evidence)
+}
+
+/// `preflight_tree` makes the scratch root of [`preflight_in`] with its one install record and
+/// returns the root, the record and the evidence directory.
+fn preflight_tree(
+    lane: &Lane,
+    machine: &str,
+    lineage: &str,
+    patches: Option<&[(&str, &str)]>,
+) -> (PathBuf, PathBuf, PathBuf) {
     let root = lane.path("root");
     let evidence = lane.path("evidence");
     removed(&root);
@@ -412,10 +424,16 @@ fn preflight_under(
     let record = generated.join("installs/stub");
     let head = record_head(machine, &"1".repeat(64));
     written(&record, format!("{head}{lineage}"));
+    (root, record, evidence)
+}
+
+/// `preflight_run` starts the lane's `preflight` in the scratch root `root` of [`preflight_tree`]
+/// under `pins`.
+fn preflight_run(lane: &Lane, root: &Path, pins: &[(&str, Option<&str>)]) -> Run {
     // The lane asks over its own `SPDK_PKG_CONFIG_PATH`, also behind a build that asked over the
     // install's metadata directory.
     asked_over(lane, &lane.path("pkgconfig"));
-    let mut command = lane.lane(&root, Path::new(SCRIPT), &["preflight"]);
+    let mut command = lane.lane(root, Path::new(SCRIPT), &["preflight"]);
     command
         .env("STUB_EXIT", "0")
         .env("STUB_ENV_DUMP", lane.path("cargo-env"))
@@ -426,7 +444,7 @@ fn preflight_under(
             None => command.env_remove(name),
         };
     }
-    (lane.run_within(command, PREFLIGHT), record, evidence)
+    lane.run_within(command, PREFLIGHT)
 }
 
 #[track_caller]
@@ -712,6 +730,47 @@ fn preflight_refuses_a_record_that_holds_a_nul_byte() {
         let native = kept(&evidence.join("native.txt"), &step, row);
         let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
         assert!(native.contains(&line), "{row}: {native}");
+    }
+}
+
+/// The lane takes the target line of every record under `installs` from the tool's word
+/// `target-line`: the crate's build reads them all and refuses every record for one whose
+/// target line stands outside its form. A second record, of another machine, whose flags a tab
+/// parts ends the lane with the word's line, which names that record and the line, and the lane
+/// names no lineage. With single spaces in that record the lane goes on and names the lineage
+/// of the record its install selects.
+#[test]
+fn preflight_ends_at_a_record_whose_target_line_is_outside_the_form_the_build_reads() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    for (flags, read) in [
+        ("-I/a/include\t-Inative", false),
+        ("-I/a/include -Inative", true),
+    ] {
+        let (root, record, evidence) = preflight_tree(lane, machine, lineage, None);
+        let other = record.with_file_name("other");
+        let text = format!(
+            "Target: other-unknown-linux-gnu. Flags: {flags}\nHeader digest: 1\nOutput: \
+             0123456789abcdef\n"
+        );
+        written(&other, text);
+        let step = preflight_run(lane, &root, &[]);
+        assert_eq!(step.code, Some(1), "{flags:?}: {}", step.stderr);
+        let failure = kept(&evidence.join("failure.txt"), &step, flags);
+        let refusal = "an install record's target line: native-install: \
+                       crates/spdk-sys/src/generated/installs/other holds the target line \
+                       `Target: other-unknown-linux-gnu. Flags: -I/a/include\\t-Inative`";
+        assert_eq!(failure.contains(refusal), !read, "{flags:?}: {failure}");
+        if read {
+            let native = kept(&evidence.join("native.txt"), &step, flags);
+            let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+            assert!(native.contains(&line), "{flags:?}: {native}");
+        } else {
+            assert!(
+                absent(&evidence.join("native.txt")),
+                "{flags:?}: the lane named the record's lineage"
+            );
+        }
     }
 }
 
@@ -3001,6 +3060,35 @@ fn record_refuses_a_flags_query_that_printed_its_line_and_then_failed() {
         executable(&bin.join("pkg-config"), &failing);
         recorder.refused_keeping(&format!("pkg-config {query} ended with status 1 "));
     }
+}
+
+/// `record` takes its record's target line from the tool's word `target-line`, which reads the
+/// stored bytes of `record`'s copy and refuses a line outside the form in which the crate's
+/// build reads a record. A record whose flags a tab or two spaces part, which the script parted
+/// at every blank and so compared as the install's own line, and one whose line holds a NUL
+/// byte, which a command substitution drops, are each refused with the word's line and the
+/// script's, and the record stays as it stood. The same record with single spaces between its
+/// flags is the install's, and `record` writes its lineage.
+#[test]
+fn record_refuses_a_record_whose_target_line_is_outside_the_form_the_build_reads() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let behind = format!("{OLD}{}", Recorder::gone());
+    for (row, from, to) in [
+        ("a tab", " -include ", "\t-include "),
+        ("two spaces", " -include ", "  -include "),
+        ("a NUL byte", "-march=stub", "-march=\0stub"),
+    ] {
+        let head = recorder.head.replacen(from, to, 1);
+        assert_ne!(head, recorder.head, "{row}");
+        written(&recorder.record, format!("{head}{behind}"));
+        recorder.refused_keeping(" holds the target line `Target: ");
+        recorder.refused_keeping(" holds a target line that the crate's build does not read");
+    }
+    written(&recorder.record, format!("{}{behind}", recorder.head));
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
 }
 
 #[test]

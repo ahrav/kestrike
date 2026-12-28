@@ -162,6 +162,7 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["scratch", "/a"],
         &["named-output"],
         &["named-output", "/a", "/b"],
+        &["target-line"],
         &["unnamed-outputs"],
         &["unnamed-outputs", "/a"],
         &["unnamed-outputs", "/a", "/b", "/c"],
@@ -434,6 +435,136 @@ fn answer_starts_pkg_config_under_the_tool_s_path_and_the_two_search_paths_alone
             "PKG_CONFIG_PATH=/metadata"
         ]
     );
+}
+
+/// `target-line RECORD...` prints the target line of each record, one a line in the records'
+/// order: the first line that opens with `Target: `, without the carriage return that ends it
+/// ahead of its line feed, also where the record ends short of a line feed, and an empty line
+/// for a record that holds none. The build of `spdk-sys` reads a record only where that line is
+/// words of the bytes 0x21 to 0x7E without the backslash, parted by single spaces, so the word
+/// refuses every other line by the record's path and the line's bytes, with nothing printed: a
+/// tab or two spaces between two flags, a space at the line's end, a byte above ASCII, a
+/// backslash, a NUL byte, 0x7F, and a carriage return inside the line or at the end of a record
+/// that ends short of a line feed. A refused record behind one that is read leaves no line of
+/// the first, and a link, a directory and an absent file are refused by their paths.
+#[test]
+fn target_line_prints_each_record_s_target_line_and_refuses_one_outside_the_build_s_form() {
+    const PLAIN: &str = "Target: x. Flags: -I/a/include -Inative";
+    let case = Case::new();
+    let record = |name: &str, bytes: &[u8]| {
+        let path = case.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let rest = "Header digest: 1\nOutput: 0123456789abcdef\n";
+    let read = [
+        ("plain", format!("{PLAIN}\n{rest}"), PLAIN),
+        ("returned", format!("{PLAIN}\r\n{rest}"), PLAIN),
+        (
+            "second",
+            format!("Note: n\n{PLAIN}\nTarget: y. Flags: -Inative\n"),
+            PLAIN,
+        ),
+        ("unended", format!("{rest}{PLAIN}"), PLAIN),
+        ("none", rest.to_owned(), ""),
+    ];
+    let mut every = vec![OsStr::new("target-line")];
+    let paths: Vec<PathBuf> = read
+        .iter()
+        .map(|(name, bytes, _)| record(name, bytes.as_bytes()))
+        .collect();
+    for ((name, _, line), path) in read.iter().zip(&paths) {
+        let words = [OsStr::new("target-line"), path.as_os_str()];
+        let printed = (Some(0), format!("{line}\n"), String::new());
+        assert_eq!(ran(&words), printed, "{name}");
+        every.push(path.as_os_str());
+    }
+    let lines: String = read
+        .iter()
+        .map(|(_, _, line)| format!("{line}\n"))
+        .collect();
+    assert_eq!(ran(&every), (Some(0), lines, String::new()));
+    let refused = |path: &Path, line: &str| {
+        let reason = format!(
+            "native-install: {} holds the target line `{line}`, which is other than words of \
+             the bytes 0x21 to 0x7e without the backslash, parted by single spaces\n",
+            path.display()
+        );
+        (Some(1), String::new(), reason)
+    };
+    let rows: [(&str, &[u8], &str); 9] = [
+        (
+            "tab",
+            b"Target: x. Flags: -I/a/include\t-Inative\n",
+            "Target: x. Flags: -I/a/include\\t-Inative",
+        ),
+        (
+            "spaces",
+            b"Target: x. Flags: -I/a/include  -Inative\n",
+            "Target: x. Flags: -I/a/include  -Inative",
+        ),
+        (
+            "ended",
+            b"Target: x. Flags: -Inative \n",
+            "Target: x. Flags: -Inative ",
+        ),
+        (
+            "accent",
+            b"Target: x. Flags: -I/caf\xc3\xa9 -Inative\n",
+            "Target: x. Flags: -I/caf\\xc3\\xa9 -Inative",
+        ),
+        (
+            "backslash",
+            b"Target: x. Flags: -I/a\\ b -Inative\n",
+            "Target: x. Flags: -I/a\\\\ b -Inative",
+        ),
+        (
+            "nul",
+            b"Target: x. Flags: -Ina\0tive\n",
+            "Target: x. Flags: -Ina\\x00tive",
+        ),
+        (
+            "delete",
+            b"Target: x. Flags: -Ina\x7ftive\n",
+            "Target: x. Flags: -Ina\\x7ftive",
+        ),
+        (
+            "inside",
+            b"Target: x.\rFlags: -Inative\n",
+            "Target: x.\\rFlags: -Inative",
+        ),
+        (
+            "short",
+            b"Target: x. Flags: -Inative\r",
+            "Target: x. Flags: -Inative\\r",
+        ),
+    ];
+    for (name, bytes, line) in rows {
+        let path = record(name, bytes);
+        let words = [OsStr::new("target-line"), path.as_os_str()];
+        assert_eq!(ran(&words), refused(&path, line), "{name}");
+        let behind = [
+            OsStr::new("target-line"),
+            paths[0].as_os_str(),
+            path.as_os_str(),
+        ];
+        assert_eq!(ran(&behind), refused(&path, line), "{name} behind a record");
+    }
+    let link = case.0.join("linked");
+    std::os::unix::fs::symlink("plain", &link).unwrap();
+    for irregular in [&link, &case.0] {
+        let words = [OsStr::new("target-line"), irregular.as_os_str()];
+        let reason = format!(
+            "native-install: {} is no regular file\n",
+            irregular.display()
+        );
+        assert_eq!(ran(&words), (Some(1), String::new(), reason));
+    }
+    let absent = case.0.join("absent");
+    let (code, printed, said) = ran(&[OsStr::new("target-line"), absent.as_os_str()]);
+    let unread = format!("native-install: reading {} failed: ", absent.display());
+    assert_eq!((code, printed.as_str()), (Some(1), ""), "{said}");
+    assert!(said.starts_with(&unread), "{said}");
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
