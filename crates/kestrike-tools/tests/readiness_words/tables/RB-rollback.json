@@ -354,7 +354,7 @@
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"after": "## What the code does"}, {"before": "### Step 1:"}, {"flat": true}],
    "in": ["A build of this revision declares reads of the root versions `0x8004` and `0x8005`. Its attach writes the sealed root `0x8005` only on a device admitted as sealed blocks, a device of kind `nvme` or `hdd`, and the crate's SPDK driver returns a driver for a device of kind `nvme` and for an `st1` volume of kind `hdd` (PCI pair `1d0f:8061`) in every build of this revision, and for a directly attached disk of kind `hdd` (`1d0f:cd02`) in its `measure` build and its test build alone.",
-          "A volume's attach, the step that writes a root, runs over a driver of kind `nvme` in every build of this revision: `kestrike-soak` opens an instance's NVMe disk, kind `nvme` on the controller `1d0f:cd01`, by a rule of its own (`soaks_kind`, which `soak::policy::admitted` and the soak's attach ask), and its format seals the disk's roots. Over a driver of kind `hdd` it runs in the `measure` build and the test build alone: the soak refuses a mapping of kind `hdd` ahead of its store, and the host gate refuses a driver of kind `nvme` or `hdd` ahead of the volume's attach (`AttachShape::admit_serving`). Every build of this revision declares writes of `0x8004` and `0x8005` (`FormatSet::current`), whatever its Cargo features, and a soak of any build of this revision can seal a root.",
+          "A volume's attach, the step that writes a root, runs over a driver of kind `nvme` and over a driver of kind `hdd` on an `st1` volume in every build of this revision: `kestrike-soak` opens an instance's NVMe disk, kind `nvme` on the controller `1d0f:cd01`, and an `st1` volume, kind `hdd` on the controller `1d0f:8061`, by a rule of its own (`soaks_kind`, which `soak::policy::admitted` and the soak's attach ask), and its format seals the roots of a device whose atomic unit lies below 4,096 bytes, as the NVMe disk's does. Over a driver of kind `hdd` on a directly attached disk (`1d0f:cd02`) it runs in the `measure` build and the test build alone: the soak refuses that mapping ahead of its store, and the host gate refuses a driver of kind `nvme` or `hdd` ahead of the volume's attach (`AttachShape::admit_serving`). Every build of this revision declares writes of `0x8004` and `0x8005` (`FormatSet::current`), whatever its Cargo features, and a soak of any build of this revision can seal a root.",
           "A test build of an earlier revision built without the Cargo feature `measure` declares writes of `0x8004` alone, and so does a `measure` build from before the declared range followed that feature, so each of those two can seal a root above the range it declares ([a possible writer of the sealed root](#a-possible-writer-of-the-sealed-root) names them).",
           "The gate admits a rollback to a build of this revision from a build that reads `0x8004` and `0x8005` and declares writes within those two, a writer of `0x8005` included. That decision shows no attach, and the wave it installs restarts no host that owns a shard of `Instance` or `Attached` reach among the shards the gate's observation holds: the shard's record names no standby, so every check of that host's candidate ends in a refusal, `no-standby` where no earlier check refuses. The owner of a single-reach shard that the gate's observation holds keeps running the other build with its `nvme` or `hdd` device attached, and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's deviation). A shard the directory omits is outside that check unless a report or an unreleased action names its volume (step 1's Deviation). A host that comes to run this build with such a device refuses it ahead of any root read, with its roots unwritten by this build, until an artifact that serves its kind runs",
           "The gate refuses an artifact whose declared recovery block read range leaves `0x8005` out beside a build of this revision, in both directions, since the writes this revision declares hold `0x8005`. It admits such an artifact once every reported build's writes lie inside that range and the artifact's writes inside each reported build's read range, as beside builds of an earlier revision that declare writes of `0x8004` alone, and that artifact decodes no `0x8005` root. So once a possible writer of `0x8005` has attached a device of the zone, that device may hold a `0x8005` root, and no artifact whose declared recovery block read range leaves `0x8005` out can be shown to read every root the zone's devices hold, whatever the comparison of two format sets reads. Step 1 excludes such an artifact before it compares"],
@@ -1297,7 +1297,7 @@
   {"case": "a_committed_rollback_and_wave_stop_ahead_of_a_writer_of_a_wide_shard_format_and_name_the_park_over_a_stored_one",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Revision"}],
-   "equals": "139"},
+   "equals": "140"},
   {"case": "a_committed_rollback_and_wave_stop_ahead_of_a_writer_of_a_wide_shard_format_and_name_the_park_over_a_stored_one",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"section": "## What the code does"}],
@@ -1459,7 +1459,7 @@
   {"case": "a_committed_rollback_and_wave_hold_a_build_to_the_shard_formats_it_writes",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Revision"}],
-   "equals": "139"},
+   "equals": "140"},
   {"case": "a_committed_rollback_and_wave_hold_a_build_to_the_shard_formats_it_writes",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"section": "## What the code does"}],
@@ -1756,5 +1756,5 @@
   {"case": "a_committed_rollback_names_the_checkpoint_unit_versions_a_build_declares_and_the_floor_behind_it",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Revision"}],
-   "equals": "139"}
+   "equals": "140"}
 ]}
