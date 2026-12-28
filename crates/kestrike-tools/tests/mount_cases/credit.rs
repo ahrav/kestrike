@@ -151,6 +151,8 @@ impl Bench {
         assert_eq!(recorded, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n");
         fs::write(&peak, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n")
             .expect("the peak record takes its own figure");
+        fs::write(work.join("e/commit.txt"), format!("{REVISION}\n"))
+            .expect("the lane's commit is written");
         Copy {
             checkout,
             evidence: work.join("e"),

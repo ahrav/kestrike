@@ -282,7 +282,6 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
         "rustup",
         "pkg-config",
         "herd7",
-        "uname",
         "sha256sum",
     ] {
         executable(&lane.bin().join(program), &failing);
