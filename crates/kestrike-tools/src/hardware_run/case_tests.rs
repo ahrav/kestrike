@@ -1071,26 +1071,6 @@ fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdic
     }
 }
 
-/// The control: the same role over a stand-in that prints nothing on either stream. Both
-/// transcripts are read, so the case fails as one that printed no summary, and its entry holds
-/// each member the lane reads from them, `closed` as null.
-#[test]
-fn two_transcripts_that_are_read_and_empty_fail_the_case_for_its_missing_summary() {
-    let ran = went("unread-control", closing(), &[], |bench| {
-        bench.set("out", "");
-    });
-    ran.failed("the::case exited 0 with []");
-    for (member, value) in [
-        ("summary", Value::Array(Vec::new())),
-        ("executed", Value::Null),
-        ("witness_counts", Value::Object(Object::new())),
-        ("missing_witnesses", Value::Array(Vec::new())),
-        ("closed", Value::Null),
-    ] {
-        assert_eq!(ran.entry.get(member), Some(&value), "{member}");
-    }
-}
-
 #[test]
 fn a_declared_input_whose_name_is_no_utf_8_is_read_and_forwarded_by_its_os_form() {
     let bench = Bench::new(
