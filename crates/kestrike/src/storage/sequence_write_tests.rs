@@ -35,6 +35,7 @@ use super::place_claim::Claimed;
 use super::publish_tests::{
     PAGE, RETRIES, TRIES, budget, index_config, storage_config, storage_from,
 };
+use super::record::HeaderMismatch;
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
     BUFFER, DEPTH, Device, ample_io, arena_with, attach_sized, read_back, settle, step,
@@ -128,6 +129,16 @@ pub(super) fn stream<'s, 'a>(
     dev: &mut Device<'s, 'a>,
     fill: &mut WritableFill<'s, 'a, TestPlatform>,
     payload: &[u8],
+    submitted: impl FnMut(&Device<'s, 'a>, usize, CommandToken),
+) {
+    submit(dev, fill, payload, submitted);
+    settle(&mut dev.volume, &dev.control);
+}
+
+fn submit<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    payload: &[u8],
     mut submitted: impl FnMut(&Device<'s, 'a>, usize, CommandToken),
 ) {
     let mut out = Vec::with_capacity(16);
@@ -150,7 +161,6 @@ pub(super) fn stream<'s, 'a>(
         out.clear();
         let progress = fill.progress(&dev.volume);
         if taken == payload.len() && progress.submitted_units == progress.len_units {
-            settle(&mut dev.volume, &dev.control);
             return;
         }
     }
@@ -294,6 +304,102 @@ fn a_fill_counts_every_unit_of_its_object_from_its_reservation() {
         assert_eq!(staged.submitted_units, 0);
         fill.abort();
     }
+}
+
+#[test]
+fn a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it() {
+    let storage = storage();
+    let buffers = arena_with(4, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.control.record_attempts();
+    let near = payload(1, 9);
+    let mut fill = reserve(&storage, &key(2), &near);
+    stream(&mut dev, &mut fill, &near, |_, _, _| {});
+    let neighbour = (fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap();
+
+    let stale = payload(3, 10);
+    let counts = extent_writes(&storage, stale.len());
+    let mut fill = reserve(&storage, &key(1), &stale);
+    let ended = fill.id();
+    let extents = extents_of(&storage, ended.slot_index());
+    assert_eq!(extents.len(), 3, "premise: the fill holds three extents");
+    let mut held = None;
+    submit(&mut dev, &mut fill, &stale, |dev, count, token| {
+        if count == counts[0] + counts[1] - 1 {
+            dev.control.hold(token);
+            held = Some(token);
+        }
+    });
+    fill.abort();
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    assert_eq!(
+        dev.control.outstanding(),
+        1,
+        "premise: the second extent's header write is the one command left at the device"
+    );
+    assert_eq!(serviced(&storage), 0);
+    assert_eq!(
+        extents_of(&storage, ended.slot_index()),
+        extents,
+        "the ended fill's slot keeps its three extents while one write is at the device"
+    );
+
+    let recorded = dev.control.attempts().len();
+    dev.control
+        .release(held.expect("premise: the write was submitted"));
+    settle(&mut dev.volume, &dev.control);
+    let [attempt] = &dev.control.attempts()[recorded..] else {
+        panic!("premise: the released write records one attempt");
+    };
+    let attempt = attempt.clone();
+    let second = super::volume_fixture::device_byte(
+        &storage,
+        super::extent::ExtentLocator::new(extents[1].0, extents[1].1 as u32).unwrap(),
+    );
+    assert_eq!(
+        attempt.start as usize, second,
+        "premise: the attempt starts at the second extent's first byte"
+    );
+    serviced(&storage);
+
+    let refilled = payload(3, 11);
+    let mut fill = reserve(&storage, &key(1), &refilled);
+    stream(&mut dev, &mut fill, &refilled, |_, _, _| {});
+    let lease = (fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap();
+    assert_eq!(
+        extents_of(&storage, lease.id().slot_index()),
+        extents,
+        "premise: the refill takes the ended fill's extents in their order"
+    );
+    let own = read_back(&mut dev.volume, &dev.control, &lease);
+    assert_eq!(own.status, ReadStatus::Complete);
+    assert!(own.bytes == refilled, "the refill reads back its own bytes");
+
+    dev.control.land_attempt(&attempt);
+    let mut reader = storage.register().unwrap();
+    let hit = lookup(&mut reader, &key(1), RETRIES).unwrap();
+    for lease in [&hit, &lease] {
+        let read = read_back(&mut dev.volume, &dev.control, lease);
+        assert_eq!(
+            read.status,
+            ReadStatus::HeaderMismatch(HeaderMismatch::Allocation {
+                expected: lease.id().record_tag(),
+                found: ended.record_tag(),
+            })
+        );
+        assert!(
+            read.bytes == refilled[..EXTENT_PAYLOAD as usize],
+            "the read delivers the refill's first extent and no byte behind it, not {} bytes",
+            read.bytes.len()
+        );
+    }
+    let near_read = read_back(&mut dev.volume, &dev.control, &neighbour);
+    assert_eq!(near_read.status, ReadStatus::Complete);
+    assert!(near_read.bytes == near, "the neighbour's own bytes");
 }
 
 /// Each pair gives the first unit and unit count of an extent held by `slot`.
