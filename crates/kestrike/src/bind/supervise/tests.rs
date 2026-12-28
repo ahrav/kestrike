@@ -2792,7 +2792,9 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 /// five sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
 /// the hook's signal set, in its reset of the action, in its request and in the forward. A planted source
 /// that waits by process ID through the descriptor module and through the C library, and kills by process
-/// ID, is told word for word.
+/// ID, is told word for word. The exercise's source is no part of the shell and stays out of the five: it
+/// holds its function's own name, `kill`, once and `SIGKILL` once, where that function signals through a
+/// descriptor, and none of the other words. The scan holds the listed words and observes no call.
 #[test]
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     let sources = [
@@ -2818,6 +2820,11 @@ fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     assert_eq!(
         signals_by_id(planted),
         ["wait_by_pid", "waitpid", "kill", "SIGKILL"]
+    );
+    assert_eq!(
+        signals_by_id(include_str!("exercise.rs")),
+        ["kill", "SIGKILL"],
+        "the exercise's function by its own name, and its one signal"
     );
 }
 
