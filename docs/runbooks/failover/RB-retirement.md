@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 103 |
+| Revision | 109 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1165,16 +1165,19 @@ later record that closed either. With no such record, or where one of the reads 
   volume that goes to another host, takes another on its instance: its owner's shards are moved by
   [RB-handoff](RB-handoff.md) and no owner process of his runs; where one runs, no command of this tree stops
   it, and the order below for a boot in which a hosted client ran holds, whose reboot ends it; read then whether
-  a hosted client ran on
-  this boot of the instance, by the Entry conditions of [RB-bind-volume](RB-bind-volume.md); where none ran,
-  make the release of RB-bind-volume step 3's Rollback while the volume, and the ENI where the record names
-  one, are attached, which prints `released` and leaves no record; then detach. Where a hosted client did
-  run, that boot takes no release: the release comes behind the next reboot of the instance and ahead of the
-  first hosted client's start, and the detach behind it. Where `/etc/kestrike/bind.env` of the instance
-  names the state directory of the owner who leaves, the unit `kestrike-bind.service` is taken off, or
-  passed to an owner who stays, ahead of that reboot, since the unit would bind his volume again and start
-  his owner; where no client ran, that act comes behind the detach and ahead of the next reboot, as
-  [The bind at boot](RB-bind-volume.md#the-bind-at-boot) of RB-bind-volume states. Behind a detach that
+  a hosted client ran on this boot of the instance, by the Entry conditions of
+  [RB-bind-volume](RB-bind-volume.md). Whatever that read gives, the unit comes first: where
+  `/etc/kestrike/bind.env` of the instance names the state directory of the owner who leaves, the unit
+  `kestrike-bind.service` is passed to an owner who stays, or taken off, as
+  [The bind at boot](RB-bind-volume.md#the-bind-at-boot) of RB-bind-volume states, since a reboot ahead of his
+  release would bind his volume again and start his owner, and a reboot behind it would end the unit `failed`
+  and leave each hosted client of the host without a start. Where no client ran, then make the release of
+  RB-bind-volume step 3's Rollback while the volume, and the ENI where the record names one, are attached, which
+  prints `released` and leaves no record; then detach. Where a hosted client did run, no release is made, in
+  that boot or behind it: behind the next reboot of the instance, and behind one that came ahead of the release,
+  nothing is bound for his record, so detach then, and take his directory and its name away as The bind at boot
+  states. `{escalation_owner}` rules when that reboot is made; until then his volume stays attached here, and no
+  other host binds it. Behind a detach that
   the listing confirms, a mappings record that a bind of the volume left on the instance names an address
   whose PCI function has left, and a bind in that record's state directory refuses with `AlreadyBound` until a
   release removes the record. That release is
@@ -1215,8 +1218,10 @@ later record that closed either. With no such record, or where one of the reads 
     the release then refuses with `OtherVolume` a record that names another volume or none, ahead of every
     device lock, as the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) states. The
     command carries `--detached`, the operator's word that this volume was detached inside the boot: with it
-    the release refuses with `NotRecorded` a function that stands at the recorded controller's address,
-    whatever its PCI pair and its driver, and writes nothing at that address. That shell
+    the release writes nothing at the recorded controller's address. Over a record of format 4 it refuses
+    with `NotRecorded` a function that stands there, whatever its PCI pair and its driver; over a record of
+    format 5 it refuses the function of the recorded mark, or one that shows no mark, and skips the address
+    where another function stands there. That shell
     is a session of the
     instance that outlasts a lost connection and keeps the release's lines and its exit status in a file of
     the instance, so a dropped connection takes neither the release nor the record of its end.
@@ -1228,14 +1233,19 @@ later record that closed either. With no such record, or where one of the reads 
     `--eni <ENI>` where that bind took one, with the address and the ENI ID taken from the evidence of that
     bind and not from the record, exits 0 and shows a record of the running boot whose `record:` line names
     the detached volume, that address and that ENI, or `eni.id=none` for a bind that took none, with a
-    `driver:` and an `override:` line for each recorded device. Exit status 0 alone shows no match: a line that
+    `driver:`, an `override:` and a `function:` line for each recorded device. Exit status 0 alone shows no match: a line that
     ends `no read of a device` or `no read of its device` exits 0 as well, confirms no target and is a stop.
-    The read passes at the controller's address only where both of its lines, `driver:` and `override:`,
-    hold `unread:` and end in `No such file or directory`; any other line there is a stop. A `driver:` line
+    The read passes at the controller's address in two cases: both of its lines `driver:` and `override:`
+    hold `unread:` and end in `No such file or directory`; or, over a record of format 5, its `function:`
+    line reads `another one than the bind moved`, where the function that the bind moved left and the release
+    skips the address. Any other read there is a stop. A `driver:` line
     that names a driver, or an
     `override:` line that prints a value, `(null)` among the values, at the controller's
-    address shows a function there, which the release refuses with the record kept: that read is a stop
-    as well, and the detach's approval covers no such controller. The read's lines show the address at the
+    address shows a function there. Where its `function:` line reads `the one that the bind moved`, the
+    volume's controller still stands there, and the release refuses it with the record kept. Where it reads
+    `unstated: the record states no mark`, the record is of format 4, the read does not show whose function
+    it is, and the release refuses it as well. Where it reads `unread:`, the word read no mark.
+    Each of the three is a stop, and the detach's approval covers no such controller. The read's lines show the address at the
     read alone, and a line that holds `unread:` is no proof that the function left.
   - The ENI, where the record names one. The release runs in the host's own network namespace, the one whose
     devices `/sys` shows, and the recorded ENI is the one still attached and stays unmanaged by DHCP, SLAAC
@@ -1277,17 +1287,25 @@ later record that closed either. With no such record, or where one of the reads 
   `ena` with its recorded network state where the record names one, removes the record and prints
   `skipped the controller <address>, whose PCI function has left the host, and removed the record`, with the
   recorded address in the line. That line, with the address that the record condition's read named and exit
-  status 0, is the one accepted end of this step's release. An empty address
+  status 0, is the one accepted end of this step's release; over a record of mappings format 5 it reads
+  `has left the host and whose address another PCI function holds` where another function took the address,
+  as the next sentences state. An empty address
   alone gives no such line: the release refuses with the record kept where a mount covers the listing of PCI
   functions or stands under `/sys/devices`, where the listing is not read to its end or is not shown to be the
   whole sysfs's own, where no identity row of the host admits the recorded PCI pair, where the recorded ENI
   fails its own check, and at each lock, record and manifest check that stands ahead of the devices. Where a
   function stands at the recorded address when the release runs, as where the provider placed another
-  volume's controller there behind the detach, the release refuses with `NotRecorded` under the address's
+  volume's controller there behind the detach, the end follows the record's format. A record of format 5
+  states the mark of the function that its bind moved, the inode number of that function's directory under
+  `/sys/bus/pci/devices`: where the function at the address shows another mark, the release skips the
+  address as it skips an empty one, prints the skip's line and removes the record, and where it shows the
+  recorded mark or none, the release refuses with `NotRecorded`. A record of format 4 states no mark, and
+  over it the release refuses with `NotRecorded` under the address's
   device lock, whatever PCI pair and driver the function shows: it opens no VFIO group, writes no driver
   file and keeps the record, so that controller stays as it stood, on `nvme`, on `vfio-pci` or on no driver,
   and a controller that arrives at the address behind the read, ahead of the release or during it, takes no
-  write from it. The refusal has its cost: while a function stands at that address, the record stays, each
+  write from it. A skip writes nothing at the address either. The refusal has its cost: while the function
+  that it met stands at that address, the record stays, each
   release of this step's command refuses, and a bind in `{stray_state_dir}` refuses with `AlreadyBound`.
   The ways out are two, and each is the escalation's to rule: that function's departure from the instance,
   behind which the same command prints the skip's line, or a reboot of the instance, which ends the service
@@ -1303,7 +1321,10 @@ later record that closed either. With no such record, or where one of the reads 
   in the place of `{bind_state_dir}` and the detached volume in the place of `{volume_id}`. The second of
   them is this step's command, and that item states what it clears and where it refuses.
   Where the owner of the function that took the address bound it with `{stray_state_dir}` left out of its
-  command, two records of the running boot name the address: each release that names the other's
+  command, two records of the running boot name the address. Over a record of format 5 in
+  `{stray_state_dir}` this step's release takes that function as gone ahead of its device locks and asks no
+  other owner's record about the address: it prints the skip's line and removes the record while that owner
+  serves, and no stop of that owner is needed. Over a record of format 4 each release that names the other's
   directory refuses with `OtherOwner`, and for `{stray_state_dir}` that ends only once that owner's record
   is gone, by its release with `{stray_state_dir}` left out, as its bind left it out, and with each further
   owner's directory that the operator file names now.
@@ -1324,8 +1345,8 @@ later record that closed either. With no such record, or where one of the reads 
   Deviation.
 - **Deviation:** the listing keeps the attachment: escalate to `{escalation_provider}`. A read of the record
   that the record condition names as a stop, or a record that names an ENI: run no release and hand the
-  escalation the read. The release of a planned leaving (the Action) ends at `released`, or behind the reboot at
-  `cleared the record of the earlier boot <boot>`, each with exit status 0. For this step's
+  escalation the read. The release of a planned leaving (the Action) ends at `released` with exit status 0; a
+  leaving that detaches behind a reboot makes none. For this step's
   command, `released` with exit status 0 is no end: it shows a release
   that was run without `--detached`, which restored a controller at the
   recorded address as the record's own and

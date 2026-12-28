@@ -515,9 +515,41 @@ fn a_path_input_that_is_relative_fails_the_case_unstarted() {
     each(&["relative-mappings", "relative-state"]);
 }
 
+fn pathed(label: &str, input: &str, tail: &str, record: Option<&str>) -> Ran {
+    let declared = format!(r#"{{"inputs":["{input}"]}}"#);
+    let bench = Bench::new(label, profile("{}", &declared));
+    let value = format!("{}{tail}", bench.root());
+    if let Some(record) = record {
+        bench.set("mappings", record);
+    }
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[(input, &value)], Path::new("/proc"));
+    run(&mut execution, &bench)
+}
+
 #[test]
-fn a_mappings_file_that_is_absent_or_of_another_format_fails_the_case_unstarted() {
-    each(&["mappings-absent", "mappings-older", "mappings-state"]);
+fn a_mappings_file_that_is_absent_or_of_a_format_outside_4_and_5_fails_the_case_unstarted() {
+    let refused = "the::case names no readable mappings file of format 4 or 5 at '{root}/mappings'";
+    pathed("format-absent", "KESTRIKE_MAPPINGS", "/mappings", None).failed(refused);
+    for format in [3, 6] {
+        let record = format!("format={format}\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\n");
+        let label = format!("format-{format}");
+        pathed(&label, "KESTRIKE_MAPPINGS", "/mappings", Some(&record)).failed(refused);
+    }
+    pathed("format-state", "KESTRIKE_RELEASE_STATE_DIR", "/state", None).failed(
+        "the::case names no readable mappings file of format 4 or 5 at '{root}/state/mappings'",
+    );
+}
+
+#[test]
+fn a_mappings_file_of_format_5_that_binds_the_platform_row_s_function_runs_its_case() {
+    let record = "format=5\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\nnvme.mark=41\n";
+    let ran = pathed("format-5", "KESTRIKE_MAPPINGS", "/mappings", Some(record));
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    assert_eq!(mappings.get("format"), Some(&text("5")));
 }
 
 #[test]
@@ -565,7 +597,7 @@ fn a_path_input_that_the_role_s_env_alone_names_comes_under_the_lane_s_path_chec
          absolute path",
     );
     pinned("pinned-absent", "{root}/mappings", None)
-        .failed("the::case names no readable mappings file of format 4 at '{root}/mappings'");
+        .failed("the::case names no readable mappings file of format 4 or 5 at '{root}/mappings'");
     pinned(
         "pinned-outside",
         "{root}/mappings",
@@ -1480,7 +1512,7 @@ fn text_of(words: &str) -> Value {
 
 const FAMILIES: [Family; 1] = [Family {
     name: "cases",
-    rows: 50,
+    rows: 47,
     outputs: &[
         "name", "halt", "failure", "entry", "kinds", "markers", "held",
     ],
