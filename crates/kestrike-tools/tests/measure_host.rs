@@ -149,6 +149,8 @@ impl Unit {
             ("exit", "0".to_owned()),
             ("clock", quoted("scripted")),
             ("compare", quoted("whole")),
+            ("pool_bytes", "null".to_owned()),
+            ("concurrency", "2".to_owned()),
             ("journal", quoted("closed")),
             ("phases", FIVE.to_owned()),
         ];
@@ -491,6 +493,12 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
                 "serial",
                 &format!("\"{hyphened}\""),
             );
+        });
+    }
+    for (key, value) in [("journal", "\"open\""), ("class", "\"noise\"")] {
+        refused("unlike", THIRD, &format!("vol0a1 in {key}"), |case| {
+            case.third(7, 0);
+            set(&mut case.units[2].record, key, value);
         });
     }
     for (at, name) in [(0, FIRST), (1, SECOND)] {
@@ -955,6 +963,22 @@ fn a_refill_s_cap_counts_from_its_command_and_not_from_its_begin() {
     case.write();
     let (code, _, err, _) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
+    let known = workload("ebs");
+    assert!(known.contains("\"saturation_s\": 1,"));
+    let longer = changed(&known, "\"refill_cap_s\": 1", "\"refill_cap_s\": 2");
+    let digest = |text: &str| sha256::hex(text.as_bytes());
+    let mut case = Case::new();
+    fs::write(case.scratch.0.join("workload.json"), &longer).expect("the workload");
+    for unit in &mut case.units {
+        let stated = format!("\"{}\"", digest(&longer));
+        set(&mut unit.record, "workload_sha256", &stated);
+        unit.samples = changed(&unit.samples, &digest(&known), &digest(&longer));
+    }
+    assert_eq!(case.units[1].samples.matches("12403717").count(), 2);
+    case.units[1].samples = case.units[1].samples.replace("12403717", "13900000");
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
 }
 
 #[test]
@@ -978,6 +1002,35 @@ fn a_compare_of_fewer_bytes_than_the_hits_is_taken_under_edges_alone() {
         } else {
             held(&case, "generator", FIRST, reason);
         }
+    }
+}
+
+#[test]
+fn compared_bytes_beside_no_hit_pass_the_generator_s_check_under_edges_alone() {
+    let whole = samples("ebs");
+    let (ahead, behind) = whole.split_once("[8100000,").expect("the first get");
+    let (_, behind) = behind.split_once("{\"phase\"").expect("the end");
+    let unhit = format!("{ahead}{{\"phase\"{behind}");
+    let (gives, ended) = ("that its members do not give", "it ended 0 of all");
+    for (compare, hits, compared, share, word, reason) in [
+        (Some("\"edges\""), "0", "128", "5", "idle", ended),
+        (Some("\"whole\""), "0", "128", "5", "generator", gives),
+        (None, "0", "128", "5", "generator", gives),
+        (Some("\"edges\""), "6303744", "0", "0", "generator", gives),
+    ] {
+        refused(word, SECOND, reason, |case| {
+            for unit in &mut case.units {
+                set(&mut unit.record, "class", "\"characterization\"");
+                unit.record.retain(|(key, _)| *key != "compare");
+                let stated = compare.map(|word| ("compare", word.to_owned()));
+                unit.record.extend(stated);
+            }
+            if hits == "0" {
+                case.units[1].samples = unhit.clone();
+            }
+            let held = generator(hits, compared, "1000000", share);
+            set(&mut case.units[1].record, "generator", &held);
+        });
     }
 }
 
@@ -1105,7 +1158,8 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
             "shape" => ("unlike", shape.as_str()),
             "clock" => ("unlike", "\"segment\""),
             "compare" => ("unlike", "\"edges\""),
-            "pool_bytes" | "concurrency" => continue,
+            "pool_bytes" => ("unlike", "64"),
+            "concurrency" => ("unlike", "1"),
             "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };

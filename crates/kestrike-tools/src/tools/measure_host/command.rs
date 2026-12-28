@@ -41,11 +41,12 @@ A refusal prints one word, the unit's serial and the reason:
   stale          another run, cycle, commit or executable than the call's, or files of another boot
   unlike         a form other than 1; another kind, workload digest or drive span than FILE's; phases other
                  than the five or the first three; units that differ in phases, class, seed, tools digest,
-                 shape, clock, compare or journal
+                 shape, clock, compare, pool_bytes, concurrency or journal
   serving        for the kind ebs alone, a record whose serving is absent or null: its owner's serving
                  clock stood still, and it sent no Report behind its attach gate
-  generator      a null generator, one whose share its members do not give or is at or above PPM, or one
-                 of fewer compared than hit bytes without edges or of another saturation than the samples'
+  generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
+                 another saturation than the samples'; compared bytes below the hit bytes or beside none, or
+                 under edges none beside hit bytes
   judge          a samples file of another digest, run or seed than its record's, or of a short run and of
                  another kind or other phases; one of five phases that measure-judge samples refuses; one
                  of three with a get mismatched or off its tape; or one that no run of the cell writes

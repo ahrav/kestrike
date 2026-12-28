@@ -18,7 +18,8 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: &str = "phases class seed tools_sha256 shape clock compare journal";
+const ALIKE: &str =
+    "phases class seed tools_sha256 shape clock compare pool_bytes concurrency journal";
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
 pub(super) const TEXT_MAX_BYTES: u64 = 1 << 20;
@@ -196,7 +197,8 @@ impl Members {
         let share = cost.checked_div(whole);
         let share = share.map(|times| times * 1_000_000 + cost % whole * 1_000_000 / whole);
         let edges = self.member("compare") == Ok(&Value::Text("edges".to_owned()));
-        let uncompared = (hit_bytes == 0) != (compared == 0) || (compared < hit_bytes && !edges);
+        let least = if edges { hit_bytes.min(1) } else { hit_bytes };
+        let uncompared = compared < least || (!edges && hit_bytes == 0 && compared > 0);
         if pattern != PATTERN_BYTES || pattern_us == 0 || uncompared || share != Some(ppm) {
             let why = format!("states a generator's share of {ppm} that its members do not give");
             return Err(refused(why));
