@@ -22,15 +22,16 @@ use super::super::env::Reservation;
 use super::super::hosted_tests::{
     LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
 };
-use super::super::mempool::mbuf_room;
+use super::super::mempool::{MempoolError, PacketMempool, mbuf_room};
 use super::UNBLOCKED;
-use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
-use super::config_tests::{self, config};
+use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
+use super::config_tests::{self, config, whole};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
-    StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
+    StartError, StopReport, Wire, driver_charge, native, placed, reserved, returned, route_places,
+    serve, source_slots, spawn,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -42,9 +43,10 @@ use crate::net::link::rx_drawn_stands;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
-    ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
-    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SessionObserved,
-    SessionState, SourcesError, Status,
+    ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
+    EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
+    PacketPool, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
+    SourceSlot, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -52,6 +54,7 @@ mod boot_mark;
 mod further_counts;
 mod peer_turns;
 mod port_counts;
+mod slot_of_two;
 
 const KEY: [u8; 32] = [9; 32];
 
@@ -721,10 +724,10 @@ fn link_start(
             };
             let parts = || Parts {
                 view,
-                releases,
+                releases: std::slice::from_ref(releases),
                 arena: sourced,
             };
-            assert_eq!(source_slots(arena), sources);
+            assert_eq!(source_slots(arena.config(), 1), sources);
             if custody == Custody::RefusedTwice {
                 let early = Charged {
                     config: Config {
@@ -1190,9 +1193,9 @@ fn a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_st
     });
 }
 
-/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory: on the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear behind a release that ran to its end, and its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. The same start over a function whose clear reads back returns its refusal and gives the lock back. A stop is held the same way: a start that came up and is stopped, whose port's own stop cleared a live register and read the clear back, whose release then holds at the header pool, ahead of the undo, and whose own clear fails at its write, parks its polling thread with the same notice, and the caller's `stop` gets no report while the lock stays held. Each call that is not to return is witnessed so: its result is bound and its return told ahead of the result's drop, and no return is told behind the notice.
+/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory. On the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear inside its release, ahead of everything the release gives back, and the release is held there with no release step called; its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. A start refused at its environment's stage over a live function, which no port of its own holds, parks the same way behind its one attempt, and it alone shows the lock kept behind a release that ran to its end, its arena's. The start refused at its port's attach over a function whose clear reads back returns its refusal and gives the lock back. A stop is held the same way: a start that came up and is stopped, whose port's own stop cleared a live register and read the clear back, whose release then holds at the header pool, ahead of the undo, and whose own clear fails at its write, parks its polling thread with the same notice, and the caller's `stop` gets no report while the lock stays held. Each call that is not to return is witnessed so: its result is bound and its return told ahead of the result's drop, and no return is told behind the notice.
 ///
-/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; one that gives the lock back behind a release that ran to its end though its function is in reach; and a stop that returns a held report behind a clear that was not shown.
+/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; one that gives the lock back behind a release that ran to its end though its function is in reach; one refused at its port's attach that undoes, finishes or unmaps behind a clear that is not shown; and a stop that returns a held report behind a clear that was not shown.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1220,48 +1223,57 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         let lifted = boot_mark::mark(&stopped);
         assert_eq!(lifted, None, "a stopped function's start lifts its mark");
 
-        let unshown = Bound::new("in-reach-unshown");
-        let scene = Arc::new(Scripted {
-            refuses: attach,
-            function: Some(0),
-            ..Scripted::new()
-        });
-        let (told, parked) = mpsc::channel();
-        let (starter, config) = (Arc::clone(&scene), unshown.config());
-        let returns = told.clone();
-        let start = thread::spawn(move || {
-            // The maker runs on the polling thread, where the park's notice is written.
-            let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
-                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let _ = told.send(Some(why.to_owned()));
-                })));
-                Box::new(|_| {})
-            };
-            // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
-            let started = starter.public_with(config, on_polling_thread);
-            let _ = returns.send(None);
-            drop(started);
-        });
-        let notice = parked.recv_timeout(PROMPT);
         let in_reach = Some(HELD_IN_REACH.to_owned());
-        assert_eq!(notice, Ok(in_reach.clone()), "the polling thread parks");
-        let returned = parked.recv_timeout(UNRETURNED);
         let waiting = Err(mpsc::RecvTimeoutError::Timeout);
-        assert_eq!(returned, waiting, "the start returned a refusal");
-        let steps = scene.steps();
-        assert_eq!(
-            (steps.read(), steps.clears()),
-            (released, 1),
-            "one attempt at the clear, behind the release"
-        );
-        assert!(
-            unshown.held(),
-            "the parked thread keeps the lock behind a release that ran to its end"
-        );
-        let kept = boot_mark::mark(&unshown);
-        assert_eq!(kept, boot_mark::laid(), "and the mark of the boot");
-        // The start's thread waits on the parked polling thread for the life of this process.
-        std::mem::forget(start);
+        // Each start that does not return: the stage that refuses it, the command register its function reads from the environment's stage on, and the scripted stages it calls. One refused at its port's attach over a register of all zeroes makes its attempt inside its release, behind its four acquisitions and ahead of everything the release gives back, and is held there with no release step called. One refused at its environment's stage over the fixture's live register, which no port of its own holds, makes its attempt behind its two acquisitions and its arena's release: its release ran to its end.
+        let rows = [
+            ("in-reach-unshown", attach, Some(0), (4, 0)),
+            (
+                "in-reach-unprobed",
+                Some(bringup::Stage::Environment),
+                None,
+                (2, 1),
+            ),
+        ];
+        for (name, refuses, function, called) in rows {
+            let unshown = Bound::new(name);
+            let scene = Arc::new(Scripted {
+                refuses,
+                function,
+                ..Scripted::new()
+            });
+            let (told, parked) = mpsc::channel();
+            let (starter, config) = (Arc::clone(&scene), unshown.config());
+            let returns = told.clone();
+            let start = thread::spawn(move || {
+                // The maker runs on the polling thread, where the park's notice is written.
+                let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+                    crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = told.send(Some(why.to_owned()));
+                    })));
+                    Box::new(|_| {})
+                };
+                // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
+                let started = starter.public_with(config, on_polling_thread);
+                let _ = returns.send(None);
+                drop(started);
+            });
+            let notice = parked.recv_timeout(PROMPT);
+            assert_eq!(notice, Ok(in_reach.clone()), "{name}: the thread parks");
+            let returned = parked.recv_timeout(UNRETURNED);
+            assert_eq!(returned, waiting, "{name}: the start returned a refusal");
+            let steps = scene.steps();
+            assert_eq!(
+                (steps.read(), steps.clears()),
+                (called, 1),
+                "{name}: one attempt at the clear, and the stages called at the park"
+            );
+            assert!(unshown.held(), "{name}: the parked thread keeps the lock");
+            let kept = boot_mark::mark(&unshown);
+            assert_eq!(kept, boot_mark::laid(), "{name}: and the mark of the boot");
+            // The start's thread waits on the parked polling thread for the life of this process.
+            std::mem::forget(start);
+        }
 
         // A start that came up and is stopped: the port's own stop clears a live register and reads the clear back, the release then holds at the header pool, ahead of the undo, and the start's own clear fails at its write. The stop returns no report.
         let stopping = Bound::new("in-reach-stopping");
@@ -1319,6 +1331,12 @@ fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_v
     for row in config_tests::ROWS {
         let mut refused = config();
         (row.change)(&mut refused);
+        // A row the checks let through fails here by its name, ahead of the table's build: the start's first half asks for its reservation only behind the checks, and the table of a row of the largest count of entries is no allocation a case survives.
+        let unasked =
+            || -> Option<Reservation<'static>> { panic!("{} passed the checks", row.bound) };
+        let first_half = reserved(refused.clone(), unasked).err();
+        let checked = matches!(first_half, Some(StartError::Config(_)));
+        assert!(checked, "{}: {first_half:?}", row.bound);
         match scene.start(refused, None, None).err() {
             Some(StartError::Config(error)) => {
                 assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
@@ -1461,29 +1479,340 @@ fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_a
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at the arena's stage, behind the entries' debit: the arena's backing is the next charge to the same budget. That stage stands ahead of the environment's reservation, so the corrected budget starts in the same process.
+/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at load, ahead of the reservation: the whole of what the start charges is held against the stated limit, and the arena's backing, the arena's stage's first charge to the same budget, is the first part past it. The refusal is the configuration's and names `dataplane.engine_bytes`, with the entries' bytes as the bytes the limit holds; no stage runs, so the corrected budget starts in the same process.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s_stage() {
+fn a_budget_that_holds_the_entries_and_not_the_backing_is_refused_at_load_naming_the_arena_backing()
+{
     let scene = Scripted::new();
     let mut short = config();
-    short.dataplane.engine_bytes =
-        config_tests::entry_bytes(&short) + config_tests::fixed_bytes(&short);
+    let entries = config_tests::entry_bytes(&short) + config_tests::fixed_bytes(&short);
+    short.dataplane.engine_bytes = entries;
     let refused = scene.start(short, None, None).err();
-    let Some(StartError::Stage(refusal)) = refused else {
-        panic!("the arena's stage refuses the start: {refused:?}");
+    let Some(StartError::Config(ConfigError::EngineBytes { exceeded, part })) = refused else {
+        panic!("a budget that holds the entries alone is refused at load: {refused:?}");
     };
-    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::Arena));
-    let Failure::Dataplane(error) = &refusal.cause else {
-        panic!("the bring-up's own error: {:?}", refusal.cause);
-    };
-    assert_eq!(error.stage(), Some(bringup::Stage::Arena));
-    assert!(refusal.times.is_empty(), "no stage completed");
-    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+    assert_eq!(part, "arena backing", "the first part past the limit");
+    assert_eq!(
+        (exceeded.limit, exceeded.used),
+        (entries, entries),
+        "the limit holds the entries and no part behind them"
+    );
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 0, "no stage ran");
     let runtime = (scene.start(config(), None, None)).expect("the corrected budget starts");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The budget's own refusal inside a stage's cause, where the cause is one a hosted start's body can give: the memory stage's, the source slots', the driver's build's, and the engine client's for its own state or for its fetch core. `None` for every other cause, a refused thread and an engine's own check among them.
+fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
+    match cause {
+        Failure::Budget(exceeded)
+        | Failure::Sources(SourcesError::Budget(exceeded))
+        | Failure::Driver(
+            DriverError::Budget(exceeded)
+            | DriverError::Client(
+                ClientError::Budget(exceeded)
+                | ClientError::Fetch(FetchCoreError::Budget(exceeded)),
+            ),
+        ) => Some(*exceeded),
+        _ => None,
+    }
+}
+
+/// The end record's word for a refusal at the runtime's memory stage is `Memory`, by its written name. With the whole held at load no short budget of a start reaches that stage, so the case hands the program's own naming a refusal of that stage as the body gives it; the program's case of fetch boxes past the receive pool's data capacity reads `Driver` the same way through a start.
+#[test]
+fn a_refusal_at_the_runtime_s_memory_stage_reads_memory_as_the_end_record_s_word() {
+    let exceeded = EngineBudgetExceeded {
+        limit: 1,
+        used: 1,
+        requested: 1,
+    };
+    let release = Ok(ReleaseReport::default());
+    let refused = StartError::stage(Stage::Memory, Failure::Budget(exceeded), release, vec![]);
+    assert_eq!(super::failed_at(&refused), "Memory");
+}
+
+/// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE, through a start: a payload pool of no descriptor passes the checks under the value's own public sum, which counts the pool at no byte, and the start is then refused at the payload pool's stage for the count, with no stage failed by the script, behind the ordered release of the stages ahead of it. The scripted stage refuses the count where the native pool's own size function gives none, as the native constructor does; that constructor's refusal is held on the constructor itself. A sum that refused the value at load would end this start as the configuration's, and a start that skipped the pool's stage for the count would come up.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_payload_pool_of_no_descriptor_passes_the_checks_and_is_refused_at_its_stage() {
+    let scene = Scripted::new();
+    let mut config = config();
+    config.dataplane.descriptors = 0;
+    config.dataplane.engine_bytes = whole(&config);
+    let refused = scene.start(config, None, None).err();
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("the payload pool's stage refuses the start: {refused:?}");
+    };
+    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::PayloadPool));
+    let count = bringup::StartError::PayloadPool(MempoolError::Count);
+    assert_eq!(refusal.cause, Failure::Dataplane(count));
+    // The release of a start that came up, less the two pools this start never built: the payload pool, whose stage refused, and the receive pool behind it.
+    let unbuilt = [ReleaseStage::PayloadPool, ReleaseStage::ReceivePool];
+    let released = RELEASE.into_iter().filter(|stage| !unbuilt.contains(stage));
+    let stages = refusal.release.map(|report| report.stages);
+    assert_eq!(stages, Ok(released.collect()), "the release ran to its end");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+}
+
+/// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.
+fn started_at_its_sum(mut config: Config) {
+    let sum = whole(&config);
+    config.dataplane.engine_bytes = sum;
+    let scene = Scripted::new();
+    let runtime = match scene.start(config, None, None) {
+        Ok(runtime) => runtime,
+        Err(refused) => {
+            let exceeded = match &refused {
+                StartError::Stage(refusal) => budget_s_refusal(&refusal.cause),
+                _ => None,
+            };
+            let passed = |exceeded: EngineBudgetExceeded| {
+                exceeded.limit == sum && exceeded.requested > sum - exceeded.used
+            };
+            assert!(
+                exceeded.is_some_and(passed),
+                "a start at the sum comes up: {refused:?}"
+            );
+            panic!("a stage's charge passed the sum: {refused:?}");
+        }
+    };
+    let charged = runtime.charged();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(charged, sum, "the start's budget reads the sum as used");
+}
+
+/// EQUALITY: a start whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns, at the fixture's values and at a second shape that parts three of the fixture's pairs of equal sizing values: other entries and limits, one request slot under a batch of two, a session window of 65 fragments beside a fetch window of four, and twelve read-response buffers beside eight of each packet kind. A part sized by the wrong one of those pairs passes at the fixture and fails at the second shape.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_at_the_public_sum_comes_up_with_its_budget_s_use_at_the_sum() {
+    started_at_its_sum(config());
+    let mut other = config();
+    (other.entries, other.metadata_cap, other.body_cap) = (7, 0, 1);
+    (other.clients[0].caps.slots, other.clients[0].caps.window) = (1, 65);
+    let sources = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let pool = other.dataplane.pools.iter_mut().find(sources);
+    pool.expect("a read-response pool").count = 12;
+    started_at_its_sum(other);
+}
+
+/// Starts the fixture at its public sum with `name` left out of that sum, a negative control's plant. The sum is read first with no plant, and the planted sum must be less by `bytes`, the left-out storage's own figure, so a plant that drops nothing, or something else, fails with words no control expects. The plant is taken away where the call returns or unwinds, so the thread's later sums are whole.
+fn started_without(name: &'static str, bytes: usize) {
+    struct Planted;
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            DROPPED.set(None);
+        }
+    }
+    let unplanted = whole(&config());
+    let _planted = Planted;
+    DROPPED.set(Some(name));
+    let planted = whole(&config());
+    assert_eq!(planted, unplanted - bytes, "the sum without {name}");
+    started_at_its_sum(config());
+}
+
+/// Negative control of the equality: a sum that leaves out the entries' fixed bytes, their records and their waiters, states less than the start charges by exactly those bytes, so the start at that sum is refused at the stage whose charge passes it, by the budget's own refusal under that sum.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a stage's charge passed the sum: Stage(")]
+fn negative_control_a_sum_without_the_entries_fixed_bytes_fails_the_start_at_the_sum() {
+    started_without(FIXED_BYTES, config_tests::fixed_bytes(&config()));
+}
+
+/// Negative control of the equality: a sum that leaves out one part of the driver's eight, the client's request table, states less than the start charges by that table's own charge, which the case forms from the engine's validator apart from the sum, so the start at that sum is refused at the stage whose charge passes it, by the budget's own refusal under that sum.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a stage's charge passed the sum: Stage(")]
+fn negative_control_a_sum_without_the_driver_s_request_table_fails_the_start_at_the_sum() {
+    started_without("request table", request_table_s_charge(&config()));
+}
+
+/// The charge of the client's request table under `config`, by the engine's own validator over the configuration's arena and the client's shape, formed apart from the sum.
+fn request_table_s_charge(config: &Config) -> usize {
+    let arena = config.dataplane.config().arena.validate();
+    let client = &config.clients[0];
+    let shape = EndpointConfig {
+        peers: 1,
+        request_slots: client.caps.slots,
+        peer_requests: client.caps.slots,
+        receive_reserve: config.dataplane.reserve,
+        batch: client.batch,
+    };
+    let table = shape.validate::<ClientRequest>(&arena.expect("a valid arena"));
+    table.expect("a valid shape").charge()
+}
+
+/// The parts of what a start charges, in the order the start charges them, as a refusal names them: the case's own list, read from the start's body.
+const PARTS: [&str; 21] = [
+    "entries",
+    "arena backing",
+    "arena pool records",
+    "header pool",
+    "payload pool",
+    "receive pool",
+    "wire",
+    "station table",
+    "burst",
+    "release board",
+    "polling side",
+    "source slots",
+    "shard routes",
+    "driver",
+    "request table",
+    "key ring",
+    "sessions",
+    "client scratch",
+    "wire slots",
+    "fetch core",
+    "upload core",
+];
+
+/// Each part's own bytes under `config`, in the order of [`PARTS`]: the case's own arithmetic for the entries and the source slots, the bring-up cases' figures for the wire, the station table and the burst, and for every other part the size function its own constructor charges by, called here under the case's own name for the part. The figures bind a part's name to its bytes apart from the sum's composition; that each constructor charges its figure is the equality's to hold, as a total.
+fn each_part_s_bytes(config: &Config) -> [usize; 21] {
+    let sized = |size: Option<usize>| size.expect("the fixture's part has a size");
+    let entries = config_tests::entry_bytes(config) + config_tests::fixed_bytes(config);
+    let arena = config.dataplane.config().arena.validate();
+    let arena = arena.expect("a valid arena");
+    let [backing, pool_records] = arena.charges();
+    let payload = sized(PacketMempool::payload_charge(config.dataplane.descriptors));
+    let [_, wire, stations, burst] = bringup_tests::charges(config.dataplane.peers.len());
+    let client = &config.clients[0];
+    let slots = client.caps.slots;
+    let buffers = arena.pool(PoolKind::ReadResponse).count;
+    let sources = buffers.min(1 << 16) as usize * size_of::<SourceSlot<'_>>();
+    let (scratch, wires, upload) = client.charges(slots, 1, slots);
+    [
+        entries,
+        backing,
+        pool_records,
+        PacketMempool::ARENA_CHARGE,
+        payload,
+        PacketMempool::ARENA_CHARGE,
+        wire,
+        stations,
+        burst,
+        Releases::charge(slots),
+        sized(Polling::bytes(config.entries)),
+        sources,
+        ShardRoutes::charge(route_places(config)),
+        driver_charge(config),
+        request_table_s_charge(config),
+        KeyRing::charge(1),
+        Sessions::charge(1, client.caps.window),
+        scratch,
+        sized(wires),
+        sized(FetchCore::charge(&client.fetch, slots)),
+        upload,
+    ]
+}
+
+/// THE FIRST PART PAST THE LIMIT, as one table: a limit one byte under the sum of the parts through a part names that part, for each of the 21 parts in the start's order, with the limit and the bytes needed. The case walks the table from its end: each refusal gives the bytes of the parts ahead of the named part, which are the sum through the part before it, and the step between two refusals is the named part's own bytes. Each part's bytes are held to a figure formed apart from the sum's composition, by `each_part_s_bytes`: a sum that put one part's bytes under another part's name keeps its total and its names and misses a figure here, but for the header pool and the receive pool, which charge the same figure. Five sums of the walk are held as well to the case's own arithmetic through the entries and to the bring-up cases' four figures through the receive pool, the wire, the station table and the burst. That each constructor charges its part's figure, and in this order, is held by the equality as a total and by the stages' own cases.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_limit_one_byte_under_the_sum_through_a_part_names_that_part_in_the_start_s_order() {
+    let config = config();
+    let sum = whole(&config);
+    let entries = config_tests::entry_bytes(&config) + config_tests::fixed_bytes(&config);
+    let [arena, wire, stations, burst] = bringup_tests::charges(config.dataplane.peers.len());
+    let figures = each_part_s_bytes(&config);
+    let mut through = sum;
+    for (part, figure) in PARTS.iter().zip(figures).rev() {
+        // The bring-up cases' first figure is the arena with its three pools.
+        let apart = match *part {
+            "entries" => Some(entries),
+            "receive pool" => Some(entries + arena),
+            "wire" => Some(entries + arena + wire),
+            "station table" => Some(entries + arena + wire + stations),
+            "burst" => Some(entries + arena + wire + stations + burst),
+            _ => None,
+        };
+        if let Some(apart) = apart {
+            assert_eq!(through, apart, "the sum through {part}");
+        }
+        let mut short = config.clone();
+        short.dataplane.engine_bytes = through - 1;
+        let refused = short.validate();
+        let refused = refused.expect_err("a limit under the sum is refused");
+        let ConfigError::EngineBytes {
+            exceeded,
+            part: named,
+        } = refused
+        else {
+            panic!("a limit of {}: {refused:?}", through - 1);
+        };
+        assert_eq!(named, *part, "a limit of {}", through - 1);
+        assert_eq!(
+            (exceeded.limit, exceeded.used + exceeded.requested),
+            (through - 1, sum),
+            "{part}: the limit and the bytes needed"
+        );
+        assert!(exceeded.used < through, "{part} holds a byte");
+        assert_eq!(through - exceeded.used, figure, "{part}'s own bytes");
+        through = exceeded.used;
+    }
+    assert_eq!(through, 0, "no part stands ahead of the first");
+}
+
+/// One byte short of the whole: a start whose `dataplane.engine_bytes` is one byte less than what the start charges is refused at load as the configuration's, naming `dataplane.engine_bytes` with the bytes needed, the limit and the first part past the limit, which is the start's last charge, the upload core's. The refusal stands ahead of the reservation, which is not asked for, and no polling thread reaches a stage, so nothing is mapped. The same process then starts with the whole as its limit, and the start's budget reads the whole as used.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_one_byte_short_of_the_whole_is_refused_at_load_and_the_whole_then_starts() {
+    let whole = whole(&config());
+    let scene = Scripted::new();
+    let mut short = config();
+    short.dataplane.engine_bytes = whole - 1;
+    let refused = scene.start(short.clone(), None, None).err();
+    let Some(StartError::Config(error)) = refused else {
+        panic!("one byte short of the whole is refused at load: {refused:?}");
+    };
+    assert_eq!(error.field(), "dataplane.engine_bytes");
+    let ConfigError::EngineBytes { exceeded, part } = error else {
+        panic!("the refusal is the budget's shortage: {error:?}");
+    };
+    assert_eq!(
+        (exceeded.used + exceeded.requested, exceeded.limit),
+        (whole, whole - 1),
+        "the bytes needed and the limit"
+    );
+    assert_eq!(part, "upload core", "the first part past the limit");
+    let reached = scene.reached.load(Ordering::SeqCst);
+    assert_eq!(reached, 0, "no stage ran, so nothing was mapped");
+    // NO RESERVATION: the start's first half refuses the same value with its reservation not asked for.
+    let unasked = || -> Option<Reservation<'static>> { panic!("a refused start reserved") };
+    let refused = reserved(short, unasked).err();
+    assert!(
+        matches!(refused, Some(StartError::Config(_))),
+        "{refused:?}"
+    );
+    assert!(!scene.latch.load(Ordering::SeqCst), "no reservation stands");
+    let mut exact = config();
+    exact.dataplane.engine_bytes = whole;
+    let runtime = scene.start(exact, None, None);
+    let runtime = runtime.expect("the same process starts with the whole as its limit");
+    assert_eq!(runtime.charged(), whole, "the budget's use at the start");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
@@ -1551,7 +1880,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");
@@ -1626,7 +1955,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");
@@ -1824,7 +2153,7 @@ fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_the
     assert_eq!(handle.counters().entries_in_use, 0);
 }
 
-/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome: the report names none, the request stays pending behind the stop, and it ends at its own deadline.
+/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome and discharges none: the report names none, each request stays pending behind the stop and ends at its own deadline, and the entry of a get the driver held stays occupied behind its taken and dropped completion. Two gets stand at the stop: one the driver took behind a session with an owner that takes no further turn, its admission published, and one that still waits in its entry. The gate is shut ahead of the first get and lets eight turns through, so no further turn runs the get's retry ladder out ahead of the stop.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1834,8 +2163,15 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Unproven);
     let handle = runtime.handle();
+    // The session is up, and the owner takes no further turn.
+    gate.passed(8);
+    gate.silent.store(true, Ordering::SeqCst);
     let _shut = gate.stall();
     let deadline_us = handle.now_us() + 2_000_000;
+    let held = handle.get([0x61; 32], 0, deadline_us);
+    let held = held.expect("the table takes the get").ticket;
+    // Eight turns, and no more, offer the first get to the engine and publish its admission; the second get meets no turn.
+    (0..8).for_each(|_| gate.step());
     let submitted = handle.get(KEY, 0, deadline_us);
     let ticket = submitted.expect("the table takes the get").ticket;
     let stopper = thread::spawn(move || runtime.stop());
@@ -1848,13 +2184,29 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, None, "no stop of the port was proven");
     assert_eq!(report.release, Ok(ReleaseReport::default()));
-    assert!(
-        matches!(handle.take(ticket), Taken::Pending),
-        "the stop wrote the request no outcome"
-    );
+    for pending in [ticket, held] {
+        assert!(
+            matches!(handle.take(pending), Taken::Pending),
+            "the stop wrote the request no outcome"
+        );
+    }
     let expired = done(handle.wait(ticket));
     assert_eq!(expired.outcome(), Outcome::Expired);
     assert!(expired.decided_us() >= deadline_us);
+    drop(expired);
+    let driven = done(handle.wait(held));
+    assert_eq!(driven.outcome(), Outcome::Expired);
+    assert!(driven.decided_us() >= deadline_us);
+    assert!(
+        driven.admitted_us().is_some(),
+        "the premise: a turn drove the get ahead of the stop: {driven:?}"
+    );
+    drop(driven);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        1,
+        "a stop that proved nothing discharges nothing: the entry of the get the driver held stays occupied"
+    );
 }
 
 impl Scripted {
@@ -2731,7 +3083,7 @@ fn negative_control_source_slots_of_a_foreign_arena() {
     one_byte_publication(Custody::ForeignSources);
 }
 
-/// What `entries_in_use` counts behind a proven stop and the polling thread's join: occupied entries, and not the values a service still holds. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, keep their entries for the life of the handle: the polling side took their buffers and published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`; with every completion taken and dropped the gauge reads four while the loan beside them is held, and three once it is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
+/// What `entries_in_use` counts behind a proven stop and the polling thread's join: each ticket not yet read, each completion not yet dropped and each loan, and no request the dropped driver took. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, had their buffers with the polling side, which published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`. The gauge reads four while the three completions stand unread beside a loan, and each entry leaves the count where its completion is taken and dropped, and not while it is held: one with the loan alone, and zero once that is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2744,8 +3096,9 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     // The turns behind the session's first answer retire it, so every entry is free.
     gate.passed(8);
     assert_eq!(handle.counters().entries_in_use, 0);
-    // The owner takes no further turn, so nothing decides what the driver is given from here on.
+    // The owner takes no further turn, so nothing decides what the driver is given from here on. The gate is shut ahead of the submits and lets eight turns through, so no further turn runs a get's retry ladder out ahead of the stop.
     gate.silent.store(true, Ordering::SeqCst);
+    let _held = gate.stall();
     let deadline_us = handle.now_us() + FAR_US;
     let gets = [[0x61; 32], [0x62; 32]].map(|key| get(&handle, key));
     let mut written = handle.lend().expect("an entry is free");
@@ -2753,8 +3106,8 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     let submitted = written.put(KEY, 1, 0, 6, 60_000, 0, deadline_us);
     let put = submitted.expect("the table takes the put").ticket;
     let loan = handle.lend().expect("an entry is free");
-    // The turns behind the submits offer all three to the engine and publish their admissions.
-    gate.passed(8);
+    // Eight turns behind the submits, and no more, offer all three to the engine and publish their admissions.
+    (0..8).for_each(|_| gate.step());
     let driven = [gets[0], gets[1], put];
     for ticket in driven {
         assert!(
@@ -2763,8 +3116,21 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         );
     }
     assert_eq!(handle.counters().entries_in_use, 4);
-    let report = runtime.stop();
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    let mut held = 4;
+    assert_eq!(
+        handle.counters().entries_in_use,
+        held,
+        "three unread completions, and the loan"
+    );
     for ticket in driven {
         let completion = done(handle.take(ticket));
         assert_eq!(completion.outcome(), Outcome::Stopped);
@@ -2772,19 +3138,26 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
             completion.admitted_us().is_some(),
             "the premise: a turn drove the request ahead of the stop: {completion:?}"
         );
+        assert_eq!(
+            handle.counters().entries_in_use,
+            held,
+            "a taken completion holds its entry until it drops"
+        );
         drop(completion);
+        held -= 1;
+        assert_eq!(
+            handle.counters().entries_in_use,
+            held,
+            "an entry the dropped driver took leaves the count with its completion"
+        );
         assert!(matches!(handle.take(ticket), Taken::Gone));
     }
-    assert_eq!(
-        handle.counters().entries_in_use,
-        4,
-        "three entries the polling side drove, and the loan"
-    );
+    assert_eq!(handle.counters().entries_in_use, 1, "the loan alone");
     drop(loan);
     assert_eq!(
         handle.counters().entries_in_use,
-        3,
-        "the driven entries stay occupied for the life of the handle"
+        0,
+        "the service holds nothing, and the gauge counts nothing"
     );
     // The control: a get that waits in its entry at the stop, which no turn drove.
     let gate: Arc<Gate> = Arc::default();

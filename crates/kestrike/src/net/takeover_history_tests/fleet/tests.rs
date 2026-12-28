@@ -26,7 +26,9 @@ pub(super) fn assert_two_swept_recoveries(report: &Report, objects: u32) {
             "each recovery activated once"
         );
         for recovered in &shard.recoveries {
-            assert!(recovered.peak_bytes > 0);
+            let charged = recovered.share.owners > 1;
+            assert_eq!(recovered.peak_bytes > 0, charged, "{recovered:?}");
+            assert!(recovered.read_bytes > 0, "{recovered:?}");
             assert_eq!(recovered.sweep, Some((objects, objects)));
             assert!(recovered.rounds <= SETTLE_ROUNDS);
         }
@@ -1202,7 +1204,7 @@ fn names(version: &ShardRecord, tenure: Tenure) -> bool {
 
 fn looks_of(report: &Report, shard: u32, tenure: Tenure) -> Vec<u64> {
     let looks = report.evidence.looks.iter();
-    let own = looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure));
+    let own = looks.filter(|(of, named, ..)| (of.get(), *named) == (shard, tenure));
     own.map(|&(.., version)| version).collect()
 }
 
@@ -1223,9 +1225,45 @@ fn mark_of(report: &Report, volume: crate::failover::records::VolumeId, host: Ho
 
 fn relook(report: &mut Report, shard: u32, tenure: Tenure, version: u64) {
     let looks = report.evidence.looks.iter_mut();
-    for look in looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure)) {
-        look.2 = version;
+    for look in looks.filter(|(of, named, ..)| (of.get(), *named) == (shard, tenure)) {
+        look.3 = version;
     }
+}
+
+fn look_at_a_replacement(report: &mut Report, shard: u32, tenure: Tenure, host: Host) {
+    use crate::failover::records::{EventKind, VolumeId};
+    let mut looks = report.evidence.looks.iter_mut();
+    let look = looks.find(|(of, named, ..)| (of.get(), *named) == (shard, tenure));
+    let look = look.expect("the tenure's look");
+    let (lost, version) = (look.2, look.3);
+    let replacement = VolumeId::new("vol-0fe").expect("a volume id");
+    look.2 = replacement;
+    let histories = &mut report.evidence.volume_histories;
+    let held = histories.iter().find(|(of, _)| *of == lost);
+    let (_, versions) = held.expect("the lost volume's history");
+    let attached = versions.iter().find(|(_, held)| {
+        (held.latest_entry(host)).is_some_and(|(_, entry)| entry.kind == EventKind::Attach)
+    });
+    let (_, live) = attached.expect("a version that holds the host's attach live");
+    let record = VolumeRecord {
+        volume: replacement,
+        ..live.clone()
+    };
+    histories.push((replacement, vec![(version, record)]));
+}
+
+fn name_the_replacement_too(report: &mut Report, at: usize, tenure: Tenure) {
+    let look = report.evidence.looks.iter().find(|look| look.1 == tenure);
+    let replacement = look.expect("the tenure's look").2;
+    let (_, versions) = &mut report.evidence.histories[at];
+    let named: Vec<usize> = (0..versions.len())
+        .filter(|&version| names(&versions[version], tenure))
+        .collect();
+    assert!(
+        named.len() > 1,
+        "two versions that name the tenure: {named:?}"
+    );
+    versions[named[named.len() - 1]].active = replacement;
 }
 
 fn unname_the_loaded_checkpoint(report: &mut Report, at: usize, tenure: Tenure) {
@@ -1884,10 +1922,32 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
                 unborne(shard.get(), deposed, BringUp::Fenced),
             ),
             (
+                "the look of the tenure the fence ended, taken at a replacement volume whose record of that version holds the host's attach live",
+                &|report| look_at_a_replacement(report, shard.get(), deposed, host),
+                unborne(shard.get(), deposed, BringUp::Fenced),
+            ),
+            (
+                "that look, with the tenure's last version naming the replacement volume and its earlier versions the lost volume",
+                &|report| {
+                    look_at_a_replacement(report, shard.get(), deposed, host);
+                    name_the_replacement_too(report, at, deposed);
+                },
+                (
+                    unborne(shard.get(), deposed, BringUp::Fenced).0,
+                    Verdict::Fail(
+                        "a tenure's serving duties ended at an exit its scenario does not script",
+                        format!(
+                            "shard {} tenure {deposed:?} exit Rerun(RecordedHolder)",
+                            shard.get()
+                        ),
+                    ),
+                ),
+            ),
+            (
                 "the look of the tenure the fence ended left out",
                 &|report| {
                     let looks = &mut report.evidence.looks;
-                    looks.retain(|&(of, tenure, _)| (of, tenure) != (shard, deposed));
+                    looks.retain(|&(of, tenure, ..)| (of, tenure) != (shard, deposed));
                 },
                 unborne(shard.get(), deposed, BringUp::Fenced),
             ),
@@ -2592,6 +2652,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             other: 0,
             writes: 0,
             drops: 0,
+            moved: 0,
             rounds: 9,
             faulted: 0,
             splits: 0,
@@ -2706,7 +2767,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         oracles::untouched(&neither, &served, 1),
         Verdict::Unrun(idle)
     );
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     let read_with = |views: oracles::Views| {
         let watch = Watched { views, ..watch };
         oracles::untouched(&[watch], &served, 1)
@@ -2720,6 +2781,45 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         once_more,
         Verdict::Fail(reads, at),
         "one shard-record read past its volume read"
+    );
+    let behind_a_version = read_with(oracles::Views {
+        shard: 4,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        behind_a_version,
+        Verdict::Pass,
+        "one shard-record read more behind one new version of the volume record"
+    );
+    let kept_pair = read_with(oracles::Views {
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        kept_pair.rule(),
+        Some(reads),
+        "a view that kept its pair's shard read behind a new version of the volume record"
+    );
+    let twice_behind = read_with(oracles::Views {
+        shard: 5,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        twice_behind.rule(),
+        Some(reads),
+        "two shard-record reads more behind one new version"
+    );
+    let fewer = read_with(oracles::Views {
+        shard: 2,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        fewer.rule(),
+        Some(reads),
+        "a volume-record read with no shard-record read"
     );
     let another = read_with(oracles::Views {
         other: 1,

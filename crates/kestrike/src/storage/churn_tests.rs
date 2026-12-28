@@ -3203,7 +3203,7 @@ fn funded_recovery_hits_within_its_bound() {
         panic!("a violation");
     };
     assert_eq!(
-        (violation.obligation, violation.rule, violation.op),
+        (violation.obligation, violation.rule.text(), violation.op),
         (
             Obligation::Progress,
             "a qualified funded interval produced no exact hit",
@@ -3220,7 +3220,7 @@ fn always_miss_control_fails_progress_at_the_recovery_lookup() {
         panic!("a violation");
     };
     assert_eq!(
-        (violation.obligation, violation.rule, violation.op),
+        (violation.obligation, violation.rule.text(), violation.op),
         (
             Obligation::Progress,
             "a qualified funded interval produced no exact hit",

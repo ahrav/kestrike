@@ -216,6 +216,8 @@ fn judged(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
 /// committed inventory, registry and catalog under `top`, and the
 /// clock for a default `--today`.
 /// For a qualified lane, [`super::judge_rows`] reads the manifest of the lane's crate under `top`.
+/// Under `--outcomes`, [`super::outcomes::recorded`] lists that directory from the file system, and the
+/// judge reads the manifest of each `ordinary` crate of the inventory under `top`.
 ///
 /// `judged_through` writes one document of `report` and `summaries` on `out` and returns 0 for
 /// every delivered report, a refusal's included. Help returns the parser's code with its text on

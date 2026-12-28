@@ -1,6 +1,6 @@
 use super::*;
 use crate::failover::poll::Holder;
-use crate::failover::supersede_tests::{Disk, replace};
+use crate::failover::supersede_tests::replace;
 use crate::host::duties::Records;
 use crate::host::recover::Recovery;
 use crate::host::recover_reach_tests::{recovered_past_the_wait, recovered_under};
@@ -442,7 +442,6 @@ enum Phase {
 }
 
 struct Plan {
-    next: Disk,
     views: u64,
     delay: u64,
     early: Option<u8>,
@@ -608,7 +607,7 @@ fn superseded_tenure(
                         let held = stored_record(&store);
                         let evidence = evidence_of(&held);
                         let stood = store.0.borrow().current(&Key::Shard(shard())).cloned();
-                        let started = replace(&store, &evidence, plan.next);
+                        let started = replace(&store, &evidence, successor());
                         if !matches!(started, Ok(Some(_))) {
                             failure.replace(Some(format!("the successor write ended {started:?}")));
                         }
@@ -963,7 +962,6 @@ fn plan_of(base: &Enrolled, draws: &mut Choices) -> Result<Plan, String> {
         acts.swap(at, pick(&[0, 1, 2, 3, 4][..=at]) as usize);
     }
     Ok(Plan {
-        next: successor(),
         views: 1 + u64::from(pick(&[0, 1])),
         delay: u64::from(pick(&[0, 1, 2, 3])),
         early,
@@ -1582,7 +1580,7 @@ fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
                         let written = true_us.get();
                         overlap.superseded.set(Some(written));
                         let evidence = evidence_of(&stored_record(&base.store));
-                        let started = replace(&base.store, &evidence, plan.next);
+                        let started = replace(&base.store, &evidence, successor());
                         assert!(matches!(started, Ok(Some(_))), "{started:?}");
                         failure.replace(succeed(&mut fills).err());
                         true_us.set(written);

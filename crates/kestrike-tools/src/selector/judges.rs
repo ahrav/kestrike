@@ -119,7 +119,7 @@ fn list<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
     ))
 }
 
-fn list_of<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn list_of<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     python::repr(&Value::Array(
         names
             .into_iter()

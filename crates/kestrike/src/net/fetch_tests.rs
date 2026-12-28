@@ -953,7 +953,6 @@ fn seeded_faults_still_deliver_exact_bytes_of_one_version() {
     assert!(retried > 0, "lossy runs recovered through owner retries");
 }
 
-/// A lost GET, START, final ACK and COMPLETE are each recovered: the client resends its GET, the owner resends START and its unacknowledged last fragment, whose duplicate queues the final ACK again, and a resent final ACK replays the cached COMPLETE.
 #[test]
 fn lost_final_controls_are_recovered() {
     let objects = [object(9, 3, 30_000)];
@@ -970,9 +969,9 @@ fn lost_final_controls_are_recovered() {
         match lose {
             Lose::Get => assert!(run.get_retries > 0),
             Lose::Start => assert!(run.owner_retries > 0 || run.get_retries > 0),
-            // The owner resends its last fragment, and the duplicate queues the final ACK again.
-            Lose::FinalAck => assert!(run.owner_retries > 0),
-            Lose::Complete => assert!(run.ack_retries > 0),
+            Lose::FinalAck | Lose::Complete => {
+                assert_eq!((run.owner_retries, run.ack_retries), (0, 0), "{lose:?}");
+            }
         }
     }
 }
@@ -2882,7 +2881,7 @@ fn a_start_that_drops_every_held_fragment_opens_no_gap() {
     client.check_timers();
 }
 
-/// Requests admitted one microsecond apart have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count.
+/// Requests admitted one microsecond apart, each with its first GET handed over at its admission, have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count. A START is taken only behind its request's first GET, and the START arm holds that each of its STARTs was taken: behind them the least timer stands one retry interval past the STARTs' time, where a request whose START was not taken would keep its earlier retry.
 #[test]
 fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
     const SLOTS: u32 = 4096;
@@ -2921,6 +2920,11 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
                 let get = header(Kind::Get, client.wire(id).unwrap(), key(at));
                 client.start(session, &start_for(&get, 8192), 10_000);
             }
+            assert_eq!(
+                client.deadline(),
+                Some(10_000 + FETCH.retry_us),
+                "each START was taken: the least timer is a retry from the STARTs' time"
+            );
         }),
     ];
     for (change, apply) in changes {
@@ -2928,9 +2932,11 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
         let mut client = client(&releases, SLOTS, 1, SLOTS);
         let ids: Vec<RequestId> = (0..SLOTS as usize)
             .map(|at| {
-                client
+                let id = client
                     .fetch(session, key(at), 0, 1 << 20, at as u64, 1_000_000)
-                    .unwrap()
+                    .unwrap();
+                assert_eq!(client.poll(at as u64, 1, |_| true), 1);
+                id
             })
             .collect();
         take_timer_scans();
@@ -4388,6 +4394,103 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
     assert_eq!(acks(&mut client), [(10, 18)], "the grant-only ACK");
 }
 
+/// While the owner stays silent, the fetcher repeats only an ACK for the last fragment admitted by the advertised grant or the last fragment in the manifest. It repeats that ACK once after [`GAP_WAIT_US`] and leaves `gap_acks` and `ack_retries` unchanged.
+#[test]
+fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_silent() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 4, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    assert_eq!((get.kind, get.grant), (Kind::Get, 4));
+    let start = start_for(&get, 6 * 8192);
+    client.start(SESSION, &start, 0);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, 0), [(0, 4)], "the manifest ACK");
+    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    assert_eq!(acks(&mut client, 0), [(2, 4)]);
+    assert_eq!(
+        acks(&mut client, GAP_WAIT_US),
+        [],
+        "the grant admits two fragments more"
+    );
+    let second = 1_000;
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 2, second);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 3, second);
+    drop([0; 4].map(|_| client.take(id).unwrap()));
+    assert_eq!(acks(&mut client, second), [(4, 8)]);
+    assert_eq!(acks(&mut client, second + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, second + GAP_WAIT_US),
+        [(4, 8)],
+        "the ACK behind the grant's last fragment, once more"
+    );
+    assert_eq!(acks(&mut client, second + GAP_WAIT_US + GAP_ACK_US), []);
+    let last = 2_500;
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 4, last);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 5, last);
+    assert_eq!(acks(&mut client, last), [(6, 8)]);
+    assert_eq!(
+        acks(&mut client, last + GAP_WAIT_US),
+        [(6, 8)],
+        "the ACK behind the manifest's last fragment, once more"
+    );
+    assert_eq!(acks(&mut client, last + GAP_WAIT_US + GAP_ACK_US), []);
+    let report = client.report();
+    assert_eq!((report.gap_acks, report.ack_retries), (0, 0));
+}
+
+#[test]
+fn a_grant_raised_again_behind_the_grant_s_last_fragment_still_repeats_its_ack() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 4, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, 12 * 8192);
+    client.start(SESSION, &start, 0);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, 0), [(0, 4)], "the manifest ACK");
+    for index in 0..4 {
+        deliver(&mut client, &pool, crc, SESSION, &start, index);
+    }
+    assert_eq!(acks(&mut client, 0), [(4, 4)]);
+    drop(client.take(id).unwrap());
+    assert_eq!(acks(&mut client, 100), [(4, 5)]);
+    drop([0; 3].map(|_| client.take(id).unwrap()));
+    assert_eq!(acks(&mut client, 200), [(4, 8)]);
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, 200 + GAP_WAIT_US),
+        [(4, 8)],
+        "the owner saw none of the three ACKs and sends nothing"
+    );
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US + GAP_ACK_US), []);
+}
+
 /// A grant folded while the owner had credit becomes due once a fragment arrives that leaves the advertised grant within a burst of the highest fragment received: the owner reached its credit limit after the release, so the grant-only ACK carries the folded grant at once.
 #[test]
 fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
@@ -5568,4 +5671,112 @@ fn releases_inside_send_keep_the_waiting_slots_within_their_capacity() {
         (0, vec![], 0)
     );
     client.check_timers();
+}
+
+/// The headers of the frames `owner` sends when polled at `now_us`, each taken by the send.
+fn sent_by(owner: &mut Core<Chunk>, now_us: u64) -> Vec<Header> {
+    let mut sent = Vec::new();
+    owner.poll(now_us, 16, |frames| {
+        frames.map(|frame| sent.push(frame.header)).count()
+    });
+    sent
+}
+
+/// An owner ends a live GET behind its START with one ERROR, and the network loses that datagram. The reader holds the manifest, so every retry it sends is an ACK, and the owner answers the first with the status it decided: the get ends `DeviceError`, decided by the owner, one retry interval of 3 ms behind the START, where a silent owner would end it `OwnerUnavailable` behind the whole ladder.
+#[test]
+fn a_lost_error_behind_a_start_ends_the_get_with_the_owner_s_status_at_the_first_retried_ack() {
+    let mut owner = owner_of(8);
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut reader = Fetcher::new(
+        FetchConfig {
+            attempts: 3,
+            ..FETCH
+        },
+        RequestTable::new(4, 1, 4),
+        &releases,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap();
+    let id = reader
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut reader, 0);
+    let GetOutcome::Read { id: read, .. } = owner.get(SESSION, &get, 0) else {
+        panic!("a new request");
+    };
+    owner.read_started(read);
+    let manifest = Manifest {
+        allocation: 9,
+        metadata_len: 0,
+        body_len: 3 * 8192,
+    };
+    assert!(owner.chunk(read, manifest, 0..16_384, vec![1; 16_384].into(), &[], 0));
+    let sent = sent_by(&mut owner, 0);
+    assert_eq!(sent[0].kind, Kind::Start, "premise: the owner sent START");
+    reader.start(SESSION, &sent[0], 0);
+    let ack = last_sent(&mut reader, 0);
+    assert_eq!(
+        ack.kind,
+        Kind::Ack,
+        "premise: the reader holds the manifest"
+    );
+    owner.ack(SESSION, &ack, 0);
+    // The read fails behind the START. The owner sends its one ERROR, and the network loses it.
+    owner.read_done(read, ReadEnd::Failed(Status::DeviceError), 100);
+    let lost: Vec<_> = sent_by(&mut owner, 100)
+        .iter()
+        .map(|header| (header.kind, header.status))
+        .collect();
+    assert_eq!(
+        lost,
+        [(Kind::Error, Status::DeviceError as u16)],
+        "premise: the owner sent one ERROR"
+    );
+    let stale = owner.report().stale_acks;
+    let (mut now, mut acks) = (0, 0);
+    while reader.outcome(id).is_none() {
+        now = reader.deadline().expect("an undecided request has a timer");
+        reader.tick(now);
+        let mut asked = Vec::new();
+        reader.poll(now, 4, |ask| {
+            asked.push(ask.header);
+            true
+        });
+        for ask in &asked {
+            match ask.kind {
+                Kind::Ack => {
+                    acks += 1;
+                    owner.ack(SESSION, ask, now);
+                }
+                Kind::Cancel => owner.cancel(SESSION, ask, now),
+                kind => panic!("the reader sent {kind:?}"),
+            }
+        }
+        for reply in sent_by(&mut owner, now) {
+            assert_eq!(
+                reply.kind,
+                Kind::Error,
+                "the owner answers with its terminal alone"
+            );
+            reader.error(SESSION, &reply);
+        }
+    }
+    let terminal = reader.core.terminal(&reader.requests, id).unwrap();
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.decided_by,
+            now,
+            acks,
+            owner.report().stale_acks - stale
+        ),
+        (
+            Outcome::Failed(Status::DeviceError),
+            Decider::Owner,
+            3_000,
+            1,
+            0
+        ),
+        "the owner's status ends the get at the reader's first retried ACK"
+    );
 }

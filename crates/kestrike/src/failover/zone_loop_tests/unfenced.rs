@@ -34,7 +34,7 @@ fn lost_hosts(part: &ZonePart) -> u32 {
     part.hosts.verdicts[verdict_at(HostEvidence::Lost)]
 }
 
-fn surveyed(cell: &mut Cell) -> Tick {
+pub(super) fn surveyed(cell: &mut Cell) -> Tick {
     crate::failover::zone_loop::plan::FRESH_FIRST.set(cell.withholds);
     part_tick(cell)
 }
@@ -196,6 +196,47 @@ fn a_new_shard_counts_once_its_first_owner_reads_lost_and_not_while_the_owner_li
     assert_eq!(cell.shard(2).attempts, 0);
 }
 
+#[test]
+fn each_part_that_counts_a_lost_owner_counts_a_lost_host_and_seals() {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    let terminated: fn(&mut Cell, Host) = |cell, host| cell.lose(host.get());
+    let retired: fn(&mut Cell, Host) = |cell, host| cell.list(host, DirectoryState::Retired);
+    let absent: fn(&mut Cell, Host) = |cell, host| {
+        let gone = instance(host.get());
+        let listed = &mut cell.fixture.world.instances;
+        listed.retain(|listed| listed.instance != gone);
+        cell.silent.push(host.get());
+    };
+    let ways = [
+        ("an ended instance", terminated),
+        ("a retired host", retired),
+        ("an instance the listing omits", absent),
+    ];
+    let window = window_of(ROW);
+    for (way, lose) in ways {
+        let mut cell = Cell::new(4, 1);
+        let first = host(4);
+        create_unstarted(&mut cell, 2, first);
+        lose(&mut cell, first);
+        let mut counted = Vec::new();
+        for _ in 0..80 {
+            let (tick, _) = round(&mut cell);
+            match counts(&tick.part).0 {
+                0 => counted.clear(),
+                _ => {
+                    assert!(lost_hosts(&tick.part) >= 1, "{way}: a lost verdict");
+                    counted.push(tick.part);
+                }
+            }
+            if counted.len() == window {
+                break;
+            }
+        }
+        assert_eq!(counted.len(), window, "{way}: the owner reads lost");
+        assert_eq!(fired_on_parts(ROW, &counted), 1, "{way}: each part seals");
+    }
+}
+
 fn unfenced_behind_its_bump() -> (Cell, ShardRecord) {
     let cell = Cell::with(4, 1, false, bounds());
     let bumped = cell.shard(1);
@@ -258,6 +299,9 @@ fn a_loop_that_surveys_and_never_actuates_counts_nothing_for_a_lost_owner_behind
         let needs = tick.part.needs[need_at(Need::Fresh)];
         assert_eq!(needs, lost_hosts(&tick.part), "the shard's fresh need");
         fresh += needs;
+        let (flags, complete) = (tick.part.flags, tick.survey.status().complete);
+        assert!(complete.volumes && complete.store, "the survey's reads");
+        assert!(flags.volumes && flags.store, "the survey's own flags");
     }
     assert!(fresh >= 6, "the shard stands in the fresh need: {fresh}");
 }
@@ -300,9 +344,19 @@ fn a_failed_read_of_page_0_counts_nothing_and_a_tick_with_no_actuation_behind_it
     let (unread, _) = round(&mut cell);
     assert_eq!(lost_hosts(&unread.part), 1);
     assert_eq!(counts(&unread.part), (0, 0), "a failed read of page 0");
+    assert!(
+        unread.survey.status().complete.store,
+        "the survey's own reads"
+    );
+    assert!(!unread.part.flags.store, "the read the count lacks");
     cell.faults.borrow_mut().unread = None;
-    round(&mut cell);
-    assert_eq!(counts(&round(&mut cell).0.part), (1, 0));
+    let (behind, _) = round(&mut cell);
+    assert_eq!(
+        (counts(&behind.part), behind.part.flags.store),
+        ((0, 0), false)
+    );
+    let (read, _) = round(&mut cell);
+    assert_eq!((counts(&read.part), read.part.flags.store), ((1, 0), true));
 }
 
 #[test]
@@ -420,6 +474,72 @@ fn a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_
         "{clear} clear statuses, enough to end a run and fewer than the row's {again}"
     );
     assert_eq!(fired_on_parts(ROW, &parts), 1, "one firing across the gap");
+}
+
+#[test]
+fn a_whole_listing_behind_an_actuation_that_listed_none_reads_the_volume_flag_false_and_ends_no_run()
+ {
+    use crate::failover::attachments::Unlisted;
+    let (mut cell, bumped) = unfenced_behind_its_bump();
+    cell.lose(bumped.owner.get());
+    let mut counted = false;
+    for _ in 0..40 {
+        counted = counts(&round(&mut cell).0.part).0 == 1;
+        if counted {
+            break;
+        }
+    }
+    assert!(counted, "the stretch behind the bump counts");
+    let mut parts = Vec::new();
+    for at in 0..2 * window_of(ROW) {
+        let unread = at % 2 == 0;
+        cell.fixture.world.faults.volumes = unread;
+        let (tick, outcomes) = round(&mut cell);
+        let listed = tick.survey.status().complete.volumes;
+        assert_eq!(listed, !unread, "tick {at}: the survey's own listing");
+        assert_eq!(waited_on_the_owner(&outcomes, 1), !unread, "tick {at}");
+        assert_eq!(lost_hosts(&tick.part), 1, "tick {at}");
+        let expected = (u32::from(unread), 0);
+        assert_eq!(
+            counts(&tick.part),
+            expected,
+            "tick {at}: the actuation behind it"
+        );
+        assert!(!tick.part.flags.volumes, "tick {at}: {listed}");
+        parts.push(tick.part);
+    }
+    assert_eq!(fired_on_parts(ROW, &parts), 1, "six counts in one run");
+    cell.fixture.world.faults.volumes = false;
+    let mut tick = surveyed(&mut cell);
+    assert_eq!(
+        (counts(&tick.part), tick.part.flags.volumes),
+        ((1, 0), true)
+    );
+    tick.survey
+        .edit()
+        .observation
+        .zone
+        .as_mut()
+        .unwrap()
+        .volumes = Err(Unlisted);
+    let outcomes = cell.actuate(&tick.survey);
+    cell.after_actuate();
+    let waited = outcomes.iter().find_map(|outcome| {
+        let recorded = matches!(outcome.step, Step::RecordAttach { shard, .. } if shard.get() == 1);
+        recorded.then_some(outcome.verdict)
+    });
+    assert_eq!(waited, Some(Verdict::Wait(Reason::Unlisted)));
+    let (behind, _) = round(&mut cell);
+    assert!(behind.survey.status().complete.volumes);
+    assert_eq!(
+        (counts(&behind.part), behind.part.flags.volumes),
+        ((0, 0), false)
+    );
+    let (whole, _) = round(&mut cell);
+    assert_eq!(
+        (counts(&whole.part), whole.part.flags.volumes),
+        ((1, 0), true)
+    );
 }
 
 pub(super) fn stamp(cell: &Cell, fence: u64) {

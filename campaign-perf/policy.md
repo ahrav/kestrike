@@ -29,10 +29,19 @@ provisional numbers".
 `campaign-perf/controls/ebs-hit-path.calibration.json` and the audit
 `campaign-perf/audit/ebs-hit-path.json` bind the files under `campaign-perf/bench/` and
 the cell's start recipe by blob, and files of both differ from those blobs in this
-tree. The freeze stage refuses the unit until it is enrolled anew. `check build`
-refuses this tree's recipe, whose section "A later build of the kind" holds no measure
-build line, so the contract's build command fails until the unit is enrolled anew. An
-enrollment needs a measured run on the unit's cell.
+tree. The freeze stage refuses the unit until it is enrolled anew. An enrollment needs a
+measured run on the unit's cell.
+
+**The surveys ran another executable.** The three surveys under `campaign-perf/survey/`
+and the record of the oracle mutant ran the release test executable that `check build`
+built at their commits. `check build` now publishes the binary `kestrike-measure`, which
+is built outside tests, and no survey of it stands. Every figure below that a survey gave
+is of that test executable: the mean run, its noise, the slope and the block count, the
+bound on throughput, the threshold and the coefficient of the check on a block's hits,
+the sizes of the provisional numbers in nanoseconds and in standard deviations, and the
+share. The ruled numbers stand. The enrollment's calibration has to read the mean run and
+the noise on the binary, and the confirmation's noise of one run waits for the head
+lead's ruling on which reading it takes.
 
 One run is one measure run of the cell's committed measure command on the bound ebs
 volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the
@@ -60,13 +69,14 @@ byte for byte: each merge of `main` into the contract's branch sets the list aga
 the merged sealed file. A case of the check compares the two files whole and admits the
 five values alone as their difference.
 
-A harness task changes none of `campaign-perf/bench/check/`,
+A harness task changes none of `campaign-perf/bench/check/`, the source that the check
+includes from the driver (`campaign-perf/bench/src/sha256.rs`),
 `campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
 contract's correctness check and the unit's two inputs, and they stand under
 `campaign-perf/bench/` because the campaign's judge keeps that directory alone of the
 contract in its session, smoke and doctor copies. The driver's own files are
-`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its sources under
-`campaign-perf/bench/src/` and its run files.
+`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its other sources
+under `campaign-perf/bench/src/` and its run files.
 
 The metric is `busy_ns_per_hit`, and lower is better: the time the owner's thread spends
 in the busy turns of the saturation phase's timed loop, in nanoseconds, divided by the
@@ -262,10 +272,12 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   and that chunk ends beyond byte 65,536, while a chunk of the three smaller classes
   ends under byte 16,000. A trigger on a chunk that starts 64 KiB or more into its
   buffer fires on no chunk of this workload.
-- A second guard, which is no oracle mutant: the checksum-loop mutant of
-  `crates/kestrike/src/storage/volume/tick.rs`, under which the loop skips a byte of the
-  buffer it reads. The recipe's probe case refuses it at `check build`, so it reaches no
-  run, and it is no oracle session of the calibration.
+- `check build` runs no code of the measure. It does not refuse the checksum-loop mutant
+  of `crates/kestrike/src/storage/volume/tick.rs`, under which the loop skips a byte of
+  the buffer it reads: the mutant can pass `measure-symbols`, and no record holds what
+  `check verify` says of it. It does not refuse a `debug-assertions` line under
+  `[profile.release]` of the root manifest either; it refuses one of a Cargo
+  configuration file and of the environment.
 - Surface (**working**): `storage/volume/read.rs`, `storage/volume/tick.rs` and
   `storage/record/crc32c.rs` under `crates/kestrike/src/`, from reading the hit path.
   The saturation-phase profile on c-ebs-6 names the files its samples pass through
@@ -291,8 +303,9 @@ leaves draft: `verification/measurement/targets/workload-ebs.json` at depth 16 (
 600,000 objects and all five phases), five runs a side, interleaved, of the kept change
 and its base, each read as a run of the unit is read. A gain counts where the median
 difference of `busy_ns_per_hit` stands above both `min_effect` and twice the noise of
-one run that the third survey reads, scaled to five runs. Every floor row stands inside
-its sealed floor. A kept change counts as a gain of the work run once its confirmation
+one run, scaled to five runs. The third survey's noise is of the test executable, so no
+gain is confirmed until the head lead has ruled which reading of the binary that noise
+is. Every floor row stands inside its sealed floor. A kept change counts as a gain of the work run once its confirmation
 holds.
 
 ### What must stay
@@ -322,13 +335,22 @@ holds.
   harness crate, and no file that spells the measure tick's variable whole. The bench
   command is the built driver followed by a committed run file under
   `campaign-perf/bench/`. A `bench-driver` finding goes to the head lead.
-- `check build` takes the measure tick's assignment from the measure build line of the
-  cell's start recipe (its section "A later build of the kind") and builds the three
-  executables through the one link `CAMPAIGN_PERF_BUILD_LINK` names, under its lock,
-  so two copies of one tree give the same bytes. It holds `target/campaign-perf.lock` of
+- `check build` reads the one measure build line of the cell's start recipe (its section
+  "A later build of the kind"), refuses a line of other words than the `cargo build` it
+  knows, and builds the binary `kestrike-measure` with that line's arguments. It compares
+  the text of that line: it does not show that a shell runs it. Ahead of that build it
+  runs `cargo-config check` of the `kestrike-tools` it has built, and refuses a checkout
+  whose Cargo configuration changes the compiler, its flags, the profile or the lock
+  file. It holds the staged binary to `measure-symbols`, whose one line must state the
+  SHA-256 of the staged bytes and `passed`, and compares the published file with them
+  again. It builds both in `target/campaign-perf-native`, which an ordinary Cargo build
+  of the checkout leaves alone. It builds the measure, `kestrike-tools` and the driver
+  through the one link `CAMPAIGN_PERF_BUILD_LINK` names, under its lock, so each checkout
+  builds under one manifest path. The bytes also depend on the toolchain and on the SPDK
+  install that `SPDK_PKG_CONFIG_PATH` names. It holds `target/campaign-perf.lock` of
   its checkout from before it withdraws the published executables until it ends, so one
-  build of a checkout runs at a time. It reads the probe case's standard output and
-  standard error through one pipe, under the recipe's bound of 65,536 bytes.
+  build of a checkout runs at a time. It reads the tool's standard output and
+  standard error through one pipe, under a bound of 65,536 bytes.
 - Each measure run runs as root in the host's PID namespace, as the cell's recipe
   starts it, and judged commands keep their cleared environment; the cell's device,
   volume serial, manifest, state root and build link pass by name through `env_pass`,
@@ -388,9 +410,11 @@ holds.
   bound on a samples file and the measure's 1 GiB bound on a record; a run at the short
   workload writes about 66 MB.
 - `check build` publishes the measure executable, `kestrike-tools` and the check itself
-  once both pass, and then builds the driver; a refused driver step exits 1, names its
-  cause and leaves those three published. `check build --survey` stops before the driver
-  step and exits 0, for the survey's runs before the driver exists.
+  once the first two are built and `measure-symbols` has passed the measure, and none of
+  the three otherwise, also with `--survey`. It then builds the driver; a refused driver
+  step exits 1, names its cause and leaves those three published. `check build --survey`
+  stops before the driver step and exits 0, for the survey's runs before the driver
+  exists.
 - A measured run on c-ebs-6 waits while a ceiling set, a series or exercise of the
   cell, or another session holds it; the host lock orders the contract's own.
 

@@ -62,7 +62,7 @@ fn step(p: u32, requests: usize) -> Vec<String> {
 }
 
 fn sealed() -> Vec<String> {
-    [lost(), step(1, 3)].concat()
+    [lost(), step(1, 4)].concat()
 }
 
 fn listed() -> Vec<String> {
@@ -99,6 +99,18 @@ fn roots() -> Vec<Root> {
         moves: "spared",
         ..root(
             "spared",
+            lost(),
+            14,
+            concat!(
+                "record.g == 2 and replaced and ownerLost and ex.marks == Set() and ",
+                idle!()
+            ),
+        )
+    };
+    let holding = Root {
+        moves: "holding",
+        ..root(
+            "holding",
             lost(),
             14,
             concat!(
@@ -146,7 +158,7 @@ fn roots() -> Vec<Root> {
         ),
         root(
             "raced",
-            [lost(), owner(2, 6), step(1, 2)].concat(),
+            [lost(), owner(2, 6), step(1, 3)].concat(),
             14,
             r#"own(2).pc == "fence" and loop(1).pc == "seal" and own(2).pver == loop(1).pver"#,
         ),
@@ -187,6 +199,7 @@ fn roots() -> Vec<Root> {
             r#"LOOPS.forall(p => loop(p).pc == "flip") and record.g == 2"#,
         ),
         spared,
+        holding,
         root(
             "lossy",
             [lost(), vec!["lossLoseActive".into()]].concat(),
@@ -216,11 +229,13 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessSuccessorServes", "exited"),
     ("witnessSealedRespared", "spared"),
     ("witnessOwnerReturnsUnderMove", "spared"),
+    ("witnessHoldStopsSeal", "holding"),
+    ("witnessSealStopsHold", "holding"),
 ];
 
 const SEALS: &str = concat!(
     "else stepped(if (marked(\"barred\")) {...ex, marks: ex.marks.union(Set(\"blind\"))} else ex,\n",
-    "        p, {...l, pc: \"seal\", pver: ex.page.ver, pent: ex.page.entries}, \"\")"
+    "        p, {...l, pc: \"back\", pver: ex.page.ver, pent: ex.page.entries}, \"\")"
 );
 const SPARE: &str =
     "      else if (marked(\"bare\")) rest(p, \"spare\")\n      else if (marked(\"barred\"))";
@@ -320,8 +335,49 @@ const MUTANTS: &[Mutant] = &[
         "sealReadsNoMove",
         "spared",
         (
-            "      else if (marked(\"barred\")) rest(p, \"attacher\")\n",
+            concat!(
+                "      else if (marked(\"barred\")) ",
+                "stepped({...ex, marks: ex.marks.union(Set(\"waited\"))}, p, REST, \"attacher\")\n"
+            ),
             "",
+        ),
+    ),
+    (
+        "seal-ignores-withdrawn-spare",
+        "sealReadsSpare",
+        "spared",
+        (
+            SPARE,
+            concat!(
+                "      else if (marked(\"bare\")) ",
+                "stepped({...ex, marks: ex.marks.union(Set(\"spareless\"))},\n",
+                "        p, {...l, pc: \"back\", pver: ex.page.ver, pent: ex.page.entries}, \"\")\n",
+                "      else if (marked(\"barred\"))"
+            ),
+        ),
+    ),
+    (
+        "seal-writes-no-receipt-back",
+        "SealOrHold",
+        "holding",
+        (
+            concat!(
+                "      else stepped(remarked(if (marked(\"holding\")) Set(\"outrun\") else Set(), ",
+                "Set(), \"\"), p, {...l, pc: \"seal\"}, \"\")"
+            ),
+            "      else on(p, {...l, pc: \"seal\"})",
+        ),
+    ),
+    (
+        "hold-writes-no-page-back",
+        "SealOrHold",
+        "holding",
+        (
+            concat!(
+                "stored({...remarked(Set(\"holding\"), Set(), \"hold\"), ",
+                "page: {...ex.page, ver: ex.page.ver + 1}}, \"kept\", 0)"
+            ),
+            "stored(remarked(Set(\"holding\"), Set(), \"hold\"), \"kept\", 0)",
         ),
     ),
 ];
@@ -330,7 +386,7 @@ fn whole() -> Vec<String> {
     [
         lost(),
         vec!["ownerRequest(1)".into()],
-        step(1, 4),
+        step(1, 5),
         vec!["leave(2)".into()],
         reps("loopRequest(1)", 4),
         owner(3, 7),

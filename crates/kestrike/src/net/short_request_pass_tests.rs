@@ -562,6 +562,17 @@ struct Read {
 }
 
 fn reading(core: &mut Core<Chunk>, (peer, slot): (u16, u16), (len, grant): (usize, u32)) -> Read {
+    let read = read_in_flight(core, (peer, slot), (len, grant));
+    core.read_done(read.id, ReadEnd::Complete(read.manifest), AT);
+    read
+}
+
+/// A request whose read delivered every payload byte and remains open.
+fn read_in_flight(
+    core: &mut Core<Chunk>,
+    (peer, slot): (u16, u16),
+    (len, grant): (usize, u32),
+) -> Read {
     let peer = Admitted {
         peer: PeerId(peer),
         ..session(20)
@@ -579,7 +590,6 @@ fn reading(core: &mut Core<Chunk>, (peer, slot): (u16, u16), (len, grant): (usiz
     if len > 0 {
         assert!(core.chunk(id, manifest, 0..len as u64, bytes(len).into(), &[], AT));
     }
-    core.read_done(id, ReadEnd::Complete(manifest), AT);
     Read {
         peer,
         get,
@@ -637,6 +647,90 @@ fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragmen
         sent(&mut core, AT + 16),
         [(0, Kind::Data, 14), (1, Kind::Data, 1)]
     );
+}
+
+/// Once the receipt covers both fragments, the two-fragment read sends COMPLETE while the longer read waits for enough bucket credit to send fragment 14.
+#[test]
+fn a_longer_reads_complete_goes_ahead_of_a_round_the_shaper_holds() {
+    let mut core = shaped();
+    let two = reading(&mut core, (1, 1), (8_192 + 100, 2));
+    let mut both = start_and_fragment(1).to_vec();
+    both.push((1, Kind::Data, 1));
+    assert_eq!(sent(&mut core, AT), both);
+    let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
+    let mut first = vec![(0, Kind::Start, 0)];
+    first.extend(data(0, 0..14));
+    assert_eq!(sent(&mut core, AT), first);
+    receipt(&mut core, &two, (2, 2));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 2)]);
+    assert!(core.is_ended(two.id) && !core.is_ended(long.id));
+    assert_eq!(sent(&mut core, AT + 16), [(0, Kind::Data, 14)]);
+}
+
+/// When both fragments are acknowledged before `read_done`, `read_done` makes the COMPLETE due. The pass stages the COMPLETE while the longer read's fragment 14 waits for bucket credit. After the COMPLETE is sent, `release_drained` frees the ended request's record.
+#[test]
+fn a_complete_that_its_reads_end_makes_due_goes_ahead_of_a_round_the_shaper_holds() {
+    let mut core = shaped();
+    let two = read_in_flight(&mut core, (1, 1), (8_192 + 100, 2));
+    let mut both = start_and_fragment(1).to_vec();
+    both.push((1, Kind::Data, 1));
+    assert_eq!(sent(&mut core, AT), both);
+    let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
+    assert_eq!(sent(&mut core, AT).len(), 15);
+    receipt(&mut core, &two, (2, 2));
+    assert_eq!(sent(&mut core, AT), []);
+    core.read_done(two.id, ReadEnd::Complete(two.manifest), AT);
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 2)]);
+    assert!(core.is_ended(two.id) && !core.is_ended(long.id));
+    assert_eq!(core.release_drained(|_| true), 1);
+    assert_eq!(sent(&mut core, AT + 16), [(0, Kind::Data, 14)]);
+}
+
+/// A read of two fragments stays in the data round until its receipt base reaches 2. The transport takes START and fragment 0 of the first batch; a receipt with base 2 before the transport takes fragment 1 leaves that fragment first in the next poll. With receipt base 1 the request waits, and a duplicate GET queues fragment 1 behind the longer read's fragment 14. A receipt with base 2 after the resend makes the COMPLETE due, and the pass stages it.
+#[test]
+fn a_longer_reads_complete_waits_for_the_receipt_of_its_last_fragment() {
+    let mut core = shaped();
+    let two = reading(&mut core, (1, 1), (8_192 + 100, 2));
+    assert_eq!(taken(&mut core, AT, 2), start_and_fragment(1));
+    reading(&mut core, (0, 1), (20 * 8_192, 20));
+    receipt(&mut core, &two, (2, 2));
+    let mut first = vec![(1, Kind::Data, 1), (0, Kind::Start, 0)];
+    first.extend(data(0, 0..14));
+    assert_eq!(sent(&mut core, AT), first);
+    receipt(&mut core, &two, (1, 2));
+    assert_eq!(sent(&mut core, AT), []);
+    assert_eq!(core.get(two.peer, &two.get, AT), GetOutcome::Duplicate);
+    assert_eq!(sent(&mut core, AT), []);
+    assert_eq!(
+        sent(&mut core, AT + 10),
+        [(0, Kind::Data, 14), (1, Kind::Data, 1)]
+    );
+    receipt(&mut core, &two, (2, 2));
+    assert_eq!(sent(&mut core, AT + 11), [(1, Kind::Complete, 2)]);
+    assert!(core.is_ended(two.id));
+}
+
+/// The COMPLETE frames of three reads of two fragments count toward the eight frames of the pass. With three reads of one fragment ready behind them, the pass stages the three COMPLETE frames and five of the six START and DATA frames; the sixth follows the longer read's fragment 12.
+#[test]
+fn the_completes_of_longer_reads_count_toward_the_eight_frames_of_the_pass() {
+    let mut core = shaped();
+    let twos = [1, 2, 3].map(|slot| reading(&mut core, (1, slot), (8_192 + 100, 2)));
+    assert_eq!(sent(&mut core, AT).len(), 9);
+    reading(&mut core, (0, 1), (20 * 8_192, 20));
+    assert_eq!(sent(&mut core, AT).len(), 13);
+    for two in &twos {
+        receipt(&mut core, two, (2, 2));
+    }
+    for slot in 4..=6 {
+        reading(&mut core, (1, slot), (100, 1));
+    }
+    let mut eight = vec![(1, Kind::Complete, 2); 3];
+    eight.extend([start_and_fragment(1); 2].concat());
+    eight.push((1, Kind::Start, 0));
+    assert_eq!(sent(&mut core, AT), eight);
+    assert!(twos.iter().all(|two| core.is_ended(two.id)));
+    assert_eq!(sent(&mut core, AT + 17), [(0, Kind::Data, 12)]);
+    assert_eq!(sent(&mut core, AT + 17), [(1, Kind::Data, 0)]);
 }
 
 #[test]

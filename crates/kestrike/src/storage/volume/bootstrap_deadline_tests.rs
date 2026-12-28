@@ -541,6 +541,12 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
         })
     });
     held_as_it_stood("a slot B candidate read", seen);
+    let seen = cold(&media(MEDIA), |storage, volume, control| {
+        held_past(storage, volume, control, None, |volume, _, submitted| {
+            submitted.reads && matches!(volume.metadata.phase, Phase::Again { .. })
+        })
+    });
+    held_as_it_stood("a second read of a block", seen);
     drop(held);
     let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
         held_past(
@@ -566,7 +572,7 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
             |volume, before, submitted| {
                 submitted.reads
                     && submitted.start == 0
-                    && root_reads(before) == 7
+                    && root_reads(before) == 10
                     && volume.metadata.confirming
             },
         )
@@ -1266,7 +1272,7 @@ fn a_sample_below_an_earlier_valid_sample_starts_no_count() {
 }
 
 #[test]
-fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires() {
+fn a_command_held_while_an_unreadable_report_closes_the_staging_window_still_expires() {
     const START: u64 = 10;
     let arena = gate_arena();
     let storage = plain(2);
@@ -1280,11 +1286,8 @@ fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires
     });
     first_check(&mut volume, &control);
     let period = volume.authority.bounds.report_period();
-    let deadline = volume.authority.bounds.report_deadline();
-    registry.borrow_mut().budget = Some(0);
+    registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(0x6 << 1));
     time.set(START + period);
-    tick(&mut volume, &control);
-    time.set(START + period + deadline + 1);
     ticks(&mut volume, &control, 4);
     assert_eq!(
         (
@@ -1294,12 +1297,12 @@ fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires
             outstanding(&volume)
         ),
         (
-            Some(AuthorityRefusal::ReportTimeout),
+            Some(AuthorityRefusal::ReportMalformed),
             false,
             State::Loading,
             1
         ),
-        "premise: a Report timeout closed the staging window while the probe is outstanding"
+        "premise: an unreadable Report closed the staging window while the probe is outstanding"
     );
     at(&storage, Some(T0 + BOUND));
     ticks(&mut volume, &control, 4);
@@ -3633,6 +3636,8 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     let (other_disk, other_control) = device_with(8, BUFFER);
     let mut driver = reserving_as(disk, &shared, own(), 10);
     let mut other = reserving_as(other_disk, &shared, c_pair(), 11);
+    driver.admit_medium(&crate::storage::Fenced::assumed_for(own()));
+    other.admit_medium(&crate::storage::Fenced::assumed_for(c_pair()));
     shared.borrow_mut().unrung = true;
     let tokens = [1, 2, 3, 4].map(CommandToken::from_raw);
     let posted = |control: &SimControl| {

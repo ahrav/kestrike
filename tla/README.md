@@ -667,16 +667,25 @@ configurations; `recovery-replacement`, `recovery-fence`, `NoVisibleSuccessor`,
 `successor-before-exclusion`, `ack-before-exclusion`, `NoReleasedProtection`
 and `reuse-protected-extent` run as checked cases
 without catalog credit, since they rest on the replacement and
-exclusion decisions and the qualified persistence profile. `XBeforeV` has
-an instance under the replacement configuration alone; the default, the
-two-invalidation and the fence configurations check it vacuously (no bound
-label with a different published root is reachable there, as a probe
-showed); the positive run `recovery-replacement` reaches the conjunct and
-passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
-property while `Safety` is checked; of the mutations, `successor-before-exclusion`
-alone is checked against `XBeforeV`. These three cases run without catalog credit until
-the replacement decision is accepted. Exhausting the
-generations halts the owner with its queued writes still queued.
+exclusion decisions and the qualified persistence profile. In the unmutated
+model, `XBeforeV` has an instance under the replacement configuration alone;
+the default, the two-invalidation and the fence configurations check it
+vacuously (no bound label with a different published root is reachable there,
+as a probe showed); the positive run `recovery-replacement` reaches the
+conjunct and passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
+property while `Safety` is checked. These two and `successor-before-exclusion`
+run without catalog credit until the replacement decision is accepted. Two
+mutations are checked against `XBeforeV`: `successor-before-exclusion` under
+the replacement configuration and `recover-unpublished-successor` under the
+default one, which the catalog credits. The second makes the change of
+`recover-unpublished`: it removes the publication filter of `Recover` and keeps
+the floor, replay and uniqueness checks. Its counterexample ends at `Recover`:
+two records of one label land, the first publishes and is invalidated live, and
+`Replay` moves the cursor to 1. `Recover` then skips the first record and binds
+the second, unpublished one, the sole eligible record of the label, while the
+first's root is published and not excluded. So a credited case shows that
+`XBeforeV` can fail, and no credited positive run reaches a state that it constrains.
+Exhausting the generations halts the owner with its queued writes still queued.
 
 Three abstractions bound what the freshness, issue and reuse checks claim.
 A client observes an acknowledgment only while the incarnation that sent it
@@ -740,6 +749,16 @@ there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
 acknowledged entries from the feed: recovery then binds the invalidated
 record, and the ghost cursor catches it where the feed cannot.
+`AdmitAuthorized` has a second mutation, `recover-late-landing`, in which
+`Recover` takes every unexcluded durable record for published once a write of
+the dead incarnation landed behind the crash: its counterexample holds
+`OldLand` ahead of `Recover`, which binds an unpublished record. The model has
+one initial state and no attempt counter `E`, so this case is its one analogue
+of an outside write ahead of a decision: the write is `OldLand` and the
+decision `Recover`. The case excludes a run with no old landing before
+recovery: there the changed `Recover` binds what the model's binds. No old
+landing before the crash is a separate condition, which every run meets, since
+`old.q` is empty until `Crash`.
 `ExcludedStayOut` has a second mutation, `exclude-keeps-binding`, in which
 `Exclude` keeps the excluded root's binding: it breaks the first part, that
 a bound root is not excluded, while `crash-clears-exclusions` breaks the
@@ -780,14 +799,14 @@ mutation of the invariant it serves:
 | `LiveInvalidate` | `recovery` | `NoLiveInvalidation` | `live-invalidation-excludes`, `live-invalidation-clears-other`, `feed-trims-acknowledged` |
 | `FreshAck` | `recovery` | `NoRecoveryPastFloor` | `recover-below-floor`, `feed-trims-acknowledged` |
 | `Crash` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions`, `issuer-forgets-at-crash` |
-| `OldLand` | `recovery` | `NoLateLanding` | `late-write-relabelled` |
+| `OldLand` | `recovery` | `NoLateLanding` | `late-write-relabelled`, `recover-late-landing` |
 | `OldDrop` | `recovery` | `NoReuseBesideOldWork` | `reuse-beside-old-work` |
 | `Replay` | `recovery` | `NoWithheldBelowFloor`, `NoInvalidationWithheld`, `NoReplayAboveFloor` | `recover-invalidated`, `recover-unobserved-invalidated` |
-| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-below-floor` |
+| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-unpublished-successor`, `recover-late-landing`, `recover-below-floor` |
 | `Reuse` | `recovery` | `NoReuse` | `reuse-beside-old-work` |
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
-Every case runs in the `pr` tier: the 43 cases take about a minute together
+Every case runs in the `pr` tier: the 45 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
 the lane's allowance.
 
@@ -823,7 +842,8 @@ earlier (`Outranks`).
 `RefuseOther` ends the open held with `OtherDevice` for a valid root under no
 label, a valid root of another ID under a pending label, or roots that do
 not carry a committed label, and `RefuseBlank` ends it held with
-`BlankDevice` for two blank slots under a committed label. `Stop` ends the
+`BlankDevice` for two blank slots under a committed label. A blank slot is
+one of zeros alone there, as the code's rule reads it. `Stop` ends the
 process at any step, so every cut of the enrollment is a state the next open
 decides from. A stop ahead of an enrollment's first root may leave that
 write with the device, and `LateFormat` lands it in the first slot at any
@@ -891,7 +911,7 @@ holds no root of the label's ID, so a root that lands late beside the
 label's root holds no open. The positive case checks both and, by name, the
 four named parts of the invariants.
 
-The model abstracts seven things. A decider reads at any time, so a
+The model abstracts these things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
 writes through `OldFormat` and `OldSave` included. The invariants are
 claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
@@ -908,7 +928,10 @@ tenure. The model reaches no tie and no root of a later ID beside a
 committed label's root, so the code's refusal of both has no case here. A
 root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
-the root slots have no step, so a device enrolls at most once. `LateFormat`
+the root slots have no step, so a device enrolls at most once. A device has the
+two nominal slots alone: the other root positions of the root area, whose roots
+can end the code's open `FormatMismatch` or `OtherDevice`, have no state. An
+owner that refuses its device parks in the code and is held in the model. `LateFormat`
 lands an enrollment's first root alone: a second root that lands late
 carries the ID its first root left, which a resumed enrollment writes
 again. No measurement shows that a device lands a write behind a later
