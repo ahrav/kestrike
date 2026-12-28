@@ -6,6 +6,7 @@ use crate::failover::retire::Target;
 use crate::index::{KeyHasher, ValidatedIndex};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::LoadedEnds;
+use crate::storage::device::DeviceStatus;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::recovery::capture_tests::{drain, limits, observed_completed};
 use crate::storage::recovery::checkpoint::{Checkpoint, encode, rows, units};
@@ -23,6 +24,11 @@ use crate::storage::store_tests::{OWNER, client, record, shard, stored};
 
 /// The tenure session `g·2^32 + 2E` of the seeded record, `g = 3` and `E = 1`.
 pub(crate) const SESSION: u64 = (3 << 32) | 2;
+/// The end of a read the device failed with the kernel result -5.
+pub(crate) const FAILED_READ: ReadEnd = ReadEnd::Status(DeviceStatus::Kernel(-5));
+/// The end of a read in the NVMe status Unrecovered Read Error: status code type 2, status code 0x81.
+pub(crate) const UNRECOVERED_READ: ReadEnd =
+    ReadEnd::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
 
 pub(crate) fn tenure_of(possible: &PossiblyNamed) -> (Shard, u64) {
     possible.tenure
@@ -215,7 +221,7 @@ impl Inline for SlotReader {
     }
 
     fn fail_read(&mut self, range: DeviceRange) {
-        let job = self.failed(range).job();
+        let job = self.failed(range, FAILED_READ).job();
         settle(self.decode(), job);
         while let Some(job) = self.resume() {
             settle(self.decode(), Some(job));
@@ -6054,7 +6060,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool, lagging: Lagging) -
     let mut end = |reader: &mut SlotReader| match window.take() {
         Some(window) => reader.decode().landed(run(window)),
         None => assert!(
-            matches!(reader.unreadable(lagging), Taken::Split),
+            matches!(reader.unreadable(lagging, UNRECOVERED_READ), Taken::Split),
             "the reads of the window's units alone are due"
         ),
     };
@@ -6149,7 +6155,7 @@ fn unit_reads_that_fail(reader: &mut SlotReader) -> usize {
     while let Some(range) = reader.next_read() {
         assert_eq!(range.byte_len() as usize, IO_UNIT, "a read of one unit");
         reads += 1;
-        let job = reader.unreadable(range).job();
+        let job = reader.unreadable(range, UNRECOVERED_READ).job();
         settle(reader.decode(), job);
     }
     reads
@@ -6165,7 +6171,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     let mut unread = reader();
     let (first, second) = (unread.next_read().unwrap(), unread.next_read().unwrap());
     unread.fail_read(first);
-    let job = unread.unreadable(second).job();
+    let job = unread.unreadable(second, UNRECOVERED_READ).job();
     assert!(
         job.is_some(),
         "behind an unread unit a slot read that ends in an unrecovered read error is not split"
@@ -6174,12 +6180,17 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     assert_eq!(unit_reads_that_fail(&mut unread), 0);
     let slot = unread.load();
     assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(
+        slot.first_unit_read,
+        Some(FAILED_READ),
+        "the load names the end of the read that spans unit 0, and not of the later read of the other window"
+    );
     assert_eq!(slot.damage.expect("the unread units").unread, all);
 
     let mut counts = reader();
     let (first, second) = (counts.next_read().unwrap(), counts.next_read().unwrap());
     assert!(
-        matches!(counts.unreadable(first), Taken::Split),
+        matches!(counts.unreadable(first, UNRECOVERED_READ), Taken::Split),
         "the first window splits"
     );
     assert_eq!(
@@ -6187,7 +6198,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
         1 + retries as usize,
         "unit 0 takes its budget of reads, and no other unit of the window is read behind its loss"
     );
-    let job = counts.unreadable(second).job();
+    let job = counts.unreadable(second, UNRECOVERED_READ).job();
     assert!(
         job.is_some(),
         "behind the loss of unit 0 a slot read that ends in an unrecovered read error is not split"
@@ -6200,7 +6211,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     let mut other = reader();
     let (first, second) = (other.next_read().unwrap(), other.next_read().unwrap());
     assert!(
-        matches!(other.unreadable(second), Taken::Split),
+        matches!(other.unreadable(second, UNRECOVERED_READ), Taken::Split),
         "the second window splits"
     );
     let unit = other.next_read().expect("a unit of the split window");
@@ -6211,7 +6222,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
         0,
         "behind a unit read that ended another way neither that unit nor a later one is read alone"
     );
-    let job = other.unreadable(first).job();
+    let job = other.unreadable(first, UNRECOVERED_READ).job();
     assert!(
         job.is_some(),
         "behind a unit read that ended another way a slot read that ends in an unrecovered read error is not split"
@@ -6241,12 +6252,14 @@ fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_
     );
     let at = second.start() as usize;
     reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
-    let job = reader.unreadable(first).job();
+    let job = reader.unreadable(first, UNRECOVERED_READ).job();
     settle(reader.decode(), job);
+    // The read of a unit alone ends in the same status with the do-not-retry bit, which the window's read lacks.
+    let alone_end = ReadEnd::Status(DeviceStatus::Nvme((1 << 15) | (2 << 9) | (0x81 << 1)));
     let mut alone = Vec::new();
     while let Some(range) = reader.next_read() {
         alone.push(range);
-        let job = reader.unreadable(range).job();
+        let job = reader.unreadable(range, alone_end).job();
         settle(reader.decode(), job);
     }
     assert!(
@@ -6261,6 +6274,11 @@ fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_
     );
     let slot = reader.load();
     assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(
+        slot.first_unit_read,
+        Some(alone_end),
+        "of the two reads that span unit 0, the load names the end of the newer one, the read of the unit alone"
+    );
     let decoded = first.byte_len() / IO_UNIT as u32;
     assert_eq!(
         slot.damage.expect("the unread units").unread,
@@ -6304,7 +6322,7 @@ fn second_window_load(
         reads[0] += usize::from(covers(range, lost.0));
         reads[1] += usize::from(covers(range, misread.0));
         let job = if fails {
-            reader.unreadable(range).job()
+            reader.unreadable(range, UNRECOVERED_READ).job()
         } else {
             let misreads = covers(range, misread.0) && returned < misread.1;
             returned += usize::from(covers(range, misread.0));

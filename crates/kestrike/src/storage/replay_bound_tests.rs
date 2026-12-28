@@ -205,7 +205,7 @@ fn measured(
             let fails = failing && !failed && pending.len() == 1;
             let job = if fails {
                 failed = true;
-                reader.failed(range)
+                reader.failed(range, FAILED_READ)
             } else {
                 raw += range.byte_len() as usize;
                 reader.completed(range, image(range))
