@@ -452,6 +452,8 @@ fn a_stream_with_room_takes_a_line_with_a_record_stored() {
 fn a_line_is_written_whole_beside_another_writer_that_fills_the_nonblocking_stream() {
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::{AsFd, AsRawFd};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     let _serial = serial();
     let (read, write) = pipe();
     let slot = slot();
@@ -461,21 +463,34 @@ fn a_line_is_written_whole_beside_another_writer_that_fills_the_nonblocking_stre
     assert_eq!(sized, capacity, "the pipe holds one slot");
     nonblocking(&write, true);
     let mut other = std::fs::File::from(write.try_clone().expect("the write end is duplicated"));
-    let filler = thread::spawn(move || {
+    let ends = Instant::now() + LIMIT;
+    let left = || ends.saturating_duration_since(Instant::now());
+    let written = Arc::new(AtomicBool::new(false));
+    let (full, filled) = mpsc::channel();
+    let stop = Arc::clone(&written);
+    thread::spawn(move || {
         let page = vec![b'x'; slot];
-        let mut filled = 0;
-        while filled < 100_000 {
+        let mut pages = 0;
+        while pages < 100_000 && !stop.load(Ordering::Relaxed) {
             match other.write(&page) {
-                Ok(_) => filled += 1,
+                Ok(_) => pages += 1,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => std::hint::spin_loop(),
                 Err(error) => panic!("the pipe is filled: {error}"),
             }
         }
+        let _ = full.send(());
     });
-    let reader = thread::spawn(move || {
-        let mut taken = Vec::new();
-        let read = std::fs::File::from(read).read_to_end(&mut taken);
-        read.map(|_| taken.iter().filter(|&&byte| byte == b'y').count())
+    let (count, counted) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut read, mut taken) = (std::fs::File::from(read), vec![0; slot]);
+        let mut whole = 0;
+        loop {
+            match read.read(&mut taken).expect("the pipe is read") {
+                0 => break,
+                got => whole += taken[..got].iter().filter(|&&byte| byte == b'y').count(),
+            }
+        }
+        let _ = count.send(whole);
     });
     let line = "y".repeat(1 << 18);
     let (sent, received) = mpsc::channel();
@@ -483,11 +498,11 @@ fn a_line_is_written_whole_beside_another_writer_that_fills_the_nonblocking_stre
     thread::spawn(move || {
         let _ = sent.send(super::super::said(write.as_fd(), &line));
     });
-    let said = received.recv_timeout(LIMIT);
-    filler.join().expect("the other writer ends");
+    let said = received.recv_timeout(left());
+    written.store(true, Ordering::Relaxed);
     assert_eq!(said, Ok(Ok(())), "the line is written");
-    let written = reader.join().expect("the reader ends");
-    assert_eq!(written.expect("the pipe is read"), whole);
+    assert_eq!(filled.recv_timeout(left()), Ok(()), "the other writer ends");
+    assert_eq!(counted.recv_timeout(left()), Ok(whole), "the reader ends");
 }
 
 #[test]
