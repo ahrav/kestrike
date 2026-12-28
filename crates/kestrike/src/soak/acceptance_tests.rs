@@ -200,6 +200,7 @@ fn reserving(
         instance,
         boot,
         nvme,
+        ..
     } = recorded(setup.host(), &setup.lock).unwrap();
     let provenance = Provenance {
         instance: &instance,
@@ -1108,6 +1109,7 @@ fn a_record_of_another_boot_or_instance_behind_the_checked_read_prints_nothing_a
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let mut other = setup.lock.mappings().unwrap();
                 match part {
@@ -1150,6 +1152,7 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -1452,6 +1455,7 @@ fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_c
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 assert_eq!(nvme.volume, CHECKED, "{verdict}: the checked read");
                 let provenance = Provenance {
@@ -2183,6 +2187,7 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2287,6 +2292,7 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2326,6 +2332,7 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_and_ends_wi
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2361,6 +2368,7 @@ fn a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -2395,6 +2403,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2438,6 +2447,7 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -4660,6 +4670,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -4706,6 +4717,34 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 "the refusal whose print failed released the device lock"
             );
             stamp(nvme.pci.1);
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let marked = device.marked(Some(crate::bind::InstanceMark::of(41)));
+            shows("7\n");
+            let mut out = Watched::default();
+            let ended = claimed(setup.host(), provenance, marked, &mut out).err();
+            assert_eq!(ended, Some(Ok(Judged::Refused)));
+            let (text, at_flush) = out.flushed.expect("the refusal was printed and flushed");
+            assert!(
+                text.ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n"),
+                "{text}"
+            );
+            assert!(
+                at_flush.is_empty() && calls().is_empty(),
+                "the refusal of another mark precedes every native call: {:?}",
+                calls()
+            );
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal of another mark released the device lock"
+            );
+            shows("41\n");
+            let own = claimed(setup.host(), provenance, marked, &mut Watched::default());
+            assert!(own.is_ok(), "the function of the recorded mark is claimed");
+            drop(own);
+            shows("7\n");
             let mut out = Watched::default();
             let claim = claimed(setup.host(), provenance, device, &mut out);
             assert!(claim.is_ok(), "the recorded pair is claimed");

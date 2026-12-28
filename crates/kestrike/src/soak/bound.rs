@@ -9,8 +9,8 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted,
-    held_authority_directory, shell_word,
+    CROSSING, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock,
+    Trusted, held_authority_directory, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -776,7 +776,7 @@ fn bound_run<W: Write>(
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .map(|since| since.as_secs());
-    let claim = claimed(&Host::system(), &nvme, claim)?;
+    let claim = claimed(&Host::system(), &nvme, host.mark, claim)?;
     let limits = reserved(reach, reservations);
     let mut client = None;
     let line = {
@@ -1296,11 +1296,13 @@ pub(super) type StorePrepared = (NvmeBinding, Reach, Prepared, Option<DeviceClai
 pub(super) fn claimed(
     host: &Host,
     nvme: &NvmeBinding,
+    mark: Option<InstanceMark>,
     claim: Option<DeviceClaim>,
 ) -> Result<DeviceClaim, String> {
     match claim {
         Some(claim) => Ok(claim),
-        None => DeviceClaim::acquire(host, nvme).map_err(|error| format!("attach: {error}")),
+        None => DeviceClaim::acquire_marked(host, nvme, mark)
+            .map_err(|error| format!("attach: {error}")),
     }
 }
 
@@ -1337,9 +1339,15 @@ pub(super) fn receipted_under<W>(
         instance,
         boot,
         nvme,
+        mark,
     } = current(host, lock.state_dir(), read?)?;
-    let prepared = held_store(host, lock, held, nvme)?;
-    Ok((receipt, RecordedHost { instance, boot }, prepared))
+    let prepared = held_store(host, lock, held, nvme, mark)?;
+    let host = RecordedHost {
+        instance,
+        boot,
+        mark,
+    };
+    Ok((receipt, host, prepared))
 }
 
 #[cfg(test)]
@@ -1349,7 +1357,7 @@ pub(super) fn store_prepared(
     nvme: NvmeBinding,
 ) -> Result<StorePrepared, String> {
     let held = Hold::take(lock);
-    held_store(host, lock, held, nvme)
+    held_store(host, lock, held, nvme, None)
 }
 
 fn held_store(
@@ -1357,11 +1365,12 @@ fn held_store(
     lock: &mut OwnerLock,
     held: Hold,
     nvme: NvmeBinding,
+    mark: Option<InstanceMark>,
 ) -> Result<StorePrepared, String> {
     let reach = super::store::reach(&nvme);
     super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
     let claim = (reach != Reach::Shared)
-        .then(|| DeviceClaim::acquire(host, &nvme))
+        .then(|| DeviceClaim::acquire_marked(host, &nvme, mark))
         .transpose()
         .map_err(|error| format!("attach: {error}"))?;
     let prepared = super::store::open_held(lock, held, &nvme)?;
@@ -1500,6 +1509,7 @@ pub(super) struct Recorded {
     pub(super) instance: String,
     pub(super) boot: String,
     pub(super) nvme: NvmeBinding,
+    pub(super) mark: Option<InstanceMark>,
 }
 
 fn ruled(lock: &OwnerLock, trusted: Trusted) -> Result<Result<Mappings, MappingsError>, String> {
@@ -1596,6 +1606,7 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
         instance: recorded.instance,
         boot: recorded.boot,
         nvme,
+        mark: recorded.marks.nvme,
     })
 }
 
