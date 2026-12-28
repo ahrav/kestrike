@@ -3267,8 +3267,9 @@ fn control_a_shell_that_takes_nothing_ahead_of_a_start_fails_the_final_status_is
 /// The first backoff of [`slow_policy`], two and a half report periods.
 const SLOW_BACKOFF_US: u64 = 2 * STATUS_US + STATUS_US / 2;
 
-/// A policy whose every backoff is [`SLOW_BACKOFF_US`], inside the product's range of 1 s to 8 s, under
-/// which a shell rests with no child for longer than two report periods.
+/// A policy whose backoff behind an end that is not planned is [`SLOW_BACKOFF_US`] at every count of ends,
+/// inside the product's range of 1 s to 8 s, under which a shell rests behind such an end with no child
+/// for longer than two report periods.
 fn slow_policy() -> Policy {
     let terms = Terms {
         backoff_us: SLOW_BACKOFF_US,

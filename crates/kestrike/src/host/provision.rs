@@ -913,7 +913,8 @@ impl Provision {
         for (path, what, optional) in files {
             let named = crate::bind::opened_path(path, libc::O_PATH, 0);
             let held = named.and_then(|file| {
-                let numbers = file.metadata()?;
+                let opened = crate::bind::Opened::Named(path.as_os_str());
+                let numbers = opened.read("fstat", || file.metadata())?;
                 Ok((file, (numbers.dev(), numbers.ino()), what))
             });
             match held {

@@ -7,7 +7,9 @@
 //! `-EINVAL` that `ena_copy_customer_metrics` returns. The build rejects the
 //! install if the NVMe archive contains an undefined reference to
 //! `nvme_ctrlr_cmd_doorbell_buffer_config`, and requires that archive to
-//! define `spdk_nvme_kept_ctrlr_count`.
+//! define `spdk_nvme_kept_ctrlr_count`. It reads the ENA driver
+//! archive's symbols for the two marks that patches of the driver define, and
+//! refuses no install for them.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -26,81 +28,43 @@ use std::vec::Vec;
 /// major, minor and patch fields of `spdk/version.h`.
 pub const SPDK_VERSION: [&str; 3] = ["25", "5", "1"];
 
-/// The two SPDK modules the build asks `pkg-config` for, in the order
-/// [`Answers::module_dirs`] holds their library search paths.
+/// The two SPDK modules whose library search paths the build asks `pkg-config` for, in the order
+/// [`Answers::module_dirs`] holds them: the last two queries of `answer::BUILD`.
 pub const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
-/// SPDK's record of the system libraries its archives call.
-const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
-const DPDK_MODULE: &str = "libdpdk";
 
-/// The queries the build asks `pkg-config` of the install, in the order
-/// [`answers`] takes what each printed.
-pub const QUERIES: [&[&str]; 8] = [
-    &["--variable=libdir", DPDK_MODULE],
-    &["--variable=includedir", DPDK_MODULE],
-    &["--variable=prefix", DPDK_MODULE],
-    &["--cflags", DPDK_MODULE, SPDK_MODULES[0], SPDK_MODULES[1]],
-    &[
-        "--static",
-        "--libs",
-        SPDK_MODULES[0],
-        SPDK_MODULES[1],
-        SPDK_SYSTEM_MODULE,
-    ],
-    &["--static", "--libs", DPDK_MODULE],
-    &["--libs-only-L", SPDK_MODULES[0]],
-    &["--libs-only-L", SPDK_MODULES[1]],
-];
-
-/// What the build uses of the answers to [`QUERIES`].
+/// What the build uses of the answers to the eight queries of `answer::BUILD`, each as the words
+/// the reader of `native/answer.rs` gave: a word holds the bytes 0x21 to 0x7E without the
+/// backslash, so no field holds white space, an escape or a byte above ASCII.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answers {
-    /// The library directory as printed, without its final line feeds.
+    /// libdpdk's library directory.
     pub libdir: String,
-    /// The include root as printed, without its final line feeds: the value
-    /// `native/install.sh record` compares with the install's flags and with
-    /// its prefix.
+    /// The include root: the value `native/install.sh record` compares with the install's flags
+    /// and with its prefix.
     pub includedir: String,
-    /// The bytes the `prefix` query printed, which `select::digest_words`
-    /// and `select::record_directory` read.
-    pub prefix: Vec<u8>,
-    /// The install's compile flags, word by word.
+    /// The `prefix` variable of libdpdk's metadata, which `select::digest_words` and
+    /// `select::record_directory` read.
+    pub prefix: String,
+    /// The install's compile flags.
     pub cflags: Vec<String>,
-    pub spdk_libs: String,
-    /// libdpdk's static libraries as printed, without their final line
-    /// feeds, which `select::sanitizer` reads.
-    pub dpdk_libs: String,
+    /// SPDK's static libraries.
+    pub spdk_libs: Vec<String>,
+    /// libdpdk's static libraries, which `select::sanitizer` and [`link_plan`] read.
+    pub dpdk_libs: Vec<String>,
     /// The library search paths of each of [`SPDK_MODULES`].
-    pub module_dirs: [String; SPDK_MODULES.len()],
+    pub module_dirs: [Vec<String>; SPDK_MODULES.len()],
 }
 
-/// The values the build uses of what the eight [`QUERIES`] gave, each as the
-/// bytes its process printed or as the failure of that process. The include
-/// root and the prefix are the two values the prefix rule compares, so they
-/// are kept as printed, the include root without its final line feeds and
-/// the prefix as bytes. The libdir is one path as well and is kept as the
-/// include root is: printed with a space around it, it names another
-/// directory than the modules' search paths do, and the build's comparison
-/// of the two refuses the install. The flags are read by their words as
-/// `native/install.sh record` reads them in its shell: the words of the
-/// answer's first line, split at space and tab. A flag that holds any other
-/// white space, a no-break space among it, so stays one word for both, and a
-/// word on a later line is a flag for neither; `pkg-config` prints the flags
-/// on one line. libdpdk's libraries are kept as printed too, without their
-/// final line feeds, since `select::sanitizer` reads them as the shell's
-/// pattern does; SPDK's libraries and the modules' search paths are kept
-/// without the white space around them. The prefix names one path the build
-/// reads, the install's build record, and stays bytes: each of its two
-/// readers takes text that is no UTF-8 as no prefix. Every other answer
-/// names paths the build goes on to read, so it is taken as the text
-/// it is and refused where it is no UTF-8: a decoding that replaced a byte
-/// would name another path than the install's metadata does.
+/// The values the build uses of what the eight queries of `answer::BUILD` gave, in their order:
+/// `asked` holds each query's checked words, or its refusal. The reader gives a query of one
+/// value exactly one word, which is the library directory, the include root and the prefix; the
+/// flags, the libraries and the search paths are the words of their answers. Every holder of the
+/// build reads these words and splits no answer.
 ///
 /// # Errors
 ///
-/// The failure of the first query, in the order of [`QUERIES`], that failed
-/// or whose answer, the prefix's apart, is no UTF-8.
-pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String> {
+/// The refusal of the first query, in the order of `answer::BUILD`, that the reader refused.
+pub fn answers(asked: [Result<Vec<String>, String>; 8]) -> Result<Answers, String> {
     let [
         libdir,
         includedir,
@@ -110,45 +74,22 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
         dpdk_libs,
         nvme_dirs,
         env_dirs,
-    ] = printed;
-    let text = |query: usize, printed: Vec<u8>| {
-        String::from_utf8(printed).map_err(|_| {
-            std::format!(
-                "pkg-config {} printed bytes that are no UTF-8",
-                QUERIES[query].join(" ")
-            )
-        })
-    };
-    let whole =
-        |query, printed| Ok::<_, String>(text(query, printed)?.trim_end_matches('\n').to_string());
-    let trimmed = |query, printed| Ok::<_, String>(text(query, printed)?.trim().to_string());
-    let libdir = whole(0, libdir?)?;
-    let includedir = whole(1, includedir?)?;
-    let prefix = prefix?;
-    let cflags = text(3, cflags?)?
-        .split('\n')
-        .next()
-        .unwrap_or_default()
-        .split([' ', '\t'])
-        .filter(|word| !word.is_empty())
-        .map(ToString::to_string)
-        .collect();
+    ] = asked;
     Ok(Answers {
-        libdir,
-        includedir,
-        prefix,
-        cflags,
-        spdk_libs: trimmed(4, spdk_libs?)?,
-        dpdk_libs: whole(5, dpdk_libs?)?,
-        module_dirs: [trimmed(6, nvme_dirs?)?, trimmed(7, env_dirs?)?],
+        libdir: libdir?.concat(),
+        includedir: includedir?.concat(),
+        prefix: prefix?.concat(),
+        cflags: cflags?,
+        spdk_libs: spdk_libs?,
+        dpdk_libs: dpdk_libs?,
+        module_dirs: [nvme_dirs?, env_dirs?],
     })
 }
 
 /// Refuses an install one of whose [`SPDK_MODULES`] does not name `libdir`,
 /// libdpdk's, among its library search paths `module_dirs`: the plan links
 /// every archive from that one directory. A search path is a word that opens
-/// with `-L`, compared with `libdir` as a path, so a libdir printed with a
-/// space around it is another directory than the path without the space.
+/// with `-L`, compared with `libdir` as a path.
 ///
 /// # Errors
 ///
@@ -156,11 +97,11 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
 /// not name `libdir`.
 pub fn modules_link_from(
     libdir: &Path,
-    module_dirs: &[String; SPDK_MODULES.len()],
+    module_dirs: &[Vec<String>; SPDK_MODULES.len()],
 ) -> Result<(), String> {
     for (module, dirs) in SPDK_MODULES.iter().zip(module_dirs) {
         if !dirs
-            .split_whitespace()
+            .iter()
             .any(|dir| dir.strip_prefix("-L").map(Path::new) == Some(libdir))
         {
             return Err(std::format!(
@@ -184,8 +125,9 @@ pub struct LinkPlan {
     pub system: Vec<String>,
 }
 
-/// SPDK archives come from SPDK's static metadata `spdk` and DPDK archives
-/// from the whole-archive scope of libdpdk's static metadata `dpdk`. A DPDK
+/// SPDK archives come from SPDK's static libraries `spdk` and DPDK archives
+/// from the whole-archive scope of libdpdk's static libraries `dpdk`, each
+/// as the words of its answer. A DPDK
 /// library SPDK names outside that scope, or a DPDK library offered for
 /// dynamic linking, would bring a second DPDK copy into the link, so the plan
 /// names each DPDK library once, as a static archive from the install's
@@ -193,33 +135,29 @@ pub struct LinkPlan {
 /// ISA-L's, links plainly from the same libdir, by its file name. Under
 /// `sanitizer`, the `asan` system library an ASan install's metadata names
 /// is left out: the Rust sanitizer runtime the final link carries supplies
-/// it, and a second runtime would conflict with it. With no sanitizer, the
-/// plan refuses a `-lasan` among libdpdk's libraries outside the scope: the
-/// build selects its sanitizer from that text, where it finds the word
-/// between two spaces or at an end alone, and this plan splits the text at
-/// every white space, so the library would link beside shims compiled
-/// without the sanitizer. An `-lasan` that SPDK's libraries alone name
-/// links as a system library.
+/// it, and a second runtime would conflict with it. The build selects its
+/// sanitizer from the words of `dpdk` that this plan reads, so a `-lasan`
+/// among them stands under a sanitizer in every plan of the build; an
+/// `-lasan` that SPDK's libraries alone name links as a system library.
 ///
 /// # Errors
 ///
 /// Refuses a token in the whole-archive scope other than a search path or a
 /// `-l:lib<name>.a` archive of a library name, metadata that holds no
 /// archive in a whole-archive scope, whether the scope is absent or holds
-/// search paths alone, a `-lasan` among libdpdk's libraries with no
-/// `sanitizer`, a token [`classify`] does not recognize, a DPDK
+/// search paths alone, a token [`classify`] does not recognize, a DPDK
 /// library outside the scope, and an archive of the plan that is not a file
 /// in `libdir`.
 pub fn link_plan(
-    spdk: &str,
-    dpdk: &str,
+    spdk: &[String],
+    dpdk: &[String],
     libdir: &Path,
     sanitizer: Option<&str>,
 ) -> Result<LinkPlan, String> {
     let mut dpdk_archives = Vec::new();
     let mut outside = Vec::new();
     let mut whole = false;
-    for token in dpdk.split_whitespace() {
+    for token in dpdk.iter().map(String::as_str) {
         match token {
             "-Wl,--whole-archive" => whole = true,
             "-Wl,--no-whole-archive" => whole = false,
@@ -245,20 +183,10 @@ pub fn link_plan(
             "libdpdk's static metadata holds no archive in a whole-archive scope".to_string(),
         );
     }
-    // The check reads libdpdk's own tokens: the system libraries below hold
-    // `asan` once, whichever metadata names it.
-    if sanitizer.is_none() && outside.contains(&"-lasan") {
-        return Err(
-            "libdpdk's libraries name -lasan, and the link has no sanitizer; the build reads \
-             an ASan install by that word between two spaces or at an end of libdpdk's libraries"
-                .to_string(),
-        );
-    }
-
     let mut archives = Vec::new();
     let mut bundled = Vec::new();
     let mut system = Vec::new();
-    for token in spdk.split_whitespace().chain(outside) {
+    for token in spdk.iter().map(String::as_str).chain(outside) {
         match classify(token)? {
             Token::Ignored => {}
             Token::Spdk(lib) => archives.push(lib.to_string()),
@@ -457,6 +385,42 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
         )),
         Some((_, false)) => Ok(()),
     }
+}
+
+/// The archive of the ENA driver, by the name the link plan holds it under.
+pub const ENA_ARCHIVE: &str = "rte_net_ena";
+
+/// The symbol a patch of `native/patches` defines in the ENA driver's object beside the driver's
+/// two reads of extended statistics, `ena_xstats_get` and `ena_xstats_get_by_id`. An object built
+/// from that patch returns the error of a failed admin command from both reads and reads no value
+/// the command did not write. The reads are static functions that keep their names, so the mark
+/// is what tells the driver of this patch set from an earlier one in an archive's symbol table.
+/// It is a convention of the patch set and vouches for no object that defines the name by other
+/// means. A later change of the patched reads, or of the two copies they call, renames the mark,
+/// in the patch and here: an install built from the earlier text then reads as unmarked.
+pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
+
+/// The symbol a patch of `native/patches` defines in the ENA driver's object beside the reset
+/// of the driver's failed probe. An object built from that patch resets the device ahead of each
+/// free of memory whose address the device holds on a probe's error paths, and frees none of
+/// that memory behind a reset that did not complete. The patched functions are static or keep
+/// their names, so the mark is what tells such a driver from an earlier one in an archive's
+/// symbol table. It is a convention of the patch set, as [`ENA_STATISTICS_MARK`] is, and a later
+/// change of the probe's error paths renames it, in the patch and here.
+pub const ENA_PROBE_MARK: &str = "ena_probe_reset_before_free";
+
+/// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
+/// a record that defines `mark`, one of the two marks above: the name alone in the first field,
+/// with the type of a symbol a member defines. `U` is a member's reference to a symbol it does
+/// not define, and `w` and `v` are its weak references to one, which no member need define.
+pub fn ena_marked(symbols: &str, mark: &str) -> bool {
+    symbols.lines().any(|record| {
+        let mut fields = record.split_whitespace();
+        fields.next() == Some(mark)
+            && fields
+                .next()
+                .is_some_and(|kind| !["U", "w", "v"].contains(&kind))
+    })
 }
 
 /// The patch file that defines `sigbus_range_add` in SPDK's environment layer.

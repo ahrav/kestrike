@@ -10,7 +10,7 @@ use std::path::Path;
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
 use super::measure::handed_closed;
-use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables};
+use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables, with_shell};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};
@@ -25,7 +25,7 @@ pub(crate) fn fifo(path: &Path) {
 }
 
 pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
-    let mut whole = variables(&scratch.path().join("state"));
+    let mut whole = with_shell(variables(&scratch.path().join("state")), scratch);
     let workload = scratch.path().join("workload.json");
     std::fs::write(&workload, WORKLOAD).unwrap();
     let workload = workload.to_str().unwrap().to_owned();
@@ -1626,6 +1626,12 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
     ),
 ];
 
+const BEHIND: [(&str, &str); 3] = [
+    ("COMPARE", "whole or edges"),
+    ("ENDS", "saturation"),
+    ("CLOCK", super::binding::CLOCK_WORDS),
+];
+
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
 #[test]
 fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
@@ -1637,9 +1643,18 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
             Some(&named[..end.unwrap_or(named.len())])
         })
         .collect();
-    assert_eq!(listed, EMPTIED.map(|(name, _)| name));
+    let read: Vec<&str> = EMPTIED.iter().map(|(name, _)| *name).collect();
+    let behind: Vec<&str> = BEHIND.iter().map(|(name, _)| *name).collect();
+    assert_eq!(listed, [read, behind].concat());
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
+    for (at, (first, rule)) in BEHIND.into_iter().enumerate() {
+        let emptied: Vec<(&str, &str)> = (listed[EMPTIED.len() + at..].iter())
+            .map(|name| (*name, ""))
+            .collect();
+        let refused = format!("KESTRIKE_CELL_{first}: : {rule}");
+        assert_eq!(refusal(&whole, &emptied), Some(refused), "{first}");
+    }
     for (at, (first, rule)) in EMPTIED.into_iter().enumerate() {
         let emptied: Vec<(&str, &str)> = listed[at..].iter().map(|name| (*name, "")).collect();
         let changed = given(&whole, &emptied);

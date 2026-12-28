@@ -1006,6 +1006,172 @@ fn a_new_loop_retires_the_displaced_volume_once_the_store_answers_its_read() {
 }
 
 #[test]
+fn a_displaced_volume_behind_a_listed_disk_whose_record_never_reads_is_retired_on_the_second_survey()
+ {
+    for reach in SINGLE {
+        let (mut cell, own) = displaced(reach);
+        let mut listed = cell.fixture.listing.as_ref().unwrap().disks.clone();
+        let ahead = disk(5, "vol-a0", NEEDED, reach);
+        listed.push(ahead);
+        offer(&mut cell, &listed);
+        let first = cell.fixture.listing.as_ref().unwrap().disks[0];
+        assert_eq!(first.volume, ahead.volume, "premise: it is read first");
+        cell.faults.borrow_mut().unread = Some(Key::Volume(ahead.volume));
+        ticks(&mut cell, 2);
+        assert!(retired(&cell, own), "{reach:?}");
+        ticks(&mut cell, 1);
+        let from = cell.fixture.world.events().len();
+        ticks(&mut cell, 3);
+        let events = &cell.fixture.world.events()[from..];
+        let read = |event: &&Event| **event == Event::Read(Key::Volume(own));
+        let reads = events.iter().filter(read).count();
+        assert!(reach != Reach::Instance || reads == 0, "{reads} reads");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_pass_reads_a_listed_disk_s_record_once_while_a_shard_that_another_record_names_is_unread() {
+    for reach in SINGLE {
+        let (mut cell, own) = displaced(reach);
+        let free = cell.fixture.listing.as_ref().unwrap().disks[2].volume;
+        let from = cell.fixture.world.events().len();
+        cell.faults.borrow_mut().unread = Some(Key::Shard(id(1)));
+        ticks(&mut cell, 3);
+        assert!(!retired(&cell, own), "{reach:?}");
+        let events = &cell.fixture.world.events()[from..];
+        let read = |event: &&Event| **event == Event::Read(Key::Volume(free));
+        assert_eq!(events.iter().filter(read).count(), 1, "{reach:?}");
+        cell.faults.borrow_mut().unread = None;
+        ticks(&mut cell, 1);
+        assert!(retired(&cell, own), "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_pass_stays_open_while_the_shard_that_its_last_answer_names_is_unread() {
+    for reach in SINGLE {
+        let (mut cell, own) = displaced(reach);
+        cell.faults.borrow_mut().unread = Some(Key::Volume(own));
+        ticks(&mut cell, 1);
+        cell.faults.borrow_mut().unread = Some(Key::Shard(id(1)));
+        ticks(&mut cell, 1);
+        assert!(!retired(&cell, own), "{reach:?}");
+        cell.faults.borrow_mut().unread = None;
+        ticks(&mut cell, 1);
+        assert!(retired(&cell, own), "{reach:?}");
+        cell.clean();
+    }
+}
+
+fn two_free_disks(reach: Reach) -> (Cell, [DiskEntry; 2]) {
+    let mut cell = cell_of(&[reach]);
+    let free = [
+        disk(4, "vol-0b1", NEEDED, reach),
+        disk(5, "vol-0c1", NEEDED, reach),
+    ];
+    offer(&mut cell, &[own_disk(1, reach), free[0], free[1]]);
+    (cell, free)
+}
+
+#[test]
+fn a_survey_at_open_reads_no_listed_disk_s_record_behind_the_first_that_fails() {
+    for reach in SINGLE {
+        let (mut cell, [lower, higher]) = two_free_disks(reach);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        cell.faults.borrow_mut().unread = Some(Key::Volume(lower.volume));
+        cell.run_until(8, |cell| receipt(cell, 1).is_some());
+        let seen = cell.fixture.world.events().len();
+        ticks(&mut cell, 1);
+        let events = &cell.fixture.world.events()[seen..];
+        let read = |event: &&Event| **event == Event::Read(Key::Volume(higher.volume));
+        assert_eq!(events.iter().filter(read).count(), 0, "{reach:?}");
+        assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Open, "{reach:?}");
+        ticks(&mut cell, 1);
+        let events = &cell.fixture.world.events()[seen..];
+        assert_eq!(events.iter().filter(read).count(), 1, "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_create_whose_answer_is_lost_keeps_its_disk_once_a_lower_free_disk_reads() {
+    for reach in SINGLE {
+        let (mut cell, [lower, higher]) = two_free_disks(reach);
+        cell.faults.borrow_mut().unread = Some(Key::Volume(lower.volume));
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        let from = cell.faults.borrow().effects();
+        let mut faults = cell.faults.borrow_mut();
+        faults.survives = true;
+        faults.at = Some((from + 2, Arm::Timeout { commit: true }));
+        drop(faults);
+        for _ in 0..20 {
+            cell.tick();
+            if record_of(&cell, higher.volume).is_some() {
+                cell.faults.borrow_mut().unread = None;
+            }
+        }
+        let made = Site::Write(Key::Volume(higher.volume));
+        assert_eq!(written_sites(&cell, from)[2], made, "{reach:?}: premise");
+        moved_to(&cell, 1, &higher, FIRST + 1);
+        assert_eq!(record_of(&cell, lower.volume), None, "{reach:?}");
+        assert_eq!(cell.restarts, 0, "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_changed_active_volume_starts_a_pass_while_one_is_open() {
+    let reach = Reach::Instance;
+    let mut cell = cell_of(&[reach, Reach::Shared]);
+    let [own, first, second] = [
+        own_disk(1, reach),
+        disk(4, "vol-0b1", NEEDED, reach),
+        disk(5, "vol-0b2", NEEDED, reach),
+    ];
+    let unread = Key::Volume(named("vol-0f1"));
+    offer(
+        &mut cell,
+        &[own, first, second, disk(6, "vol-0f1", NEEDED, reach)],
+    );
+    let mut other = Cell::open(
+        &cell.fixture,
+        &cell.faults,
+        &cell.hook,
+        &cell.after,
+        &cell.bounds,
+    );
+    std::mem::swap(&mut cell.zone, &mut other);
+    cell.faults.borrow_mut().unread = Some(unread);
+    for _ in 0..4 {
+        cell.survey();
+    }
+    cell.faults.borrow_mut().unread = None;
+    std::mem::swap(&mut cell.zone, &mut other);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    cell.run_until(16, |cell| retired(cell, own.volume));
+    assert_eq!(cell.shard(1).active, first.volume, "premise");
+    cell.lose(4);
+    cell.run_until(24, |cell| {
+        record_of(cell, second.volume).is_some_and(|held| !held.events.is_empty())
+    });
+    let from = cell.faults.borrow().effects();
+    cell.faults.borrow_mut().at = Some((from + 2, Arm::Timeout { commit: false }));
+    ticks(&mut cell, 1);
+    assert_eq!((cell.shard(1).active, cell.restarts), (second.volume, 1));
+    assert!(!retired(&cell, first.volume), "premise: it is owed");
+    cell.zone = other;
+    cell.faults.borrow_mut().unread = Some(unread);
+    ticks(&mut cell, 2);
+    assert!(retired(&cell, first.volume));
+    cell.clean();
+}
+
+#[test]
 fn the_displaced_volume_s_retirement_waits_while_the_next_receipt_reads_issued() {
     for reach in SINGLE {
         let (mut cell, own) = displaced(reach);
@@ -2393,5 +2559,140 @@ fn a_loss_at_the_last_generation_reads_exhausted_and_no_tick_writes() {
         let claimed = reconciler(cell.store()).claim(&gate, id(1), &evidence);
         assert_eq!(claimed.err(), Some(ReconcileError::Exhausted), "{reach:?}");
         assert_eq!(single_commits(&cell, 1), written, "{reach:?}");
+    }
+}
+
+fn shard_commits(cell: &Cell) -> usize {
+    cell.store().0.borrow().commit_count(&Key::Shard(id(1)))
+}
+
+fn held_errors(cell: &Cell) -> u32 {
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
+    cell.zone.telemetry.events.errors[slot(STEP_ERRORS, StepError::Held)]
+}
+
+fn write_in_flight(cell: &Cell, to: VolumeId) {
+    use crate::storage::store::sim::{AsReconciler, Point, hooked};
+    let armed = cell.store().clone();
+    let parks = move || armed.schedule(Arm::Hold);
+    let hook = hooked(cell.store(), Key::Shard(id(1)), Point::BeforeWrite, parks);
+    let client = Client::open(AsReconciler(hook), MemLog::default()).unwrap();
+    let parked = Reconciler::new(client).supersede(&StandbyGate::qualified(), id(1), to);
+    let unknown = ReconcileError::Store(crate::storage::store::StoreError::Unknown);
+    assert_eq!(parked.map(drop), Err(unknown), "premise");
+}
+
+fn refused_in_flight(cell: &Cell) {
+    use crate::storage::store::{Outcome as Written, Refusal};
+    let landed = cell.store().release();
+    assert_eq!(landed, [Written::NotCommitted(Refusal::Condition)]);
+}
+
+fn held_row(cell: &mut Cell) {
+    let held = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
+    assert_eq!(row(&cell.survey(), 1), held);
+}
+
+#[test]
+fn a_hold_that_the_claim_latches_at_created_refuses_a_shard_write_in_flight_and_is_barred_once() {
+    let (mut cell, [own, first, _]) = created(Reach::Attached);
+    write_in_flight(&cell, first.volume);
+    impair_neighbor(&mut cell);
+    let before = shard_commits(&cell);
+    let outcomes = cell.tick().1;
+    let held = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (held.held, held.phase),
+        (true, Phase::Created(first.volume))
+    );
+    let decided = Replaced::Decided(Decision::Hold(Some(held.request)));
+    let waits = [(Verdict::Wait(Reason::Held), Some(decided))];
+    assert_eq!(steps_of(&outcomes, 1), waits);
+    assert_eq!(shard_commits(&cell), before + 1, "the barrier");
+    refused_in_flight(&cell);
+    ticks(&mut cell, 3);
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "a barrier the loop saw land"
+    );
+    assert_eq!(cell.shard(1).active, own.volume);
+    held_row(&mut cell);
+    cell.clean();
+}
+
+#[test]
+fn a_loop_repeats_the_barrier_of_a_hold_at_created_until_it_sees_it_land() {
+    let (mut cell, [own, first, _]) = created(Reach::Attached);
+    write_in_flight(&cell, first.volume);
+    impair_neighbor(&mut cell);
+    let before = shard_commits(&cell);
+    cell.faults.borrow_mut().unwritten.push(Key::Shard(id(1)));
+    let outcomes = cell.tick().1;
+    let unknown = [(Verdict::Wait(Reason::Unknown), None)];
+    assert_eq!(steps_of(&outcomes, 1), unknown, "a hold with no barrier");
+    let held = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (held.held, held.phase),
+        (true, Phase::Created(first.volume))
+    );
+    cell.restart();
+    cell.tick();
+    assert!(cell.zone.hold_barred.is_empty(), "a lost write-back");
+    assert_eq!(shard_commits(&cell), before);
+    cell.faults.borrow_mut().unwritten.clear();
+    cell.tick();
+    assert_eq!(shard_commits(&cell), before + 1, "the barrier lands");
+    refused_in_flight(&cell);
+    ticks(&mut cell, 3);
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "a barrier the loop saw land"
+    );
+    cell.restart();
+    ticks(&mut cell, 3);
+    assert_eq!(shard_commits(&cell), before + 2, "a loop with empty memory");
+    assert_eq!(cell.shard(1).active, own.volume);
+    held_row(&mut cell);
+    cell.clean();
+}
+
+#[test]
+fn a_hold_at_created_whose_write_back_loses_to_the_shard_write_in_flight_is_lost_by_name() {
+    use crate::storage::store::Outcome as Written;
+    for (case, left) in [("the claim's latch", false), ("the barrier pass", true)] {
+        let (mut cell, [_, first, _]) = created(Reach::Attached);
+        write_in_flight(&cell, first.volume);
+        impair_neighbor(&mut cell);
+        if left {
+            rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), |receipt| Receipt {
+                held: true,
+                ..receipt
+            });
+        }
+        let released = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (seen, store) = (released.clone(), cell.store().clone());
+        let lands: Box<dyn FnOnce()> = Box::new(move || seen.borrow_mut().extend(store.release()));
+        *cell.hook.borrow_mut() = Some((Key::Shard(id(1)), lands));
+        let counted = held_errors(&cell);
+        let outcomes = cell.tick().1;
+        assert!(
+            matches!(released.borrow()[..], [Written::Committed(_)]),
+            "{case}: the write in flight commits ahead of the write-back"
+        );
+        moved_to(&cell, 1, &first, FIRST + 1);
+        assert!(receipt(&cell, 1).unwrap().held, "{case}");
+        let lost = (Verdict::Alarm(Reason::Step(ReconcileError::HoldLost)), None);
+        assert!(
+            steps_of(&outcomes, 1).contains(&lost),
+            "{case}: {outcomes:?}"
+        );
+        assert_eq!(held_errors(&cell), counted + 1, "{case}: counted once");
+        assert!(cell.zone.hold_barred.is_empty(), "{case}");
+        let outcomes = cell.tick().1;
+        assert!(!steps_of(&outcomes, 1).contains(&lost), "{case}");
+        assert_eq!(held_errors(&cell), counted + 1, "{case}");
     }
 }

@@ -20,9 +20,8 @@
 //!   `kestrike::bind`), and the agent seals a host report each second into the file `report` of the state
 //!   directory. Where the read or the construction refuses, the shell says
 //!   `kestrike-owner: supervise: agent none: CLASS` once on standard error, builds no agent and
-//!   supervises as it does with one. Every end is
-//!   followed by the next start,
-//!   behind the policy's backoff, but two: a
+//!   supervises as it does with one. Every end is followed by the next start,
+//!   behind the policy's backoff, or with no wait behind a planned end of a run of 50 s or longer, but two: a
 //!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
 //!   operator's. A child runs the executable that stands at this executable's path at that start. The shell

@@ -43,9 +43,14 @@ use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
 mod boot_mark;
+mod host_counts;
+mod interrupted_notify;
 mod judged_directory;
 mod kept_log;
+mod level;
+mod record_bound;
 mod two_mounts;
+mod unlocked_check;
 mod unread_causes;
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
@@ -61,6 +66,7 @@ const UNGUARDED: &str =
 const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
 const STALLED: &str = "native::hosted_tests::a_ready_line_its_stream_does_not_take_leaves_ready_unreported_and_the_start_releases";
 const UNFLUSHED: &str = "native::hosted_tests::a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_start_releases";
+const CUT: &str = "native::hosted_tests::a_ready_line_cut_short_of_its_line_feed_leaves_ready_unreported_and_the_start_releases";
 const UNSAID: &str =
     "native::hosted_tests::an_untold_start_ends_and_exits_while_its_error_stream_takes_no_line";
 const UNPUBLISHED: &str = "native::hosted_tests::an_unpublished_ready_ends_and_exits_while_the_error_stream_takes_no_line";
@@ -2240,9 +2246,9 @@ fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_atte
     });
 }
 
-/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
+/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read or for a host posture that its words do not admit, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
 ///
-/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed.
+/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed. Its row of the host posture rejects a start that classes the posture's refusal with the starts that entered native initialization: that start asks for the function's stop, finds bus mastering on and does not return.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2264,24 +2270,33 @@ fn a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_
         let rows = [
             // A refusal that belongs to no stage: the core cannot be read.
             (
+                false,
                 (None, Some(Plant::Coreless)),
                 vec![free(10), free(10)],
                 "unstarted",
             ),
+            // Another refusal that belongs to no stage: the host stands in the physical-address posture, and the start's words do not admit it.
+            (true, (None, None), vec![free(10), free(10)], "unstarted"),
             (
+                false,
                 (Some(Stage::Arena), None),
                 vec![free(10), free(10)],
                 "Arena",
             ),
             (
+                false,
                 unconfigured,
                 vec![free(10), free(9), free(9), free(10)],
                 "Environment",
             ),
         ];
-        for (script, counts, failed) in rows {
+        for (physical, script, counts, failed) in rows {
             let state = scratch("unprobed");
-            let shown = run_start("start-fail", &state, UNROUTED, script, &counts, true);
+            let scene = Scene {
+                physical,
+                ..Scene::default()
+            };
+            let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
             assert!(!shown.ok && !shown.reported, "{failed}");
             assert_eq!(failed_and_held(&state), [failed, "none", "false"]);
             assert_eq!(shown.clears, 0, "{failed}: nothing was probed");
@@ -2583,18 +2598,21 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
     }
 }
 
-/// The words' engine budget is the start's: a stage whose charge passes
-/// it refuses with its typed error, the one release runs to its end, and
-/// the start ends otherwise than at 0. The same words with the fixture's
-/// budget come up.
+/// The words' engine budget is the start's, and the whole of what the start
+/// charges is held against it at load: a budget that holds the completion
+/// table's entries and no byte more, so that the arena's stage would make
+/// the first charge past it, refuses the start as the configuration's,
+/// naming the arena's backing as the first part past the limit. No stage is
+/// called, the end record reads `unstarted`, and the start ends otherwise
+/// than at 0. The same words with the fixture's budget pass the checks.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
+fn a_words_budget_that_holds_the_entries_alone_is_refused_at_load_with_no_stage_called() {
     let state = scratch("budget");
-    // The least budget that passes the configuration's checks holds the completion table's entries and no byte more, so the arena's stage makes the first charge past it.
+    // The budget holds the completion table's entries and no byte more, so the arena's stage would make the first charge past it.
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
     let checked = roomy.hosted(&credential()).validate();
     let (_, charged) = checked.expect("the fixture's words pass").table();
@@ -2613,13 +2631,23 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let two = [free(10), free(10)];
     let shown = run_in(kind, &start, &held(&state), (None, None), &two, true);
     assert!(!shown.ok && !shown.reported);
+    assert_eq!(shown.reads, [(0, 0), (0, 0)], "no stage called");
     let end = record(&state, "end");
     let facts =
         ["ready", "failed", "held", "arena", "share", "second", "ok"].map(|key| value(&end, key));
     let expected = [
-        "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
+        "false",
+        "unstarted",
+        "none",
+        "unasked",
+        "unasked",
+        "unasked",
+        "false",
     ];
     assert_eq!(facts, expected);
+    let refusal = format!("EngineBudgetExceeded {{ limit: {entries}, used: {entries}, ");
+    let named = |line: &String| line.contains(&refusal) && line.contains("part: \"arena backing\"");
+    assert!(shown.said.iter().any(named), "{:?}", shown.said);
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -2835,6 +2863,42 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         "its gets may hold 16 receive buffers for each of the `--slots` at once: 32",
         "here, 524,288 bytes of the nine pages",
         "that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at",
+    ] {
+        assert!(page.contains(stated), "the page states: {stated}");
+    }
+    // A session of an owner planned under a stated rate: 80 slots, as the sizing page's own case builds them
+    // from the plan. The client's boxes follow its slots, 16 for each, so the 80 take 1,280 data buffers, which
+    // a receive pool of 1,880 holds beside the reserve of 600, and not those of an 81st slot. A client whose
+    // boxes stayed at the page's 32 would hold 2 of the 80 in flight.
+    let session = 80_u32;
+    let wide = Start {
+        slots: session,
+        ..start.clone()
+    };
+    let boxes = wide.hosted(&credential()).clients[0].fetch.boxes;
+    assert_eq!(boxes, session * 16, "a session's slots times the window");
+    let held = |slots: u32, receive: u32| {
+        let words = Start {
+            slots,
+            ..start.clone()
+        };
+        let hosted = words.hosted(&credential());
+        crate::net::driver::boxes_fit(&hosted.clients, receive - start.reserve)
+    };
+    assert!(
+        held(80, 1_880) && !held(81, 1_880) && !held(80, 1_879),
+        "a pool of 1,880 receive buffers holds the boxes of 80 slots and no more"
+    );
+    assert_eq!(
+        (1_880_u64 * 16_384, 1_024_u64 * 16_384),
+        (30_801_920, 16_777_216)
+    );
+    for stated in [
+        "on a driver that keeps 192 commands, 64 of them a client's gets. A client",
+        "buffers, whatever the owner offers. So `--slots 80` takes 1,280, which",
+        "`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and",
+        "not an 81st slot: 30,801,920 bytes of receive buffers where the pools above",
+        "hold 16,777,216. A client that keeps `--slots 2` under such an owner holds",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
@@ -3663,6 +3727,7 @@ fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() 
 #[test]
 fn the_free_hugepages_are_read_for_each_page_size() {
     let root = scratch("hugepages");
+    crate::bind::STAND_IN_TYPE.set(Some(host_counts::sysfs));
     let pool = |name: &str, count: &str| {
         std::fs::create_dir(root.join(name)).unwrap();
         std::fs::write(root.join(name).join("free_hugepages"), count).unwrap();
@@ -3681,6 +3746,7 @@ fn the_free_hugepages_are_read_for_each_page_size() {
     std::fs::create_dir(root.join("other")).unwrap();
     assert_eq!(free_hugepages(&root), None, "an entry that is no pool");
     assert_eq!(free_hugepages(&root.join("absent")), None);
+    crate::bind::STAND_IN_TYPE.set(None);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -5037,6 +5103,7 @@ fn a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_o
 /// because another guard of the process stands, ends at 1 ahead of its
 /// first count and gives its lock back: the state directory's lock has no
 /// holder behind it.
+/// The state directory lock remains available even if the refusal write blocks.
 #[test]
 fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     crate::exact_child::run(UNGUARDED, DEADLINE, || {
@@ -5044,8 +5111,11 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         let standing = Serving::try_installed().expect("the case's own guard");
         let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
         let listener = Rc::clone(&heard);
+        let locked = state.clone();
         super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
-            listener.borrow_mut().push(line.to_owned());
+            let free = OwnerLock::acquire(&locked).map(drop);
+            let free = free.map_err(|error| error.kind());
+            listener.borrow_mut().push((line.to_owned(), free));
         })));
         let read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
         let Served { status, lines, .. } = serve_guarded(&state, read, None);
@@ -5055,8 +5125,11 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(
             *heard.borrow(),
-            ["the stop signals: one serving loop owns SIGTERM at a time"],
-            "the refusal names the guard's signals, of which the install can refuse each"
+            [(
+                "the stop signals: one serving loop owns SIGTERM at a time".to_owned(),
+                Ok(())
+            )],
+            "the refusal names the guard's signals, of which the install can refuse each, and the lock is free where its line is written"
         );
         assert!(
             !state.join("end").exists(),
@@ -5173,6 +5246,29 @@ impl std::io::Write for Unflushed {
     }
 }
 
+/// `Cut` accepts all but the last byte of the first write and blocks in
+/// the second.
+struct Cut(Taken);
+
+impl std::io::Write for Cut {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut taken = self.0.lock().unwrap();
+        if taken.is_empty() {
+            let short = bytes.len() - 1;
+            taken.push((bytes[..short].to_vec(), false));
+            return Ok(short);
+        }
+        drop(taken);
+        loop {
+            std::thread::park();
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A start's scripted counts, which the case keeps while the start's two threads read them.
 type Scripted = Arc<Mutex<VecDeque<Option<Free>>>>;
 
@@ -5212,6 +5308,17 @@ fn manager(state: &Path) -> (UnixDatagram, String) {
 /// program waits on a stream for that line.
 const UNSTOPPED: Duration = Duration::from_secs(20);
 
+/// A start waits two seconds for stalled output, including a blocked flush.
+const STREAM_WAIT: Duration = Duration::from_secs(2);
+
+/// The bounds assume one stalled-stream wait.
+fn held_to_the_stream_wait(waited: Duration) {
+    assert!(
+        waited >= STREAM_WAIT && waited < 2 * STREAM_WAIT,
+        "the start returned in {waited:?}, and the bounds are its wait on a stream of {STREAM_WAIT:?} and twice that wait"
+    );
+}
+
 /// A served start whose ready line does not go out whole over `out`, with
 /// no stop sent: the start tells the manager nothing and waits for no
 /// stop. Inside [`UNSTOPPED`] its release has run to its end, its end
@@ -5220,12 +5327,14 @@ const UNSTOPPED: Duration = Duration::from_secs(20);
 /// and this one waits for its status, so a start that waited for a stop
 /// fails the case at that bound. No thread of the case sends a signal, so
 /// none reaches the process behind the start's guard.
+/// The elapsed-time bounds assume one stalled-stream wait.
 fn unreported_at_the_ready_line(name: &str, out: Stream) {
     let state = scratch(name);
     let (manager, socket) = manager(&state);
     let (err, said) = Kept::over(&state);
     let (returned, start) = mpsc::channel();
     let served = state.clone();
+    let began = Instant::now();
     let thread = std::thread::spawn(move || {
         let counts = served_counts();
         let read = scripted(&counts);
@@ -5236,9 +5345,12 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
     });
     let (status, unread) = match start.recv_timeout(UNSTOPPED) {
         Ok(ended) => ended,
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "no stop was sent, and the start has not released and returned inside {UNSTOPPED:?}"
-        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = std::fs::remove_dir_all(&state);
+            panic!(
+                "no stop was sent, and the start has not released and returned inside {UNSTOPPED:?}"
+            )
+        }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             let panicked = thread
                 .join()
@@ -5246,6 +5358,7 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
             std::panic::resume_unwind(panicked)
         }
     };
+    let waited = began.elapsed();
     thread.join().expect("the start's thread ended");
     assert!(!Serving::requested(), "the premise: no stop was asked for");
     assert_eq!(status, 1);
@@ -5261,6 +5374,7 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
     assert!(said[0].0.starts_with(unreported), "{said:?}");
     assert!(said.iter().all(|(_, stood)| *stood), "{said:?}");
     let _ = std::fs::remove_dir_all(&state);
+    held_to_the_stream_wait(waited);
 }
 
 /// In a process of its own, a served start whose output stream takes no
@@ -5298,6 +5412,25 @@ fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_star
         assert_eq!(lines.len(), 1, "the ready line and no end line: {lines:?}");
         let ready = format!("READY format=1 word=serve run={RUN} first=");
         assert!(lines[0].0.starts_with(&ready), "{lines:?}");
+    });
+}
+
+/// The stream must accept the `READY` line's terminating line feed for the
+/// start to report readiness.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_ready_line_cut_short_of_its_line_feed_leaves_ready_unreported_and_the_start_releases() {
+    crate::exact_child::run(CUT, DEADLINE, || {
+        let taken = Taken::default();
+        unreported_at_the_ready_line("cut", Box::new(Cut(Arc::clone(&taken))));
+        let taken = taken.lock().unwrap();
+        assert_eq!(taken.len(), 1, "one short write");
+        let part = String::from_utf8_lossy(&taken[0].0);
+        let ready = format!("READY format=1 word=serve run={RUN} first=");
+        assert!(part.starts_with(&ready) && !part.contains('\n'), "{part}");
     });
 }
 
@@ -5898,6 +6031,7 @@ fn a_lines_helper_s_handle_is_kept_from_its_start_and_no_call_joins_a_helper_ins
 /// refuses the record; otherwise the notify socket is one nothing is bound
 /// to. The end line waits behind the error stream's lines, so the output
 /// stream holds the ready line of a published ready and nothing else.
+/// The elapsed-time bounds assume one stalled-stream wait.
 fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
     let state = scratch(name);
     if unpublished {
@@ -5911,7 +6045,9 @@ fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
     let read = scripted(&counts);
     let err: Stream = Box::new(err);
     let swept = Box::new(std::io::sink());
+    let began = Instant::now();
     let status = serve_over(&state, read, notify, Streams { out, err, swept });
+    let waited = began.elapsed();
     assert_eq!(status, 1);
     let unread = counts.lock().unwrap().len();
     assert_eq!(unread, 0, "the release ran to the third count");
@@ -5921,6 +6057,7 @@ fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
     assert!(printed.iter().all(|(line, _)| line.starts_with("READY ")));
     assert!(full(&probe), "the error stream took no byte of a line");
     let _ = std::fs::remove_dir_all(&state);
+    held_to_the_stream_wait(waited);
 }
 
 /// In a process of its own, a served start that cannot tell the service
@@ -6469,11 +6606,11 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
 }
 
 /// The value of `failed` in the end record of a `serve` over the cases'
-/// words with `budget` as its engine budget, whatever its counts read.
-fn failed_under(budget: usize) -> String {
+/// words with `changed` among them, whatever its counts read, and the
+/// start's lines for the error stream.
+fn failed_with(changed: &[(&str, &str)]) -> (String, Vec<String>) {
     let state = scratch("funded");
-    let budget = budget.to_string();
-    let (kind, start) = start_with("serve", &state, ROUTED, &[("--engine-bytes", &budget)]);
+    let (kind, start) = start_with("serve", &state, ROUTED, changed);
     let given = Given {
         kind,
         words: &start,
@@ -6485,45 +6622,88 @@ fn failed_under(budget: usize) -> String {
     let read = reader(|| free(10));
     let (_bound, lock) = Bound::locked();
     let prepare = |_: &Process| Hooks::default();
-    let _ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
+    let ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
-    failed
+    (failed, ran.unsaid)
 }
 
-/// The words' budget holds the program's own client behind the stages:
-/// the release board, the source slots, the routes and the driver with its
-/// engine client charge it too. The least budget that takes a start
-/// behind the bring-up's stages fails it at the runtime's `Memory` stage,
-/// the budget one byte below the least that comes up fails it at
-/// `Driver`, and the bytes between the two, the client's whole charge,
-/// stay below 64 KiB for the cases' eight source buffers.
+/// [`failed_with`] for `budget` as the words' engine budget.
+fn failed_under(budget: usize) -> (String, Vec<String>) {
+    failed_with(&[("--engine-bytes", &budget.to_string())])
+}
+
+/// A start that a stage of the runtime's own refuses reads that stage in
+/// its end record. With the whole held at load a short budget does not
+/// reach those stages, so the case takes a refusal the checks do not
+/// hold: two request slots ask for more fetch boxes than the receive
+/// pool's data capacity, which the request driver's build refuses as
+/// `Boxes` behind the checks. The end record's `failed` reads `Driver`,
+/// by its written name.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runtime_s_own_stages() {
-    // The least budget whose start's `failed` meets `met`, which holds for every larger budget too.
-    let least = |met: &dyn Fn(&str) -> bool| {
-        let (mut low, mut high) = (1_usize, 1 << 24);
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if met(&failed_under(mid)) {
-                high = mid;
-            } else {
-                low = mid + 1;
-            }
-        }
-        low
-    };
-    let stages = least(&|failed| ["Memory", "Driver", "none"].contains(&failed));
-    let whole = least(&|failed| failed == "none");
-    assert_eq!(failed_under(stages), "Memory", "a budget of {stages}");
-    assert_eq!(
-        failed_under(whole - 1),
-        "Driver",
-        "a budget of {}",
+fn a_start_the_driver_s_build_refuses_for_its_fetch_boxes_reads_driver_in_its_end_record() {
+    let (failed, said) = failed_with(&[("--slots", "2")]);
+    assert_eq!(failed, "Driver", "{said:?}");
+    let boxes = |line: &String| line.contains("Boxes");
+    assert!(said.iter().any(boxes), "{said:?}");
+}
+
+/// The words' budget holds the program's own client behind the stages:
+/// the release board, the polling side's storage, the source slots, the
+/// routes and the driver with its engine client charge it too, and the
+/// whole is held at load. The whole is measured: the budget's own count
+/// where a start of the words' configuration returns under the words' own
+/// roomy budget, which each constructor debits. The public sum of that
+/// configuration equals it, the program started with it as its engine
+/// budget comes up, and the budget one byte below it is refused as the
+/// configuration's, naming the upload core, the last charge of the
+/// runtime's `Driver` stage. A budget of exactly what the entries and the
+/// bring-up's stages charge is refused the same way, with no stage called:
+/// the limit holds those bytes, and the release board, the first charge of
+/// the runtime's `Memory` stage, is the first part past it. The bytes
+/// between the two budgets, the client's whole charge, stay below 64 KiB
+/// for the cases' eight source buffers.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_is_refused_at_load() {
+    // What the entries and the bring-up's stages charge: the entries by the configuration's own debit, and the stages by the bring-up cases' own figures for the same dataplane and its one peer.
+    let state = scratch("staged");
+    let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
+    let hosted = roomy.hosted(&credential());
+    let sum = hosted.engine_bytes_needed();
+    // The whole, measured apart from the sum: what the words' configuration has charged its budget where its start returns, under the words' own budget and over the scripted stages the program's starts run over.
+    let quiet = |_: &bringup_tests::Script| -> Box<dyn FnMut(u64)> { Box::new(|_| {}) };
+    let latch = bringup_tests::process_latch();
+    let measured = bringup_tests::hosted_start(hosted.clone(), latch, quiet);
+    let measured = measured.expect("the words' configuration starts under its own budget");
+    let whole = measured.charged();
+    measured.stop();
+    assert_eq!(sum, Ok(whole), "the public sum is what the start charges");
+    let (_, charged) = (hosted.validate())
+        .expect("the fixture's words pass")
+        .table();
+    let stages = charged.budget.used() + bringup_tests::charges(1).iter().sum::<usize>();
+    let _ = std::fs::remove_dir_all(&state);
+    let (failed, said) = failed_under(whole);
+    assert_eq!(failed, "none", "a budget of {whole}: {said:?}");
+    let (failed, said) = failed_under(stages);
+    assert_eq!(failed, "unstarted", "a budget of {stages}");
+    let refusal = format!("EngineBudgetExceeded {{ limit: {stages}, used: {stages}, ");
+    let named = |line: &String| line.contains(&refusal) && line.contains("part: \"release board\"");
+    assert!(said.iter().any(named), "a budget of {stages}: {said:?}");
+    let (failed, said) = failed_under(whole - 1);
+    assert_eq!(failed, "unstarted", "a budget of {}", whole - 1);
+    let named = |line: &String| line.contains("part: \"upload core\"");
+    assert!(
+        said.iter().any(named),
+        "a budget of {}: {said:?}",
         whole - 1
     );
     let client = whole - stages;

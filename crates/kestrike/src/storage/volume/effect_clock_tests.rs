@@ -1,6 +1,5 @@
-//! A GET admission, a reply admission, the write command of a fill, and a raw read's request and
-//! first command are each admitted on a serving-clock reading taken for it, not on the owner's
-//! latest deadline sample.
+//! FRESH-AT-EFFECT: the owner takes a fresh serving-clock reading for each device command and each reply.
+//! The owner uses its latest deadline sample for GET admission, a raw read's request, the gate of a read's verifying step, fill progress, and the receive that stages bytes.
 //!
 //! No test here publishes a fill. A publication's own reading is the subject of
 //! `authority_tests::publication_rechecks_the_window_inside_the_visibility_bracket`, which moves
@@ -10,22 +9,7 @@
 //! scripted serving clock that counts its readings. One deadline sample is taken at 10 with
 //! `Volume::authority_deadlines` and no tick runs afterwards, so that sample stays the owner's
 //! latest. The clock then moves past the window's end (100), fails (`None`), or steps below the
-//! sample (9). After each of the three, a GET admission, a reply admission, the write command a
-//! fill's `receive` submits and a raw read's request are each refused with nothing submitted to
-//! the device, while the checks that only read state (`admit_authority_at_sample`, the fill's
-//! progress, the receive that stages bytes) still pass at the sample, and the refused write has
-//! read the clock. With the clock at 99, inside the window, the same effects are
-//! admitted, and the clock is read once for each write command the fill submits.
-//!
-//! One test moves the clock between a request's admission and a reply's. A `Get` and a reply of
-//! the same token are admitted with the clock at 99; the clock then reads 100 and the same reply
-//! is refused, so a reply is judged on a reading of its own and not on the one its request was
-//! admitted on. The clock counts one reading for each of the three admissions.
-//!
-//! A raw read takes two readings: its request's admission and its first command's. One run
-//! scripts 99 for the first and 100 for the second: the admitted read is refused at its command
-//! with nothing submitted to the device, no live read and no pending command, so the command is
-//! admitted on a reading of its own and not on its request's.
+//! sample (9).
 //!
 //! Every expected value is the test's own: the window's end is the bound the machine is built
 //! with, the sample is the reading the test scripts, and the refusals are the ones
@@ -40,13 +24,13 @@ use std::rc::Rc;
 
 use super::super::device::Refusal;
 use super::super::volume_fixture::{Device, TestVolume, ample_io, arena_with};
-use super::ReadRefusal;
 use super::authority::{AuthorityRefusal, ServingClock};
 use super::journal_tests::{poll, storage_with};
 use super::volume_tests::{CHUNK, SESSION, TICK, arena, attach, place, record, storage};
+use super::{ReadEvent, ReadRefusal, ReadStatus};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
-use crate::failover::serving::{Denial, Event, Machine, Operation, Readiness, Token};
+use crate::failover::serving::{Cause, Denial, Event, Machine, Operation, Readiness, Token};
 use crate::storage::ReceiveError;
 
 /// The machine's window bound: readings below it are inside the window anchored at zero.
@@ -57,9 +41,8 @@ const SAMPLE: u64 = 10;
 /// What the serving clock answers next, and how many readings it has given.
 struct Script {
     reading: Cell<Option<u64>>,
-    /// When set, what the clock answers from the reading after the next one: the next reading
-    /// answers `reading` and then installs this value.
-    then: Cell<Option<Option<u64>>>,
+    /// With `(count, answer)`, `now_us` returns `reading` for `max(count, 1)` calls, then returns `answer`.
+    then: Cell<Option<(u32, Option<u64>)>>,
     readings: Cell<u32>,
 }
 
@@ -69,8 +52,10 @@ impl ServingClock for Scripted {
     fn now_us(&self) -> Option<u64> {
         self.0.readings.set(self.0.readings.get() + 1);
         let now = self.0.reading.get();
-        if let Some(next) = self.0.then.take() {
-            self.0.reading.set(next);
+        match self.0.then.take() {
+            Some((count, next)) if count <= 1 => self.0.reading.set(next),
+            Some((count, next)) => self.0.then.set(Some((count - 1, next))),
+            None => {}
         }
         now
     }
@@ -117,8 +102,7 @@ struct FillObserved {
     staged_first: Result<usize, ReceiveError>,
     progress_failed_at_sample: bool,
     get_at_sample: bool,
-    /// Each admission's answer; `Ok(true)` is the run's own token.
-    get: Result<bool, Denial>,
+    /// `Ok(true)` means reply admission returned the run's token.
     reply: Result<bool, Denial>,
     staged_second: Result<usize, ReceiveError>,
     write: Result<usize, ReceiveError>,
@@ -151,10 +135,6 @@ fn fill_after(after_sample: Option<u64>) -> (FillObserved, u32) {
         .volume
         .admit_authority_at_sample(Operation::Get, Some(token))
         == Ok(token);
-    let get = dev
-        .volume
-        .admit_authority(Operation::Get, Some(token))
-        .map(|admitted| admitted == token);
     let reply = dev
         .volume
         .admit_authority(
@@ -187,7 +167,6 @@ fn fill_after(after_sample: Option<u64>) -> (FillObserved, u32) {
         staged_first,
         progress_failed_at_sample,
         get_at_sample,
-        get,
         reply,
         staged_second,
         write,
@@ -202,19 +181,19 @@ fn fill_after(after_sample: Option<u64>) -> (FillObserved, u32) {
 struct ReadObserved {
     read_at_sample: bool,
     read: Result<(), ReadRefusal>,
+    /// The serving-clock readings the read took.
+    readings: u32,
     reads_submitted: u64,
     live: u32,
     pending: u32,
 }
 
 fn read_after(after_sample: Option<u64>) -> ReadObserved {
-    read_scripted(after_sample, after_sample).0
+    read_scripted(after_sample, after_sample, false)
 }
 
-/// What a raw read saw when the clock answers `request` to the next reading, which the read's
-/// admission takes, and `command` to every reading after it, with the number of readings the
-/// read took.
-fn read_scripted(request: Option<u64>, command: Option<u64>) -> (ReadObserved, u32) {
+/// The clock answers `first` to the next reading and `then` to every later reading. With `withdrawn`, the machine withdraws after the sample.
+fn read_scripted(first: Option<u64>, then: Option<u64>, withdrawn: bool) -> ReadObserved {
     let storage = storage(1);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -223,8 +202,11 @@ fn read_scripted(request: Option<u64>, command: Option<u64>) -> (ReadObserved, u
     place(&storage, &control, &record);
     let reads_before = volume.report().reads_submitted;
 
-    script.reading.set(request);
-    script.then.set(Some(command));
+    script.reading.set(first);
+    script.then.set(Some((1, then)));
+    if withdrawn {
+        let _ = (volume.authority.machine).step(Event::Withdraw(Cause::Planned));
+    }
     let read_at_sample =
         volume.admit_authority_at_sample(Operation::Read, Some(token)) == Ok(token);
     let readings_before = script.readings.get();
@@ -234,10 +216,8 @@ fn read_scripted(request: Option<u64>, command: Option<u64>) -> (ReadObserved, u
     let live = volume.reads.live();
     let pending = volume.table_report().pending;
 
-    let closing = [request, command]
-        .into_iter()
-        .flatten()
-        .fold(SAMPLE, u64::max);
+    let closing = [first, then].into_iter().flatten().fold(SAMPLE, u64::max);
+    script.then.set(None);
     script.reading.set(Some(closing));
     control.tick(64);
     let mut out = Vec::with_capacity(8);
@@ -247,14 +227,14 @@ fn read_scripted(request: Option<u64>, command: Option<u64>) -> (ReadObserved, u
         "premise: the closing poll records no clock fault"
     );
     volume.close();
-    let observed = ReadObserved {
+    ReadObserved {
         read_at_sample,
         read,
+        readings,
         reads_submitted,
         live,
         pending,
-    };
-    (observed, readings)
+    }
 }
 
 /// The record of a fill whose effects were all refused on their own readings while the checks at the sample passed.
@@ -263,7 +243,6 @@ const FILL_REFUSED: FillObserved = FillObserved {
     staged_first: Ok(10),
     progress_failed_at_sample: false,
     get_at_sample: true,
-    get: Err(Denial::WindowExpired),
     reply: Err(Denial::WindowExpired),
     staged_second: Ok(10),
     write: Err(ReceiveError::Closed),
@@ -271,9 +250,11 @@ const FILL_REFUSED: FillObserved = FillObserved {
     pending: 0,
 };
 
+/// The sample admits the read request; the first command fails admission on its own clock reading.
 const READ_REFUSED: ReadObserved = ReadObserved {
     read_at_sample: true,
-    read: Err(ReadRefusal::Closed),
+    read: Err(ReadRefusal::Submit(Refusal::Closed)),
+    readings: 1,
     reads_submitted: 0,
     live: 0,
     pending: 0,
@@ -285,11 +266,6 @@ const READ_REFUSED: ReadObserved = ReadObserved {
 fn an_effect_issued_after_the_clock_passed_the_window_end_is_refused_on_its_own_reading() {
     let (fill, readings) = fill_after(Some(WINDOW));
     let read = read_after(Some(WINDOW));
-    assert_eq!(
-        fill.get,
-        Err(Denial::WindowExpired),
-        "a GET was admitted at the latest deadline sample after the clock passed the window's end"
-    );
     assert_eq!(
         fill.writes_submitted, 0,
         "a fill's write reached the device after the clock passed the window's end"
@@ -313,11 +289,6 @@ fn an_effect_issued_after_the_clock_faulted_is_refused_on_its_own_reading() {
     for (fault, name) in [(None, "failed"), (Some(SAMPLE - 1), "stepped back")] {
         let (fill, readings) = fill_after(fault);
         let read = read_after(fault);
-        assert_eq!(
-            fill.get,
-            Err(Denial::WindowExpired),
-            "a GET was admitted at the latest deadline sample after the clock {name}"
-        );
         assert_eq!(
             fill.writes_submitted, 0,
             "a fill's write reached the device after the clock {name}"
@@ -349,7 +320,6 @@ fn an_effect_issued_inside_the_window_is_admitted_and_each_write_takes_one_readi
     assert_eq!(fill.staged_first, Ok(10));
     assert!(!fill.progress_failed_at_sample);
     assert!(fill.get_at_sample);
-    assert_eq!(fill.get, Ok(true), "a GET inside the window is admitted");
     assert_eq!(
         fill.reply,
         Ok(true),
@@ -375,18 +345,16 @@ fn an_effect_issued_inside_the_window_is_admitted_and_each_write_takes_one_readi
         ReadObserved {
             read_at_sample: true,
             read: Ok(()),
+            readings: 1,
             reads_submitted: 1,
             live: 1,
             pending: 1,
         },
-        "the read inside the window submits its first command"
+        "the read inside the window submits its first command on the one reading it takes"
     );
 }
 
-/// A reply is judged on a reading taken for it and not on the reading its request was admitted on: a `Get`
-/// admitted at the last reading inside the window does not carry its reply past the window's end. The same
-/// reply is admitted while the clock still reads inside the window, so the refusal is the reading's, and each
-/// of the three admissions reads the clock once.
+/// GET admission uses the deadline sample. Each reply takes a fresh clock reading: `WINDOW - 1` admits the reply; `WINDOW` yields `Denial::WindowExpired`.
 #[test]
 fn a_reply_is_refused_on_its_own_reading_after_its_request_was_admitted_inside_the_window() {
     let storage = storage_with(|_| {});
@@ -399,7 +367,7 @@ fn a_reply_is_refused_on_its_own_reading_after_its_request_was_admitted_inside_t
 
     script.reading.set(Some(WINDOW - 1));
     let before = script.readings.get();
-    let get = dev.volume.admit_authority(Operation::Get, Some(token));
+    let get = (dev.volume).admit_authority_at_sample(Operation::Get, Some(token));
     let after_get = script.readings.get();
     let inside = dev.volume.admit_authority(reply, Some(token));
     let after_inside = script.readings.get();
@@ -411,7 +379,7 @@ fn a_reply_is_refused_on_its_own_reading_after_its_request_was_admitted_inside_t
     assert_eq!(
         get,
         Ok(token),
-        "premise: the request is admitted at the last reading inside the window"
+        "premise: the GET is admitted at the sample inside the window"
     );
     assert_eq!(
         inside,
@@ -421,7 +389,7 @@ fn a_reply_is_refused_on_its_own_reading_after_its_request_was_admitted_inside_t
     assert_eq!(
         late,
         Err(Denial::WindowExpired),
-        "a reply was admitted on an earlier admission's reading after the clock passed the window's end"
+        "a reply was admitted on the sample of its GET's admission after the clock passed the window's end"
     );
     assert_eq!(
         (
@@ -429,36 +397,97 @@ fn a_reply_is_refused_on_its_own_reading_after_its_request_was_admitted_inside_t
             after_inside - after_get,
             after_late - after_inside
         ),
-        (1, 1, 1),
-        "each of the three admissions takes one reading of the serving clock"
+        (0, 1, 1),
+        "the GET's admission takes no reading of the serving clock and each reply's takes one"
     );
 }
 
-/// A raw read's first command is admitted on a reading of its own and not on the reading its request was
-/// admitted on: with the request admitted at the last reading inside the window and the next reading at the
-/// window's end, the read is refused at its first command with nothing submitted to the device, no live read
-/// and no pending command. The read took two readings, the request's and the command's.
+/// A raw read takes one clock reading, for its first command. The clock answers `WINDOW` to that reading, so the device receives no command.
 #[test]
 fn a_raw_read_admitted_inside_the_window_submits_no_command_once_the_clock_passed_the_window_end() {
-    let (read, readings) = read_scripted(Some(WINDOW - 1), Some(WINDOW));
+    let read = read_scripted(Some(WINDOW), Some(WINDOW - 1), false);
     assert_eq!(
         read.reads_submitted, 0,
-        "a read's first command reached the device on its request's reading after the clock passed the window's end"
+        "a read's first command reached the device on its request's sample after the clock passed the window's end"
     );
     assert_eq!(
-        readings, 2,
-        "the request's admission and the first command's each take one reading of the serving clock"
+        read, READ_REFUSED,
+        "the read whose request was admitted is refused at its first command and leaves nothing behind"
     );
+}
+
+/// The first command uses the read's sole clock reading, `WINDOW - 1`, and reaches the device.
+#[test]
+fn a_raw_read_takes_one_reading_for_its_first_command() {
     assert_eq!(
-        read,
+        read_scripted(Some(WINDOW - 1), Some(WINDOW), false),
         ReadObserved {
             read_at_sample: true,
-            read: Err(ReadRefusal::Submit(Refusal::Closed)),
+            read: Ok(()),
+            readings: 1,
+            reads_submitted: 1,
+            live: 1,
+            pending: 1,
+        },
+        "the request took a reading ahead of the command's"
+    );
+}
+
+#[test]
+fn a_withdrawal_behind_the_sample_refuses_a_raw_read_s_request_with_no_reading() {
+    assert_eq!(
+        read_scripted(Some(WINDOW - 1), Some(WINDOW - 1), true),
+        ReadObserved {
+            read_at_sample: false,
+            read: Err(ReadRefusal::Closed),
+            readings: 0,
             reads_submitted: 0,
             live: 0,
             pending: 0,
-        },
-        "the read whose request was admitted is refused at its first command and leaves nothing behind"
+        }
+    );
+}
+
+#[test]
+fn a_turn_that_outlasts_the_window_refuses_a_raw_read_s_command_and_the_next_sample_its_request() {
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (script, _) = serve_window(&mut volume);
+    let record = record(0, 0, CHUNK, SESSION, 35);
+    place(&storage, &control, &record);
+    let reads_before = volume.report().reads_submitted;
+
+    script.reading.set(Some(SAMPLE + WINDOW + 1));
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let before = script.readings.get();
+        let read = volume.read_raw(&record.read, u64::MAX).map(|_| ());
+        seen.push((read, script.readings.get() - before));
+        assert!(
+            !volume.authority_deadlines(),
+            "premise: the deadline pass reads a clock that moved forward"
+        );
+    }
+    let left = (
+        volume.report().reads_submitted - reads_before,
+        volume.reads.live(),
+        volume.table_report().pending,
+    );
+    volume.close();
+
+    assert_eq!(
+        seen,
+        [
+            (Err(ReadRefusal::Submit(Refusal::Closed)), 1),
+            (Err(ReadRefusal::Closed), 0)
+        ],
+        "the sample admits the first read's request and its command's reading refuses it; the next sample refuses the second read's request"
+    );
+    assert_eq!(
+        left,
+        (0, 0, 0),
+        "commands submitted, live reads and pending commands"
     );
 }
 
@@ -539,4 +568,112 @@ fn an_effect_on_a_reading_below_the_window_end_that_an_earlier_effect_read_is_re
         "the fault closes the window at the reading the first GET took"
     );
     assert_eq!(behind, Err(Denial::WindowExpired));
+}
+
+#[derive(Debug, PartialEq)]
+struct GateObserved {
+    /// Each event of the tick: `None` for a verified chunk, `Some` for the read's end.
+    events: Vec<Option<ReadStatus>>,
+    tick_readings: u32,
+    grant_readings: u32,
+    /// The read commands submitted after the first.
+    later_commands: u64,
+    /// Each event of the next tick.
+    ended: Vec<Option<ReadStatus>>,
+}
+
+fn kinds(out: &[ReadEvent<'_>]) -> Vec<Option<ReadStatus>> {
+    out.iter()
+        .map(|event| match event {
+            ReadEvent::Chunk { .. } => None,
+            ReadEvent::Done { status, .. } => Some(*status),
+        })
+        .collect()
+}
+
+/// `arrange` runs after the device completes the first command of a three-chunk read and before the tick that verifies that command's bytes.
+fn gate_run(arrange: impl FnOnce(&Script, &mut TestVolume<'_, '_>)) -> GateObserved {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (script, _) = serve_window(&mut volume);
+    let record = record(0, 0, 3 * CHUNK, SESSION, 32);
+    place(&storage, &control, &record);
+    script.reading.set(Some(WINDOW - 1));
+    let op = volume
+        .read_raw(&record.read, u64::MAX)
+        .expect("premise: the read is admitted inside the window");
+    let commands = volume.report().reads_submitted;
+    control.tick(64);
+    arrange(&script, &mut volume);
+
+    let mut out = Vec::with_capacity(8);
+    let before = script.readings.get();
+    volume.poll_storage(0, &mut out);
+    let tick_readings = script.readings.get() - before;
+    let events = kinds(&out);
+    out.clear();
+    let before = script.readings.get();
+    let _ = volume.grant_read(op);
+    let grant_readings = script.readings.get() - before;
+    let later_commands = volume.report().reads_submitted - commands;
+
+    script.then.set(None);
+    control.tick(64);
+    volume.poll_storage(0, &mut out);
+    let ended = kinds(&out);
+    out.clear();
+    assert_eq!(
+        volume.authority.faulted_at, None,
+        "premise: no tick records a clock fault"
+    );
+    volume.close();
+    GateObserved {
+        events,
+        tick_readings,
+        grant_readings,
+        later_commands,
+        ended,
+    }
+}
+
+/// The tick takes two deadline samples at `WINDOW - 1`, and the clock then reads `after`. The verifying gate uses the sample and hands the chunk off; the next command fails admission on its own reading.
+#[test]
+fn a_verifying_gate_at_the_sample_hands_its_chunk_off_and_the_next_command_is_refused_on_its_own_reading()
+ {
+    for (after, name) in [
+        (WINDOW, "the window ends behind the sample"),
+        (
+            2 * WINDOW,
+            "the turn stands still for longer than the window",
+        ),
+    ] {
+        assert_eq!(
+            gate_run(|script, _| script.then.set(Some((2, Some(after))))),
+            GateObserved {
+                events: vec![None],
+                tick_readings: 2,
+                grant_readings: 1,
+                later_commands: 0,
+                ended: vec![Some(ReadStatus::Quiesced)],
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_withdrawal_ahead_of_the_verifying_gate_ends_the_read_with_no_reading_at_the_gate() {
+    assert_eq!(
+        gate_run(|_, volume| {
+            let _ = (volume.authority.machine).step(Event::Withdraw(Cause::Planned));
+        }),
+        GateObserved {
+            events: vec![Some(ReadStatus::Quiesced)],
+            tick_readings: 2,
+            grant_readings: 0,
+            later_commands: 0,
+            ended: Vec::new(),
+        }
+    );
 }
