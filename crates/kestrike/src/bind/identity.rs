@@ -93,6 +93,10 @@ pub(crate) struct IdentityRow {
 /// and after the bind the recorded kind, tells an `hdd` volume from an
 /// `ebs` one. The `nvme` and `hdd` instance storage rows share a model and
 /// match distinct PCI devices.
+///
+/// For [`Reach::Instance`] and [`Reach::Attached`] rows, the acceptance table selects `Mechanism::SingleReach`
+/// for the ownership supply. `Mechanism::SingleReach` reads NMIC bit 0 of the mapped namespace's Identify
+/// data. A set bit refuses the supply with `SupplyRefusal::SharedNamespace`.
 pub(crate) const IDENTITIES: [IdentityRow; 4] = [
     IdentityRow {
         kind: DeviceKind::Ebs,
