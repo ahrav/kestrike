@@ -3258,7 +3258,15 @@ fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_
 /// nothing, since the retried command stands written and unrung. An ordinary pick then rings it, and the pick
 /// behind that hands its terminal over. The driver's calls on the I/O queue read reap, reap, poll, poll, and the
 /// one ring that released a command is the first ordinary poll's. A reaping pick that polled through the
-/// ordinary poll would ring the retried command at once and hand its terminal over one pick earlier.
+/// ordinary poll would ring the retried command at once and hand its terminal over one pick earlier. The
+/// scripted layer retries by its script; the shipped driver's connect asks the library for no retry.
+///
+/// The second order stops ahead of the ring. One command is out and has finished, the library retries it inside
+/// a reaping pick, and the driver's stop is proven with no ordinary pick between. The end of the queue pair
+/// then ends the command that stands written and unrung, once, with an abort status, as it ends a queued one,
+/// and the scripted layer keeps no request of the ended driver behind the stop or behind the detach. A layer
+/// that ended the queued commands alone would keep the retried one, with the context of a driver that has
+/// ended, for the thread's next ordinary poll.
 #[test]
 fn the_reaping_pick_polls_through_the_reap_alone_and_a_retry_it_writes_waits_for_an_ordinary_pick()
 {
@@ -3298,6 +3306,42 @@ fn the_reaping_pick_polls_through_the_reap_alone_and_a_retry_it_writes_waits_for
          commands each ordinary poll's ring released)"
     );
     stop_and_detach(disk, "scripted:reap");
+
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:reap-stop", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    let submission = SCRIPT.with_borrow(|script| script.submits.len()) - 1;
+    SCRIPT.with_borrow_mut(|script| script.retries.push_back(1));
+    let retried = reap(&mut disk);
+    let ran = SCRIPT.with_borrow(|script| script.origins.len());
+    let kept = || SCRIPT.with_borrow(|script| script.queued.len() + script.unrung.len());
+    let written = kept();
+    assert!(
+        (0..4).any(|_| disk.quiesce() == QuiesceStatus::Stopped),
+        "the driver proves its stop with no ordinary pick behind the reap"
+    );
+    let aborts = || {
+        SCRIPT.with_borrow(|script| {
+            let ended = script.origins[ran..].iter();
+            let aborted = |origin: &&Origin| {
+                (origin.inside, origin.submission, origin.status)
+                    == (Call::Free, Some(submission), Some(ABORTED_BY_REQUEST))
+            };
+            (ended.clone().filter(aborted).count(), ended.count())
+        })
+    };
+    let stopped = (aborts(), kept());
+    assert!(
+        disk.detach(&Unregistered::scripted()).is_ok(),
+        "the stopped driver detaches"
+    );
+    assert_eq!(
+        (retried, written, stopped, (aborts(), kept())),
+        ((1, vec![]), 1, ((1, 1), 0), ((1, 1), 0)),
+        "(what the reaping pick took and handed over, the requests the layer held written behind it, behind \
+         the stop and then behind the detach: the retried command's aborts inside the queue pair's end among \
+         the callbacks run since the reap, and the requests the layer still holds)"
+    );
 }
 
 #[test]
