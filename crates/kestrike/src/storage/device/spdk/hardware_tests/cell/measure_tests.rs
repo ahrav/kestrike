@@ -4620,6 +4620,12 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let printed = String::from_utf8(printed).unwrap();
     let lead = format!("\n{measure}\n\nBUSY {line}\n\nFILL-BUSY {filled}\n\nRECORD ");
     assert!(exit == 0 && printed.starts_with(&lead), "{exit}: {printed}");
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let relays = "\n    let ended = busy_relayed(ended, ran.as_ref().ok());\n";
+    assert_eq!(command.matches(relays).count(), 1, "the command relays");
+    assert_eq!(command.matches("busy_relayed(").count(), 1);
     state::remove(scratch.path(), "cell-record").unwrap();
     std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
     let mut printed = Vec::new();
