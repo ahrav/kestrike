@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-failed-confirming-reread-reruns-after-a-store-outage",
+  "kind": "contract-change",
+  "changed": "In b-fresh-crash-table-no-retention, a confirming reread of a single-reach first acquisition that returns Unavailable or Unknown ends the process with a rerun at the acknowledged bump, with the hold still in place. Other reread errors still park. The parked confirm example in a-parked-single-reach-refusal-publishes-its-entry now exercises a successor refusal instead of an unavailable read.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-fresh-crash-table-no-retention",
+    "reason": "After the confirming write loses its reply and the reread is unavailable, the incarnation ends without entering a role wait. The incarnation case runs both device reaches and both outcomes of the unanswered write. It observes the next start opening at its own acknowledged bump, releasing the hold and answering a GET with a cold-cache miss. The parked status case still exercises a confirm refusal that requires a record or client fault. These cases use simulated storage and do not exercise supervisor timing or native devices."
+  }
+}

@@ -3615,6 +3615,7 @@
             "host::incarnation::tests::single_reach::an_owner_beside_a_failed_volume_still_answers_so_the_volume_s_error_alone_is_no_evidence",
             "host::incarnation::tests::single_reach::a_connector_of_another_kind_than_the_record_s_reach_is_refused_ahead_of_every_write",
             "host::incarnation::tests::single_reach::a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_opens_cold",
+            "host::incarnation::tests::single_reach::an_unavailable_confirm_reread_ends_the_incarnation_and_the_next_start_serves",
             "host::incarnation::tests::single_reach::a_record_and_a_device_of_two_reaches_are_refused_ahead_of_every_write_and_of_the_connect",
             "host::incarnation::tests::single_reach::a_mapped_entry_that_names_another_volume_is_refused_ahead_of_every_write_and_of_the_connect",
             "host::incarnation::tests::single_reach::a_refused_single_reach_fencer_ends_the_incarnation_with_its_check_and_nothing_written",
