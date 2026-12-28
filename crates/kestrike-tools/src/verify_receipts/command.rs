@@ -288,10 +288,13 @@ fn with_ci(derived: &Value, imported: &Value) -> Value {
 
 fn git_revision(top: &Path) -> Result<Text, Fault> {
     let crash = |reason: String| Fault::new("Crash", format!("git rev-parse failed: {reason}"));
+    let environ = super::contract::confined(top, &std::env::vars_os().collect())?;
     let run = Command::new("git")
         .arg("-C")
         .arg(top)
         .args(["rev-parse", "HEAD"])
+        .env_clear()
+        .envs(environ)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| crash(error.to_string()))?;

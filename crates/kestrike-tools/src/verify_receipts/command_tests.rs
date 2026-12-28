@@ -33,6 +33,20 @@ fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = crate::paths::tests::Scratch::new("verify-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let fault = super::git_revision(&copy).expect_err("the copy has no commit");
+    assert!(
+        fault
+            .to_string()
+            .contains("returned non-zero exit status 128."),
+        "{fault}"
+    );
+    assert!(super::git_revision(&repository.0).is_ok());
+}
+
 fn record(id: &str, job: &str, tests: &str) -> String {
     format!(
         r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": {tests}, "controls": [], "reference": "r"}}"#
