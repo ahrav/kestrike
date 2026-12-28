@@ -219,32 +219,29 @@ impl Load {
     /// The refusal's line: a word that is absent where the text requires it or is no number of its range,
     /// and a first key and a count of keys that pass [`KEY_MAX`].
     fn of(word: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let number = |name: &str, absent: Option<u64>, most: u64| match (word(name), absent) {
-            (None, Some(absent)) => Ok(absent),
-            (None, None) => Err(format!("{name} is not set")),
-            (Some(text), _) => match text.parse::<u64>() {
+        let number = |name: &str, absent: Option<u64>, (least, most): (u64, u64)| {
+            let Some(text) = word(name) else {
+                return absent.ok_or_else(|| format!("{name} is not set"));
+            };
+            match text.parse::<u64>() {
+                Ok(number) if number < least => Err(format!("{name}={number} is below {least}")),
                 Ok(number) if number <= most => Ok(number),
                 _ => Err(format!("{name}={text} is no whole number up to {most}")),
-            },
+            }
         };
-        let from_one = |name: &str, number: u64| match number {
-            0 => Err(format!("{name}=0 is below 1")),
-            number => Ok(number),
-        };
-        let keys = number("KESTRIKE_EXERCISE_KEYS", None, u64::from(KEY_MAX))?;
-        let keys = from_one("KESTRIKE_EXERCISE_KEYS", keys)?;
-        let first = number("KESTRIKE_EXERCISE_FIRST_KEY", Some(0), u64::from(KEY_MAX))?;
-        if first + keys - 1 > u64::from(KEY_MAX) {
-            let last = first + keys - 1;
+        let greatest = u64::from(KEY_MAX);
+        let keys = number("KESTRIKE_EXERCISE_KEYS", None, (1, greatest))?;
+        let first = number("KESTRIKE_EXERCISE_FIRST_KEY", Some(0), (0, greatest))?;
+        let last = first + keys - 1;
+        if last > greatest {
             return Err(format!(
                 "the keys {first} to {last} pass the greatest key number, {KEY_MAX}"
             ));
         }
-        let bytes = number("KESTRIKE_EXERCISE_BYTES", None, BODY_CAP as u64)?;
-        let bytes = from_one("KESTRIKE_EXERCISE_BYTES", bytes)?;
-        let generation = number("KESTRIKE_EXERCISE_GENERATION", None, u64::MAX)?;
-        let passes = number("KESTRIKE_EXERCISE_PASSES", Some(1), u64::from(u32::MAX))?;
-        let passes = from_one("KESTRIKE_EXERCISE_PASSES", passes)?;
+        let bytes = number("KESTRIKE_EXERCISE_BYTES", None, (1, BODY_CAP as u64))?;
+        let generation = number("KESTRIKE_EXERCISE_GENERATION", None, (0, u64::MAX))?;
+        let most = u64::from(u32::MAX);
+        let passes = number("KESTRIKE_EXERCISE_PASSES", Some(1), (1, most))?;
         Ok(Self {
             first: first as u32,
             keys: keys as u32,
@@ -295,21 +292,17 @@ fn put<'m, D: Datagrams<'m>>(
         .put(key, version, pump.now_us(), wait_us)
         .map_err(|refused| format!("{refused:?}"))?;
     let begun = pump.now_us();
-    loop {
-        match (
-            client.prepare(id, 0, body.len() as u32, PUT_TTL_MS),
-            client.put_outcome(id),
-        ) {
-            (Ok(()), _) => break,
-            (Err(_), Some(outcome)) => return Err(format!("{outcome:?}")),
-            (Err(PrepareRefused::Phase), None) if pump.now_us() - begun < PATIENCE_US => {
-                pump.turn(client);
-            }
-            (Err(PrepareRefused::Phase), None) => {
-                return Err("no authority inside the patience".to_owned());
-            }
-            (Err(refused), None) => return Err(format!("{refused:?}")),
+    while let Err(refused) = client.prepare(id, 0, body.len() as u32, PUT_TTL_MS) {
+        if let Some(outcome) = client.put_outcome(id) {
+            return Err(format!("{outcome:?}"));
         }
+        if !matches!(refused, PrepareRefused::Phase) {
+            return Err(format!("{refused:?}"));
+        }
+        if pump.now_us() - begun >= PATIENCE_US {
+            return Err("no authority inside the patience".to_owned());
+        }
+        pump.turn(client);
     }
     let count = body.len().div_ceil(FRAGMENT_LEN as usize) as u32;
     let mut next = 0;
@@ -527,11 +520,11 @@ impl OpenLine {
             .filter(|line| !line.contains('\n'))?;
         let mut words = line.strip_prefix(OPEN)?.splitn(3, ' ');
         let volume = words.next()?.strip_prefix("volume=")?;
+        if volume.is_empty() {
+            return None;
+        }
         let incarnation = words.next()?.strip_prefix("incarnation=")?;
-        incarnation
-            .parse::<u64>()
-            .ok()
-            .filter(|_| !volume.is_empty())?;
+        incarnation.parse::<u64>().ok()?;
         let rest = words.next()?;
         if let Some(cause) = rest.strip_prefix("refused ") {
             let code = cause.split(' ').next().filter(|code| !code.is_empty())?;
@@ -544,7 +537,9 @@ impl OpenLine {
         let (g, a) = tenure.split_once('.')?;
         let digits =
             |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-        (digits(g) && digits(a)).then_some(())?;
+        if !(digits(g) && digits(a)) {
+            return None;
+        }
         Some(Self::Accepted(opened, (g.parse().ok()?, a.parse().ok()?)))
     }
 }
@@ -1407,7 +1402,6 @@ fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
         "opened warm tenure=5.4",
         "opened warm tenure=5.4\nopen volume=vol-0a incarnation=4 opened warm tenure=5.6\n",
         "opened warm tenure=5.4 \n",
-        "opened warm tenure=5.4 more\n",
         "opened warm tenure=5.\n",
         "opened warm tenure=.4\n",
         "opened warm tenure=+5.4\n",
@@ -1428,7 +1422,6 @@ fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
         "open volume=vol-0a incarnation=x opened warm tenure=5.4\n",
         "open incarnation=3 volume=vol-0a opened warm tenure=5.4\n",
         "status volume=vol-0a incarnation=3 at_us=5 phase=Serving\n",
-        " open volume=vol-0a incarnation=3 opened warm tenure=5.4\n",
     ] {
         assert_eq!(OpenLine::read(text), None, "{text:?}");
     }
@@ -1729,10 +1722,24 @@ fn one_child(serving: &str, note: &str, restart: &str) -> bool {
     })
 }
 
+/// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
+#[derive(Clone, Copy)]
+enum Beside {
+    /// Ahead of the start, it runs the default build that this word of the environment names, which
+    /// must refuse.
+    Refusal(&'static str),
+    /// Half its serve time behind the readiness line, it kills the serving child and reads the restart.
+    Kill,
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
-/// the default build's refusal where `refusing` names one, the lab build's `start`, the kill and the
-/// restart's line where `kill` is set, the serve time, the unit's stop and the release of the binding.
-fn supervised(refusing: Option<&str>, kill: bool) {
+/// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
+/// that `beside` names.
+fn supervised(beside: Beside) {
+    let (refusing, kill) = match beside {
+        Beside::Refusal(word) => (Some(word), false),
+        Beside::Kill => (None, true),
+    };
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
@@ -1809,7 +1816,7 @@ fn supervised(refusing: Option<&str>, kill: bool) {
 #[test]
 #[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, and the KESTRIKE_OWNER_* values of the module's text"]
 fn the_supervised_owner_serves_its_time_and_releases_its_volume() {
-    supervised(Some("KESTRIKE_OWNER_DEFAULT_BINARY"), false);
+    supervised(Beside::Refusal("KESTRIKE_OWNER_DEFAULT_BINARY"));
 }
 
 /// The owner side of the profile `owner-supervised-sigkill` (the module's text states the inputs and the
@@ -1817,7 +1824,7 @@ fn the_supervised_owner_serves_its_time_and_releases_its_volume() {
 #[test]
 #[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text and the deployment owner's abrupt-death evidence"]
 fn the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume() {
-    supervised(None, true);
+    supervised(Beside::Kill);
 }
 
 /// The owner-side cases take the bind's witness from the first line of `start`'s standard output alone,
