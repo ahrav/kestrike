@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1224,9 +1224,29 @@ later record that closed either. With no such record, or where one of the reads 
   The ways out are two, and each is the escalation's to rule: that function's departure from the instance,
   behind which the same command prints the skip's line, or a reboot of the instance, which empties a state
   directory under `/run`, and behind which a release over a record that outlasted it clears the record of
-  the earlier boot, with no driver write, only where a controller of the recorded PCI pair stands at the
-  address on `nvme`, as the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) states.
-  For a record that outlasts it, a reboot behind which the address stands empty closes both while it stands empty: the clear refuses there, and the skip serves a record of the running boot alone. In the run of 2026-12-28 another volume attached under the same device name took the address behind the reboot, and the same command then cleared the record. So once the function has left, the same command comes ahead of any reboot.
+  the earlier boot, with no driver write, where a controller of the recorded PCI pair stands at the
+  address on `nvme`, as the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) states, or,
+  for a release with `--volume` and `--detached`, where no function stands at the address and no controller
+  of the instance carries the recorded serial.
+  A record of an earlier boot is no target of this step: the record condition's read prints
+  `record: of another boot` for it, which is a stop, and the item on `AlreadyBound` in the Deviation of
+  [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) holds its two releases. Behind a reboot that left
+  the address empty, the second of them, this step's command, prints
+  `cleared the record of the earlier boot <boot>` and exits 0, with no driver write, where the listing of
+  PCI functions shows no function at the recorded address, certified as for the skip, and the instance's
+  controllers, each read for its serial, show none of the recorded serial. It refuses with `Mappings(Boot)`
+  and keeps the record where a controller carries that serial, since the volume then stands on the
+  instance at another address and a bind with `--earlier-boot` binds it there, and where the controllers
+  cannot be listed whole. A release without `--detached` refuses at an empty address as before. Where the
+  provider places another volume's controller at the recorded address on `nvme`, a release clears the
+  record with or without the option: in the run that
+  [What has been run](RB-bind-volume.md#what-has-been-run) of RB-bind-volume records, another volume
+  attached under the same device name took the recorded address in 3 of 3 later attaches, and the release
+  of the first volume then printed the cleared line and exited 0 with no driver write.
+  Where the owner of the function that took the address bound it with `{stray_state_dir}` left out of its
+  command, two records name the address: each release that names the other's directory refuses with
+  `OtherOwner`, and that ends where that owner releases, or binds again, with the directories as its bind
+  named them.
   `released` is no end of this step's command: a release with `--detached` restores no controller, so
   that line shows a release that was run without the option and goes to the Deviation. One run of this release
   on a host stands behind this step, the rehearsal of 2026-12-28 that
