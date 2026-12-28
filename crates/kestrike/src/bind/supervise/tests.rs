@@ -3512,9 +3512,11 @@ fn attempted(stage: &Stage, incarnation: Incarnation) -> Status {
 
 /// A report counts a volume's recovery attempts since its writer's boot, across the supervision's
 /// children: two children in turn each write a final status whose entry says one attempt, the count of
-/// its own incarnation. The report sealed while the first child runs says 1, the report sealed behind the
-/// second says 2, and both are reports of one writer boot. A supervisor that sealed each status as it came
-/// would say 1 twice, a count that stands still while the attempts go on.
+/// its own incarnation, and end as a fault. Each count is read in the seal that carries its entry: the
+/// exit table sleeps past the report period on the shell's thread, so a seal is due in the turn ahead of
+/// the next start, and the case reads the file there, on that thread. The report behind the first child
+/// says 1, the report behind the second says 2, and both are reports of one writer boot. A supervisor that
+/// sealed each status as it came would say 1 twice, a count that stands still while the attempts go on.
 #[test]
 fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() {
     exact_child::run(
@@ -3529,35 +3531,36 @@ fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() 
                     ("final", attempted(&stage, incarnation)),
                 ]
             };
-            let read = OnceLock::new();
+            let read = RefCell::new(Vec::new());
+            let ahead = |starts: usize| {
+                if (1..=2).contains(&starts) {
+                    read.borrow_mut().push(sealed(&stage));
+                }
+            };
+            let staging = Staging {
+                ahead: &ahead,
+                cell: &cell,
+                exited: &fault_past_the_period,
+                laid: &laid,
+                policy: policy(),
+                said: &|_| (),
+            };
             let acts = [
-                "f=starting,f=final,b,w=go,x=6",
+                "f=starting,f=final,b,x=6",
                 "f=starting,f=final,b,x=6",
                 "serve",
             ];
-            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
-                let entered = |report: &HostReport| !report.entries.is_empty();
-                let first = until("a report of the first child's entry", || {
-                    sealed(stage).filter(entered)
-                });
-                stage.make("go");
+            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
                 until("the third start", || stage.starts().get(2).cloned());
-                let seen = until("a seal", || sealed(stage)).sequence;
-                let next = |report: &HostReport| report.sequence > seen;
-                let second = until("a seal behind the third start", || {
-                    sealed(stage).filter(next)
-                });
-                read.set((first, second)).unwrap();
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
-            let (first, second) = read.into_inner().expect("the reports the script read");
-            let attempts = |report: &HostReport| -> Vec<Option<u32>> {
-                let counts = report.entries.iter().map(|entry| entry.recovery.attempts);
-                counts.collect()
+            let read = read.take();
+            let [Some(first), Some(second)] = &read[..] else {
+                panic!("a report at each of the two starts: {read:?}");
             };
-            assert_eq!(attempts(&first), [Some(1)]);
-            assert_eq!(attempts(&second), [Some(2)]);
+            assert_eq!(attempts(first).0, [Some(1)]);
+            assert_eq!(attempts(second).0, [Some(2)]);
             assert_eq!(first.writer, second.writer);
             assert!(first.sequence < second.sequence);
             let told = [
