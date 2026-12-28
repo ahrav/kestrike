@@ -73,12 +73,20 @@ impl Lending<'_> {
         }
     }
 
+    fn slots(write_sets: u32, pairs: usize) -> usize {
+        match pairs {
+            0 => 0,
+            _ => write_sets as usize,
+        }
+    }
+
     pub(super) fn bytes(write_sets: u32, fills: usize, pieces: usize) -> usize {
         let pairs = Self::pairs(fills, pieces);
         let run = pieces.saturating_mul(size_of::<NicHold<'_>>());
+        let slots = Self::slots(write_sets, pairs);
         pairs
             .saturating_mul(size_of::<Pair<'_>>().saturating_add(run.saturating_mul(2)))
-            .saturating_add((write_sets as usize).saturating_mul(size_of::<u16>()))
+            .saturating_add(slots.saturating_mul(size_of::<u16>()))
     }
 
     pub(super) fn new(write_sets: u32, fills: usize, pieces: usize) -> Self {
@@ -86,9 +94,11 @@ impl Lending<'_> {
             runs: [Vec::with_capacity(pieces), Vec::with_capacity(pieces)],
             set: None,
         };
+        let pairs: Box<[Pair<'_>]> = (0..Self::pairs(fills, pieces)).map(|_| pair()).collect();
+        let slots = Self::slots(write_sets, pairs.len());
         Lending {
-            pairs: (0..Self::pairs(fills, pieces)).map(|_| pair()).collect(),
-            of: vec![NO_PAIR; write_sets as usize].into_boxed_slice(),
+            pairs,
+            of: vec![NO_PAIR; slots].into_boxed_slice(),
             live: 0,
         }
     }
