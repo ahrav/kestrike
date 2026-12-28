@@ -14862,7 +14862,7 @@ pub(super) fn declared(root: u64, holds: Holds, defect: Option<&'static str>) ->
 }
 
 /// The owner changes each shard's record history commits, in shard order.
-fn shard_owner_changes(report: &Report) -> Vec<u32> {
+pub(super) fn shard_owner_changes(report: &Report) -> Vec<u32> {
     (report.evidence.histories.iter())
         .map(|(_, versions)| owner_changes(versions))
         .collect()
@@ -14979,7 +14979,7 @@ pub(super) fn the_two_held_case_fails_when_declarations_count_on(root: u64, rule
         "{run:?}"
     );
     assert_eq!(shard_owner_changes(&run.report)[3], 0, "s3 never moves");
-    assert_eq!(taken(&run.report), [(6, H1)], "H1 takes s5 after the heal");
+    assert_eq!(taken(&run.report), [(6, H5)], "H5 takes s5 after the heal");
 }
 
 /// Three hosts that declare at once: on `small`, s3's, s4's and s5's volumes stall together, so H3, H2 and H4 each

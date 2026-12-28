@@ -994,10 +994,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// client withdraws and replaces every `Ok` result whose key is among the raised keys with [`StoreError::Log`],
     /// including a read of a repeated key that raised nothing itself.
     pub fn read_all<R: Tracked>(&mut self, keys: &[Key]) -> Vec<Result<Read<R>, StoreError>> {
-        self.read_until(keys, |_| false)
+        self.read_until(keys, usize::MAX, |_| false)
     }
 
-    /// `read_until` reads `keys` and shows each result to `refuses` in key order, ahead of the log write. The first
+    /// `read_until` reads records of at most `bytes` bytes by key and passes each result to `refuses` in key order
+    /// before the log write. The first
     /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
     /// those reads durable, including the refused result's mark,
     /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
@@ -1015,15 +1016,17 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(in crate::storage) fn read_until<R: Tracked>(
         &mut self,
         keys: &[Key],
+        bytes: usize,
         mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
             let mut rest = keys;
+            let width = client.width(bytes);
             while !rest.is_empty() {
                 // The loop judges each read of a key before it issues another read of that key.
-                let most = rest.len().min(AT_ONCE);
+                let most = rest.len().min(width);
                 let repeat = (1..most).find(|&at| rest[..at].contains(&rest[at]));
                 let (group, later) = rest.split_at(repeat.unwrap_or(most));
                 rest = later;
@@ -1320,9 +1323,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(written)
     }
 
-    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in one
-    /// [`Store::write_all`] call and judges the outcomes in order. One log write after the call makes every mark
-    /// the acknowledged writes raised durable; the results return after that write completes.
+    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in groups
+    /// of at most `Client::width` distinct keys, one [`Store::write_all`] call each, and judges the outcomes in order. One
+    /// log write after the last call makes every mark the acknowledged writes raised durable; the results return
+    /// after that write completes.
     /// A pair checked after a withdrawal returns [`StoreError::Withdrawn`] at the client. Once a result withdraws
     /// the client, the client reports [`StoreError::Unknown`] for each later commit or unknown outcome.
     /// A step that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the
@@ -1338,7 +1342,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| client.exact_all(writes));
+        self.replace_within(usize::MAX, writes)
+    }
+
+    /// `replace_within` sizes store calls for records of at most `bytes` bytes.
+    pub(in crate::storage) fn replace_within<'r, R: Tracked + 'r>(
+        &mut self,
+        bytes: usize,
+        writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let results = self.batch(|client| client.exact_all(bytes, writes));
         self.settle(results)
     }
 
@@ -1346,13 +1359,15 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// the settle step.
     fn exact_all<'r, R: Tracked + 'r>(
         &mut self,
+        bytes: usize,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<(Read<R>, bool), StoreError>> {
         let mut writes = writes.into_iter().peekable();
         let mut results = Vec::with_capacity(writes.size_hint().0);
+        let width = self.width(bytes);
         let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
         loop {
-            while issued.len() < AT_ONCE
+            while issued.len() < width
                 && let Some((read, mut next)) =
                     writes.next_if(|(read, _)| !issued.iter().any(|(key, _)| *key == read.key))
             {
@@ -1415,7 +1430,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
     /// `next`'s namespace and of `read`'s store instance (NAMESPACE) and [`Tracked::lend`], and leaves raised marks
-    /// in memory for the settle step to persist. Every exact-version write goes through it, so no writer conditions
+    /// in memory for the settle step to persist. Every exact-version write goes through it or through
+    /// [`Client::exact_all`], which makes the same checks, so no writer conditions
     /// a write to this client's store on a read of another store instance. The read's check refuses what the
     /// value's check passes: a value that names no namespace, and one of a store whose namespace is one value for
     /// many instances.
@@ -1726,6 +1742,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         (self.alarm == Alarm::Clear)
             .then_some(())
             .ok_or(StoreError::Withdrawn)
+    }
+
+    /// Each [`Store::read_all`] or [`Store::write_all`] call for records of at most `bytes` bytes handles at most
+    /// `width(bytes)` records.
+    fn width(&self, bytes: usize) -> usize {
+        let within = self.store.call_bytes() / bytes.max(1);
+        self.store.at_once().min(within).max(AT_ONCE)
     }
 
     /// Withdraws the client when `value` names another store instance than the store's (NAMESPACE).

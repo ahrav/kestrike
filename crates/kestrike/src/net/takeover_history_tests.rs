@@ -163,6 +163,7 @@ mod hold_order;
 mod live_only;
 #[cfg(test)]
 test_module! { mod pair_histories; }
+mod preserve_replay;
 #[cfg(test)]
 test_module! { mod purge_above; }
 mod readmitted;

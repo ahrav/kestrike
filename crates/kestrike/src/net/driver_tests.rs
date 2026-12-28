@@ -363,7 +363,8 @@ fn scene_of(
     body: impl FnOnce(Scene<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
-    let asked = sizes.owner;
+    let mut asked = sizes.owner;
+    asked.serve.replies = asked.serve.replies.max(asked.caps.slots);
     let puts = asked.put.puts;
     let shape = sizes.shape.unwrap_or(Shape {
         units: 512,

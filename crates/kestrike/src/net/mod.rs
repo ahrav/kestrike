@@ -357,6 +357,8 @@ test_module! { mod put_attempt_serials_tests; }
 #[cfg(test)]
 mod put_buffer_wait_tests;
 #[cfg(test)]
+mod put_claim_wait_tests;
+#[cfg(test)]
 test_module! { mod put_command_quota_tests; }
 #[cfg(test)]
 mod put_conflict_tests;
@@ -524,6 +526,9 @@ mod upload_tests;
 test_module! { mod upload_unknown_tests; }
 #[cfg(test)]
 test_module! { mod upload_untaken_begin_tests; }
+mod walk;
+#[cfg(test)]
+mod walk_tests;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]

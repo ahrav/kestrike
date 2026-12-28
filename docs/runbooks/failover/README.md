@@ -849,7 +849,8 @@ of a checkout in which a tracked file differed from that commit: build again
 as above.
 
 A decoder built so runs on a host of the same architecture that holds no such
-install, where that host holds the shared libraries the file names. The file
+install, where that host holds the shared libraries the file names and its
+CPU has the features that the build's native install is compiled for. The file
 names no library of the install: a build on aarch64 names seven,
 `libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libcrypto.so.3`, `libssl.so.3`,
 `libuuid.so.1` and `libnuma.so.1`, and the loader takes each from the host
@@ -864,7 +865,21 @@ first line of `type -a` names the copy. A host that lacks one of the libraries
 starts no decoder: the loader names the library on standard error, the
 commands below print that line ahead of `no decoder`, and a step that reads a
 store record there stops at the read and escalates to its runbook's
-escalation owner.
+escalation owner. A build on aarch64 holds the native layer's CPU check
+([the reconciler guide](../../agents/reconciler.md#exit-codes) names its
+source), which runs ahead of the decoder's own first instruction. A host
+whose CPU lacks a feature that the check compares for the build's native
+install starts no decoder either: the copy ends at status 126 with the
+check's line,
+`kestrike-record: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`,
+which `--version` prints there and which the commands below print ahead of
+`no decoder`. `ldd` shows nothing of it. The record is then read on a host
+whose CPU has the features the line names, or by a decoder built against a
+native install made for that host's CPU
+([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+states the cores the tree holds an install record for and the host on which
+no build helps); where neither is at hand, a step that reads a store record
+there stops at the read and escalates to its runbook's escalation owner.
 
 Then, behind the reads of `type -a` and of `--version`, decode once the volume
 record this tree tracks, ahead of any record of the store. At the checkout's
@@ -1130,7 +1145,7 @@ what the one sample showed and pass nothing; with an input that did not open it
 prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
 prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose record
 names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
-probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
+probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. On an x86-64 host whose segment's file stands on another file system than a tmpfs, a wait ends at the first reading whose cause is `UnorderedWriter`, and a run with no bound whose reading has that cause prints read 3 as failed with it. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe

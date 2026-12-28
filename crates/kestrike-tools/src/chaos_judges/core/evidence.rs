@@ -198,6 +198,15 @@ fn run_name(pure: &[u8], here: impl FnOnce() -> io::Result<PathBuf>) -> Result<T
     Ok(locale::decode(&OsString::from_vec(split(&absolute).1)))
 }
 
+pub(super) fn entered(directory: &Path) -> io::Result<File> {
+    let pure = pure_os(directory.as_os_str().as_bytes());
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    File::options()
+        .read(true)
+        .custom_flags(flags)
+        .open(OsString::from_vec(pure))
+}
+
 impl Evidence {
     /// # Errors
     ///
@@ -230,12 +239,7 @@ impl Evidence {
         let missing = || Verdict::new(INCOMPLETE, NO_RECORD);
         let pure = pure_os(directory.as_os_str().as_bytes());
         let name = run_name(&pure, std::env::current_dir)?;
-        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
-        let opened = File::options()
-            .read(true)
-            .custom_flags(flags)
-            .open(OsString::from_vec(pure));
-        let directory = opened.map_err(|error| match error.kind() {
+        let directory = entered(directory).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => missing(),
             _ => {
                 let rule = "the evidence directory is no directory of its own, or is a link: ";
