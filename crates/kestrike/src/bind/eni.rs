@@ -216,7 +216,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::host::{Census, Host, Kernel, Started, SysfsKernel, batch};
+use super::host::{Census, Host, Kernel, Started, SysfsKernel, batch, finish_at};
 use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
@@ -371,11 +371,12 @@ const REQUESTS_AT_ONCE: usize = 1 + 32 + 5;
 /// included.
 pub(crate) const DISCOVERY_LIMIT: Duration = Duration::from_secs(15);
 /// When each round reads the neighbor table again, by time since its
-/// solicitations went out: the earliest instant of a read's listing of
-/// the ordinary entries. The read's proxy listing runs ahead of that
-/// instant, from the read's start. A round that leaves a hop unresolved
-/// ends at the last offset. A hop that answers before the first offset
-/// resolves at that read.
+/// solicitations went out: the earliest instant at which a read feeds its
+/// listings, the proxy listing first and the ordinary one right behind
+/// it. A read whose instant the reads before it ran past feeds at once. A
+/// round that leaves a hop unresolved ends when its last read finishes,
+/// no earlier than the last offset. A hop that answers before the first
+/// offset resolves at that read.
 /// A hop that never answers is refused after at least 5 s.
 const READS: [Duration; 4] = [
     Duration::from_millis(1),
@@ -1898,7 +1899,8 @@ impl Host {
     /// finds `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or `NONE`, and
     /// one `ip -batch` flushes them before the first solicitation, so each
     /// flushed hop's next entry is a fresh resolution. Each round solicits
-    /// every unresolved hop once and reads the table at `READS` offsets after
+    /// every unresolved hop once and reads the table no earlier than each of
+    /// the `READS` offsets after
     /// its solicitations, stopping once every hop resolves. One read serves
     /// every hop: hops all resolved at the first read take one read, and hops
     /// resolved at the first read after the solicitations take two. A read
@@ -1999,8 +2001,8 @@ impl Host {
 /// `ip IP_NEIGHBORS` of its own as JSON and is read as members, in the
 /// closed form of [`listing`]: a name that holds a space or spells a word
 /// of the tool is one string of one member. `ip` lists proxy entries only
-/// for `neigh show proxy`, and that listing is read first, from the
-/// read's start, as a settled listing run
+/// for `neigh show proxy`, and that listing is read first, fed no earlier
+/// than `at` ([`finish_at`]), as a settled listing run
 /// ([`Kernel::start_settled_listing`]): the kernel answers a proxy
 /// listing in several replies once it passes one reply's size, resumes
 /// within a bucket by a count of the entries it has passed and flags no
@@ -2012,8 +2014,10 @@ impl Host {
 /// device, that one run of the read prints and another lacks refuses the
 /// read, and two runs that each lost the same entry agree. The ordinary
 /// listing is
-/// a plain listing run, fed no earlier than `at` ([`Kernel::list_at`]):
-/// an ordinary entry changes its state while its hop resolves, so two
+/// a plain listing run right behind it ([`Kernel::list_at`], whose
+/// instant `at` has passed by then): no wait stands between the two
+/// listings, which are still no one snapshot of the two tables. An
+/// ordinary entry changes its state while its hop resolves, so two
 /// runs of that listing need not agree, and an entry it leaves out leaves
 /// its hop unresolved. A hop with a proxy entry refuses before an
 /// ordinary entry could resolve it, and a proxy entry that a later read of
@@ -2056,7 +2060,7 @@ fn read_neighbors(
     let proxies = batch([["neigh", "show", "proxy"]]).ok_or_else(unreadable)?;
     let entries = batch([["neigh", "show", "dev", netdev, "nud", "all"]]).ok_or_else(unreadable)?;
     let proxies = (kernel.start_settled_listing("ip", &IP_NEIGHBORS, None))
-        .and_then(|ip| ip.feed(&proxies).finish())
+        .and_then(|ip| finish_at(kernel, ip, &proxies, at))
         .map_err(|_| unreadable())?;
     let entries = kernel
         .list_at("ip", &IP_NEIGHBORS, &entries, at)

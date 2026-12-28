@@ -451,7 +451,7 @@ pub trait Started {
 ///
 /// As [`Fed::finish`], `InvalidInput` for an instant a run's deadline or
 /// further ahead, and `Other` for a wait that ended ahead of `at`.
-fn finish_at<K: Kernel + ?Sized>(
+pub(super) fn finish_at<K: Kernel + ?Sized>(
     kernel: &K,
     started: Box<dyn Started + '_>,
     input: &str,

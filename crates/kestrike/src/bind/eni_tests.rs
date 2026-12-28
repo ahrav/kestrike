@@ -2027,15 +2027,16 @@ fn an_unconfirmed_next_hop_is_removed_once_and_refused() {
 
 /// The rounds wait by elapsed time on the kernel's clock: reads that take
 /// time shorten the waits after them, and a read slower than the next
-/// read's target skips that wait. A read lists the proxy entries at once,
-/// ahead of its wait, and the ordinary entries no earlier than its
-/// target, so the time of its proxy listing counts toward its own wait:
-/// a round of four reads ends 20 ms behind its last target at 40 ms a
-/// read, and at 1,500 ms a read no read of a round waits.
+/// read's target skips that wait. A read waits for its target and then
+/// lists the proxy entries and the ordinary entries, one right behind
+/// the other, so neither listing's time counts toward the read's own
+/// wait: a round of four reads ends 40 ms behind its last target at
+/// 40 ms a read, and at 1,500 ms a read the first read of a round alone
+/// waits.
 #[test]
 fn the_rounds_wait_by_elapsed_time() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
-    for (cost, total) in [(40, 5140), (1500, 31500)] {
+    for (cost, total) in [(40, 5240), (1500, 31505)] {
         let (fixture, kernel, eni) = resolving("");
         // A read is two command lines, one of each of its listings, and the fake charges each
         // its cost.
@@ -2049,6 +2050,49 @@ fn the_rounds_wait_by_elapsed_time() {
             kernel.now() - started,
             Duration::from_millis(total),
             "{cost} ms a read"
+        );
+    }
+}
+
+/// A read lists the proxy entries no earlier than its instant, as it lists the ordinary entries: a proxy entry
+/// of a hop that arrives during a read's wait, beside the hop's reachable entry, refuses the hop as `Neighbor`
+/// at that read. A read that listed the proxy entries ahead of its wait would take the hop's MAC from the
+/// reachable entry. Without the proxy entry the same read resolves the hop.
+#[test]
+fn a_proxy_entry_that_arrives_during_a_read_s_wait_refuses_its_hop() {
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    for (proxied, answer) in [
+        (true, Err(EniError::Neighbor(hop))),
+        (false, Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])),
+    ] {
+        let (fixture, kernel, eni) = resolving("");
+        let root = fixture.root.clone();
+        let arrive: Box<dyn FnOnce()> = Box::new(move || {
+            let reachable = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+            fs::write(root.join("neigh/ens6"), reachable).unwrap();
+            if proxied {
+                fs::create_dir_all(root.join("proxy")).unwrap();
+                let entry = Entry::at("10.0.1.9").flag("proxy").line();
+                fs::write(root.join("proxy/ens6"), entry).unwrap();
+            }
+        });
+        // The waits of the round's first two reads pass with no change, and the entries arrive in
+        // the third's.
+        let idle = || -> Box<dyn FnOnce()> { Box::new(|| ()) };
+        (kernel.on_settle.borrow_mut()).extend([idle(), idle(), arrive]);
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            answer,
+            "with a proxy entry: {proxied}"
+        );
+        assert!(
+            kernel.on_settle.borrow().is_empty(),
+            "premise: the entries arrived in the third read's wait"
+        );
+        assert_eq!(
+            *kernel.solicits.borrow(),
+            ["10.0.1.9 dev ens6"],
+            "with a proxy entry: {proxied}"
         );
     }
 }
