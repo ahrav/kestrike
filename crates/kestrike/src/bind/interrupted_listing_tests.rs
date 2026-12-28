@@ -2579,3 +2579,111 @@ fn a_route_that_gains_linkdown_between_the_first_run_and_the_second_settles_in_t
         );
     });
 }
+
+/// A rule that one run alone lists is held against every pair behind it.
+/// The second run of a capture's IPv6 program lists a rule that selects
+/// by the ENI in the place of one that selects by another device, at an
+/// equal count of rules and at equal priorities, and every other run
+/// lists the first run's output, with the links and the routes the same
+/// throughout. Each pair of runs behind the second agrees, and none
+/// holds the second run's rule: the run
+/// fails behind six runs. A read that held the first run's elements
+/// alone would settle on its fourth run, on a listing without a rule
+/// that stood while it read.
+#[test]
+fn a_rule_that_the_second_run_alone_lists_in_the_place_of_another_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_rule_that_the_second_run_alone_lists_in_the_place_of_another_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let listed = |device: &str| {
+            let mut rules = fake_routes::host_rules();
+            rules.insert(1, Rule::lookup(5, 7).iif(device));
+            let links = fake_links::json_numeric(&links6());
+            let routes = fake_routes::json(&own6());
+            format!("{links}{routes}{}", fake_routes::rules_json(&rules))
+        };
+        let (stands, between) = (listed("ens5"), listed("ens6"));
+        let (first, second) = (compared(&stands, SHOWS6), compared(&between, SHOWS6));
+        let differing = (first.iter().zip(&second))
+            .filter(|(one, other)| one != other)
+            .count();
+        assert!(
+            first.len() == second.len()
+                && differing == 1
+                && (first.iter().chain(&second)).all(|unit| matches!(unit, Unit::Element { .. })),
+            "premise: the two outputs read as elements of one count and differ in one element"
+        );
+        assert_eq!(
+            settled_through(&[&stands, &between, &stands]),
+            (Ended::Unsettled, 6),
+            "(how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// Two runs agree where each array holds the same elements in the same
+/// order. The first run of a capture's IPv6 program lists the fixture's
+/// two links in the opposite order from every later run, with the same
+/// elements. The first two runs do not agree; the second and the third
+/// do, and the third holds each element of the first at whatever place,
+/// so the run settles on its third run. An agreement that took two runs
+/// of the same elements in whatever order would settle on the second.
+#[test]
+fn two_links_that_the_first_run_lists_in_the_other_order_settle_on_the_third_run() {
+    let id = "bind::interrupted_listing_tests::\
+              two_links_that_the_first_run_lists_in_the_other_order_settle_on_the_third_run";
+    exact_child::run(id, ALONE, || {
+        let mut links = links6();
+        let later = arrays6(&links, &own6());
+        links.reverse();
+        let first = arrays6(&links, &own6());
+        let (mut turned, mut straight) = (compared(&first, SHOWS6), compared(&later, SHOWS6));
+        assert!(
+            (turned.iter()).all(|unit| matches!(unit, Unit::Element { .. })),
+            "premise: the first run's output reads as elements"
+        );
+        assert_ne!(turned, straight, "premise: the two outputs differ in order");
+        turned.sort();
+        straight.sort();
+        assert_eq!(
+            turned, straight,
+            "premise: the two outputs hold the same elements"
+        );
+        assert_eq!(
+            settled_through(&[&first, &later]),
+            (Ended::Listed, 3),
+            "(how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// A run that reads as printed lines is held against the runs of arrays
+/// behind it. The first run's output is cut short of the closed form,
+/// without its last close and its newline, and every later run prints
+/// the three arrays whole. The first run gives lines and the later runs
+/// give elements, and no element holds a line: the run fails behind six
+/// runs. A read that passed over a run it could not read as arrays would
+/// settle on its third run.
+#[test]
+fn a_first_run_cut_short_of_the_closed_form_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_first_run_cut_short_of_the_closed_form_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let whole = arrays6(&links6(), &own6());
+        let cut = (whole.strip_suffix("]\n"))
+            .expect("premise: the arrays end with a close and a newline");
+        assert!(
+            (compared(cut, SHOWS6).iter()).all(|unit| matches!(unit, Unit::Line(_))),
+            "premise: the output cut short gives lines"
+        );
+        assert!(
+            (compared(&whole, SHOWS6).iter()).all(|unit| matches!(unit, Unit::Element { .. })),
+            "premise: the whole output gives elements"
+        );
+        assert_eq!(
+            settled_through(&[cut, &whole]),
+            (Ended::Unsettled, 6),
+            "(how the settled listing run ended, its runs)"
+        );
+    });
+}
