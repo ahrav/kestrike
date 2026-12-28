@@ -2818,7 +2818,13 @@ authority and coverage through the restart path on the SPDK driver and that
 kill runs under the lane's kill custody; the case
 `recovery_packages::packages::tests::the_committed_packages_validate_and_list_what_keeps_them_uncredited`
 of the tools crate's library holds the two `pending` on the row
-`x86_64-nitro-ebs` of the committed manifest. A profile credits only on a row where
+`x86_64-nitro-ebs` of the committed manifest. `owner-supervised` and
+`owner-supervised-sigkill` are `pending` on every row as well: each has one
+owner-side case, which drives a lab build of the owner program by its words
+and binds and releases its volume itself, and the second sends its kill
+inside the case, outside the lane's kill custody. The lane credits neither
+until the platform owner has ruled the rows and, with them, the custody of a
+device holder outside the case's process group. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
