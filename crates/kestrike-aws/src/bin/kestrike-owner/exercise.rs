@@ -213,6 +213,11 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     exercise.invoked(words)
 }
 
+/// The line of a request of `unit`, or of a look at it, that the service manager refused.
+fn unasked(unit: &str, error: &io::Error) -> String {
+    format!("the unit {unit}: {error}")
+}
+
 /// The child of `runs` that serves, with the time of its first `Serving` status (SERVES-MEANS-RUNS): the
 /// newest one, where the record shows no end of it, its last `status` line is of the phase `Serving`, and
 /// `running` reads the process that its `start` line names as one that runs.
@@ -381,7 +386,6 @@ impl Exercise<'_> {
     }
 
     fn start(&mut self, config: &Config, unit: &str, program: &OsStr, words: &[OsString]) -> u8 {
-        let unasked = |error: io::Error| format!("the unit {unit}: {error}");
         let (status, line) = match (self.bind)(program, words) {
             Ok(ran) => ran,
             Err(error) => {
@@ -404,7 +408,7 @@ impl Exercise<'_> {
             return self.ended("start", UNBOUND, line);
         }
         if let Err(error) = (self.systemctl)(&["start", unit]) {
-            return self.ended("start", FAILED, unasked(error));
+            return self.ended("start", FAILED, unasked(unit, &error));
         }
         loop {
             let runs = match self.begun(&config.state) {
@@ -428,7 +432,7 @@ impl Exercise<'_> {
                     return self.ended("start", FAILED, line);
                 }
                 Ok(_) => {}
-                Err(error) => return self.ended("start", FAILED, unasked(error)),
+                Err(error) => return self.ended("start", FAILED, unasked(unit, &error)),
             }
             if let Err(error) = (self.pause)(LOOK) {
                 return self.ended("start", FAILED, format_args!("the wait: {error}"));
@@ -481,15 +485,14 @@ impl Exercise<'_> {
     }
 
     fn stop(&mut self, unit: &str) -> u8 {
-        let unasked = |error: io::Error| format!("the unit {unit}: {error}");
         if let Err(error) = (self.systemctl)(&["stop", "--no-block", unit]) {
-            return self.ended("stop", FAILED, unasked(error));
+            return self.ended("stop", FAILED, unasked(unit, &error));
         }
         let mut state = String::new();
         for _ in 0..STOP_LOOKS {
             state = match self.state(unit) {
                 Ok(state) => state,
-                Err(error) => return self.ended("stop", FAILED, unasked(error)),
+                Err(error) => return self.ended("stop", FAILED, unasked(unit, &error)),
             };
             match state.as_str() {
                 "inactive" => return self.told("stop", format!("stop unit={unit} state=inactive")),
