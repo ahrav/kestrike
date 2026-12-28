@@ -772,10 +772,15 @@ fn full_volume(units: usize, keys: usize) -> Storage<TestPlatform> {
 }
 
 fn joining_volume(units: usize, keys: usize, write_join: u32) -> Storage<TestPlatform> {
+    shaped_volume(units, keys, write_join, 1)
+}
+
+fn shaped_volume(units: usize, keys: usize, write_join: u32, parts: u32) -> Storage<TestPlatform> {
     let slots = keys + 64;
     let mut volume = super::test_volume(units * IO_UNIT, slots);
     volume.alloc_search_words = super::work_bound(units as u64, slots, 63);
     volume.write_join = write_join;
+    volume.payload_parts = parts;
     let mut config = StorageConfig {
         engine_budget: 1 << 28,
         body_cap: 253_888,
@@ -806,7 +811,25 @@ fn numbered(n: usize) -> [u8; 32] {
 
 #[test]
 fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
-    let storage = full_volume(FULL_UNITS, FULL_KEYS);
+    four_sizes_fill_a_volume_twice_over(&full_volume(FULL_UNITS, FULL_KEYS), FULL_UNITS);
+}
+
+/// A payload of 32 GiB, the least that takes parts, holds eight: the first ends at unit 1,114,096, a share of
+/// 4 GiB and a step of 256 MiB less the prefix's 16 units. With five times the keys for five times the units, the
+/// fills refuse none, as on the volume of one part.
+#[test]
+fn a_full_volume_of_four_sizes_in_eight_parts_keeps_a_run_for_each_of_four_open_fills() {
+    let units = 8_388_608;
+    let storage = shaped_volume(units, 5 * FULL_KEYS, 0, 64);
+    let pool = storage.live_pool().unwrap();
+    let mut access = pool.lock().unwrap();
+    let part = access.tables().extents().part_of(0);
+    access.release();
+    assert_eq!(part, (0, 1_114_096), "premise: eight parts");
+    four_sizes_fill_a_volume_twice_over(&storage, units);
+}
+
+fn four_sizes_fill_a_volume_twice_over(storage: &Storage<TestPlatform>, units: usize) {
     let marks = storage.domain_report().unwrap();
     assert_eq!(
         (marks.low_units, marks.retired_limit),
@@ -853,7 +876,7 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
         totals.evicted, totals.placed
     );
     assert!(
-        full.free_units * 100 <= FULL_UNITS as u64,
+        full.free_units * 100 <= units as u64,
         "the residents hold 99 in 100 of the units: {full:?}"
     );
     assert!(

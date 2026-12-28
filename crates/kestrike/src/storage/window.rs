@@ -160,9 +160,10 @@ impl Window {
             return;
         }
         let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
+        let (low, high) = extents.part_of(at);
         let run = run.min(wide);
-        let start = (at + run).saturating_sub(wide);
-        let last = at.min(payload - wide);
+        let start = (at + run).saturating_sub(wide).max(low);
+        let last = at.min(high - wide);
         self.span(start, (last + wide - start) as u32);
         let low = (at - start) as u32;
         self.origin = (low, low + run as u32);
@@ -183,7 +184,11 @@ impl Window {
         if self.rotor.saturating_add(wide) > self.payload {
             self.rotor = 0;
         }
-        let start = self.rotor;
+        let mut start = self.rotor;
+        let high = tables.extents().part_of(start).1;
+        if start + wide > high {
+            start = high;
+        }
         self.rotor = start + wide;
         self.span(start, self.units);
     }

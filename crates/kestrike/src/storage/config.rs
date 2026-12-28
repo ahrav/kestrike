@@ -24,7 +24,9 @@
 //! `1..O` and the headroom target `H`, `low_units`, satisfies
 //! `R + Cmax <= H <= P - P mod c`, with `c` the units of the largest
 //! object's first extent, so an empty volume, whose one free run holds
-//! `P - P mod c` placeable units, meets `H`, and a volume whose free units
+//! `P - P mod c` placeable units, meets `H` (a payload of several parts
+//! holds one free run a part, and the bound is the sum of `L - L mod c`
+//! over each part's units `L`), and a volume whose free units
 //! less the escrow, plus
 //! its in-flight units, reach `H` holds, once its in-flight extents return,
 //! the units the largest object needs to pass the clean reserve check beside
@@ -229,6 +231,10 @@ pub enum ConfigError {
     },
     /// `volume.reserve_units` is zero.
     ZeroReserve,
+    /// `volume.payload_parts` is neither 1 nor a power of two from 8 to 64, or exceeds 1 on a volume whose `write_join` is nonzero.
+    PayloadParts {
+        payload_parts: u32,
+    },
     /// The clean reserve plus the largest object's charged units exceeds
     /// the payload units, or the sum overflows.
     ReserveExceedsPayload {
@@ -239,7 +245,8 @@ pub enum ConfigError {
     /// `low_units` lies outside `reserve_units + Cmax ..= P - P mod c`, where
     /// `Cmax` is the largest object's charged units, `P` the payload units
     /// and `c` the units of the largest object's first extent. The upper
-    /// bound is the empty volume's placeable units.
+    /// bound is the empty volume's placeable units, which on a payload of
+    /// several parts is the sum of `L - L mod c` over each part's units `L`.
     LowUnitsOutOfRange {
         low_units: u64,
     },
@@ -352,6 +359,8 @@ impl StorageConfig {
     /// - `SlotCountExceedsEraReserve` if `slot_count` exceeds `u64::MAX -
     ///   2^63`.
     /// - `TableIndexLimit` if `slot_count` reaches `2^31 - 1`.
+    /// - `PayloadParts` if `payload_parts` is neither 1 nor a power of two
+    ///   from 8 to 64, or exceeds 1 while `write_join` is nonzero.
     /// - `ZeroReserve` if `reserve_units` is zero.
     /// - `ReserveExceedsPayload` if `reserve_units` plus the largest object's
     ///   charged units exceeds the payload units or overflows.
@@ -505,6 +514,14 @@ fn validate_volume(
     if slot_count >= TABLE_INDEX_LIMIT {
         return Err(ConfigError::TableIndexLimit { slot_count });
     }
+    let payload_parts = volume.payload_parts;
+    let several = u64::from(payload_parts);
+    let admitted = payload_parts.is_power_of_two()
+        && (super::extent::PARTS_LEAST..=super::extent::PARTS_LIMIT).contains(&several)
+        && volume.write_join == 0;
+    if payload_parts != 1 && !admitted {
+        return Err(ConfigError::PayloadParts { payload_parts });
+    }
     let reserve_units = volume.reserve_units;
     if reserve_units == 0 {
         return Err(ConfigError::ZeroReserve);
@@ -518,7 +535,12 @@ fn validate_volume(
             payload_units,
         })?;
     if let Some(marks) = volume.maintenance {
-        let ceiling = super::extent::empty_placeable(payload_units, largest.units(0));
+        let ceiling = super::extent::empty_placeable(
+            payload_units,
+            metadata_units,
+            largest.units(0),
+            super::extent::part_count(payload_units, several),
+        );
         if marks.low_units < floor || marks.low_units > ceiling {
             return Err(ConfigError::LowUnitsOutOfRange {
                 low_units: marks.low_units,
@@ -634,13 +656,26 @@ impl ValidatedConfig {
         self.largest
     }
 
-    /// An empty volume's placeable units, `P - P mod c`, with `P` the
-    /// payload units and `c` the units of the largest object's first
-    /// extent.
+    /// An empty volume's placeable units: the sum over the payload's parts
+    /// of `L - L mod c`, with `L` a part's units and `c` the units of the
+    /// largest object's first extent. A payload of one part holds
+    /// `P - P mod c`, with `P` the payload units.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[inline]
     pub fn placeable_ceiling(&self) -> u64 {
-        super::extent::empty_placeable(self.geometry.payload_units(), self.largest.units(0))
+        super::extent::empty_placeable(
+            self.geometry.payload_units(),
+            self.geometry.metadata_units(),
+            self.largest.units(0),
+            self.payload_parts(),
+        )
+    }
+
+    /// The payload's part count, which the allocator takes at its start: [`part_count`](super::extent::part_count) of the payload units and the configured `payload_parts`.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub(crate) fn payload_parts(&self) -> u64 {
+        let asked = u64::from(self.volume.payload_parts);
+        super::extent::part_count(self.geometry.payload_units(), asked)
     }
 
     /// The free units of a volume that holds one object of `c` units, `c` the units of the largest object's

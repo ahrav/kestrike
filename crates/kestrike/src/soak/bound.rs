@@ -565,6 +565,7 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
+        payload_parts: 1,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,

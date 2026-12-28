@@ -36,6 +36,8 @@ pub struct VolumeConfig {
     /// A joined command that fails fails the fill of each of its members, so a payload unit whose writes the device
     /// keeps failing costs every fill of each joined command that covers it, for as long as that unit stands.
     pub write_join: u32,
+    /// Validation requires `payload_parts` to be 1 or a power of two from 8 to 64, and exactly 1 when `write_join` is nonzero.
+    pub payload_parts: u32,
     /// Each first-format clear command, RESET root write, and suffix block permits up to `metadata_retries` retries with identical bytes after failed results. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a clear or RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed clear or RESET write is staged again at once, and both run outside the recovery I/O share, so this count alone bounds the failed writes of one clear command or one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
     /// The feed whose coverage positions the storage takes and every root records.
@@ -299,6 +301,7 @@ pub(crate) fn test_volume_on(
         read_ahead: 0,
         metadata_commands: 1,
         write_join: 0,
+        payload_parts: 1,
         metadata_retries: 2,
         clock: TEST_CLOCK,
         feed: TEST_FEED,

@@ -375,7 +375,7 @@ pub struct DomainReport {
     pub apart_units: u64,
     pub apart_limit: u64,
     pub read_limit: u64,
-    /// The longest run of free units.
+    /// The longest run of free units. On a volume of several parts, the longest indexed run inside one part, at most `2^24 - 1` units.
     pub longest_run: u64,
     /// Minimum run length in units, including credit for in-flight evictions.
     pub kept_run: u64,
