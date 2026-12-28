@@ -86,7 +86,7 @@ use crate::host::duties::{Open, Periods, Records};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
-use crate::host::serve::{Attachment, Custody, Endpoint, Served};
+use crate::host::serve::{Custody, Endpoint, Served};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
@@ -586,12 +586,12 @@ where
         crate::host::bring_up(
             host_form::gated(&gate),
             *tenure,
-            Attachment {
-                storage: &storage,
-                clock: ScriptedClock::trusted(),
-                depth: planner.table_depth,
-                tick: planner.tick,
-            },
+            host_form::attachment(
+                &storage,
+                ScriptedClock::trusted(),
+                planner.table_depth,
+                planner.tick,
+            ),
             Endpoint {
                 config,
                 keys: Keys {

@@ -1,4 +1,4 @@
-//! The six calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The seven calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -7,14 +7,14 @@ use std::thread::Scope;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::Handover;
+use crate::host::serve::{Attachment, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CpuSet, HostShare, IO_UNIT, NodeMask, RecordConfig, RecoveryLimits, Storage, TEST_CLOCK,
-    TEST_FEED, VolumeConfig, VolumeWatermarks, work_bound,
+    CpuSet, HostShare, IO_UNIT, NodeMask, PhysicalClock, RecordConfig, RecoveryLimits, Storage,
+    TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig, VolumeWatermarks, work_bound,
 };
 
 /// Starts the store lane in `scope` over `client`, which [`Lane::start`] takes by value here. A failed start drops
@@ -109,4 +109,19 @@ pub(super) fn watermarks(low_units: u64, retired_units: u64) -> VolumeWatermarks
 /// Asks nothing of the duties: they start a pass at each time ceiling of the policy, over an unchanged tenure too.
 pub(super) fn owe<S: Store, L: WatermarkLog>(duties: &mut Duties<'_, S, L, TestPlatform>) {
     let _ = duties;
+}
+
+/// The storage side of the attach. This [`Attachment`] holds no grant of the host.
+pub(super) fn attachment(
+    storage: &Storage<TestPlatform>,
+    clock: Box<dyn PhysicalClock>,
+    depth: u16,
+    tick: TickConfig,
+) -> Attachment<'_, TestPlatform> {
+    Attachment {
+        storage,
+        clock,
+        depth,
+        tick,
+    }
 }

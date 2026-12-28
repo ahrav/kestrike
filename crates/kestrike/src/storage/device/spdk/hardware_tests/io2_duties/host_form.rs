@@ -1,4 +1,4 @@
-//! The six calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The seven calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form.
 
 use std::io::Write;
@@ -7,13 +7,15 @@ use std::thread::Scope;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::Handover;
+use crate::host::serve::{Attachment, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
-use crate::storage::{CpuSet, Storage, VolumeConfig, VolumeWatermarks};
+use crate::storage::{
+    CpuSet, HostGrant, PhysicalClock, Storage, TickConfig, VolumeConfig, VolumeWatermarks,
+};
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
 /// [`Lane::start`] leaves it in its place, which ends here, and the start commit's takes it by value.
@@ -89,4 +91,23 @@ pub(super) fn watermarks(low_units: u64, retired_units: u64) -> VolumeWatermarks
 /// ceiling.
 pub(super) fn owe<S: Store, L: WatermarkLog>(duties: &mut Duties<'_, S, L, TestPlatform>) {
     duties.owe_publication();
+}
+
+/// The storage side of the attach. The start commit's [`Attachment`] lacks the member `grant`. Here it is
+/// [`HostGrant::UNSTATED`], the grant of a start that states no rate and grants no bytes, since the tenure's plan sizes
+/// its storage and its command table by its shape's own values and by no grant of a host. The tenure's gate is
+/// [`HostGate::qualified`], which reads no grant and holds the attach to no shape.
+pub(super) fn attachment(
+    storage: &Storage<TestPlatform>,
+    clock: Box<dyn PhysicalClock>,
+    depth: u16,
+    tick: TickConfig,
+) -> Attachment<'_, TestPlatform> {
+    Attachment {
+        storage,
+        clock,
+        depth,
+        grant: HostGrant::UNSTATED,
+        tick,
+    }
 }

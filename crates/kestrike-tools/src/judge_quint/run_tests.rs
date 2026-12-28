@@ -2,7 +2,7 @@
 //! a host run's, the second a name states, the window that second opens, and a producer path's form.
 //!
 //! [`HOST`] states 2026-12-04T11:23:07, so its window runs from 11:18:07, five minutes ahead of it,
-//! through 17:28:07, 360 and five minutes behind it.
+//! through 18:18:07, 410 and five minutes behind it.
 
 use super::run::{
     Run, RunKind, check_start, host_run_name, minted, named_run, producer_path, run_record,
@@ -131,7 +131,7 @@ fn a_name_states_its_second_where_that_second_and_its_window_lie_in_the_calendar
         ("20000229T120000", 951_825_600),
         ("20261204T235959", HOST_SECOND + 45_412),
         ("00010101T000500", -62_135_596_500),
-        ("99991231T175459", 253_402_278_899),
+        ("99991231T170459", 253_402_275_899),
     ] {
         let name = format!("host-{stated}Z-00000000");
         assert_eq!(minted(&name.as_str().into()), Some(second), "{name}");
@@ -148,7 +148,7 @@ fn a_name_states_its_second_where_that_second_and_its_window_lie_in_the_calendar
         "20261204T116000",
         "20261204T112360",
         "00010101T000459",
-        "99991231T175500",
+        "99991231T170500",
     ] {
         let name = format!("host-{stated}Z-00000000");
         assert_eq!(minted(&name.as_str().into()), None, "{name}");
@@ -280,18 +280,18 @@ fn checked(date: &Value) -> Result<(), Refusal> {
 fn a_start_is_admitted_through_both_ends_of_the_window_its_run_s_name_opens() {
     for (inside, outside) in [
         ("2026-12-04T11:18:07+00:00", "2026-12-04T11:18:06+00:00"),
-        ("2026-12-04T17:28:07+00:00", "2026-12-04T17:28:08+00:00"),
+        ("2026-12-04T18:18:07+00:00", "2026-12-04T18:18:08+00:00"),
         (
             "2026-12-04T11:18:07.000000+00:00",
             "2026-12-04T11:18:06.999999+00:00",
         ),
         (
-            "2026-12-04T17:28:07.000+00:00",
-            "2026-12-04T17:28:07.001+00:00",
+            "2026-12-04T18:18:07.000+00:00",
+            "2026-12-04T18:18:07.001+00:00",
         ),
         (
-            "2026-12-04T17:28:07:000000+00:00",
-            "2026-12-04T17:28:07:000001+00:00",
+            "2026-12-04T18:18:07:000000+00:00",
+            "2026-12-04T18:18:07:000001+00:00",
         ),
         ("2026-12-04 11:18:07-00:00", "2026-12-04 11:18:06-00:00"),
         (
@@ -309,11 +309,11 @@ fn a_start_is_admitted_through_both_ends_of_the_window_its_run_s_name_opens() {
         ("2026-12-04T11:18:07x+00:00", "2026-12-04T11:18:06x+00:00"),
         ("2026-12-04T11:18:07.+00:00", "2026-12-04T11:18:06.+00:00"),
         ("2026-12-04T11:19+00:00", "2026-12-04T11:18+00:00"),
-        ("2026-12-04T17+00:00", "2026-12-04T18+00:00"),
-        ("2026-12-04T17.000+00:00", "2026-12-04T18.000+00:00"),
-        ("2026-12-04T17:28.007+00:00", "2026-12-04T17:29.007+00:00"),
+        ("2026-12-04T18+00:00", "2026-12-04T19+00:00"),
+        ("2026-12-04T18.000+00:00", "2026-12-04T19.000+00:00"),
+        ("2026-12-04T18:18.007+00:00", "2026-12-04T18:19.007+00:00"),
         ("2026-12-04T06:18:07-05:00", "2026-12-04T06:18:06-05:00"),
-        ("2026-12-05T03:03:07+09:35", "2026-12-05T03:03:08+09:35"),
+        ("2026-12-05T03:53:07+09:35", "2026-12-05T03:53:08+09:35"),
         (
             "2026-12-04T16:48:22+05:30:15",
             "2026-12-04T16:48:21+05:30:15",
@@ -338,7 +338,7 @@ fn a_start_is_admitted_through_both_ends_of_the_window_its_run_s_name_opens() {
     ] {
         assert_eq!(checked(&Value::String(inside.into())), Ok(()), "{inside}");
         let sentence = format!(
-            "Quint shard 1's runner started at {outside}, outside the 360 minutes behind the second \
+            "Quint shard 1's runner started at {outside}, outside the 410 minutes behind the second \
              its run's name {HOST} states and the 5-minute clock slack"
         );
         assert_eq!(reason(checked(&Value::String(outside.into()))), sentence);
