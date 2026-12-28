@@ -983,6 +983,57 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
+    let mut mid = [on(Data); 12];
+    mid[9] = on(Error);
+    mid[11] = on(PutError);
+    let twelve = every(&mid);
+    judge(
+        "control a batch of twelve frames leaves in one call",
+        &mid,
+        run_scripted(&mid, &[], Latch::Unlatched),
+        Expected {
+            consumed: 12,
+            offered: &[&twelve],
+            taken: &twelve,
+            failed: 0,
+        },
+    );
+    judge(
+        "control a short take past the eighth slot of a batch of twelve",
+        &mid,
+        run_scripted(&mid, &[Step::Take(10)], Latch::Unlatched),
+        Expected {
+            consumed: 10,
+            offered: &[&twelve],
+            taken: &twelve[..10],
+            failed: 0,
+        },
+    );
+    judge(
+        "witness a short take between two refusals past the eighth slot of a batch of twelve",
+        &mid,
+        run_scripted(&mid, &[Step::Take(1)], Latch::BeforeTheCall),
+        Expected {
+            consumed: 11,
+            offered: &[&[10, 12]],
+            taken: &[10],
+            failed: 0,
+        },
+    );
+    for frames in [9, 16, 17] {
+        let batch = vec![on(Data); frames];
+        judge(
+            &format!("control a batch of {frames} frames leaves in one call"),
+            &batch,
+            run_scripted(&batch, &[], Latch::Unlatched),
+            Expected {
+                consumed: frames,
+                offered: &[&every(&batch)],
+                taken: &every(&batch),
+                failed: 0,
+            },
+        );
+    }
     let routed = [
         on(Data),
         Spec {
