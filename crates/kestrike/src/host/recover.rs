@@ -43,7 +43,7 @@
 //!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
 //!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
-//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   the agent seals of it and credits for it is the agent's rule (`Agent::seal` in [`agent`](super::agent)),
 //!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
 //!   `Announce::ended` in `incarnation`.
 //!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an

@@ -737,7 +737,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         views.find(|view| Some(view.entry.host) == record.standby)
     }
 
-    /// When `Self::binding` returns `Ok(Some(_))` and [`Self::newest`] returns `None`, `end` returns `Wait(Unlisted)`.
+    /// When `Self::binding` returns `Ok(Some(_))` and [`Self::shown`] returns `None`, `end` returns `Wait(Unlisted)`.
     /// `end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns `RowUnlisted`.
     pub(super) fn end(
         &mut self,
