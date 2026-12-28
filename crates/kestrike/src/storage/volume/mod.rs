@@ -54,7 +54,7 @@ pub(crate) use authority::lapse_plant;
 pub(crate) use authority::reclaim_plant;
 pub use authority::{
     AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
-    RegistrantJudgment, ServingAuthority, ServingClock,
+    RegistrantJudgment, ReportCounts, ServingAuthority, ServingClock,
 };
 #[cfg(test)]
 mod bootstrap_deadline_tests;
@@ -138,6 +138,8 @@ mod helpers_model;
 mod helpers_tests;
 #[cfg(test)]
 mod journal_tests;
+#[cfg(test)]
+mod late_report_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 mod loaded_ends;
