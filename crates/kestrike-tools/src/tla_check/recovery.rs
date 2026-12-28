@@ -48,7 +48,7 @@ pub(super) fn cases() -> Vec<Case> {
     for (case, settings) in violations {
         all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ..recovery(case, settings, Some(&[])) });
     }
-    let mutations: [(&str, &Settings, &str, &str, &str); 18] = [
+    let mutations: [(&str, &Settings, &str, &str, &str); 19] = [
         ("successor-before-exclusion", &replacement, "XBeforeV",
          "q.l = r.l => Replacement /\\ q \\in excl", "q.l = r.l => Replacement"),
         ("ack-before-exclusion", &none, "AckAfterX",
@@ -59,6 +59,8 @@ pub(super) fn cases() -> Vec<Case> {
         ("recover-below-floor", &none, "RecoveredNeedsReplay",
          "IF Covered /\\ Cardinality(Eligible(l)) = 1", "IF Cardinality(Eligible(l)) = 1"),
         ("recover-unpublished", &none, "AdmitAuthorized",
+         "{r \\in Admissible : /\\ r.l = l", "{r \\in Rec \\ excl : /\\ r.l = l"),
+        ("recover-unpublished-successor", &none, "XBeforeV",
          "{r \\in Admissible : /\\ r.l = l", "{r \\in Rec \\ excl : /\\ r.l = l"),
         ("recover-invalidated", &none, "ServeFresh",
          "/\\ \\A e \\in fresh.feed : e.r = r => e.at > vol.replayed}", "/\\ TRUE}"),

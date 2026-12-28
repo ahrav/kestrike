@@ -673,10 +673,18 @@ two-invalidation and the fence configurations check it vacuously (no bound
 label with a different published root is reachable there, as a probe
 showed); the positive run `recovery-replacement` reaches the conjunct and
 passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
-property while `Safety` is checked; of the mutations, `successor-before-exclusion`
-alone is checked against `XBeforeV`. These three cases run without catalog credit until
-the replacement decision is accepted. Exhausting the
-generations halts the owner with its queued writes still queued.
+property while `Safety` is checked. These two and `successor-before-exclusion`
+run without catalog credit until the replacement decision is accepted. Two
+mutations are checked against `XBeforeV`: `successor-before-exclusion` under
+the replacement configuration and `recover-unpublished-successor` under the
+default one, which the catalog credits. The second makes the change of
+`recover-unpublished`, a `Recover` that binds any unexcluded durable record.
+Its counterexample ends at `Recover`: two records of one label land, the first
+publishes and is invalidated live, the replay past that invalidation skips the
+first, and recovery binds the second, unpublished one while the first's root
+is published and not excluded. So a credited case shows that `XBeforeV` can
+fail, and no credited positive run reaches a state that it constrains.
+Exhausting the generations halts the owner with its queued writes still queued.
 
 Three abstractions bound what the freshness, issue and reuse checks claim.
 A client observes an acknowledgment only while the incarnation that sent it
@@ -783,11 +791,11 @@ mutation of the invariant it serves:
 | `OldLand` | `recovery` | `NoLateLanding` | `late-write-relabelled` |
 | `OldDrop` | `recovery` | `NoReuseBesideOldWork` | `reuse-beside-old-work` |
 | `Replay` | `recovery` | `NoWithheldBelowFloor`, `NoInvalidationWithheld`, `NoReplayAboveFloor` | `recover-invalidated`, `recover-unobserved-invalidated` |
-| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-below-floor` |
+| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-unpublished-successor`, `recover-below-floor` |
 | `Reuse` | `recovery` | `NoReuse` | `reuse-beside-old-work` |
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
-Every case runs in the `pr` tier: the 43 cases take about a minute together
+Every case runs in the `pr` tier: the 44 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
 the lane's allowance.
 

@@ -308,7 +308,7 @@ fn every_setting_invariant_and_specification_name_is_a_plain_identifier() {
             with_invariant,
             specs.len()
         ),
-        (46, 52, 87, 4)
+        (46, 52, 88, 4)
     );
 }
 
@@ -648,12 +648,19 @@ fn the_recovery_registry_and_the_catalog_hold_what_the_guide_states() {
             ("exclude-keeps-binding", &none)
         ]
     );
-    let successor: Vec<&str> = registered
+    let successor: Vec<(&str, &Settings)> = registered
         .iter()
         .filter(|case| case.mutation.is_some() && case.invariant.as_deref() == Some("XBeforeV"))
-        .map(|case| case.name.as_str())
+        .map(|case| (case.name.as_str(), &case.settings))
         .collect();
-    assert_eq!(successor, ["successor-before-exclusion"]);
+    let replacement = super::pairs(&[("Replacement", "TRUE")]);
+    assert_eq!(
+        successor,
+        [
+            ("successor-before-exclusion", &replacement),
+            ("recover-unpublished-successor", &none)
+        ]
+    );
     let catalog = fs::read_to_string(top().join("verification/obligations.json")).unwrap();
     let catalog = json::parse_unique(&catalog).unwrap();
     let Value::Array(records) = member(object_of(&catalog), "records") else {
@@ -673,6 +680,14 @@ fn the_recovery_registry_and_the_catalog_hold_what_the_guide_states() {
     assert_eq!(
         json::line(member(record("exclusions-survive-the-crash"), "controls")),
         format!("[{}]", controls.join(", "))
+    );
+    let bound = member(
+        record("recovered-binding-is-authorized-and-fresh"),
+        "controls",
+    );
+    assert!(
+        json::line(bound)
+            .contains(r#"{"test": "recover-unpublished-successor", "violation": "XBeforeV"}"#)
     );
     let excluded = [
         "recovery-replacement",
