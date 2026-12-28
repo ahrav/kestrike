@@ -362,6 +362,11 @@ pub const fn room() -> usize {
     ROOM
 }
 
+/// Returns the maximum number of REMOVE records that can end in one block.
+pub const fn removes_a_block() -> u64 {
+    (1 + (ROOM - PARTS_AT - PART_HEADER - 1) / (PART_HEADER + REMOVE_LEN)) as u64
+}
+
 pub const PAYLOAD_BLOCKS: u64 = 1027;
 
 pub const fn payload_cap() -> u64 {

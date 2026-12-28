@@ -128,9 +128,13 @@ pub(crate) struct Attached {
     pub(crate) clock: &'static str,
     pub(crate) clock_cause: Option<String>,
     pub(crate) shape_selected: Option<bool>,
+    pub(crate) compared: Option<(Value, Value)>,
     pub(crate) notes: Vec<Note>,
     /// The record's member `serving`, which a run whose owner served a Report window on a running clock states: the clock, the Report period and deadline, the Reports' counts and the answer times its turns observed.
     pub(crate) serving: Option<Value>,
+    pub(crate) pool_bytes: Option<u64>,
+    pub(crate) concurrency: Option<u32>,
+    pub(crate) fills_in_flight: Option<u32>,
 }
 
 pub(crate) const JOURNAL: &str = "closed";
@@ -144,8 +148,12 @@ impl Attached {
             clock: "scripted",
             clock_cause: None,
             shape_selected: None,
+            compared: None,
             notes: Vec::new(),
             serving: None,
+            pool_bytes: None,
+            concurrency: None,
+            fills_in_flight: None,
         }
     }
 
@@ -357,6 +365,9 @@ fn ended_with(
         "cpus": {
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),
+            "node": provenance.cpus.node(),
+            "arena_node": provenance.cpus.memory_node(),
+            "storage_node": provenance.cpus.memory_node(),
         },
         "warm": {"install_run": provenance.install_run},
         "generator": provenance.generator,
@@ -380,9 +391,17 @@ fn ended_with(
     });
     let mut record = record;
     record["clock"] = json!(attached.clock);
-    record["clock_cause"] = json!(attached.clock_cause);
+    record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
+    let (shape_run, shape_product) = attached.compared.clone().unzip();
+    record["shape_run"] = json!(shape_run);
+    record["shape_product"] = json!(shape_product);
     record["compare"] = json!(attached.compare);
+    record["pool_bytes"] = json!(attached.pool_bytes);
+    let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
+    record["concurrency"] = json!(slots);
+    let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
+    record["fills_in_flight"] = json!(fills);
     record["journal"] = json!(JOURNAL);
     if let Some(serving) = attached.serving {
         record["serving"] = serving;
