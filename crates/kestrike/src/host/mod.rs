@@ -140,6 +140,7 @@ pub mod link;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod ranges;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
