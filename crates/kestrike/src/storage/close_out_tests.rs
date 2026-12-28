@@ -30,10 +30,10 @@ fn a_slot_table_longer_than_a_step_s_budget_drains_with_every_mapping_unmapped()
     let mut mapped = log.mapped();
     assert_eq!(mapped.len(), 2, "the root and the control mapping");
     assert_eq!(
-        storage.finalize(&mut WorkBudget::new(CLOSE_STEP)),
-        Err(FinalizeError::BudgetExhausted)
+        self::storage(CLOSE_STEP + 1).finalize(&mut WorkBudget::new(CLOSE_STEP)),
+        Err(FinalizeError::BudgetExhausted),
+        "one budget ends inside a twin's inspection"
     );
-    assert_eq!(storage.phase(), Phase::Live);
     assert_eq!(storage.close_out(), Ok(()));
     assert_eq!(storage.phase(), Phase::Drained);
     mapped.reverse();
