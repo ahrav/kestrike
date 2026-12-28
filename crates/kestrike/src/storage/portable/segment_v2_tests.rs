@@ -837,9 +837,11 @@ fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64() {
-    assert_eq!(
-        cause(production_reading_of_a_fresh_segment()),
-        Some(Untrusted::UnorderedWriter)
+    let cause = cause(production_reading_of_a_fresh_segment());
+    assert_eq!(cause, Some(Untrusted::UnorderedWriter));
+    println!(
+        "isa: writer-order read {:?}; aarch64 ordered=false",
+        cause.unwrap()
     );
 }
 
@@ -942,6 +944,12 @@ fn construction_refuses_zero_attempts_and_a_zero_bracket_limit() {
     };
     assert_eq!(refused(0, LIMIT), Some(SegmentV2Error::ZeroReadAttempts));
     assert_eq!(refused(1, 0), Some(SegmentV2Error::ZeroBracketLimit));
+    assert_eq!(refused(16, LIMIT), None, "sixteen attempts a reading");
+    for above in [17, 1_000, u32::MAX] {
+        assert!(refused(above, LIMIT).is_some(), "{above} attempts");
+        let named = Some(SegmentV2Error::ReadAttemptsAboveMax);
+        assert_eq!(refused(above, LIMIT), named, "{above} attempts");
+    }
 }
 
 /// The pure decoders read every field at its protocol offset: the generation from bytes 14..16 and the body's instants, bound, marker, drift, status and support flag.
@@ -2749,6 +2757,7 @@ fn a_segment_made_anew_behind_a_restart_is_opened_again_at_the_next_admission() 
     for reader in [&mut reader, &mut fixed] {
         assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
         assert_eq!(reader.writer(), ClockWriter::Admitted);
+        assert_eq!(reader.writer_digest(), Some(LIVE_DIGEST));
     }
     live.publish(4);
     assert_eq!(reader.read().trust, Trust::Trusted);
@@ -3208,7 +3217,7 @@ const START_WIDTH: u64 = 10 * MS;
 
 fn awaiting(host: Fake) -> Awaited<Fake> {
     let reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
-    Awaited::new(reader, START_WAIT, START_WIDTH)
+    Awaited::new(reader, START_WAIT, &soak_contract(START_WIDTH))
 }
 
 type Opens = Box<dyn FnMut() -> Option<Awaited<Fake>>>;
@@ -3352,6 +3361,65 @@ fn a_reader_opened_for_a_start_waits_while_a_daemon_started_ten_seconds_ago_sync
 }
 
 #[test]
+fn a_kept_reader_whose_reading_turns_inside_its_wait_is_replaced_at_once_and_waits_one_bound() {
+    let now = Rc::new(Cell::new(MONO));
+    let hosts = |now: &Rc<Cell<u64>>, open: u32| {
+        let opened = now.get();
+        let mut host = Fake {
+            recorded: None,
+            ..ticking(update(4, opened - NANOS_PER_SECOND), now)
+        };
+        let synced = match open {
+            1 => 100,
+            _ => 0,
+        };
+        for step in 0..3_200_u16 {
+            let fields = Fields {
+                status: i32::from(step < synced),
+                ..update(6 + 2 * step, opened + u64::from(step) * 10 * MS)
+            };
+            host.then(std::iter::repeat_n(Some(image(fields)), 3));
+        }
+        host
+    };
+    let (mut start, opens) = opening(&now, hosts);
+    let mut trusted = 0;
+    let turned = loop {
+        let read = start.read();
+        if read.reading.trust != Trust::Trusted {
+            break read;
+        }
+        assert!(!read.waits, "{read:?}");
+        trusted += 1;
+        now.set(now.get() + 10 * MS);
+    };
+    assert!((1..=100).contains(&trusted), "{trusted} trusted readings");
+    assert_eq!(opens.get(), 2, "the reading that turned is a new reader's");
+    assert!(turned.waits, "{turned:?}");
+    let (waited, last) = read_out(&mut start, &now, 6_000);
+    assert_eq!(waited, 3_000, "the start's 30 s, once");
+    assert_eq!(cause(last.reading), Some(Untrusted::Unknown));
+    assert!(!last.waits && start.held_mut().is_none());
+    assert_eq!(opens.get(), 2);
+}
+
+#[test]
+fn two_handles_read_one_file_only_where_both_identities_were_read_and_are_equal() {
+    use super::clock_writer::FileId;
+    use super::segment_v2::replaced;
+    let id = |ino| Some(FileId { dev: 7, ino });
+    assert!(!replaced(None, None), "no handle and no file at the path");
+    assert!(!replaced(Some(id(1)), Some(id(1))));
+    assert!(replaced(Some(id(1)), Some(id(2))), "another file");
+    assert!(replaced(Some(id(1)), None), "the path opens no longer");
+    assert!(replaced(None, Some(id(1))), "a file where none was held");
+    assert!(replaced(Some(None), None), "the held identity is unread");
+    assert!(replaced(Some(None), Some(None)), "both are unread");
+    assert!(replaced(Some(id(1)), Some(None)), "the named one is unread");
+    assert!(replaced(Some(None), Some(id(1))));
+}
+
+#[test]
 fn a_kept_reader_whose_reading_turns_behind_its_wait_is_replaced_by_one_opened_in_the_same_reading()
 {
     let now = Rc::new(Cell::new(MONO));
@@ -3380,6 +3448,42 @@ fn a_kept_reader_whose_reading_turns_behind_its_wait_is_replaced_by_one_opened_i
 }
 
 #[test]
+fn a_start_s_reader_takes_a_reading_as_wide_as_its_contract_admits_and_waits_on_a_wider_one() {
+    let read = |bound: i64| {
+        let now = Rc::new(Cell::new(MONO));
+        let stepping = move |now: &Rc<Cell<u64>>| {
+            let mut host = Fake {
+                recorded: None,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            for step in 0..3_100_u16 {
+                let fields = Fields {
+                    bound,
+                    drift_ppb: 0,
+                    ..update(6 + 2 * step, MONO + u64::from(step) * 10 * MS)
+                };
+                host.then(std::iter::repeat_n(Some(image(fields)), 3));
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, move |now, _| stepping(now));
+        let (waited, last) = read_out(&mut start, &now, 3_100);
+        let width = last.reading.latest - last.reading.earliest;
+        assert_eq!((last.reading.trust, last.waits), (Trust::Trusted, false));
+        assert_eq!(opens.get(), 1, "a bound of {bound} ns");
+        (waited, width, start.held_mut().is_some())
+    };
+    let admitted = soak_contract(START_WIDTH).max_uncertainty_ns;
+    assert_eq!(admitted, 10_000_000);
+    let (waited, width, kept) = read(5_000_000);
+    assert!(waited <= 2, "{waited} readings waited");
+    assert_eq!((width, kept), (10_000_000, true));
+    let (waited, width, kept) = read(5_000_001);
+    assert_eq!(waited, 3_000, "the start's 30 s");
+    assert_eq!((width, kept), (10_000_002, false));
+}
+
+#[test]
 fn a_start_s_reader_that_cannot_be_opened_reads_missing_and_waits_for_nothing() {
     let none: Opens = Box::new(|| None);
     let read = Reopened::new(none).read();
@@ -3396,23 +3500,29 @@ fn the_production_start_reader_over_absent_files_reads_missing_and_waits_for_not
     use super::segment_v2::StartClock;
 
     let dir = scratch_dir("segment-v2-start-absent");
+    let contract = super::contract::ClockContract {
+        scale: ClockScale::UtcStepped,
+        ..soak_contract(START_WIDTH)
+    };
     let open = |attempts: u32| {
         StartClock::new(
             &dir.join("shm0"),
             &dir.join("vmclock0"),
-            ClockScale::UtcStepped,
+            &contract,
             attempts,
             100_000_000,
             START_WAIT,
-            START_WIDTH,
         )
     };
     let refused = open(0).err();
+    let above = (open(17).err(), open(16).err());
     let mut start = open(3).expect("a reader's settings on an admitted target");
     let provider = start.provider();
     let reads = [start.read(), start.read()];
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(refused, Some(SegmentV2Error::ZeroReadAttempts));
+    assert!(above.0.is_some() && above.1.is_none(), "{above:?}");
+    assert_eq!(above.0, Some(SegmentV2Error::ReadAttemptsAboveMax));
     assert_eq!(provider.scale, ClockScale::UtcStepped);
     assert_eq!(provider.bytes, size_of::<super::segment_v2::SegmentV2>());
     for read in reads {
@@ -3699,4 +3809,122 @@ fn a_held_reader_that_read_untrusted_more_than_a_second_ago_is_replaced_by_one_t
         assert_eq!((last.reading.trust, last.waits), (Trust::Trusted, false));
         assert_eq!(opens.get(), 2);
     }
+}
+
+#[test]
+fn a_waiting_reader_last_read_one_second_ago_is_kept_and_one_read_a_nanosecond_longer_ago_is_replaced()
+ {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let turns = move |now: &Rc<Cell<u64>>, _: u32| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            for (step, at) in [(0, MONO), (1, MONO + NANOS_PER_SECOND)] {
+                let fields = Fields {
+                    status: 0,
+                    ..update(6 + 2 * step, at)
+                };
+                host.then(std::iter::repeat_n(Some(image(fields)), 3));
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, turns);
+        assert!(start.read().waits, "on {recorded:?}");
+        now.set(MONO + NANOS_PER_SECOND);
+        assert!(start.read().waits, "on {recorded:?}");
+        assert!(start.held_mut().is_some(), "on {recorded:?}");
+        assert_eq!(opens.get(), 1, "on {recorded:?}: read one second ago");
+        now.set(MONO + 2 * NANOS_PER_SECOND + 1);
+        let _ = start.read();
+        assert_eq!(
+            opens.get(),
+            2,
+            "on {recorded:?}: read a nanosecond more than a second ago"
+        );
+    }
+}
+
+fn soak_contract(max_uncertainty_ns: u64) -> super::contract::ClockContract {
+    super::contract::ClockContract {
+        scale: ClockScale::UtcSmeared,
+        max_uncertainty_ns,
+        rate_error_ppb: 200_000,
+        provenance: 1,
+    }
+}
+
+fn same_verdict(
+    contract: &super::contract::ClockContract,
+    sample: Option<u64>,
+    reading: &Reading,
+) -> (u8, String) {
+    let verdict =
+        super::recovery::Recovery::new(&contract.encode(), contract, reading, sample).verdict();
+    let (status, line) = super::owner_clock::line(contract, sample, reading, None);
+    assert_eq!(
+        status,
+        u8::from(verdict.is_err()),
+        "{line} against {verdict:?}"
+    );
+    (status, line)
+}
+
+#[test]
+fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
+    let wide = soak_contract(10_000_000);
+    let trusted = reader(SYNCED).read();
+    assert_eq!(trusted.trust, Trust::Trusted);
+    let (status, line) = same_verdict(&wide, Some(MONO), &trusted);
+    assert_eq!(status, 0, "{line}");
+    assert!(line.starts_with("trust=trusted reason=none "), "{line}");
+    assert!(
+        line.contains(&format!("earliest={}", trusted.earliest)),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!("latest={}", trusted.latest)),
+        "{line}"
+    );
+    assert!(line.contains("max_uncertainty_ns=10000000"), "{line}");
+    assert!(line.contains("sample=ahead"), "{line}");
+    assert!(line.ends_with("digest=absent"), "{line}");
+
+    let disrupted = Fields {
+        status: 3,
+        ..SYNCED
+    };
+    let untrusted = reader(disrupted).read();
+    assert_eq!(cause(untrusted), Some(Untrusted::Disrupted));
+    let (status, line) = same_verdict(&wide, Some(MONO), &untrusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("trust=untrusted"), "{line}");
+    assert!(line.contains("sub_reason=Disrupted"), "{line}");
+
+    let (status, line) = same_verdict(&wide, None, &trusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=MissingSample"), "{line}");
+    assert!(line.contains("sample=absent"), "{line}");
+
+    let narrow = soak_contract(1);
+    let (status, line) = same_verdict(&narrow, Some(MONO), &trusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=WidthExceeded"), "{line}");
+    assert!(line.contains("max_uncertainty_ns=1 "), "{line}");
+
+    let mut absent = Reader::new(Fake::default(), ClockScale::UtcSmeared, 3, LIMIT)
+        .expect("a reader over an absent segment");
+    let missing = absent.read();
+    assert_eq!(cause(missing), Some(Untrusted::Missing));
+    let (status, line) = same_verdict(&wide, Some(MONO), &missing);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=Missing"), "{line}");
+
+    let digest = [b'a'; 64];
+    let (_, named) = super::owner_clock::line(&wide, Some(MONO), &trusted, Some(&digest));
+    assert!(
+        named.ends_with(&format!("digest={}", "a".repeat(64))),
+        "{named}"
+    );
 }

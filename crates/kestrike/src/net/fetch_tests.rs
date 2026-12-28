@@ -1759,6 +1759,7 @@ fn every_client_path_allocates_nothing() {
     let oversize = client
         .fetch(SESSION, [7; 32], 0, 100, 0, 1_000_000)
         .unwrap();
+    client.poll(0, 4, |_| true);
     client.start(
         SESSION,
         &Header {
@@ -2881,7 +2882,7 @@ fn a_start_that_drops_every_held_fragment_opens_no_gap() {
     client.check_timers();
 }
 
-/// Requests admitted one microsecond apart have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count.
+/// Requests admitted one microsecond apart, each with its first GET handed over at its admission, have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count. A START is taken only behind its request's first GET, and the START arm holds that each of its STARTs was taken: behind them the least timer stands one retry interval past the STARTs' time, where a request whose START was not taken would keep its earlier retry.
 #[test]
 fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
     const SLOTS: u32 = 4096;
@@ -2920,6 +2921,11 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
                 let get = header(Kind::Get, client.wire(id).unwrap(), key(at));
                 client.start(session, &start_for(&get, 8192), 10_000);
             }
+            assert_eq!(
+                client.deadline(),
+                Some(10_000 + FETCH.retry_us),
+                "each START was taken: the least timer is a retry from the STARTs' time"
+            );
         }),
     ];
     for (change, apply) in changes {
@@ -2927,9 +2933,11 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
         let mut client = client(&releases, SLOTS, 1, SLOTS);
         let ids: Vec<RequestId> = (0..SLOTS as usize)
             .map(|at| {
-                client
+                let id = client
                     .fetch(session, key(at), 0, 1 << 20, at as u64, 1_000_000)
-                    .unwrap()
+                    .unwrap();
+                assert_eq!(client.poll(at as u64, 1, |_| true), 1);
+                id
             })
             .collect();
         take_timer_scans();
@@ -4428,6 +4436,124 @@ fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
     assert!(!client.due(), "the folded grant went out");
 }
 
+/// After the manifest ACK, each step records two lists of `(base, grant)` pairs: ACKs after delivery, then ACKs after release. Each batch contains at most `group` consecutive fragments with indices below the advertised grant.
+fn acks_of_a_get(window: u32, count: u32, group: u32) -> Vec<[Vec<(u32, u32)>; 2]> {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(window + 8, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, window, window);
+    let session = Admitted {
+        caps: Caps { slots: 8, window },
+        ..SESSION
+    };
+    let id = client
+        .fetch(session, [7; 32], 0, 1 << 22, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, u64::from(count) * 8192);
+    client.start(session, &start, 0);
+    let acks = |client: &mut Fetcher<'_>| {
+        let mut acks = Vec::new();
+        client.poll(0, 4, |ask| {
+            assert_eq!(ask.header.kind, Kind::Ack);
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client), [(0, window)], "the manifest ACK");
+    let (mut steps, mut next, mut advertised) = (Vec::new(), 0, window);
+    while next < count {
+        let end = (next + group).min(count).min(advertised);
+        assert!(end > next, "the owner holds credit for fragment {next}");
+        for index in next..end {
+            deliver(&mut client, &pool, crc, session, &start, index);
+        }
+        next = end;
+        let receipts = acks(&mut client);
+        while let Some(lease) = client.take(id) {
+            drop(lease);
+        }
+        let alone = acks(&mut client);
+        assert!(!client.due(), "a poll with nothing new has no frame");
+        assert_eq!(acks(&mut client), [], "a poll with nothing new");
+        client.check_timers();
+        advertised = receipts
+            .iter()
+            .chain(&alone)
+            .fold(advertised, |grant, ack| grant.max(ack.1));
+        steps.push([receipts, alone]);
+    }
+    steps
+}
+
+/// After four receipts, grant 7 leaves three fragments of credit, above the one-fragment burst threshold. The fourth release raises the grant to the manifest count of 8, triggering grant-only ACK `(4, 8)` and authorizing fragment 7. Each later ACK is the receipt ACK of one fragment.
+#[test]
+fn a_grant_that_reaches_the_last_fragment_is_sent_without_a_receipt() {
+    assert_eq!(
+        acks_of_a_get(4, 8, 1),
+        [
+            [vec![(1, 4)], vec![]],
+            [vec![(2, 5)], vec![]],
+            [vec![(3, 6)], vec![]],
+            [vec![(4, 7)], vec![(4, 8)]],
+            [vec![(5, 8)], vec![]],
+            [vec![(6, 9)], vec![]],
+            [vec![(7, 10)], vec![]],
+            [vec![(8, 11)], vec![]],
+        ]
+    );
+}
+
+/// `sent_alone` pairs each post-release ACK with its step index.
+fn sent_alone(window: u32, count: u32, group: u32) -> Vec<(usize, (u32, u32))> {
+    acks_of_a_get(window, count, group)
+        .iter()
+        .enumerate()
+        .flat_map(|(at, step)| step[1].iter().map(move |ack| (at, *ack)))
+        .collect()
+}
+
+/// Each GET sends exactly one grant-only ACK: the third release brings the grant to the manifest count (7), while releasing the eighth pair takes the grant from 30 to 32, past the manifest count (31).
+#[test]
+fn a_grant_that_passes_the_last_fragment_of_two_windows_less_one_is_sent_without_a_receipt() {
+    assert_eq!(sent_alone(4, 7, 1), [(2, (3, 7))]);
+    assert_eq!(sent_alone(16, 31, 2), [(7, (16, 32))]);
+}
+
+/// A release can authorize the final fragment even when credit exceeds the largest batch received. Once the ACK advertises `grant >= count`, later releases can trigger an ACK only for low credit.
+#[test]
+fn a_get_sends_at_most_one_grant_that_low_credit_does_not_send() {
+    for window in [4, 16] {
+        for count in 1..=2 * window + window / 2 {
+            for group in [1, 2, 3, window / 2, window] {
+                let case = format!("window {window}, {count} fragments, {group} a poll");
+                let (mut received, mut burst, mut completing) = (0, 0, 0);
+                for [receipts, alone] in acks_of_a_get(window, count, group) {
+                    let [(base, advertised)] = receipts[..] else {
+                        panic!("{case}: the receipt ACKs {receipts:?}");
+                    };
+                    assert_eq!(advertised, window + received, "{case}");
+                    burst = burst.max(base - received);
+                    received = base;
+                    let grant = window + received;
+                    let low = advertised.saturating_sub(received) <= burst;
+                    let completes = advertised < count && grant >= count;
+                    let due = received < count && grant > advertised && (low || completes);
+                    let expected = if due { vec![(base, grant)] } else { vec![] };
+                    assert_eq!(alone, expected, "{case}");
+                    completing += u32::from(due && !low);
+                }
+                assert!(
+                    completing <= 1,
+                    "{case}: {completing} ACKs beyond low credit"
+                );
+                assert_eq!(received, count, "{case}");
+            }
+        }
+    }
+}
+
 /// Across a seeded history of fetches, starts, deliveries, takes, releases, cancels and ticks, `due` holds exactly when the next poll sends a frame, and `wants` exactly when `data` holds the fragment.
 #[test]
 fn due_agrees_with_what_poll_sends() {
@@ -4712,7 +4838,7 @@ fn a_tick_at_the_last_timestamp_leaves_decided_and_free_slots() {
     client.check_timers();
 }
 
-/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
+/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer behind the sent first GET ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
 #[test]
 fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -4748,7 +4874,7 @@ fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     }
 }
 
-/// A retried GET the transport refuses is due again with its retry still counted, and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
+/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over; the resend leaves in a later turn without moving that retry, since the retry clock restarts on a counted retry and not on its frame's hand-over; and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count and the retry clock, at the time of each: the START comes behind the resend's hand-over, and each later event 300 microseconds behind the retry that precedes it.
 #[test]
 fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
     let pool = pool8();
@@ -4781,15 +4907,34 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
         Some(1),
         "get-retry-unsend: the refusal returns no retry"
     );
-    let start = start_for(&get, 2 * 8192);
-    client.start(SESSION, &start, retry);
     assert_eq!(
-        client.core.attempts(&client.requests, id),
-        Some(0),
-        "get-retry-progress-reset: START restarts the count"
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the next retry stays armed one doubled wait behind the counted one"
+    );
+    assert_eq!(
+        last_sent(&mut client, retry + 700).kind,
+        Kind::Get,
+        "get-retry-unsend: the refused resend leaves in a later turn"
+    );
+    assert_eq!(
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the late hand-over of the resend leaves the next retry where the counted one put it"
+    );
+    let start = start_for(&get, 2 * 8192);
+    let started = retry + 900;
+    client.start(SESSION, &start, started);
+    assert_eq!(
+        (
+            client.core.attempts(&client.requests, id),
+            client.deadline()
+        ),
+        (Some(0), Some(started + 1_000)),
+        "get-retry-progress-reset: START restarts the count, and the next wait runs from the START"
     );
     let crc = Crc32c::detect();
-    for (event, now) in [("receipt", 2 * retry), ("release", 4 * retry)] {
+    for event in ["receipt", "release"] {
         let due = client.deadline().unwrap();
         client.tick(due);
         assert_eq!(
@@ -4798,6 +4943,7 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             "{event}"
         );
         client.poll(due, 4, |_| true);
+        let now = due + 300;
         if event == "receipt" {
             deliver_at(&mut client, &pool, crc, SESSION, &start, 0, now);
         } else {
@@ -4805,11 +4951,127 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             client.poll(now, 4, |_| true);
         }
         assert_eq!(
-            client.core.attempts(&client.requests, id),
-            Some(0),
-            "get-retry-progress-reset: a {event} restarts the count"
+            (
+                client.core.attempts(&client.requests, id),
+                client.deadline()
+            ),
+            (Some(0), Some(now + 1_000)),
+            "get-retry-progress-reset: a {event} restarts the count, and the next wait runs from it"
         );
     }
+    client.check_timers();
+}
+
+/// A request whose first GET is still due waits on its deadline alone. `deadline` names the request's deadline from its admission, the first retry one retry wait behind the turn that hands the first GET over, and the request's deadline again once `unsend` puts that GET back; a tick at the time the put-back GET had armed counts no retry, ends nothing at a limit of zero and leaves the GET due.
+#[test]
+fn a_request_whose_first_get_is_due_waits_on_its_deadline_alone() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "no retry is armed ahead of the first hand-over"
+    );
+    let mut handed = None;
+    client.poll(300, 4, |ask| {
+        handed = Some(Asked::from(&ask));
+        true
+    });
+    assert_eq!(
+        client.deadline(),
+        Some(1_300),
+        "the first retry stands one retry wait behind the hand-over at 300"
+    );
+    client.unsend(handed.expect("the first GET"));
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "the put-back GET leaves no retry armed"
+    );
+    client.tick(1_300);
+    assert_eq!(
+        (
+            client.outcome(id),
+            client.due(),
+            client.report().get_retries
+        ),
+        (None, true, 0),
+        "the tick ends nothing, leaves the GET due and counts no retry"
+    );
+    client.check_timers();
+}
+
+/// A START that arrives while the request's first GET is still due is ignored. The transport refuses the first offer of a request under a limit of zero resends, and a matching START arrives behind the put-back: it binds no manifest and arms no retry, so one retry interval later the request has not ended, no CANCEL is queued and its GET is still the frame it sends. The same START behind the hand-over of that GET is taken: it binds the manifest, the request's ACK leaves and its retry runs from the START.
+#[test]
+fn a_start_ahead_of_the_first_hand_over_is_ignored_and_one_behind_it_is_taken() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    let mut offered = None;
+    client.poll(0, 4, |ask| {
+        offered = Some(ask);
+        true
+    });
+    let get = offered.expect("the first GET");
+    client.unsend(Asked::from(&get));
+    let start = start_for(&get.header, 2 * 8192);
+    client.start(SESSION, &start, 100);
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "a START ahead of the first hand-over arms no retry"
+    );
+    client.tick(1_100);
+    assert_eq!(
+        (client.outcome(id), last_sent(&mut client, 1_100).kind),
+        (None, Kind::Get),
+        "one retry interval behind that START the request has not ended, and it sends its GET and no CANCEL"
+    );
+    client.start(SESSION, &start, 1_200);
+    assert_eq!(
+        (last_sent(&mut client, 1_200).kind, client.deadline()),
+        (Kind::Ack, Some(2_200)),
+        "the START behind the hand-over binds the manifest: the ACK leaves and the retry runs from the START"
+    );
+    client.check_timers();
+}
+
+/// The count of GETs handed over stops at its field's end and stays above zero. Behind the first GET and 255 resends, a further resend that the transport refuses leaves the next retry armed one capped wait behind the counted one; a count that wrapped to zero would read the request as one whose first GET is still due and leave it on its deadline alone.
+#[test]
+fn a_refused_resend_behind_256_hand_overs_keeps_its_retry_armed() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, u32::MAX);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, u64::MAX)
+        .unwrap();
+    assert_eq!(last_sent(&mut client, 0).kind, Kind::Get, "the first GET");
+    for resend in 1..=255 {
+        let retry = client.deadline().unwrap();
+        client.tick(retry);
+        assert_eq!(
+            last_sent(&mut client, retry).kind,
+            Kind::Get,
+            "resend {resend}"
+        );
+    }
+    let retry = client.deadline().unwrap();
+    client.tick(retry);
+    let mut refused = None;
+    client.poll(retry, 4, |ask| {
+        refused = Some(Asked::from(&ask));
+        true
+    });
+    client.unsend(refused.expect("resend 256"));
+    assert_eq!(
+        (client.outcome(id), client.deadline()),
+        (None, Some(retry + 8_000)),
+        "the refused resend leaves the next retry armed one capped wait behind the counted one"
+    );
     client.check_timers();
 }
 

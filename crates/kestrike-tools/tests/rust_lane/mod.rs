@@ -28,6 +28,8 @@
 #![cfg(target_os = "linux")]
 
 pub(crate) mod cancel;
+mod commit;
+mod evidence;
 pub(crate) mod fixture;
 pub(crate) mod lock;
 pub(crate) mod peak_attempt;

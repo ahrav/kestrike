@@ -2,7 +2,8 @@
 //! and the [`Store`] trait each class implements.
 //!
 //! A class gives linearizable reads and conditional writes on one record, every commit raising the record's
-//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, or unknown.
+//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, a throttled
+//! reply, or unknown.
 //! Every write is a create or an exact-version compare-and-swap of a whole value, so the client knows the value
 //! each of its commits holds.
 //!
@@ -10,10 +11,12 @@
 //!   A class that sends its writes to a service returns it only when a request byte may have reached the service.
 //!   Such a class returns [`Refusal::Unsent`] for a write whose call ended at its credential refresh or its
 //!   connection setup.
+//! - THROTTLED-MAY-COMMIT: The class returns [`Outcome::Throttled`] when the store replies that the request exceeds
+//!   its rate limit. The write may have committed.
 
 use core::num::NonZeroU64;
 
-use crate::failover::loss::RECEIPT_FENCE_LEN;
+use crate::failover::loss::RECEIPT_CAUSE_LEN;
 use crate::failover::records::{Namespace, SINGLE_REACH_LEN, VOLUME_MAX, VolumeId};
 use crate::failover::standbys::{CENSUS_MAX, Zone};
 use crate::net::ownership::Shard;
@@ -77,6 +80,8 @@ pub enum Outcome {
     NotCommitted(Refusal),
     /// The write may or may not have committed: a timeout, a failure that may commit, or a lost reply.
     Unknown,
+    /// The store replied that the request exceeds its rate limit. The write may have committed.
+    Throttled,
 }
 
 /// The largest record value a store class accepts, 400 KiB. The simulated and soak stores accept a value of this
@@ -89,7 +94,7 @@ const _: () = assert!(
     SINGLE_REACH_LEN <= ITEM_LIMIT
         && VOLUME_MAX <= ITEM_LIMIT
         && CENSUS_MAX <= ITEM_LIMIT
-        && RECEIPT_FENCE_LEN <= ITEM_LIMIT
+        && RECEIPT_CAUSE_LEN <= ITEM_LIMIT
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +113,13 @@ pub enum Refusal {
 /// The read returned no value: the store is unreachable, the read timed out, or the class returned an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    Lost,
+    /// The store refused the request, or the class gives no cause.
+    Other,
+}
 
 /// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
 /// [`Store::write_all`] call.
@@ -148,6 +160,10 @@ pub trait Store {
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
 
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.read(key).map_err(|Unavailable| ReadFailure::Other)
+    }
+
     /// `read_all` issues one read per slice entry and returns results in input order. An implementation may issue
     /// the reads of one call concurrently; each result follows [`Store::read`]'s contract. The default
     /// implementation reads the keys sequentially.
@@ -165,6 +181,14 @@ pub trait Store {
             .iter()
             .map(|(key, write)| self.write(key, write))
             .collect()
+    }
+
+    fn pause(&mut self, _us: u64) -> Option<u64> {
+        None
+    }
+
+    fn limit(&self, _key: &Key) -> usize {
+        ITEM_LIMIT
     }
 
     /// The identity of this store instance. The production class returns the identity of the table instance its

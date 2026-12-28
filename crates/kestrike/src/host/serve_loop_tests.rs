@@ -18,6 +18,7 @@ use crate::failover::takeover::tests::{
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
@@ -56,6 +57,7 @@ pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     pub(crate) store: Shared,
     pub(crate) storage: &'w Storage<TestPlatform>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
     pub(crate) media: Media,
     pub(crate) registry: Control,
     /// The volume clock repeats `TRUSTED` (or the caller's reading under `staged_reading_on`) until a test queues
@@ -92,6 +94,7 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+    pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
@@ -180,6 +183,10 @@ impl Rounds<'_> {
     /// Replacing the faults toward the owner ends any drawn burst in that direction and keeps its resend window.
     pub(crate) fn fault_toward_owner(&self, faults: Faults) {
         self.net.borrow_mut().set_faults(OWNER_END, faults);
+    }
+
+    pub(crate) fn inject_toward_owner(&self, bytes: &[u8]) {
+        self.net.borrow_mut().inject(OWNER_END, bytes);
     }
 
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
@@ -292,13 +299,16 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(
-        Role::Restart,
-        registry,
-        volume,
-        (make, 0, TRUSTED),
-        |staged| live(staged, body),
-    )
+    staged_short_on(volume, registry, make, |staged| live(staged, body))
+}
+
+pub(crate) fn staged_short_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -632,7 +642,8 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     };
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
-    let (tenure, control) = recover(&arena, &lent, Box::new(serving));
+    let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
+    tenure.capturing(CAPTURES.get());
     let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
@@ -673,7 +684,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock,
@@ -706,6 +717,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         rounds,
         store,
         storage: &storage,
+        arena: &arena,
         media,
         registry,
         clock: script,

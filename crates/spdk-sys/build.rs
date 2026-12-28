@@ -18,11 +18,6 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
-//! The build checks the install for three patches of `native/patches`: the
-//! NVMe archive's symbols for `0001`, the ENA driver's code for the
-//! null-queue release branch of `0002`, and the environment archive's
-//! symbols for `0003`.
-//!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
 //! `Patches` line of the build record `native/install.sh build` wrote into
@@ -427,15 +422,28 @@ fn main() {
         copy: staged.join(copy_file(name)),
         installed: libdir.join(format!("lib{name}.a")),
     };
-    check_nvme_listener(&archive("spdk_nvme")).unwrap_or_else(|reason| fail(&reason));
+    let nvme_archive = archive("spdk_nvme");
+    archive_symbols(&nvme_archive)
+        .and_then(|symbols| {
+            check_nvme_listener(&nvme_archive, &symbols)?;
+            metadata::check_doorbell_request(&nvme_archive.installed, &prefix, &symbols)?;
+            metadata::check_kept_controllers(&nvme_archive.installed, &prefix, &symbols)
+        })
+        .unwrap_or_else(|reason| fail(&reason));
     let env_archive = archive("spdk_env_dpdk");
     archive_symbols(&env_archive)
-        .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
+        .and_then(|symbols| {
+            metadata::check_env_init_log(&env_archive.installed, &symbols)?;
+            metadata::check_sigbus_chain(&env_archive.installed, &prefix, &symbols)
+        })
         .unwrap_or_else(|reason| fail(&reason));
     let ena_archive = archive("rte_net_ena");
     let disassembly = ["--disassemble", "--no-show-raw-insn"];
     listing("objdump", "code", &ena_archive, &disassembly)
-        .and_then(|code| metadata::check_ena_queue_release(&ena_archive.installed, &code))
+        .and_then(|code| {
+            metadata::check_ena_queue_release(&ena_archive.installed, &code)?;
+            metadata::check_ena_metrics_result(&ena_archive.installed, &prefix, &code)
+        })
         .unwrap_or_else(|reason| fail(&reason));
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
@@ -1129,8 +1137,7 @@ fn check_generation_inputs(
     );
 }
 
-fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
-    let symbols = archive_symbols(archive)?;
+fn check_nvme_listener(archive: &Archive, symbols: &str) -> Result<(), String> {
     let installed = archive.installed.display();
     let mut driver = false;
     for record in symbols.lines() {

@@ -47,6 +47,8 @@ use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
+mod first_format_tests;
+#[cfg(test)]
 mod full_ledger_tests;
 #[cfg(test)]
 mod held_lease_tests;
@@ -61,6 +63,10 @@ mod scripted;
 #[cfg(test)]
 mod second_failure_tests;
 #[cfg(test)]
+mod second_store_tests;
+#[cfg(test)]
+mod shared_store_tests;
+#[cfg(test)]
 mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
@@ -69,13 +75,15 @@ mod unserving_tests;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
+    Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
+    limits_as_errors, selected,
 };
 #[cfg(test)]
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
+    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
+    soak_status, startup_notice,
 };
 pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
@@ -84,6 +92,7 @@ pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 #[cfg(test)]
 pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
+pub(crate) use receipt::digested;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
@@ -105,11 +114,11 @@ use crate::host::renewal::Renewal;
 use crate::sim::action::ActionKind as Action;
 use crate::sim::choice::{Candidate, Chooser, Domain, Site};
 use crate::storage::{
-    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
-    LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason, Platform,
-    QuiesceProgress, Quiesced, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
-    RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
-    WritableFill,
+    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, FormatId,
+    InvalidateError, LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason,
+    Platform, QuiesceProgress, Quiesced, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError,
+    Refusal, RefusalReason, Registration, RemovedMember, Storage, StoreLabel, SubmitRefusal,
+    Volume, WorkBudget, WritableFill,
 };
 
 /// The actions the soak draws among, in code order, the order the chooser's candidates require.
@@ -454,7 +463,7 @@ pub struct Witnesses {
     pub near_capacity: bool,
     /// A fill and its exact read after a pressure's leases released.
     pub healed: bool,
-    /// The serving authority reached `Serving` at some poll.
+    /// A poll ahead of the close observed the serving authority in `Serving`.
     pub served: bool,
 }
 
@@ -516,10 +525,14 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     failure: Option<SoakFailure>,
     replaced: Option<SoakFailure>,
     named: bool,
+    /// `close` waits for the registrant write to finish before writing its own lines to standard error.
+    naming: Option<bound::Complaint>,
     cancelled: u64,
     stalled: u64,
     missing: u64,
     formatted: bool,
+    label: Option<store::VolumeLabel>,
+    adopted: Option<FormatId>,
     live: bool,
     enrolled: bool,
     closed_reads: u32,
@@ -574,11 +587,12 @@ fn end_residency(
 impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     pub fn new(
         storage: &'s Storage<P>,
-        volume: Volume<'s, 'a, P, D>,
+        mut volume: Volume<'s, 'a, P, D>,
         reader: Registration<'s, P>,
         config: SoakConfig,
         receipt: W,
     ) -> Self {
+        volume.guard_first_format();
         // A `poll_storage` call can emit up to one chunk and one outcome per read operation. It applies terminals while the output has at least two spare slots.
         let events = crate::net::tick_events(&volume.read_shape()).max(8);
         Self {
@@ -615,10 +629,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure: None,
             replaced: None,
             named: false,
+            naming: None,
             cancelled: 0,
             stalled: 0,
             missing: 0,
             formatted: false,
+            label: None,
+            adopted: None,
             live: false,
             enrolled: false,
             closed_reads: 0,
@@ -688,9 +705,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// The first failure stands, with two exceptions. A recorded `Receipt` with no withdrawal cause takes the
-    /// cause of a later `Withdrawn`. During close, a non-rerun failure takes precedence over a recorded rerun
-    /// failure.
+    /// During close, `fail` gives an incoming non-rerun failure precedence over a recorded rerun failure.
     fn fail(&mut self, failure: SoakFailure) {
         let withdrawal = self
             .volume
@@ -715,6 +730,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure.reruns() || (!served && failure.follows_from_not_serving())
         };
         let reruns = rerun(&failure);
+        let withdraws = matches!(failure, SoakFailure::Withdrawn { .. });
         match (&mut self.failure, failure) {
             (
                 Some(SoakFailure::Receipt {
@@ -723,7 +739,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }),
                 SoakFailure::Withdrawn { cause },
             ) => *withdrawn = Some(cause),
-            (Some(recorded), failure) if closing && rerun(recorded) && !reruns => {
+            (Some(recorded), failure)
+                if closing
+                    && ((rerun(recorded) && !reruns)
+                        || (withdraws && recorded.yields_to_withdrawal())) =>
+            {
                 self.replaced = Some(std::mem::replace(recorded, failure));
             }
             (recorded, failure) => {
@@ -784,15 +804,18 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         let paused = self.observed_pause();
+        let looking = self.volume.looking();
         let outcome = if paused {
             self.paused_turns += 1;
             self.pause();
+            Ok(())
+        } else if looking {
             Ok(())
         } else {
             self.act()
         };
         self.poll_with(records.as_deref_mut());
-        self.stepped += u32::from(!paused);
+        self.stepped += u32::from(!paused && !looking);
         if outcome.is_err() {
             self.refused += 1;
             self.fail(SoakFailure::Inconclusive);
@@ -1184,8 +1207,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.fail(SoakFailure::Withheld);
             return;
         }
+        self.adopt();
         let outcome = match self.volume.metadata_outcome() {
             MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
+            MetadataOutcome::Unformatted if self.first_format_held() => {
+                Some(MetadataOutcome::Unformatted)
+            }
             MetadataOutcome::Unformatted => {
                 self.format(records);
                 None
@@ -1202,17 +1229,70 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         if let Some(outcome) = outcome {
             self.fail(SoakFailure::Metadata { outcome });
+            self.disown(outcome);
             if !self.named
                 && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
             {
                 self.named = true;
-                bound::complain(lines);
+                self.naming = bound::Complaint::begun(lines);
             }
         }
     }
 
+    fn first_format_held(&mut self) -> bool {
+        let Some(held) = self.volume.first_format_held() else {
+            return false;
+        };
+        if !self.named {
+            self.named = true;
+            bound::complain(format_args!(
+                "kestrike-soak: the first format was held back: {held}"
+            ));
+        }
+        true
+    }
+
+    fn adopt(&mut self) {
+        let (Some(format), Some(label), None) =
+            (self.volume.adoption(), &mut self.label, self.failure)
+        else {
+            return;
+        };
+        match label.write(StoreLabel::Committed(format)) {
+            Ok(()) => {
+                self.volume.adopt();
+                self.adopted = Some(format);
+                bound::complain(format_args!(
+                    "kestrike-soak: soak store: this store held no label record, the form of an earlier build, and this run adopted the volume's roots of format {} as its own; its label record now holds that format committed",
+                    open::digits(format)
+                ));
+            }
+            Err(error) => self.fail(open::unwritten(&error)),
+        }
+    }
+
+    fn disown(&mut self, outcome: MetadataOutcome) {
+        let Some(label) = &mut self.label else {
+            return;
+        };
+        let disowned = match (outcome, label.kept()) {
+            (_, StoreLabel::Nothing) => false,
+            (MetadataOutcome::StaleSession, _) => true,
+            (MetadataOutcome::OtherDevice, kept) => kept == StoreLabel::Unrecorded,
+            _ => false,
+        };
+        if disowned && let Err(error) = label.write(StoreLabel::Nothing) {
+            open::unmarked(&error);
+        }
+    }
+
     fn format(&mut self, records: Option<&mut Renewal<'_>>) {
-        match open::format(&mut self.volume, records) {
+        let formatted = match &mut self.label {
+            Some(_) if self.failure.is_some() => return,
+            Some(label) => open::format_kept(&mut self.volume, label),
+            None => open::format(&mut self.volume, records),
+        };
+        match formatted {
             Ok(()) => {
                 self.formatted |= self.volume.metadata_outcome() != MetadataOutcome::Unformatted
             }
@@ -1224,7 +1304,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if records.is_none() && self.enrolled {
             return;
         }
-        if let Err(failure) = open::begin_replay(&mut self.volume, records) {
+        let committed = match &mut self.label {
+            Some(label) => open::commit_kept(&self.volume, label),
+            None => Ok(()),
+        };
+        let replayed = committed.and_then(|()| open::begin_replay(&mut self.volume, records));
+        if let Err(failure) = replayed {
             self.fail(failure);
         }
     }
@@ -1311,8 +1396,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// Close polls preserve `witnesses.served`, so a run that first reaches `Serving` inside its close ends
-    /// `NeverServing`.
     fn witness_serving(&mut self) {
         if !self.closing {
             self.witnesses.served |=
@@ -1784,9 +1867,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if self.volume.holds_terminals() || (quiesced && !self.reads.is_empty()) {
             self.poll();
         }
-        if self.witnesses.served
-            && let Some(cause) = self.volume.authority_withdrawal()
-        {
+        if let Some(cause) = self.volume.authority_withdrawal() {
             self.fail(SoakFailure::Withdrawn { cause });
         }
         if !self.witnesses.served
@@ -1802,6 +1883,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let table = self.volume.table_report();
         let report = self.volume.report();
         let clock = report.clock;
+        let adopted = self.adopted.map_or_else(String::new, |format| {
+            format!(
+                ", \"adopted_from_earlier_form\": \"{}\"",
+                open::digits(format)
+            )
+        });
         let record = match self.volume.window_basis() {
             Some(crate::storage::Basis::Record) => format!(
                 ", \"paused_turns\": {}, \"closed_reads\": {}, \"closures\": {}",
@@ -1814,7 +1901,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             None => String::new(),
         };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}, \"metadata_failed\": {}{record}{replaced}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}, \"metadata_failed\": {}{record}{replaced}{adopted}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),
@@ -1835,6 +1922,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             report.metadata_failed,
         );
         self.record(&line, None, false);
+        if let Some(naming) = self.naming.take() {
+            naming.ended();
+        }
         if let Some(replaced) = &self.replaced {
             bound::complain(bound::replaced_line(replaced));
         }

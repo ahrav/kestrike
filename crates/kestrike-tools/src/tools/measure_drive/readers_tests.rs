@@ -9,22 +9,33 @@
 
 use std::cell::Cell;
 
-use super::support_tests::tape_text;
+use super::support_tests::{POPULATION, WORKLOAD, tape_of, tape_text};
 use super::{Plan, Tape};
+use crate::measure::workload::Workload;
 
 /// The plan of the cases' workload: its last line holds the SHA-256 of `support_tests::WORKLOAD`,
 /// which the header of that workload's tape names.
 pub(super) const PLAN: &str = "run case\nobject_bytes 64 123 1883 63\nmetadata_bytes 48 48 48 0\n\
                                concurrency 3\nsteady_s 2\nsaturation_s 1\n\
                                workload_sha256 \
-                               fb9e92120ec17a561cee016a1bf84891e86649063cea2a0232cf1c33b83fb221\n";
+                               fe016ab4e03c9b9fe95fda571ac40158c7cc7bd9c60b529ce54c24a8c73cd7c6\n";
 
-/// The keys of the load of the cases' workload, and the steady phase's requests at its rate.
-const LOADED: u64 = 12;
+/// The steady phase's requests at the rate of the cases' workload.
 const STEADY: usize = 60;
 
 fn plan() -> Plan {
     Plan::read(PLAN).expect("the plan reads")
+}
+
+/// The number, counted from 1, of the first line of `text` that is not the line `tape` holds
+/// there. Where `text` is the writer's tape with one line changed or a line added, that is the
+/// line a refusal of `text` names.
+fn first_changed(tape: &str, text: &str) -> usize {
+    let lines = tape.lines().zip(text.lines());
+    lines
+        .take_while(|(written, changed)| written == changed)
+        .count()
+        + 1
 }
 
 /// The tape with the first row of `section` that `pick` takes written again with the key and the
@@ -197,23 +208,34 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
         read.steady().len(),
         read.saturation().len(),
     );
-    assert_eq!(rows, (LOADED as usize, STEADY, LOADED as usize));
-    let other_class = |key: u64, class: u64| (key < LOADED).then_some((key, (class + 1) % 4));
+    assert_eq!(rows, (POPULATION as usize, STEADY, POPULATION as usize));
+    let other_class = |key: u64, class: u64| (key < POPULATION).then_some((key, (class + 1) % 4));
     let two_classes = "a class other than the class of its key's fill";
     let out_of_order = "a new key that is not the next key above the load's";
-    // A row behind the steady phase's is held to the same rules as a row the phase takes.
+    // `Tape::read` requires each GET to match its key's fill class, even after the first
+    // `STEADY` open rows. Setting `restart_span_s` above `steady_s` adds such rows to the tape.
+    let spare = WORKLOAD.replacen("\"restart_span_s\": 2", "\"restart_span_s\": 3", 1);
+    let spare = Workload::read(spare.as_bytes()).expect("the workload reads");
+    let digest = PLAN.trim_end().rsplit(' ').next().expect("a digest");
+    let spare_plan = Plan::read(&PLAN.replacen(digest, spare.sha256(), 1)).expect("a plan");
+    let longer = tape_of(&spare);
+    let kept = Tape::read(&longer, spare_plan.clone()).expect("the longer tape reads");
+    assert_eq!(kept.steady(), read.steady(), "the first open rows are kept");
     let seen = Cell::new(0);
     let behind = |key: u64, class: u64| {
         seen.set(seen.get() + 1);
         other_class(key, class).filter(|_| seen.get() > STEADY)
     };
+    let later = edited(&longer, "open", behind);
+    let refused = Tape::read(&later, spare_plan).expect_err("a later GET");
+    let whole = format!("line {}: {two_classes}", first_changed(&longer, &later));
+    assert_eq!(refused, whole, "a later GET");
     for (what, text, refusal) in [
         (
             "a steady GET",
             edited(&tape, "open", other_class),
             two_classes,
         ),
-        ("a later GET", edited(&tape, "open", behind), two_classes),
         (
             "a saturation GET",
             edited(&tape, "saturation", other_class),
@@ -222,21 +244,21 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
         (
             "a skipped new key",
             edited(&tape, "open", |key, class| {
-                (key >= LOADED).then_some((key + 1, class))
+                (key >= POPULATION).then_some((key + 1, class))
             }),
             out_of_order,
         ),
         (
             "a repeated new key",
             edited(&tape, "open", |key, class| {
-                (key == LOADED + 1).then_some((LOADED, class))
+                (key == POPULATION + 1).then_some((POPULATION, class))
             }),
             out_of_order,
         ),
     ] {
         let refused = Tape::read(&text, plan()).expect_err(what);
-        assert!(refused.starts_with("line "), "{what}: {refused}");
-        assert!(refused.ends_with(refusal), "{what}: {refused}");
+        let whole = format!("line {}: {refusal}", first_changed(&tape, &text));
+        assert_eq!(refused, whole, "{what}");
     }
 }
 
@@ -254,8 +276,13 @@ fn the_tape_s_reader_refuses_sections_the_driver_s_loops_cannot_run() {
         1,
     );
     assert_ne!(fewer, tape);
-    assert!(
-        refusal(&fewer, plan()).ends_with(": no opening of section saturation"),
+    let whole = format!(
+        "line {}: no opening of section saturation",
+        first_changed(&tape, &fewer)
+    );
+    assert_eq!(
+        refusal(&fewer, plan()),
+        whole,
         "a saturation of another count than the load's"
     );
     let longer = PLAN.replacen("steady_s 2", "steady_s 4", 1);
@@ -287,24 +314,29 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
             .and_then(|key| key.parse::<u64>().ok())
     };
     let rows = tape.lines().filter(|line| line.starts_with('['));
-    let fresh = rows.filter_map(key_of).filter(|key| *key >= LOADED).count() as u64;
+    let fresh = rows
+        .filter_map(key_of)
+        .filter(|key| *key >= POPULATION)
+        .count() as u64;
     assert!(fresh > 0, "the open section names new keys");
+    // The class of the first new key, as the open section's row of it names the class.
+    let class_of = |line: &str| line.split(',').nth(3).and_then(|class| class.parse().ok());
+    let opened = tape.lines().find(|line| key_of(line) == Some(POPULATION));
+    let opened: u64 = opened.and_then(class_of).expect("the first new key's row");
     let written = |from: &str, to: &str| tape.replacen(from, to, 1);
     let row = "a row outside the form of its section";
     let no_row = "no row of a tape";
-    let no_header = "line 1: no header of a tape of form 1";
+    let no_header = "no header of a tape of form 1";
     // Another digest of the header's form: the header's own with its first digit changed.
     let first = if digest.starts_with('0') { "1" } else { "0" };
     let another = format!("{first}{}", &digest[1..]);
-    let named = format!(
-        "line 1: the header names the workload digest {another}, and the plan names {digest}"
-    );
+    let named =
+        format!("the header names the workload digest {another}, and the plan names {digest}");
     // And one with its last digit changed: the two digests are compared whole.
     let last = if digest.ends_with('0') { "1" } else { "0" };
     let ending = format!("{}{last}", &digest[..63]);
-    let named_ending = format!(
-        "line 1: the header names the workload digest {ending}, and the plan names {digest}"
-    );
+    let named_ending =
+        format!("the header names the workload digest {ending}, and the plan names {digest}");
     // The header's digest is held ahead of the sections: a tape of another workload that also
     // holds a load row out of its section's form is refused for its digest.
     let both = written(digest, &another).replacen("[null,\"fill\",1,", "[0,\"fill\",1,", 1);
@@ -384,9 +416,14 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
             row,
         ),
         (
+            "a saturation GET of a key the open section alone names",
+            edited(&tape, "saturation", |_, _| Some((POPULATION, opened))),
+            row,
+        ),
+        (
             "a saturation GET of the next new key",
             edited(&tape, "saturation", |_, class| {
-                Some((LOADED + fresh, class))
+                Some((POPULATION + fresh, class))
             }),
             row,
         ),
@@ -417,14 +454,14 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         ),
         (
             "an open section of the rate 0",
-            written("\"rows\":90,\"rate\":30}", "\"rows\":90,\"rate\":0}"),
+            written("\"rows\":60,\"rate\":30}", "\"rows\":60,\"rate\":0}"),
             "no opening of section open",
         ),
     ] {
         assert_ne!(text, tape, "{what} stands in the tape");
         let refused = Tape::read(&text, plan()).expect_err(what);
-        assert!(refused.starts_with("line "), "{what}: {refused}");
-        assert!(refused.ends_with(refusal), "{what}: {refused}");
+        let whole = format!("line {}: {refusal}", first_changed(&tape, &text));
+        assert_eq!(refused, whole, "{what}");
     }
     // A kind of 32 bytes, the most a header names, is read.
     let widest = format!("\"kind\":\"{}\"", "k".repeat(32));

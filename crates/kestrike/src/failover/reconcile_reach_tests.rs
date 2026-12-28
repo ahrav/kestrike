@@ -124,7 +124,7 @@ fn run(store: &Shared, inputs: &Inputs, name: &str, stale_target: bool) -> Run {
             target,
             &roomy(host(SPARE)),
             |_| None,
-            |_| false,
+            |_, _, _| false,
         )),
         "designate" => step(steps.designate(&gate, &inputs.slot, active)),
         "add_spare" => step(steps.add_spare(sid(), target, &inputs.attached)),
@@ -442,7 +442,10 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
             requests: requests.clone(),
         };
         let mut steps = Reconciler::new(Client::open(counted, MemLog::default()).unwrap());
-        assert_eq!(steps.create_shard(unclean), Err(ReconcileError::Unclean));
+        assert_eq!(
+            steps.create_shard_witnessed(unclean),
+            Err(ReconcileError::Unclean)
+        );
         assert_eq!(
             requests.seen(),
             (0, 0),
@@ -451,21 +454,21 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
         assert_eq!(all_commits(&store), 0);
     }
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
     rewrite(&store, |record| ShardRecord {
         reach: Reach::Instance,
         ..record
     });
     assert_eq!(
         provisioner(&store)
-            .create_shard(single)
+            .create_shard_witnessed(single)
             .map(|read| read.value().reach),
         Ok(Reach::Instance)
     );
     for other in [Reach::Shared, Reach::Attached] {
         let before = all_commits(&store);
         assert_eq!(
-            provisioner(&store).create_shard(ShardRecord {
+            provisioner(&store).create_shard_witnessed(ShardRecord {
                 reach: other,
                 ..single
             }),
@@ -483,7 +486,7 @@ fn create_shard_over_an_absent_record_writes_no_single_reach_record() {
         let recorder = Recorder::new(&store);
         let single = ShardRecord { reach, ..empty() };
         assert_eq!(
-            recorded(&recorder).create_shard(single).map(drop),
+            recorded(&recorder).create_shard_witnessed(single).map(drop),
             Err(ReconcileError::Store(StoreError::Codec(
                 CodecError::Version
             ))),
@@ -494,34 +497,26 @@ fn create_shard_over_an_absent_record_writes_no_single_reach_record() {
     }
 }
 
-/// CREATE-WITHIN-WRITES keeps `Successor::started` exact: the creation writes no single-reach record at any
-/// generation a successor names, so a clean single-reach record at such a generation is the successor write's.
 #[test]
-fn create_shard_writes_no_single_reach_record_at_a_generation_a_successor_names() {
-    use crate::failover::flip::follows;
+fn create_shard_over_an_absent_record_writes_a_single_reach_record_at_generation_1() {
     use crate::net::ownership::ShardGeneration;
     for reach in SINGLE {
-        for generation in [2, 3, u64::from(u32::MAX) - 1] {
-            let generation = ShardGeneration::new(generation).unwrap();
-            assert!(
-                follows(generation),
-                "premise: a successor write reaches {generation:?}"
-            );
-            let store = Shared::new();
-            let single = ShardRecord {
-                reach,
-                generation,
-                ..empty()
-            };
-            assert_eq!(
-                provisioner(&store).create_shard(single).map(drop),
-                Err(ReconcileError::Store(StoreError::Codec(
-                    CodecError::Version
-                ))),
-                "{reach:?} at {generation:?}"
-            );
-            assert_eq!(all_commits(&store), 0, "{reach:?} at {generation:?}");
-        }
+        let store = Shared::new();
+        let single = ShardRecord {
+            reach,
+            generation: ShardGeneration::new(1).unwrap(),
+            ..empty()
+        };
+        let created = provisioner(&store).create_shard_witnessed(single);
+        assert_eq!(created.map(Read::into_value), Ok(single), "{reach:?}");
+        let stored = store.0.borrow().current(&Key::Shard(sid())).cloned();
+        let bytes = stored.expect("the created record").value;
+        assert_eq!(
+            u16::from_be_bytes([bytes[4], bytes[5]]),
+            4,
+            "{reach:?}: the record's version field"
+        );
+        assert_eq!(ShardRecord::decode(&bytes), Ok(single), "{reach:?}");
     }
 }
 
@@ -713,7 +708,7 @@ fn release_refuses_a_single_reach_shard_behind_its_shard_read_and_keeps_the_cens
         };
         let before = all_commits(&store);
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_| true);
+        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_, _, _| true);
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert_eq!(answer, Ok(false));
@@ -785,6 +780,7 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
                 host(SPARE),
                 seq,
                 &row(host(SPARE), lookup),
+                &[],
                 &[],
                 crate::failover::reconcile::Judged::Exempt,
             );
@@ -901,7 +897,14 @@ fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
         .unwrap();
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), record().active, host(SPARE), &[])
+        .detachable(
+            ZONE,
+            &shard_held(&store),
+            record().active,
+            host(SPARE),
+            &[],
+            &[],
+        )
         .unwrap();
     if gone {
         detach_and_release(&store, SPARE);
@@ -931,8 +934,14 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             let before = all_commits(&store);
 
             let recorder = Recorder::new(&store);
-            let detach =
-                recorded(&recorder).detachable(ZONE, &shard_held(&store), active, host(SPARE), &[]);
+            let detach = recorded(&recorder).detachable(
+                ZONE,
+                &shard_held(&store),
+                active,
+                host(SPARE),
+                &[],
+                &[],
+            );
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Err(ReconcileError::Conflict),
@@ -947,8 +956,15 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             );
 
             let recorder = Recorder::new(&store);
-            let relist =
-                recorded(&recorder).relisted(ZONE, &shard_held(&store), active, host(SPARE), &[]);
+            let relist = recorded(&recorder).relisted(
+                ZONE,
+                &shard_held(&store),
+                active,
+                host(SPARE),
+                &[],
+                &[],
+                &[],
+            );
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Ok(()),
@@ -980,6 +996,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted),
             );

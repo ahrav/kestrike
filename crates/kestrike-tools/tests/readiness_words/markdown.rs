@@ -500,17 +500,29 @@ fn inner(text: &str) -> &str {
 
 pub(super) fn closed(text: &str) -> bool {
     let rest = inner(text);
-    let ruled = |mark: u8| {
-        rest.bytes()
-            .all(|byte| byte == mark || matches!(byte, b' ' | b'\t'))
-    };
+    match rest.bytes().next() {
+        Some(b'#') => headed(rest.as_bytes()),
+        Some(b'*' | b'_') => breaks(rest.as_bytes()),
+        _ => ruled(rest),
+    }
+}
+
+fn ruled(rest: &str) -> bool {
     match rest.bytes().next() {
         None => true,
-        Some(b'#') => headed(rest.as_bytes()),
-        Some(mark @ (b'=' | b'-')) => ruled(mark),
-        Some(b'*' | b'_') => breaks(rest.as_bytes()),
+        Some(mark @ (b'=' | b'-' | b'*' | b'_')) => rest
+            .bytes()
+            .all(|byte| byte == mark || matches!(byte, b' ' | b'\t')),
         Some(_) => false,
     }
+}
+
+/// `settles` returns `true` where `text`, a line behind its indentation, leaves no paragraph open
+/// on a page. Behind its list and quote marks the line is empty, is a heading as [`begins`] reads
+/// one, or starts with `=`, `-`, `*`, or `_` and contains only that mark, spaces, and tabs.
+pub(super) fn settles(text: &str) -> bool {
+    let rest = inner(text);
+    begins(rest) == Some(Begins::Heading) || ruled(rest)
 }
 
 fn continues(text: &str, marks: &[usize], first: &[usize]) -> bool {

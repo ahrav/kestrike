@@ -820,6 +820,75 @@ fn a_row_is_compared_whole_without_its_status_member_by_member() {
     }
 }
 
+/// A held property's `text`, `form`, `intent.kind` and `statement` are compared items under
+/// their own names, behind its `target`. A member of the four that a property lacks and one
+/// that it writes as `null` are one item, on either side, so a ledger that writes the `null`
+/// out and one that leaves the member out compare equal, and an `intent` that is no object
+/// holds no kind. A member with any other value, an empty text and a value that is no text
+/// among them, is the item named against both and against another value. The reading is the
+/// four members' alone: a `name` that a property lacks differs from one that reads `null`. The
+/// members by which an intent cites its source, `path`, `line` and `quote`, are no items.
+#[test]
+fn the_members_that_state_a_held_property_are_items_and_an_absent_one_reads_as_null() {
+    let scratch = Scratch::new("pointer-stated-members");
+    let environ = environ();
+    let catalog = json::parse(r#"{"records": []}"#).unwrap();
+    let side = Registered::tree(Tree::new(&scratch.0, &environ).side, &catalog);
+    let items = |property: &str| property_items(&side, &Value::Null, &object(property)).unwrap();
+    let absent = items(r#"{"name": "n", "target": "t", "intent": {"ref": "r"}}"#);
+    let stated = [
+        "its intent.ref",
+        "its name",
+        "its target",
+        "its text",
+        "its form",
+        "its intent.kind",
+        "its statement",
+    ];
+    assert_eq!(names(&absent)[..stated.len()], stated);
+    let null = items(
+        r#"{"name": "n", "target": "t", "text": null, "form": null, "statement": null,
+ "intent": {"ref": "r", "kind": null}}"#,
+    );
+    assert_eq!(unread(&absent, &null), None);
+    assert_eq!(unread(&null, &absent), None);
+    let unkinded = [r#"{"intent": "r"}"#, r#"{"intent": {"kind": null}}"#, "{}"];
+    for pair in unkinded.windows(2) {
+        assert_eq!(unread(&items(pair[0]), &items(pair[1])), None, "{pair:?}");
+    }
+    let cited = r#"{"name": "n", "target": "t",
+ "intent": {"ref": "r", "path": "p", "line": 1, "quote": "q"}}"#;
+    assert_eq!(unread(&absent, &items(cited)), None);
+    let (unnamed, nulled) = (r#"{"target": "t"}"#, r#"{"name": null, "target": "t"}"#);
+    assert_eq!(unread(&items(unnamed), &items(nulled)), Some("its name"));
+    let bare = items("{}");
+    for (member, written, other) in [
+        (
+            "text",
+            r#"{"text": "a text"}"#,
+            r#"{"text": "another text"}"#,
+        ),
+        ("form", r#"{"form": "always"}"#, r#"{"form": false}"#),
+        (
+            "intent.kind",
+            r#"{"intent": {"kind": "doc"}}"#,
+            r#"{"intent": {"kind": "owner"}}"#,
+        ),
+        (
+            "statement",
+            r#"{"statement": ""}"#,
+            r#"{"statement": {"a": 1}}"#,
+        ),
+    ] {
+        let (held, other) = (items(written), items(other));
+        let named = format!("its {member}");
+        for (left, right) in [(&bare, &held), (&bare, &other), (&held, &other)] {
+            assert_eq!(unread(left, right), Some(named.as_str()), "{written}");
+            assert_eq!(unread(right, left), Some(named.as_str()), "{written}");
+        }
+    }
+}
+
 /// A record's cases are compared one by one. A test whose name is no text of the language hides
 /// the outcome of no other case, and each named case brings its expected outcome and its block.
 #[test]
@@ -2499,4 +2568,56 @@ fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_t
         reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
     });
     assert_eq!(said, refused.collect::<Vec<_>>());
+}
+
+#[test]
+fn a_tlc_record_s_items_hold_the_declared_entry_of_each_of_its_cases_apart_from_a_quint_case() {
+    let scratch = Scratch::new("pointer-tlc-items");
+    let top = &scratch.0;
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job tlc --module pr --record t", "assumptions": [{}]}}"#,
+        assumption("q")
+    ));
+    let catalog = json::parse(
+        r#"{"records": [
+ {"id": "t", "job": "tlc", "module": "pr", "tests": ["shared"], "controls": [{"test": "killed"}]},
+ {"id": "q", "job": "quint", "tests": ["shared"], "controls": []}]}"#,
+    )
+    .unwrap();
+    let read = |distinct: u64, killed: &str| {
+        let quint =
+            r#"{"tests": ["shared"], "blocked": {}, "cases": {"shared": {"outcome": "ok"}}}"#;
+        let tlc = format!(
+            r#"{{"cases": {{"shared": {{"outcome": "done", "distinct": {distinct}}}{killed}}}}}"#
+        );
+        for (lane, declared) in [("quint", quint), ("tlc", &tlc)] {
+            let place = top.join("verification").join(lane);
+            fs::create_dir_all(&place).unwrap();
+            fs::write(place.join("expected.json"), declared).unwrap();
+        }
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row).map_err(|fault| fault.reason().to_string())
+    };
+    let killed = r#", "killed": {"outcome": "violated"}"#;
+    let shared = "the expected outcome of the case shared";
+    let was = read(7, killed).unwrap();
+    let stated = [
+        LINKED,
+        shared,
+        "the expected outcome of the case killed",
+        r#"the assumed record "q""#,
+        shared,
+        "the block of the case shared",
+    ];
+    assert_eq!(names(&was), stated);
+    assert_eq!(unread(&was, &read(7, killed).unwrap()), None);
+    assert_eq!(unread(&was, &read(8, killed).unwrap()), Some(shared));
+    let other = read(7, r#", "killed": {"outcome": "done"}"#).unwrap();
+    assert_eq!(unread(&was, &other), Some(stated[2]));
+    let undeclared = read(7, "").unwrap_err();
+    assert!(
+        undeclared.contains("no outcome of the case killed"),
+        "{undeclared}"
+    );
 }

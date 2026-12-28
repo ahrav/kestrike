@@ -14,7 +14,7 @@ use kestrike_tools::text::Text;
 
 use super::cuts::cut_all;
 use super::held::{document_in, flat_in, held_in};
-use super::read::{Form, bounded, read_file, read_text};
+use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top, written};
 use crate::scratch_support::{Held, scratch_root};
@@ -435,6 +435,9 @@ fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
         ("heading", "  #### Order"),
         ("break", "  * * *"),
         ("marker", "  -"),
+        ("quote-end", "  > gate\n  >"),
+        ("quote-heading", "  > # Order"),
+        ("item-quote-end", "  - > gate\n    >"),
     ];
     for (name, block) in blocks {
         for (lead, kept) in [("", false), ("  ", true)] {
@@ -462,6 +465,20 @@ fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
         "read the gate > each tick. The order stands here.",
         "text left of the item continues a paragraph that a nested quote left open"
     );
+    for prose in [
+        "#tag of each tick.",
+        "> #tag of each tick.",
+        "####### each tick.",
+    ] {
+        let open = format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n  {prose}\nThe order stands here.\n"
+        );
+        assert_eq!(
+            text(cut_all(&open, &[field("3", "Action")])),
+            format!("read the gate {prose} The order stands here."),
+            "a run of `#` with no blank behind it, or of more than six, is text of an open paragraph"
+        );
+    }
 }
 
 /// A page ends a paragraph at a quote mark that stands alone or ahead of a heading or a thematic
@@ -1648,23 +1665,16 @@ fn a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook orders the release
 /// behind a refused attach once the owner's process has ended, in the place of the sentence on the two
-/// confirmations of a detach and of a normal end, fails: each failure is of a row of the bind runbook
-/// whose mark holds that sentence.
+/// confirmations of the attach's return and of the process's own exit, fails: each failure is of a row of the
+/// bind runbook whose mark holds that sentence.
 #[test]
 fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence()
  {
-    let on_the_end = "Otherwise run that release once the owner's process has ended, as the owner's \
-                      operator confirms";
-    let failures = bind_runbook_walked(&|text| {
-        replaced(
-            &text,
-            "Run that release only where",
-            "by its own exit",
-            on_the_end,
-        )
-    });
+    let confirmations = "Third, the owner's operator's confirmation of both";
+    let on_the_end = "Third, the owner's operator's word that the owner's process has ended";
+    let failures =
+        bind_runbook_walked(&|text| replaced(&text, confirmations, "by its own exit", on_the_end));
     let row = "document docs/runbooks/failover/RB-bind-volume.md: key ";
-    let confirmations = "Run that release only where the owner's operator confirms both";
     let failed = |line: &String| line.contains(row) && line.contains(confirmations);
     assert!(
         !failures.is_empty() && failures.iter().all(failed),
@@ -2063,7 +2073,7 @@ fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
     failed_on(
         "long.txt",
         tree.row(&row_on("long.txt", "[]", &within("x"))),
-        &["the file exceeds 8388608 bytes"],
+        &["it holds more than 8388608 bytes"],
     );
 }
 
@@ -2081,7 +2091,7 @@ fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit()
     alone(
         &tree,
         Kind::Forms,
-        "tables/long.json: the file exceeds 8388608 bytes",
+        "tables/long.json: it holds more than 8388608 bytes",
     );
     let at_limit = Tree::new();
     at_limit.write("tables/long.json", &padded(8 << 20));
@@ -2089,15 +2099,18 @@ fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit()
 }
 
 #[test]
-fn the_bounded_read_takes_one_byte_past_its_limit_from_a_longer_source() {
-    let mut longer = io::Cursor::new(vec![b'x'; 64]);
+fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
+    let tree = Tree::new();
+    let long = tree.write("long.txt", b"");
+    OpenOptions::new()
+        .write(true)
+        .open(&long)
+        .and_then(|file| file.set_len(1 << 40))
+        .expect("the sparse file is made");
     assert_eq!(
-        bounded(&mut longer, 16),
-        Err("the file exceeds 16 bytes".to_owned())
+        read_file(&tree.0, Path::new("long.txt")),
+        Err("it holds more than 8388608 bytes".to_owned())
     );
-    assert_eq!(longer.position(), 17);
-    let mut whole = io::Cursor::new(vec![b'x'; 16]);
-    assert_eq!(bounded(&mut whole, 16), Ok("x".repeat(16)));
 }
 
 /// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with

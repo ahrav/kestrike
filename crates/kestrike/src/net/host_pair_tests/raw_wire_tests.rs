@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use super::super::super::link::{Faults, LinkEnd, Net, network};
+use super::super::super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
@@ -971,8 +971,11 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 /// kind, the wire slot the transport reads and its place; where the header of the last datagram it took
 /// stands; the datagrams it returned to its end; the most
 /// datagrams each of its next sends takes, all of them once the queue is empty;
-/// and the state of an uncertain post: `1` makes the next send take nothing and leave the transport
-/// failing every send (`2`) until its next reclaim. `marked` makes the transport's next receive hand its
+/// and the state of an uncertain post: `1` arms the transport, whose next send that the transport under it takes
+/// a datagram of takes its first datagram alone, as the one the device may hold, and leaves the transport
+/// taking none (`2`) until its next reclaim, while an empty offer and one of which the transport under it takes
+/// nothing leave it armed: it answers each send until that reclaim that its recovery is due, and `due` counts
+/// those answers. `marked` makes the transport's next receive hand its
 /// datagrams over marked as cut (`1`) or as another peer's (`2`). `paced` makes each receive leave the
 /// transport one datagram to take at its next send and none at the three sends behind that one; a rate
 /// part's turn makes no more, since a request the transport does not take ends the turn's starts. `returned`,
@@ -987,6 +990,7 @@ struct Probe {
     received: Rc<Cell<usize>>,
     caps: Rc<RefCell<VecDeque<usize>>>,
     uncertain: Rc<Cell<u8>>,
+    due: Rc<Cell<u32>>,
     marked: Rc<Cell<u8>>,
     paced: Rc<Cell<bool>>,
     returned: Rc<RefCell<Option<Vec<Stamped>>>>,
@@ -1045,11 +1049,19 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
         self.under.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.under.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         if self.probe.uncertain.get() == 2 {
             self.probe.uncertain.set(0);
         }
         self.under.reclaim();
+    }
+
+    fn recovered(&self) -> bool {
+        self.under.recovered()
     }
 
     /// FLOW and PREPARED hold for every datagram an end hands over: the wire slot the transport reads is the
@@ -1058,20 +1070,29 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
     /// payload is one retained range of the arena, which the
     /// device reads in place.
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        match self.probe.uncertain.get() {
-            0 => {}
-            1 => {
-                self.probe.uncertain.set(2);
-                return Ok(0);
+        let armed = match self.probe.uncertain.get() {
+            0 => false,
+            1 => true,
+            _ => {
+                self.probe.due.set(self.probe.due.get() + 1);
+                return Err(DatagramError::RecoveryDue);
             }
-            _ => return Err(DatagramError::Failed { code: Some(5) }),
-        }
-        let cap = self.probe.caps.borrow_mut().pop_front();
-        let offered = batch.len().min(cap.unwrap_or(usize::MAX));
+        };
+        // The uncertain post takes the batch's first datagram and no cap of the script.
+        let offered = if armed {
+            batch.len().min(1)
+        } else {
+            let cap = self.probe.caps.borrow_mut().pop_front();
+            batch.len().min(cap.unwrap_or(usize::MAX))
+        };
         if offered == 0 {
             return Ok(0);
         }
         let taken = self.under.send(&batch[..offered])?;
+        // The injection stays armed until the link takes the one datagram the device may hold.
+        if armed && taken == 1 {
+            self.probe.uncertain.set(2);
+        }
         for datagram in &batch[..taken] {
             let read = stamped(datagram.header).expect("a raw header");
             let wire = [datagram.header[REQUEST_AT], datagram.header[REQUEST_AT + 1]];
@@ -1439,6 +1460,22 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
                 "{} leaves a slot free from {freed}, ahead of its second's end at {cutoff}",
                 part.name
             );
+            // A turn starts rows only where its first clock read stands below the second's end; a row's own
+            // start is a later read of that turn and can stand at or past it. The first turn behind an end at
+            // or past the second's end reads its clock at or past it and starts nothing, so no row starts
+            // behind the earliest such end. That catches a loop that starts for a turn more only where such an
+            // end stands ahead of its late rows; the case of a part's first turn below and at its span's end
+            // holds the admission itself.
+            if let Some(&late) = ends.iter().find(|&&end| end >= cutoff) {
+                for (n, row) in part.rows.iter().enumerate() {
+                    assert!(
+                        row.1 <= late,
+                        "{} row {n} starts at {}, behind the end at {late} at or past its second's end",
+                        part.name,
+                        row.1
+                    );
+                }
+            }
         }
         // FLOW: the responder answers a request of slot 1 under that slot, so each kind of answer leaves from
         // the port of its request's slot.
@@ -1480,6 +1517,38 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
             sorted(answered),
             "the responder's datagrams"
         );
+    }
+}
+
+/// A rate part starts exchanges on a turn whose first clock read stands below its span's end, and none on a
+/// turn whose first read stands at it. The clock reads 1,000 microseconds further at each read, so a part's
+/// first turn reads 1,000 microseconds behind the part's begin: over a span of 1,001 microseconds that turn
+/// starts the part's depth of exchanges, and over a span of 1,000 it starts none and the pinger sends
+/// nothing. Every later turn reads past either span, so the rows are the first turn's alone. Hits and fills
+/// take their own ways through a turn, so each runs at a depth of 1 and of 2.
+#[test]
+fn a_rate_part_starts_exchanges_on_a_turn_below_its_span_s_end_and_none_on_a_turn_at_it() {
+    for fill in [false, true] {
+        for depth in [1, 2] {
+            for (span_us, rows) in [(1001, depth), (1000, 0)] {
+                let ((mut near, far), probes) = ends();
+                let far = RefCell::new(far);
+                let clock = stepped(|_| far.borrow_mut().answer());
+                let mut pinger = Pinger::new(&mut near, vec![241_059], storage(4));
+                pinger.closed(&[row(0, 0, 0)], fill, depth, span_us, &clock);
+                let started = pinger.rows.len();
+                assert_eq!(
+                    started, rows,
+                    "fill {fill} at depth {depth} over {span_us} microseconds"
+                );
+                let sent = probes[0].sent.borrow().len();
+                assert_eq!(
+                    sent == 0,
+                    rows == 0,
+                    "fill {fill} at depth {depth} over {span_us} microseconds: {sent} datagrams sent"
+                );
+            }
+        }
     }
 }
 
@@ -2641,8 +2710,9 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// second name's removal is refused here, behind a link that was made: the final name is removed again, the
 /// file stands whole under its second name, and the sentence says that the name is removed and its directory
 /// synced. Where the final name's removal is refused as well, the name stands and the sentence says that it
-/// may. The removals are the case's own, which refuse an entry by its path; the link, the directory's handle
-/// and its syncs are the file system's.
+/// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
+/// settled. The removals are the case's own, which refuse an entry by its path, and so is the sync that
+/// fails; the link, the directory's handle and its other syncs are the file system's.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
     use std::io::Write;
@@ -2659,7 +2729,7 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
         true => held("second"),
         false => std::fs::remove_file(entry),
     };
-    let refused = named(&second, &samples, second_held).unwrap_err();
+    let refused = named(&second, &samples, second_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name is removed again \
@@ -2675,12 +2745,21 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
         b"a run's lines\n",
         "the file keeps its second name"
     );
+    // The same with a sync of the directory that fails behind the final name's removal: the refusal says
+    // that the removal is not settled.
+    let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
+    let refused = named(&second, &samples, second_held, unsynced).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name may still stand, \
+         since its removal is not settled either: the directory takes no sync"
+    );
     // Both removals are refused: the link stands.
     let both_held = |entry: &Path| match entry == second {
         true => held("second"),
         false => held("final"),
     };
-    let refused = named(&second, &samples, both_held).unwrap_err();
+    let refused = named(&second, &samples, both_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
@@ -2693,6 +2772,65 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     );
     assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
     cleared(&[&samples, &second], &[&dir]).unwrap();
+}
+
+/// A sync that fails behind the second name's removal leaves the samples file under its final name, its one
+/// name: a run that passed keeps its samples. The removal is the file system's, and the directory's sync is the
+/// case's own, which fails. The refusal says that the file stands under that name alone with its directory
+/// not synced, the file holds its bytes there, and its second name is gone. A step that took the final name
+/// back there would remove the file's only name.
+#[test]
+fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_name() {
+    use std::io::Write;
+    let dir = scratch("raw-wire-unsynced");
+    let samples = dir.join("wire.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let removed = |entry: &std::path::Path| std::fs::remove_file(entry);
+    let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
+    let refused = named(&second, &samples, removed, unsynced).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the directory takes no sync; the file stands under \
+         that name alone, and its directory is not synced"
+    );
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"a run's lines\n",
+        "the file keeps its one name"
+    );
+    let gone = second.symlink_metadata();
+    assert!(
+        gone.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "the second name is removed"
+    );
+    cleared(&[&samples], &[&dir]).unwrap();
+}
+
+/// A second name that is no entry at its removal, as behind another process that removed it between the link
+/// and that step, leaves the final name the file's one name: the step goes on to the sync and passes, and the
+/// file holds its bytes under the final name. The removal here is the case's own: it removes the entry and
+/// reports that it found none. A step that took the final name back for that error would remove the file's
+/// only name.
+#[test]
+fn a_second_name_that_is_gone_at_its_removal_leaves_the_final_name_standing() {
+    use std::io::Write;
+    let dir = scratch("raw-wire-gone");
+    let samples = dir.join("wire.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let gone = |entry: &std::path::Path| {
+        std::fs::remove_file(entry)?;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    };
+    let settled = named(&second, &samples, gone, std::fs::File::sync_all);
+    assert_eq!(settled, Ok(()));
+    assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
+    cleared(&[&samples], &[&dir]).unwrap();
 }
 
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
@@ -2899,7 +3037,7 @@ fn the_cases_file_names_no_type_of_the_cache() {
     let named = "use crate::bind::private_state_dir;
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
-use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
+use crate::net::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
@@ -3036,7 +3174,8 @@ fn a_raw_wire_teardown_accepts_payload_refusals_up_to_the_exhausted_count_and_no
 /// its port ahead of the readiness line, so no ask meets an end without one; the pinger checks its samples path,
 /// admits its inputs and draws its word ahead of the bring-up, creates the samples file under its second name
 /// behind the port's start, hands its run the read of its port, writes its run's refusal ahead of the body's
-/// end, and gives the file its final name behind the verdict, as its last step.
+/// end, names its last line once, in the statement of the closure it hands the verdict, and gives the file
+/// its final name behind the verdict, as its last step.
 #[test]
 fn each_hardware_case_keeps_the_order_of_its_body() {
     let text = include_str!("raw_wire.rs");
@@ -3103,11 +3242,15 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "sync_all()",
             "the raw wire case ends: {reason}",
             "(port, rule)",
-            "observe: raw-wire samples written",
+            "let last = || observe(format_args!(\"observe: raw-wire samples written\"));",
             "verdict(written, resets, told, last)",
             "concluded(ended, &second, samples)",
         ],
     );
+    // The closure's statement stands in its place, and the last line's text stands nowhere else in the body:
+    // a second write of it, ahead of the port's hand-back or behind it, is a second place.
+    let named = client.matches("observe: raw-wire samples written").count();
+    assert_eq!(named, 1, "the pinger's body names its last line once");
 }
 
 /// The environment value that makes a child case of this file the child of the case behind it: `ready` for
@@ -3221,9 +3364,10 @@ fn a_line_that_standard_error_does_not_take_fails_its_write() {
     assert!(passed, "{:?}\n{printed}", ended.status);
 }
 
-/// A request the transport took nothing of, with its post left uncertain, is followed by the transport's own
-/// turn before the next send: the queued DATA datagrams of a fill in flight leave on that turn's flush, the
-/// request starts on a later turn and no row is lost.
+/// A request whose post the transport left uncertain counts as taken and opens its row, and the transport takes
+/// nothing of the batch that the same turn offers behind it. The flush that meets that answer runs the
+/// transport's own turn before the next send: the queued DATA datagrams of a fill in flight leave on a later
+/// turn's flush, the request's exchange runs to its end and no row is lost.
 #[test]
 fn a_request_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() {
     let ((mut near, far), probes) = ends();
@@ -3240,13 +3384,132 @@ fn a_request_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() 
     let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
     pinger.closed(&[row(0, 0, 0)], true, 2, 200_000, &clock);
     assert!(armed.get(), "the post was left uncertain once");
-    assert_eq!(probes[0].uncertain.get(), 0, "and settled by a reclaim");
+    assert_eq!(
+        (probes[0].due.get(), probes[0].uncertain.get()),
+        (1, 0),
+        "the turn's batch met a transport whose recovery was due, and a reclaim settled the post"
+    );
     assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
-    // The refused request opened no row and took no sequence: each request the transport took is one row.
+    // The request of the uncertain post opened its row and took its sequence: each request the transport
+    // took is one row.
     let sent = probes[0].stamps.borrow();
     let requests = sent.iter().filter(|sent| sent.0 == FILL).count();
     let rows = pinger.rows.len();
     assert_eq!((requests, pinger.sequence as usize), (rows, rows));
+}
+
+/// A request offered behind a post the transport left uncertain, in the same turn, is not taken: the transport
+/// answers that its recovery is due, its own turn follows at once, and the request opens no row and takes no
+/// sequence. The first request meets the uncertain post and counts as taken. The second start of the turn meets
+/// the answer and returns `false`, with the sequence, the rows, the lowest free slot and the exchanges in flight
+/// as the first start left them, and the start's own reclaim has settled the post ahead of any receive. In a
+/// part the request so declined starts on a later turn and no row is lost. The case rejects a start that runs
+/// the transport's turn on that answer and returns `true` with no row opened: a closed part starts the same row
+/// again at once, and an open part steps past it, so a row of the tape is never sent.
+#[test]
+fn a_request_offered_behind_an_uncertain_post_starts_on_a_later_turn() {
+    {
+        let ((mut near, _far), probes) = ends();
+        let clock = stepped(|_| ());
+        let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
+        probes[0].uncertain.set(1);
+        assert!(
+            pinger.start(true, 0, &clock),
+            "the request of the uncertain post counts as taken"
+        );
+        let stood = (
+            pinger.sequence,
+            pinger.rows.len(),
+            pinger.free.peek().map(|slot| slot.0),
+            pinger.live,
+        );
+        let second = pinger.start(true, 0, &clock);
+        let stands = (
+            pinger.sequence,
+            pinger.rows.len(),
+            pinger.free.peek().map(|slot| slot.0),
+            pinger.live,
+        );
+        assert_eq!(
+            (second, stands),
+            (false, stood),
+            "the second start declines: its sequence, rows, lowest free slot and exchanges in flight stand"
+        );
+        assert_eq!(
+            stood,
+            (1, 1, Some(1), 1),
+            "the first start alone opened a row"
+        );
+        assert_eq!(
+            (probes[0].due.get(), probes[0].uncertain.get()),
+            (1, 0),
+            "the start met a transport whose recovery was due, and its own reclaim settled the post"
+        );
+    }
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    let clock = stepped(|_| far.borrow_mut().answer());
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
+    probes[0].uncertain.set(1);
+    pinger.closed(&[row(0, 0, 0)], true, 2, 200_000, &clock);
+    assert_eq!(
+        (probes[0].due.get(), probes[0].uncertain.get()),
+        (1, 0),
+        "the turn's second request met a transport whose recovery was due, and a reclaim settled the post"
+    );
+    assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
+    // The request that met the answer opened no row and took no sequence: each request the transport took
+    // is one row.
+    let sent = probes[0].stamps.borrow();
+    let requests = sent.iter().filter(|sent| sent.0 == FILL).count();
+    let rows = pinger.rows.len();
+    assert_eq!((requests, pinger.sequence as usize), (rows, rows));
+}
+
+/// The test transport's uncertain post is a datagram the link under it took, as the product's is one its device
+/// may hold. An armed injection stays armed across an offer of which the link takes nothing and across an empty
+/// offer, and a send behind either is not answered as recovery due: the one datagram the link takes poisons the
+/// transport, and nothing else does. The link holds one datagram a direction and the far end takes no turn, so
+/// it is full behind the first request. The case rejects a double that poisons itself on an offer its link did
+/// not take, a state the product's uncertain post cannot reach.
+#[test]
+fn the_test_transport_s_uncertain_post_is_a_datagram_its_link_took() {
+    let ((mut near, mut far), probes) = ends_over(1);
+    bare(&mut near, (HIT, 0, 1), (8076, 0));
+    probes[0].uncertain.set(1);
+    let mut header = [0; HEADER_LEN];
+    stamp(&mut header, HIT, 1, 2, 8076);
+    let request = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(
+        near.link.send(&[request]),
+        Ok(0),
+        "the full link takes none"
+    );
+    let armed = probes[0].uncertain.get();
+    assert_eq!(
+        (armed, near.link.send(&[request]), probes[0].due.get()),
+        (1, Ok(0), 0),
+        "the injection is still armed, and a further send is not answered as recovery due"
+    );
+    assert_eq!(
+        (near.link.send(&[]), probes[0].uncertain.get()),
+        (Ok(0), 1),
+        "an empty offer leaves it armed as well"
+    );
+    // The far end takes the first request off the link: the next offer's one datagram is the uncertain post.
+    assert_eq!(taken(&mut far).len(), 1);
+    assert_eq!(near.link.send(&[request]), Ok(1));
+    assert_eq!(
+        (near.link.send(&[request]), probes[0].uncertain.get()),
+        (Err(DatagramError::RecoveryDue), 2),
+        "the datagram the link took poisons the transport"
+    );
+    near.link.reclaim();
+    assert_eq!((probes[0].due.get(), probes[0].uncertain.get()), (1, 0));
 }
 
 /// SPAN: a fill whose queued DATA datagrams the next batch would offer is ended as lost ahead of that batch once
@@ -3445,8 +3708,9 @@ fn the_rows_storage_is_reserved_ahead_of_the_run_and_bounds_each_part() {
 
 /// SPAN: a row's span runs from its send on. A hit whose last datagram is received at the clock read of its
 /// send is a row `ok` of span zero. A hit whose last datagram is received at a clock read below its send, which
-/// a clock that only rises does not give, is no row of span zero: it marks its part, and the run refuses the
-/// part once it ended, with none of its rows written.
+/// a clock that only rises does not give, is no row of span zero: it marks its part on the pinger. A run
+/// holds each clock read to the read before it, so its pinger ends no row below its send: the run refuses the
+/// part in which a read fell, once it ended, with none of its rows written.
 #[test]
 fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     let ((mut near, mut far), _probes) = ends();
@@ -3470,8 +3734,8 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     assert!(pinger.outlasted, "a clock read below the send is no span");
     drop(pinger);
     // A run whose clock reads below the open part's begin from its fourth read to its eleventh, behind the send
-    // of the part's first request at its third: the datagram that ends the exchange is read below its send,
-    // the part runs to its end under a clock that rises again, and the run is refused with the header alone
+    // of the part's first request at its third: each of those reads counts as the third, the part runs to its
+    // end under a clock that rises again, and the run is refused for the read that fell, with the header alone
     // written.
     let ((mut pinger, responder), _probes) = ends();
     let responder = RefCell::new(responder);
@@ -3490,10 +3754,54 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
     assert_eq!(
         ended.unwrap_err(),
-        "a row of the part open ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
+        "a clock read stood below the read before it, at the part open or ahead of it"
     );
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
+}
+
+/// Whether the pinger of `probe`'s end has sent a request of a rate part: a hit behind its first ask.
+fn rated(probe: &Probe) -> bool {
+    let stamps = probe.stamps.borrow();
+    let asked = stamps.iter().position(|stamp| stamp.0 == ASK);
+    asked.is_some_and(|at| {
+        let behind = &stamps[at..];
+        behind.iter().any(|stamp| matches!(stamp.0, HIT | HELD))
+    })
+}
+
+/// SPAN: the clock's guard holds the reads of a rate part as it holds the open part's. The run's clock rises a
+/// millisecond a read, against a responder that answers, through the open part and the opening ask of the
+/// part `hit-1`. The three reads behind the send of that part's first request stand at zero, below the part's
+/// begin, and the clock rises again behind them. The part runs to its end by reads that never fall, and the
+/// run ends with that part's name, the open part's ten lines written and no line of `hit-1`. A rate loop that
+/// took a turn's read below its begin would count the part's time from the later read to the earlier one.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let (reads, low) = (Cell::new(0_u64), Cell::new(0));
+    let clock = || {
+        responder.borrow_mut().answer();
+        let read = reads.replace(reads.get() + 1) * 1000;
+        if rated(&probes[0]) && low.get() < 3 {
+            low.set(low.get() + 1);
+            return 0;
+        }
+        read
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(low.get(), 3, "three reads fell");
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
 }
 
 /// SPAN: a row's stamp holds a span of `u32::MAX` microseconds at the most. An exchange found lost exactly that
@@ -3555,6 +3863,47 @@ fn a_row_that_ends_further_behind_its_send_than_its_stamp_holds_ends_the_run_wit
         [HEADER_LEN; 8],
         "the open part ran to its last row"
     );
+}
+
+/// SPAN: a rate part whose row its stamp does not hold is refused as the open part is, with its own name and
+/// none of its rows written. The run's clock rises a millisecond a read, against a responder that answers,
+/// through the open part and the opening ask of the part `hit-1`. From the read behind the send of that
+/// part's first request it stands 2^32 microseconds further: the turn that finds the exchange lost ends it
+/// more than a stamp holds behind its send. The run ends with that part's sentence, and the samples hold the
+/// header and the open part's ten lines alone. A run that refused the open part alone would write the part
+/// `hit-1` with that row and go on.
+#[test]
+fn a_row_of_a_rate_part_that_its_stamp_does_not_hold_ends_the_run_with_that_part() {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let reads = Cell::new(0_u64);
+    let clock = || {
+        responder.borrow_mut().answer();
+        let read = reads.replace(reads.get() + 1) * 1000;
+        if rated(&probes[0]) {
+            read + (1 << 32)
+        } else {
+            read
+        }
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a row of the part hit-1 ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
+    );
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 11, "the header and the open part's ten lines");
+    assert_eq!(lines[0], header(PLAN_SHA256, TAPE_SHA256));
+    assert!(lines[1].starts_with("{\"part\":\"open\",\"depth\":0,"));
+    assert!(lines[10].starts_with("{\"part\":\"open\",\"end_us\":"));
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
+    let asks = probes[0].stamps.borrow();
+    let asks = asks.iter().filter(|stamp| stamp.0 == ASK).count();
+    assert_eq!(asks, 1, "the part's opening ask and no ask behind it");
 }
 
 /// EXCHANGE: a second copy of a request starts no run again behind another pinger's request. A pinger's hit of
@@ -3641,7 +3990,9 @@ fn served(far: &End<'static, 'static, Counted<LinkEnd<'static>>>) -> (u64, u32, 
 /// EXCHANGE: a late request of an ended pinger never makes the responder forget a pinger whose exchange is
 /// live. A pinger's hit of 30 DATA datagrams is under way, four places sent, when the path delivers a late
 /// request of one ended pinger and then one of another. Each replaces the slot's exchange, and the slot keeps
-/// the live pinger's word and sequence behind both. The path then delivers a second copy of the live request:
+/// the live pinger's word and sequence behind both. The second ended pinger then sends two further requests,
+/// which the slot takes in turn: a later request of the pinger that holds the slot makes the slot forget no
+/// pinger it keeps. The path then delivers a second copy of the live request:
 /// the responder drops it, sends nothing, and the slot stays the second ended pinger's. A third ended
 /// pinger's request takes the slot's last free entry and a fourth's is dropped, and a further copy of the live
 /// request moves nothing behind them either. The hit ends as a row `lost` a second behind its send, with the
@@ -3660,8 +4011,9 @@ fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late
     far.answer();
     pinger.receive(&clock);
     assert_eq!((pinger.live, pinger.end.slots[0].awaited), (1, 26));
-    // Two ended pingers' late requests, each a hit of two datagrams: each takes the slot.
-    for (word, sequence) in [(ENDED[0], 9), (ENDED[1], 4)] {
+    // Two ended pingers' late requests, each a hit of two datagrams: each takes the slot. The second pinger's
+    // two further requests then take it in turn, ahead of the second copy of the live request.
+    for (word, sequence) in [(ENDED[0], 9), (ENDED[1], 4), (ENDED[1], 5), (ENDED[1], 6)] {
         worded(&mut *pinger.end, word, sequence);
         far.answer();
         assert_eq!(served(&far), (word, sequence, 0));
@@ -3677,7 +4029,7 @@ fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late
                 pinger.receive(&clock);
             }
         }
-        let stood = [(ENDED[1], 4, 0), (ENDED[2], 2, 0)][round];
+        let stood = [(ENDED[1], 6, 0), (ENDED[2], 2, 0)][round];
         assert_eq!(served(&far), stood);
         let left = probes[1].sent.borrow().len();
         // The live pinger's request once more, byte for byte.
@@ -3969,6 +4321,47 @@ fn the_open_part_ends_where_a_due_request_is_not_taken_for_a_minute_with_none_in
 {"part":"open","end_us":91000000}
 "#;
     assert_eq!(String::from_utf8(out).unwrap(), expected);
+}
+
+/// SPAN: the minute counts one unbroken wait with no exchange in flight. Over a transport that takes nothing at
+/// its first 80 sends, 40 seconds of turns, the first request is taken then and answered. The second request
+/// is due 45 seconds behind the part's begin, and the transport takes nothing at the 80 sends from there, 40
+/// seconds more, and takes the request then. The two waits hold 79 seconds together and fewer than 40 each,
+/// with an exchange and turns that owe no request between them, so the part ends with both rows. A minute
+/// counted from the first wait's first turn would end the part inside the second wait.
+#[test]
+fn the_minute_with_none_in_flight_counts_one_unbroken_wait() {
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    probes[0].caps.borrow_mut().extend([0; 80]);
+    let now = Cell::new(0_u64);
+    // Each clock read stands a quarter of a second behind the one before, and the responder takes its turn
+    // ahead of it. At the read of 44 seconds, with nothing in flight and no request due, the transport is set
+    // to take nothing at its next 80 sends.
+    let clock = || {
+        if now.get() == 44_000_000 {
+            probes[0].caps.borrow_mut().extend([0; 80]);
+        }
+        far.borrow_mut().answer();
+        assert!(now.get() < 120_000_000, "the part goes on past two minutes");
+        now.replace(now.get() + 250_000)
+    };
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(4));
+    let rows = [row(0, 0, 0), row(45_000_000, 1, 0)];
+    let span = pinger.open(4, &rows, &clock).unwrap();
+    let mut out = Vec::new();
+    let open = Beside::Open(&rows);
+    part(&mut out, ("open", 0), span, &pinger.rows, &open).unwrap();
+    let expected = r#"{"part":"open","depth":0,"begin_us":0}
+[0,40500000,41000000,"hit",0,"ok"]
+[45000000,85250000,85750000,"hit",0,"ok"]
+{"part":"open","end_us":86000000}
+"#;
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    assert!(
+        probes[0].caps.borrow().is_empty(),
+        "the transport refused 80 sends in each wait"
+    );
 }
 
 /// One storage holds a part's rows: the rows of `saturation_s` at 300,000 a second or the open part's rows,
@@ -5841,6 +6234,12 @@ fn the_pinger_takes_the_answer_of_its_word_and_its_bound_alone() {
         "five zeros are five counts"
     );
     assert_eq!(took_of(&probes[0], ASK), 3, "one ask a bound");
+    // The counting transport gives each datagram its link drew, which its probe counted as handed on. The probe's count is taken and set to zero, so a member that gave that tally in the link's place reads zero.
+    rx_drawn_stands(
+        &mut near.link,
+        near.pool,
+        probes[0].received.replace(0) as u64,
+    );
 }
 
 /// COUNTERS: the ask's second is held to the microsecond, on a clock whose reads stand off the stepped
@@ -5892,17 +6291,20 @@ fn the_ask_s_second_ends_between_two_clock_reads_off_the_grid() {
     assert_eq!(took_of(&probes[0], ASK), 2, "one offer an ask");
 }
 
-/// COUNTERS: an ask the transport does not take is offered again behind the transport's own turn, and an answer
-/// the transport does not take is dropped behind the transport's own turn, so no send follows a post the device
-/// left uncertain: the transport of this file fails every send between such a post and its next reclaim. The
-/// responder read its port for the dropped answer, and the next bound holds its next read. An ask of which the
-/// transport takes no offer for its second, the last one left uncertain, gives none, and the transport's turn
-/// stands behind that last offer as well: the next ask's first offer leaves.
+/// COUNTERS: an ask or an answer whose post the transport left uncertain counts as taken and is handed over no
+/// second time, and the transport's own turn stands between that post and the end's next send. The pinger's
+/// turn follows each offer of an ask, so the ask whose one offer the device may hold is answered. A
+/// responder's answer that met such a post is the transport's, and the batch that the same turn offers behind
+/// it meets a transport whose recovery is due: the flush runs the transport's turn, and the batch leaves on
+/// the responder's next turn. An ask of which the transport takes no offer for its second but the last, which
+/// it left uncertain, gives none, since its second ran out at the clock read behind that offer. The
+/// transport's turn stands behind that last offer as well: the next ask's first offer leaves, and the answer
+/// that arrives late for the ask before it is dropped.
 #[test]
 fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() {
     let ((mut near, mut far), probes) = ends();
     far.count_by(scripted);
-    let reads = [read_of(1), read_of(2), read_of(3), read_of(4)];
+    let reads = [read_of(1), read_of(2), read_of(3), read_of(4), read_of(5)];
     probes[1].reads.borrow_mut().extend(reads);
     // The responder serves the pinger: its slot 0 holds a hit of one DATA datagram under the pinger's word.
     bare(&mut near, (HIT, 0, 1), (8076, 0));
@@ -5923,37 +6325,63 @@ fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport
     assert_eq!(
         pinger.ask(&clock),
         Some(read_of(1)),
-        "the ask left on its second offer"
+        "the ask left on its one offer, which the device may hold"
     );
     assert_eq!(
         (probes[0].uncertain.get(), took_of(&probes[0], ASK)),
         (0, 1)
     );
     probes[1].uncertain.set(1);
-    // The turn that takes the ask also takes a hit's request, so its batch leaves behind the answer.
+    // The turn that takes the ask also takes a hit's request, so its batch is offered behind the answer.
     bare(pinger.end, (HIT, 5, 1), (8240, 0));
-    assert_eq!(pinger.ask(&clock), None, "the answer was dropped");
     assert_eq!(
-        (unsettled.get(), took_of(&probes[1], TOLD)),
-        (0, 1),
-        "the responder's turn settled the post, and the answer left no second time"
+        pinger.ask(&clock),
+        Some(read_of(2)),
+        "the answer left on the post the device may hold"
+    );
+    assert_eq!(
+        (
+            unsettled.get(),
+            probes[1].due.get(),
+            took_of(&probes[1], TOLD)
+        ),
+        (0, 1, 2),
+        "the responder's turn settled the post behind its batch's one offer, and the answer left once"
     );
     assert_eq!(
         took_of(&probes[1], DATA),
-        3,
-        "the turn's batch, the hit's two DATA datagrams, left behind the settled post"
+        1,
+        "the turn's batch, the hit's two DATA datagrams, did not leave behind the uncertain post"
     );
     assert_eq!(pinger.ask(&clock), Some(read_of(3)));
+    assert_eq!(
+        took_of(&probes[1], DATA),
+        3,
+        "the batch left on the responder's next turn"
+    );
     // The ask's second holds 1,001 offers: the transport takes none of the first thousand, and the clock
     // read ahead of the last leaves that one uncertain.
     probes[0].caps.borrow_mut().extend([0; 1000]);
     armed.set(read.get() + 999);
-    assert_eq!(pinger.ask(&clock), None, "no offer taken for a second");
     assert_eq!(
-        (probes[0].uncertain.get(), took_of(&probes[0], ASK)),
-        (0, 3)
+        pinger.ask(&clock),
+        None,
+        "the second ran out at the clock read behind the last offer"
     );
-    assert_eq!(pinger.ask(&clock), Some(read_of(4)), "the next ask left");
+    assert_eq!(
+        (
+            probes[0].uncertain.get(),
+            probes[0].due.get(),
+            took_of(&probes[0], ASK)
+        ),
+        (0, 0, 4),
+        "the last offer counts as taken, and the transport's turn settled its post"
+    );
+    assert_eq!(
+        pinger.ask(&clock),
+        Some(read_of(5)),
+        "the next ask's first offer left, and the late answer was dropped"
+    );
 }
 
 /// COUNTERS: an answer that reaches the pinger inside a part is dropped as a datagram of no exchange in

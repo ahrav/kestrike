@@ -16,7 +16,7 @@ pub(super) use crate::verify_receipts::{DESCRIPTORS, on_procfs};
 use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, open_at, reopened_within};
 use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
-const CASES: usize = 21;
+const CASES: usize = 31;
 
 /// The start of the line a case that mounts prints once its body ran, ahead of the case's name.
 const BODY: &str = "body ran ";
@@ -49,7 +49,7 @@ pub fn gap(script: &str, output: &str) -> Option<String> {
         } else {
             "cases that mount"
         };
-        return Some(format!("MOUNT_CASE lists {count} {mount}, not twenty-one"));
+        return Some(format!("MOUNT_CASE lists {count} {mount}, not thirty-one"));
     }
     if let Some(name) = cases.iter().find(|name| !exact(name)) {
         return Some(format!(

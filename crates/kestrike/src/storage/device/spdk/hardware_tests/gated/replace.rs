@@ -14,13 +14,14 @@ use super::super::cell::inputs::{Base, Reader, placed};
 use super::super::cell::measure::{Device, device, fits, marked, tagged};
 use super::super::cell::owner::{FORM, MARKED, Opened, condemned_at_draw};
 use super::super::cell::record::{IDENTITY, identity};
-use super::super::cell::rules::{Composition, Event};
+use super::super::cell::rules::{Composition, Event, Opening};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, window};
 use super::super::cell::units::{Systemd, Units, named, none_above, prefix};
 use super::authority::{held_by, stated_by, unlocked, written};
 use super::commands::usage;
+use super::root::Nodes;
 use crate::bind::{AUTHORITY_NAME, MappingsError, REFUSAL_PREFIX};
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::{CreateError, Health, ListedLayout, Provider, Receipt};
@@ -291,7 +292,7 @@ where
     taken.done("record_attach", "recorded");
     taken.held("add_spare", reconciler.add_spare(shard, target, &attached))?;
     taken.done("add_spare", "named");
-    let witness = reconciler.displacement(&gate, shard, target, (spare, host), &[]);
+    let witness = reconciler.displacement(&gate, shard, target, (spare, host), &[], &[]);
     let witness = taken.held("displacement", witness)?;
     taken.done(
         "displacement",
@@ -338,28 +339,32 @@ where
     })
 }
 
-fn stopped(dir: &Path, base: &Base) -> Result<u64, String> {
-    let unread = |what: &str, error: std::io::Error| format!("{what}: {:?}", error.kind());
-    let last = last_start(dir).map_err(|error| unread("the start history", error))?;
+pub(super) fn gated_stop(dir: &Path, base: &Base) -> Result<(u64, Opening), String> {
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     if last == 0 {
         return Err("no start of the cycle stands".to_owned());
     }
     none_above(dir, last)?;
     started(dir, last, base)?;
     let open = opening(dir, last, base)?.map(|(open, _)| open);
-    let gated = open.is_some_and(|open| {
+    let open = open.filter(|open| {
         open.open != Opened::Refused && matches!(open.composition, Composition::Cache { .. })
     });
-    if !gated {
+    let Some(open) = open else {
         let name = record_name("open", last);
         return Err(format!("{name} states no accepted open of the gated owner"));
-    }
+    };
     if ending(dir, last, base)? != Some((0, true)) {
         let name = record_name("end", last);
         return Err(format!("{name} states no clean stop"));
     }
-    let changes =
-        ordinals(dir, GENERATION).map_err(|error| unread("the generation records", error))?;
+    Ok((last, open))
+}
+
+fn stopped(dir: &Path, base: &Base) -> Result<u64, String> {
+    let (last, _) = gated_stop(dir, base)?;
+    let changes = ordinals(dir, GENERATION)
+        .map_err(|error| format!("the generation records: {:?}", error.kind()))?;
     match changes.first() {
         None => Ok(last),
         Some(&ordinal) => Err(format!(
@@ -369,7 +374,7 @@ fn stopped(dir: &Path, base: &Base) -> Result<u64, String> {
     }
 }
 
-fn at_rest(lock: &crate::bind::OwnerLock, boot: &str) -> Result<(), String> {
+pub(super) fn at_rest(lock: &crate::bind::OwnerLock, boot: &str) -> Result<(), String> {
     marked(&lock.directory().anchored(), boot)?;
     match lock.mappings() {
         Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -381,7 +386,7 @@ fn at_rest(lock: &crate::bind::OwnerLock, boot: &str) -> Result<(), String> {
     }
 }
 
-fn bound(record: &LocalRecord, instance: &str) -> Option<VolumeId> {
+pub(super) fn bound(record: &LocalRecord, instance: &str) -> Option<VolumeId> {
     let binding = record.binding();
     VolumeId::new(&binding.volume).filter(|_| binding.instance == instance)
 }
@@ -420,18 +425,18 @@ fn presented(
     Ok(held)
 }
 
-fn blank(root: Result<Vec<u8>, String>) -> Result<(), String> {
-    let root = root.map_err(|why| format!("the spare's root area: {why}"))?;
+pub(super) fn blank(disk: &str, root: Result<Vec<u8>, String>) -> Result<(), String> {
+    let root = root.map_err(|why| format!("{disk}'s root area: {why}"))?;
     if root.len() != ROOT_BYTES {
         return Err(format!(
-            "the spare's root area read {} of {ROOT_BYTES} bytes",
+            "{disk}'s root area read {} of {ROOT_BYTES} bytes",
             root.len()
         ));
     }
     match root.iter().position(|byte| *byte != 0) {
         None => Ok(()),
         Some(at) => Err(format!(
-            "the spare's root area holds a byte other than zero at {at}: the cell presents the spare blank"
+            "{disk}'s root area holds a byte other than zero at {at}, and this step takes it blank"
         )),
     }
 }
@@ -459,7 +464,7 @@ fn unrefused(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn stored(dir: &Path) -> Result<(), String> {
+pub(super) fn stored(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir.join(crate::soak::STORE_DIR)) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err("the soak store's name holds no directory".to_owned()),
@@ -616,7 +621,7 @@ where
     let node = (given.node)(&former).map_err(|why| {
         format!("the volume ahead, serial {former}, stands at no block node: {why}")
     })?;
-    blank((given.root)())?;
+    blank("the spare", (given.root)())?;
     let name = record_name(GENERATION, ordinal);
     unstaged(dir, [AUTHORITY_NAME, IDENTITY, &name])?;
     unrefused(dir)?;
@@ -656,7 +661,7 @@ where
     Ok(value)
 }
 
-type Root<'r> = &'r dyn Fn(&Path, u64) -> Result<Vec<u8>, String>;
+pub(crate) type Root<'r> = &'r dyn Fn(&Path, &str, u64) -> Result<Vec<u8>, String>;
 
 pub(crate) struct Reads<'r> {
     pub(crate) identity: Option<(String, String)>,
@@ -764,7 +769,7 @@ pub(crate) fn replaced_by<U: Units>(
         device: &device,
         local: &local,
         node: reads.node,
-        root: &|| (reads.root)(&base.device, base.limit_s),
+        root: &|| (reads.root)(&base.device, &device.serial, base.limit_s),
     };
     let acted = acted(&mut lock.0, &given, |(lost, spare), units| Played {
         report: (lost, Health::Lost),
@@ -790,33 +795,26 @@ fn boot_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME).map(|ticks| ticks / 1_000)
 }
 
-fn root_within(node: &Path, limit_s: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+pub(super) fn node_within<T: Send + 'static>(
+    limit_s: u64,
+    act: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
     let (sent, read) = std::sync::mpsc::channel();
-    let node = node.to_owned();
-    let reading = move || {
-        let mut bytes = vec![0; ROOT_BYTES];
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&node);
-        let got = opened.and_then(|mut file| file.read_exact(&mut bytes));
-        let got = got.map(|()| bytes);
-        let _ = sent.send(got.map_err(|error| format!("{:?}", error.kind())));
-    };
     std::thread::Builder::new()
-        .name("spare-root".to_owned())
-        .spawn(reading)
-        .map_err(|error| format!("the reading thread: {:?}", error.kind()))?;
+        .name("root-area".to_owned())
+        .spawn(move || {
+            let _ = sent.send(act().map_err(|error| format!("{:?}", error.kind())));
+        })
+        .map_err(|error| format!("the root area's thread: {:?}", error.kind()))?;
     match read.recv_timeout(std::time::Duration::from_secs(limit_s)) {
         Ok(got) => got,
-        Err(_) => Err(format!("no whole read inside {limit_s} s")),
+        Err(_) => Err(format!("no answer inside {limit_s} s")),
     }
 }
 
 pub(super) fn replace_command(var: Var<'_>) -> i32 {
     let host = CellHost::system();
+    let nodes = Nodes::system(&host);
     let reads = Reads {
         identity: host.instance_and_boot(),
         probe: &|base, lock| device(base, &host, lock),
@@ -824,7 +822,7 @@ pub(super) fn replace_command(var: Var<'_>) -> i32 {
             let found = host.resolved(serial)?;
             Ok(found.namespace().to_owned())
         },
-        root: &root_within,
+        root: &|node, serial, limit| nodes.root(node, serial, limit),
         clock: &boot_us,
         wait: &|us| std::thread::sleep(std::time::Duration::from_micros(us)),
     };

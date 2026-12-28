@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 
-use super::tests::{first_marks_exchanged, staged, state};
+use super::tests::{first_marks_exchanged, staged, state, under_version};
 use super::*;
 
 fn placed(cause: fn(std::ffi::OsString) -> Misplaced) -> io::Error {
@@ -21,16 +21,22 @@ fn class(unopened: Unopened) -> (&'static str, String) {
 
 #[test]
 fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() {
-    let other = "the file shard-1 stands on another mount than its directory";
+    let other =
+        "the file shard-1 stands on another mount (mount ID 812) than its directory (mount ID 640)";
     let unread = "the kernel reports no mount ID for the file shard-1 or for its directory";
     let failed =
         "the mount of the file shard-1 or of its directory could not be read: entity not found";
     let unopened_parent: fn(std::ffi::OsString) -> Misplaced =
         |name| Misplaced::Unread(name, io::ErrorKind::NotFound.into());
+    let other_mount: fn(std::ffi::OsString) -> Misplaced = |name| Misplaced::OtherMount {
+        name,
+        file: 812,
+        directory: 640,
+    };
     let seen = [
-        class(unopened(placed(Misplaced::OtherMount), Path::new("store"))),
+        class(unopened(placed(other_mount), Path::new("store"))),
         class(unopened(placed(Misplaced::NoMountId), Path::new("store"))),
-        class(Unopened::unread(&placed(Misplaced::OtherMount))),
+        class(Unopened::unread(&placed(other_mount))),
         class(Unopened::unread(&placed(Misplaced::NoMountId))),
         class(unopened(placed(unopened_parent), Path::new("store"))),
         class(Unopened::unread(&placed(unopened_parent))),
@@ -75,13 +81,20 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();
-    let file = |name: &str| {
+    let file = |name: &std::ffi::OsStr| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };
     let names = dir.names().unwrap();
     let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-    let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+    let look = || {
+        unguarded(
+            &store,
+            file("watermark".as_ref()),
+            (&names[..], &listed[..]),
+            &[],
+        )
+    };
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
     let unread = look();
     crate::bind::UNREPORTED.set(0);
@@ -120,7 +133,7 @@ fn the_reset_s_look_refuses_a_plan_where_the_staged_watermark_s_mount_comparison
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();
-    let file = |name: &str| {
+    let file = |name: &std::ffi::OsStr| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };
@@ -207,7 +220,7 @@ fn the_record_stands_under(fault: Fault, name: &str, refused: (io::ErrorKind, bo
     );
     let unopened = || fault.set(Some(libc::ENOENT));
     unopened();
-    let loaded = store.load(&store.path(&key));
+    let loaded = store.load(&key);
     let loaded = loaded.map_err(|error| (error.kind(), Misplaced::of(&error).is_some()));
     unopened();
     let read = store.read(&key);
@@ -291,4 +304,85 @@ fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
         Some(true),
         "the log loads its marks once the read succeeds"
     );
+}
+
+#[test]
+fn a_shard_record_s_placement_refusal_returns_ahead_of_a_watermark_of_an_unread_version() {
+    let root = state("log-unread-version");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let unread = under_version(&Watermark::default().encode().unwrap(), 1);
+    staged(&directory.join("watermark"), &unread);
+    staged(&directory.join("shard-1"), b"no whole record");
+    let shown = directory.canonicalize().unwrap().join("watermark");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
+    let located = seeded(&store).map(|_| "seeded").map_err(class);
+    crate::bind::UNREAD.set(Some(libc::EIO));
+    let unplaced = seeded(&store).map(|_| "seeded").map_err(class);
+    let consumed = crate::bind::UNREAD.take().is_none();
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        consumed,
+        "premise: the shard record's open met the failed mount read"
+    );
+    let version = "format version 1, this build reads versions 2 and 3";
+    assert_eq!(
+        located,
+        Err((
+            "other",
+            format!("soak watermark {}: {version}; {WRITER}", shown.display())
+        )),
+        "control: the open where the shard record's bytes hold no whole record"
+    );
+    let mount = "the mount of the file shard-1 or of its directory could not be read: Input/output error (os \
+                 error 5)";
+    assert_eq!(
+        unplaced,
+        Err(("other", format!("soak store: {mount}; {UNPLACED}"))),
+        "the open where the shard record's mount read fails"
+    );
+}
+
+/// A failed log load leaves the watermarks unknown, so the open returns `Unopened::Other`.
+#[test]
+fn an_undecodable_shard_record_beside_a_watermark_whose_read_returns_eio_answers_other() {
+    let root = state("log-eio");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let marks = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let path = directory.join("watermark");
+    staged(&path, marks);
+    staged(&directory.join("shard-1"), b"no whole record");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
+    let loaded = seeded(&store).map(|_| "seeded").map_err(class);
+    crate::storage::store::READ_ERRNO.set(Some(libc::EIO));
+    let failed = seeded(&store).map(|_| "seeded").map_err(class);
+    let consumed = crate::storage::store::READ_ERRNO.take().is_none();
+    let kept = fs::read(&path).unwrap();
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        consumed,
+        "premise: the open's load of the log met the failed read"
+    );
+    assert_eq!(
+        loaded,
+        Err((
+            "records",
+            format!("soak store: invalid data; {UNREAD_RECORD}")
+        )),
+        "control: beside a log that loads, the shard record's own refusal"
+    );
+    assert_eq!(
+        failed,
+        Err((
+            "other",
+            "soak watermark: Input/output error (os error 5)".to_owned()
+        )),
+        "beside a log whose read returns `EIO`"
+    );
+    assert!(kept == marks, "the log keeps its bytes");
 }

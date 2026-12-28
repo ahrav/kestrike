@@ -15,20 +15,21 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
+| say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
 
 The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
 is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
-`kestrike-record` and `kestrike-soak` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md`, of
+`kestrike-record` and `kestrike-soak` answer `--help` and exit 0, with the text
+of `crates/kestrike/help/kestrike-bind.md`, of
 `crates/kestrike/help/kestrike-record.txt` and of
-`crates/kestrike/help/kestrike-soak.txt`.
-Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2. `kestrike-soak` reads its inputs from the environment,
-and `--help` on its command line prints the help text and starts no run, also
-while those variables are set. The header
+`crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
+from environment variables and reads its command line ahead of them, so with
+`--help` as its only argument it starts no run, whichever variables are set.
+Run the same way, `kestrike-client`, `kestrike-inspect`, `kestrike-measure` and
+`kestrike-owner` each print one line or their usage and exit 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.
@@ -57,8 +58,10 @@ SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
 4.4 or later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
-`pyelftools`): without it the command ends in a Python traceback that names the
-module. Run the command as the user who owns the checkout. `PREFIX` is an
+`pyelftools`): `build` reads ahead of its clone whether the host holds it where
+a Python reads it with no variable set, and where it tells the module absent
+the command ends there with a line that names the module. Run the command as
+the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
@@ -75,10 +78,19 @@ cargo build --locked --release -p kestrike --bins      # target/release/kestrike
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
 
+A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
+of this section, records no source revision, so each of the five programs of
+the second command answers `--version` with the word `unrecorded` and a
+receipt of `kestrike-soak` holds that word as its `revision`:
+`crates/kestrike/help/kestrike-bind.md` gives the build command that records
+the revision.
+
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it; the command below does.
+so none of the commands above builds it; the command below does. Its
+subcommands are the device measurement harness: run none of them against a
+volume you keep.
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure

@@ -22,7 +22,8 @@
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
 //!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
-//!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. A
+//!   records, its watermark and the volume's local records, empties in place the supervisor's record and the
+//!   open file where they stand, keeps the host's identity and seeds nothing. A
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
 //!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. The
 //!   provision holds the admitted
@@ -89,10 +90,7 @@
 //! answers: a change of provider, and a volume whose history is not known, start on a wiped volume and an
 //! emptied store.
 //!
-//! Each run's record states two limits of the soak's file store:
-//!
-//! - A slot whose writeback failed can be read back from the page cache as durable by a later descriptor.
-//! - A create whose directory sync failed is followed by exact writes that sync the record's file alone.
+//! Before each cycle, the operator wipes the volume's entire metadata prefix.
 //!
 //! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
 //!

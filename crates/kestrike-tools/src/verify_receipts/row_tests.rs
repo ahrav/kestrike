@@ -20,6 +20,7 @@ use super::super::pointer_links::{Judge, Selection, judge_of};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
+use super::super::row_copy::Scratch as Copy;
 use super::super::row_copy_tests::Temporary;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
@@ -29,8 +30,8 @@ use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
 use super::super::values::said;
 use super::{
-    ARMS, Fault, Mutant, Run, Verdict, asked, commit, live, refusal, reported, searched, stated,
-    unnamed,
+    ARMS, Arm, Fault, Mutant, Run, Verdict, asked, commit, live, ran_on, refusal, reported,
+    searched, stated, unnamed,
 };
 use crate::args::{Parsed, Values};
 use crate::environ::{self as environment, Environ};
@@ -146,6 +147,60 @@ fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
     for (job, arms) in served.into_iter().chain(unserved.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
         assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
+    }
+}
+
+#[test]
+fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build() {
+    let scratch = Scratch::new("row-bound");
+    let evidence = scratch.0.as_path();
+    let ran = "89abcdef0123456789abcdef0123456789abcdef";
+    let judged = "0123456789abcdef0123456789abcdef01234567";
+    let unbound = "the stored lane run is held to no commit that its tests ran on: ";
+    let digest = "3d51eb31d2eaa0c0163e0e6e240f4370d06d484c91f4db87d14778c6140c67e3";
+    let held = |job: &str, record: Option<&str>, ends: Result<(), String>| {
+        if let Some(text) = record {
+            fs::write(evidence.join("commit.txt"), text).expect("the lane's record");
+        }
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        let bound = arm.expect("the lane's arm").bound(judged, evidence);
+        let bound = bound.map_err(|refused| refused.reason().to_string());
+        let ends = ends.map(|()| Some(digest.to_owned()));
+        let ends = ends.map_err(|why| format!("{unbound}{why}"));
+        assert_eq!(bound, ends, "{job}: {record:?}");
+    };
+    let absent = "its evidence holds no commit.txt, which the lane writes ahead of its first build in a checkout at one commit";
+    let other = |stated: &str| {
+        format!("its commit.txt holds \"{stated}\", and the judged commit is {judged}")
+    };
+    for job in [WORKSPACE, LOOM, TLC] {
+        held(job, None, Err(absent.to_owned()));
+    }
+    for job in [WORKSPACE, LOOM, TLC] {
+        held(
+            job,
+            Some(&format!("{ran}\n")),
+            Err(other(&format!("{ran}\\n"))),
+        );
+        held(job, Some(judged), Err(other(judged)));
+        let twice = format!("{judged}\n{judged}\n");
+        let shown = format!("{judged}\\n{}", &judged[..39]);
+        held(job, Some(&twice), Err(other(&shown)));
+        let spaced = format!(" {judged}\n");
+        held(job, Some(&spaced), Err(other(&format!(" {judged}\\n"))));
+        held(job, Some(""), Err(other("")));
+        held(job, Some(&format!("{judged}\n")), Ok(()));
+        let record = evidence.join("commit.txt");
+        fs::rename(&record, evidence.join("elsewhere")).expect("the record moves");
+        std::os::unix::fs::symlink("elsewhere", &record).expect("the record is a link");
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        let linked = arm.expect("the lane's arm").bound(judged, evidence);
+        let linked = linked.expect_err("a linked record").to_string();
+        assert!(
+            linked.contains("'commit.txt' is a symbolic link"),
+            "{job}: {linked}"
+        );
+        fs::remove_file(&record).expect("the link leaves");
     }
 }
 
@@ -503,14 +558,14 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
 /// judgment handed no module reads `unbound-input`: the receipt derived from the evidence
 /// for no module differs from the saved one. So the first verdict fails where the command
 /// hands the module on to no one. A judge of another module reads `unbound-input` as well,
-/// so a row is judged on a run of its own module alone. The run holds its output and its
-/// exit, and the lane's receipt step, `receipt` under the module, saves its receipt beside
-/// them; no step of the judgment reads the record the judge names, so the case names one of
-/// no catalog. Whether the job and the module cover the record stays `credit`'s rule, which
-/// its own cases hold. Each verdict is a tool failure, and no incomplete run, which gives the
-/// same two texts. The judgment is the read-only one: over a stored run whose directory is
-/// absent it fails and makes no directory, where a judgment that opens its evidence for
-/// writing makes one.
+/// so a row is judged on a run of its own module alone. The run holds its output, its exit
+/// and, among its pins, the line of the judged commit, by which the workspace arm takes a
+/// stored run, and the lane's receipt step, `receipt` under the module, saves its receipt
+/// beside them; no step of the judgment reads the record the judge names, so the case names
+/// one of no catalog. Whether the job and the module cover the record stays `credit`'s rule,
+/// which its own cases hold. Each verdict is a tool failure, and no incomplete run, which
+/// gives the same two texts. Over a stored run whose directory is absent the judgment fails
+/// and makes no directory: the arm's binding of a stored run refuses it ahead of `credit`.
 #[test]
 fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     const MODEL: &str = "credit_model";
@@ -519,7 +574,12 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
     let scratch = Scratch::new("row-module-hand-over");
     let evidence = scratch.0.as_path();
-    for (name, text) in [("run.txt", "running 0 tests\n"), ("exit.txt", "0\n")] {
+    let ran_on = format!("{JUDGED}\n");
+    for (name, text) in [
+        ("run.txt", "running 0 tests\n"),
+        ("exit.txt", "0\n"),
+        ("commit.txt", &ran_on),
+    ] {
         fs::write(evidence.join(name), text).expect("the run's file is written");
     }
     let environ = Environ::new();
@@ -535,7 +595,7 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
         module: Some(module),
         selection: Selection::Record("a-record"),
     };
-    let judged_on = |judge: &Judge<'_>, stored: &Path| {
+    let judged_on = |arm: &dyn Arm, judge: &Judge<'_>, stored: &Path| {
         let run = Run {
             top: &top,
             environ: &environ,
@@ -551,13 +611,17 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
             },
             reported: None,
         };
-        live(&run, &Workspace, Some(stored), &[], false)
+        live(&run, arm, Some(stored), &[], false)
     };
     let absent = evidence.join("absent");
-    assert!(judged_on(&judge(MODEL), &absent).is_err());
+    let accepting = Between(|_, _| Ok(None));
+    let unread = judged_on(&accepting, &judge(MODEL), &absent);
+    let unread = unread.err().expect("an absent run is no judged one");
+    let unread = unread.reason().to_string();
+    assert!(!unread.contains("commit.txt"), "{unread}");
     assert!(!absent.exists(), "the judgment made its evidence directory");
     let verdict = |judge: &Judge<'_>| {
-        let verdict = judged_on(judge, evidence).expect("the run is judged");
+        let verdict = judged_on(&Workspace, judge, evidence).expect("the run is judged");
         assert!(verdict.outcome == Outcome::Failure, "{}", verdict.detail);
         format!("{}: {}", verdict.detail, verdict.said)
     };
@@ -586,6 +650,151 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     assert_eq!(first, Some(("unbound-input", differs.to_owned())));
 }
 
+struct Between(fn(&str, &Path) -> Result<Option<String>, Fault>);
+
+impl Arm for Between {
+    fn jobs(&self) -> &'static [&'static str] {
+        &[LOOM]
+    }
+
+    fn bound(&self, commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
+        (self.0)(commit, evidence)
+    }
+
+    fn entry(&self, _checkout: &Checkout<'_>, _name: &str) -> Result<String, Fault> {
+        Err(refusal("no case credits a test"))
+    }
+
+    fn recipe(
+        &self,
+        _run: &Run<'_>,
+        _copy: &Copy<'_>,
+        _evidence: &Path,
+    ) -> Result<Option<String>, Fault> {
+        Err(refusal("no case runs a lane"))
+    }
+
+    fn planned(
+        &self,
+        _run: &Run<'_>,
+        _mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        Ok(Ok(None))
+    }
+
+    fn mutant(&self, _run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
+        Err(refusal("no case applies a mutant"))
+    }
+}
+
+#[test]
+fn a_verdict_of_a_stored_run_is_held_to_the_digest_of_the_record_that_row_read() {
+    const JUDGED: &str = "0123456789abcdef0123456789abcdef01234567";
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let scratch = Scratch::new("row-record-digest");
+    let evidence = scratch.0.as_path();
+    let environ = Environ::new();
+    let (job, module) = (Text::from(LOOM), Text::from("credit_model"));
+    let revision = Text::from(JUDGED);
+    let record = evidence.join("commit.txt");
+    let recorded = || fs::write(&record, format!("{JUDGED}\n")).expect("the lane's record");
+    let saved = || {
+        let step = ("receipt", &job, Some(&module), evidence, None, false);
+        let saved = judged(&checkout, step, Vec::new(), &revision, &environ);
+        saved.expect("the lane's receipt step saves the run's receipt");
+    };
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: LOOM,
+        module: Some("credit_model"),
+        selection: Selection::Record("a-record"),
+    };
+    let run = Run {
+        top: &top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: JUDGED,
+        side: Tree::new(&top, &environ).at(JUDGED),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: None,
+    };
+    let ended = |bound: fn(&str, &Path) -> Result<Option<String>, Fault>, mutated: bool| {
+        live(&run, &Between(bound), Some(evidence), &[], mutated)
+            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map_err(|refused| refused.reason().to_string())
+    };
+    let leaves = |commit: &str, evidence: &Path| {
+        let read = ran_on(commit, evidence)?;
+        fs::remove_file(evidence.join("commit.txt")).expect("the record leaves");
+        Ok(Some(read))
+    };
+    let another = |_: &str, _: &Path| {
+        let digest = "f115fcdc49d923ceceba36368c9987e8f5c898adbd9e4dd139d33968bed4ce46";
+        Ok(Some(digest.to_owned()))
+    };
+    let standing = |commit: &str, evidence: &Path| ran_on(commit, evidence).map(Some);
+    fs::write(evidence.join("run.txt"), "running 0 tests\n").expect("the run's output");
+    fs::write(evidence.join("exit.txt"), "124\n").expect("the run's exit");
+    let stopped = Ok((3, "a-record: loom timeout".to_owned()));
+    let unheld = |why: &str| {
+        Err(format!(
+            "the stored lane run is held to no commit that its tests ran on: the lane's receipt binds {why}"
+        ))
+    };
+    for mutated in [false, true] {
+        let _ = fs::remove_file(&record);
+        saved();
+        recorded();
+        assert_eq!(
+            ended(leaves, mutated),
+            unheld("no digest of commit.txt, which the evidence held where row read it"),
+            "under --mutant: {mutated}"
+        );
+        assert!(!record.exists(), "the derivation read no record");
+        recorded();
+        saved();
+        assert_eq!(
+            ended(another, mutated),
+            unheld("another digest of commit.txt than the record that row read gives"),
+            "under --mutant: {mutated}"
+        );
+        assert_eq!(
+            ended(standing, mutated),
+            stopped,
+            "under --mutant: {mutated}"
+        );
+    }
+    fs::write(evidence.join("exit.txt"), "0\n").expect("the run's exit");
+    let _ = fs::remove_file(&record);
+    saved();
+    recorded();
+    let unjudged = Ok((2, "a-record: loom tool-failure".to_owned()));
+    assert_eq!(
+        ended(leaves, false),
+        unjudged,
+        "a tool failure keeps its reason"
+    );
+    fs::write(&record, "89abcdef0123456789abcdef0123456789abcdef\n").expect("another record");
+    let beside = Scratch::new("row-record-linked");
+    let link = beside.0.join("linked");
+    std::os::unix::fs::symlink(evidence, &link).expect("the evidence is a link");
+    let refused = live(&run, &Between(standing), Some(&link), &[], false).err();
+    let refused = refused.expect("a linked evidence directory is refused");
+    let refused = refused.reason().to_string();
+    assert!(
+        refused.contains("row-record-linked") && !refused.contains("89abcdef"),
+        "the refusal names the link and quotes nothing behind it: {refused}"
+    );
+}
 #[test]
 fn a_credited_or_mismatched_verdict_states_the_arm_s_search_and_no_other_outcome_asks_for_it() {
     let verdict = |outcome, detail: &str| Verdict {

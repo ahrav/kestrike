@@ -500,6 +500,17 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
     "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",
     "hardware_lane::judge::tests::each_recorded_case_needs_files_of_its_own",
+    "hardware_lane::judge::tests::receipts_of_two_runs_under_one_episode_earn_no_credit_together",
+    "hardware_lane::judge::tests::exit_events_with_no_host_or_clock_reading_tie_no_receipts_to_one_run",
+    "hardware_lane::judge::tests::a_log_that_holds_two_attempts_of_a_case_credits_no_pair",
+    "hardware_lane::judge::tests::a_log_that_holds_two_starts_of_a_case_credits_no_pair",
+    "hardware_lane::judge::tests::a_log_that_holds_another_attempt_s_start_alone_credits_no_pair",
+    "hardware_lane::judge::tests::an_exit_event_that_reads_ahead_of_its_case_s_start_credits_no_pair",
+    "hardware_lane::judge::tests::one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ",
+    "hardware_lane::judge::tests::a_log_kept_to_its_own_role_s_lines_leaves_its_receipt_alone_refused",
+    "hardware_lane::judge::tests::each_log_is_held_on_its_own_to_a_peer_s_whole_exit_event",
+    "hardware_lane::judge::tests::three_receipts_of_two_runs_earn_no_credit_and_one_with_a_defect_takes_no_part",
+    "hardware_lane::judge::tests::a_log_is_held_to_every_case_a_peer_records",
     "hardware_host::launch::tests::a_mappings_file_at_the_byte_limit_gives_its_facts",
     "hardware_host::launch::tests::a_mappings_file_one_byte_past_the_limit_is_refused",
     "hardware_host::launch::tests::a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused",
@@ -611,6 +622,10 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "tools::measure_drive::cases::bytes_tests::a_steady_hit_of_each_class_is_held_to_every_byte_and_to_both_lengths",
     "tools::measure_drive::cases::rows_tests::the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_and_its_counts",
     "tools::measure_drive::cases::read_back_tests::a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fill_is_not",
+    "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
+    "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings",
+    "dynamo::tests::a_shard_whose_page_cap_passes_the_table_s_budget_for_a_page_key_is_refused_with_no_request",
+    "sources::tests::the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_for_the_key",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

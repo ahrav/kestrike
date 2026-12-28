@@ -19,7 +19,16 @@ RestartPreventExitStatus=2 3 4 126
 # 1 s request deadline and the zone listings under EC2's 10 s deadline per read.
 KillSignal=SIGTERM
 TimeoutStopSec=300
+# A dump of the run holds the report key and the planned-request key of every host the directory lists, the key
+# that seals its status and the instance role's credentials. The limit is 1 byte, soft and hard. Under zero a
+# collector that the host's core pattern pipes to still receives the run's memory at each death by a dumping
+# signal, since the kernel enforces the limit on a core file alone (core(5)). Under 1 byte the kernel aborts the
+# dump ahead of the collector's start.
+LimitCORE=1
 UMask=0077
+# One journal stream keeps each diagnostic in order with the status lines.
+StandardOutput=journal
+StandardError=inherit
 NoNewPrivileges=yes
 ProtectSystem=strict
 # The state directory is the one path the run writes. ReadWritePaths= preserves its owner and mode, which the run

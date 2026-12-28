@@ -81,6 +81,7 @@ const NO_TOTALS: MaintainTotals = MaintainTotals {
     expired: 0,
     short_stages: 0,
     evicted_units: 0,
+    placed: 0,
 };
 
 /// The readiness word and the calls made in one state: `None` stands for a call that returned no open report.
@@ -93,6 +94,9 @@ fn storage() -> Storage<TestPlatform> {
             low_units: 2,
             min_free_slots: 1,
             retired_units: 2,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         });
     })
 }

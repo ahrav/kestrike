@@ -381,6 +381,72 @@ fn a_call_after_a_lost_send_returns_without_a_pause() {
 }
 
 #[test]
+fn only_a_call_that_ends_at_the_credential_wait_is_made_once_more() {
+    use ErrorKind::{
+        ConnectionRefused, InvalidData, NotFound, PermissionDenied, TimedOut, WouldBlock,
+    };
+    let fault = |stage, kind| super::Fault {
+        action: "DescribeTable",
+        stage,
+        step: None,
+        kind,
+        elapsed: Duration::ZERO,
+    };
+    let kinds = [
+        TimedOut,
+        WouldBlock,
+        PermissionDenied,
+        NotFound,
+        InvalidData,
+        ConnectionRefused,
+    ];
+    for stage in [Stage::Credentials, Stage::Connect, Stage::Exchange] {
+        for kind in kinds {
+            let mut calls = 0;
+            let lost = || {
+                calls += 1;
+                Err::<(), _>(fault(stage, kind))
+            };
+            let ended = super::once_more(lost, |fault| Some(*fault));
+            let expected = match (stage, kind) {
+                (Stage::Credentials, TimedOut) => 2,
+                _ => 1,
+            };
+            assert_eq!(calls, expected, "{stage:?} {kind:?}");
+            assert_eq!(ended, Err(fault(stage, kind)), "{stage:?} {kind:?}");
+        }
+    }
+    let mut calls = 0;
+    let answered = || {
+        calls += 1;
+        Ok::<_, super::Fault>(calls)
+    };
+    let ended = super::once_more(answered, |fault| Some(*fault));
+    assert_eq!((ended, calls), (Ok(1), 1), "an answered call");
+    let mut calls = 0;
+    let coded = || {
+        calls += 1;
+        Err::<(), _>("a coded reply")
+    };
+    let ended = super::once_more(coded, |_| None);
+    assert_eq!(
+        (ended, calls),
+        (Err("a coded reply"), 1),
+        "an error that holds no call fault"
+    );
+    let mut calls = 0;
+    let late_then_answered = || {
+        calls += 1;
+        match calls {
+            1 => Err(fault(Stage::Credentials, TimedOut)),
+            _ => Ok(calls),
+        }
+    };
+    let ended = super::once_more(late_then_answered, |fault| Some(*fault));
+    assert_eq!((ended, calls), (Ok(2), 2), "the second call's result");
+}
+
+#[test]
 fn a_fault_displays_its_action_stage_and_kind() {
     let fault = super::Fault {
         action: "GetItem",

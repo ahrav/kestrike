@@ -92,6 +92,12 @@
 //! `src/bin` directory would let a second binary compile such a source
 //! with no change of that set, so the walk records a finding for it.
 //!
+//! The device-kind guard, the detach guard, the reach readers' guard, the
+//! status reader's guard, the syscall wrapper's guard and the report types'
+//! guard judge the production sources by a name and read the `src` trees
+//! through readers of their own. Each takes from [`reached`] the files this
+//! walk reaches outside those trees and judges them beside the trees.
+//!
 //! A change that adds an adapter whose calls change AWS state, such as an
 //! EC2 client that creates, attaches or detaches volumes, adds the
 //! adapter's type name to [`MUTATING_ADAPTERS`] in the same change; from
@@ -125,8 +131,8 @@
 //!   crate names that cfg nowhere.
 //! - Call path: the ungated steps `Reconciler::create_shard`, `provision`,
 //!   `record_attach`, `add_spare`, `retire` and `retire_spare`, and the
-//!   store client's writes `Client::create`, `create_shard`, `replace`,
-//!   `replace_all`, `bump` and `take_over`, are public. The service moves
+//!   store client writes callable independently of `HostGate`, including
+//!   `Client::create` and `Client::bump`, are public. The service moves
 //!   its `Client` into a `Reconciler` and the `Reconciler` into a
 //!   `ZoneLoop`, which exposes neither, and its `src/run.rs` calls
 //!   `ZoneLoop::tick` and `ZoneLoop::deadline` only; a tick makes the
@@ -162,9 +168,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, tokens,
+    workspace_within,
 };
 
 /// The keys of the normal and build dependencies that Kestrike and
@@ -221,13 +229,15 @@ pub(crate) type Files = BTreeMap<String, String>;
 ///
 /// If a directory or file the guard reads cannot be read.
 pub(crate) fn workspace() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    files_within(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+fn files_within(root: &Path) -> Files {
     let mut files = Files::new();
     files.insert(
         "Cargo.toml".to_owned(),
         fs::read_to_string(root.join("Cargo.toml")).unwrap(),
     );
-    let mut found = Vec::new();
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         let dir = entry.unwrap().path();
         let manifest = dir.join("Cargo.toml");
@@ -239,11 +249,8 @@ pub(crate) fn workspace() -> Files {
             format!("crates/{name}/Cargo.toml"),
             fs::read_to_string(manifest).unwrap(),
         );
-        if dir.join("src").is_dir() {
-            sources(&root, &dir.join("src"), &mut found);
-        }
     }
-    files.extend(found);
+    files.extend(workspace_within(root));
     files
 }
 
@@ -1167,6 +1174,39 @@ pub(crate) fn binary_sources(
     (reached, findings)
 }
 
+/// Each file that [`binary_sources`] reaches in `files` outside the `src`
+/// trees, as its key and its text, in key order: a source that a binary
+/// compiles and that a reader of the `src` trees alone passes. A reached
+/// file under a member's `src` stands in those trees and is left out, so a
+/// guard that reads the trees and these files reads it once. The walk's
+/// findings are dropped: the adapter rule fails for each.
+///
+/// # Panics
+///
+/// If [`members`] refuses `files`.
+pub(crate) fn reached_outside(files: &Files) -> Vec<(String, String)> {
+    let members = members(files).unwrap_or_else(|finding| panic!("{finding}"));
+    let (reached, _) = binary_sources(files, &members);
+    let outside = |path: &String| path.split('/').nth(2) != Some("src");
+    let keyed = |path: String| {
+        let text = files[&path].clone();
+        (path, text)
+    };
+    reached.into_iter().filter(outside).map(keyed).collect()
+}
+
+/// [`reached_outside`] over the files the adapter rule's walk reads in the
+/// checkout ([`walk_files`]). The first call of a test process reads the
+/// files, and every call returns that one read.
+///
+/// # Panics
+///
+/// As [`walk_files`] and [`reached_outside`] do.
+pub(crate) fn reached() -> &'static [(String, String)] {
+    static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    FILES.get_or_init(|| reached_outside(&walk_files()))
+}
+
 /// Each finding of the adapter rule over `files` with `adapters` as the
 /// listed names: a walk finding from [`binary_sources`], a file the walk
 /// reaches under the `benches` of a crate outside [`BENCHED`], a binary
@@ -1237,6 +1277,52 @@ fn planted(mut files: Files, plants: &[(&str, &str)]) -> Files {
         files.insert((*path).to_owned(), (*text).to_owned());
     }
     files
+}
+
+#[test]
+fn the_guards_read_ends_at_a_package_with_a_manifest_until_it_holds_a_src_directory() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "guard-manifest", 0o700);
+    fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+    fs::create_dir_all(root.join("crates/pack")).unwrap();
+    fs::write(root.join("crates/pack/Cargo.toml"), "[package]").unwrap();
+    let read = std::panic::catch_unwind(|| files_within(&root));
+    let message = read.expect_err("a package with a manifest alone");
+    let message = message.downcast_ref::<String>().unwrap();
+    assert_eq!(message, "crates/pack: a manifest and no src directory");
+    fs::create_dir(root.join("crates/pack/src")).unwrap();
+    fs::write(root.join("crates/pack/src/lib.rs"), "fn b(){}").unwrap();
+    let held = [
+        ("Cargo.toml", "[workspace]"),
+        ("crates/pack/Cargo.toml", "[package]"),
+        ("crates/pack/src/lib.rs", "fn b(){}"),
+    ];
+    let held: Files = (held.iter())
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    assert_eq!(files_within(&root), held);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The key of the file that the binary root of [`reaching`] takes from
+/// outside the `src` trees.
+pub(crate) const REACHED: &str = "crates/kestrike/benches/planted/entry.rs";
+
+/// A tree of one package whose binary root, under its `src/bin`, takes
+/// [`REACHED`] from its `benches` by the followed form, with `text` as that
+/// file's source. Each guard that reads [`reached_outside`] judges this
+/// tree with its own name in `text`.
+pub(crate) fn reaching(text: &str) -> Files {
+    let root = "#[path = \"../../benches/planted/entry.rs\"]\nmod entry;\nfn main() {}";
+    let package = "[package]\nname = \"kestrike\"\n";
+    planted(
+        Files::new(),
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("crates/kestrike/Cargo.toml", package),
+            ("crates/kestrike/src/bin/planted.rs", root),
+            (REACHED, text),
+        ],
+    )
 }
 
 /// Kestrike's manifest, and `spdk-sys`'s, declare exactly the
@@ -1700,6 +1786,31 @@ fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
     assert!(
         include_str!("gates_closed_tests.rs").contains(&packages),
         "BENCHED names the packages whose benches the closed-gates rule reads: {packages}"
+    );
+}
+
+/// The files a guard of the production sources reads beside the `src` trees
+/// are the ones the walk reaches under none of them: the file a binary root
+/// takes from a `benches` by a followed attribute. The file that one takes
+/// in turn from another package's `src` stands in the trees such a guard
+/// reads, and a file of the `benches` that no root reaches is compiled by
+/// no binary. A reader that kept every reached file would hand such a guard
+/// the `src` file twice, one that kept the whole `benches` would have it
+/// judge a file that is no production source, and one that kept the `src`
+/// trees alone would pass the file the root takes.
+#[test]
+fn the_files_reached_outside_src_are_the_walks_files_under_no_src_tree() {
+    const SHARED: &str = "crates/kestrike-tools/src/planted_shared.rs";
+    let entry = "#[path = \"../../../kestrike-tools/src/planted_shared.rs\"]\nmod shared;";
+    let unreached = "crates/kestrike/benches/planted/unreached.rs";
+    let tree = planted(reaching(entry), &[(SHARED, ""), (unreached, "")]);
+    let (walked, _) = binary_sources(&tree, &members(&tree).unwrap());
+    for file in [REACHED, SHARED] {
+        assert!(walked.contains(file), "premise: the walk reaches {file}");
+    }
+    assert_eq!(
+        reached_outside(&tree),
+        [(REACHED.to_owned(), entry.to_owned())]
     );
 }
 
