@@ -66,6 +66,11 @@ an owner's volume, and its ENI with it, again at each boot, as that
 runbook's section The bind at boot states, on a host whose configuration
 gives the ENI at each boot the network state a bind takes; it binds no ENI
 alone, so on a client host the bind behind a reboot is an operator's act.
+A client unit that starts by itself at a boot, ahead of that bind, counts as
+a hosted client that ran on the boot and bars the bind until the next
+reboot, so enable the unit only where each of its starts stands behind a
+bind of the same boot, or leave it disabled and start it by hand behind the
+bind.
 
 A start reads this instance's ID and the boot's ID as `kestrike-bind` stamps
 them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
