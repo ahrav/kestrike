@@ -430,17 +430,18 @@ fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
     }
 }
 
-/// Two re-reads that show no regression, each with the client's alarm clear. The page as the tenure stored it, left
+/// Three re-reads that show no regression, each with the client's alarm clear. The page as the tenure stored it, left
 /// behind a malformed one, gives the authority no cause through `cover_evidence`. A page under a later activated fence
-/// withdraws the tenure through `cover_end`, and the entry reads `newer-fence`. `withdrawn-regression` fires on neither.
+/// withdraws the tenure through `cover_end` and, left behind a malformed one, through `cover_evidence`, and the entry
+/// reads `newer-fence` on both roads. `withdrawn-regression` fires on none of the three.
 #[test]
 fn a_re_read_that_shows_no_regression_leaves_the_regression_row_silent() {
     use crate::failover::report::alarm_tests::report_rows_firing;
-    for withdrawal in [None, Some(Withdrawal::NewerFence)] {
+    let newer = Some(Withdrawal::NewerFence);
+    for (withdrawal, latched) in [(None, true), (newer, false), (newer, true)] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
             let later = if withdrawal.is_some() { 2 << 32 } else { 0 };
-            let latched = withdrawal.is_none();
             let (tenure, reply) = reread(&mut scene, now, latched, |stored| CoveragePage {
                 fence: stored.fence + later,
                 ..stored.clone()
@@ -461,12 +462,13 @@ fn a_re_read_that_shows_no_regression_leaves_the_regression_row_silent() {
             let left = entry(&scene, now, &observed);
             assert_eq!(
                 (left.withdrawal, left.watermark),
-                (withdrawal, Watermark::Clear)
+                (withdrawal, Watermark::Clear),
+                "through cover_evidence: {latched}"
             );
             let (firing, _) = report_rows_firing(left);
             assert!(
                 firing.iter().all(|(id, _)| id != "withdrawn-regression"),
-                "{withdrawal:?}: {firing:?}"
+                "{withdrawal:?}, through cover_evidence: {latched}: {firing:?}"
             );
         });
     }
