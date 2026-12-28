@@ -1,5 +1,5 @@
-//! Identity cases bound each reach case at five actions, or six for `witnessStaleRelease`, check two
-//! directed runs and add one mutant for each listed invariant.
+//! Identity cases bound each reach case at five actions, or six for `witnessStaleRelease`, check three
+//! directed runs and add a mutant for each listed invariant, two for `OneBindingPerHandle`.
 
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, Traces, forms};
@@ -13,16 +13,17 @@ const FAMILY_NAME: &str = "identity";
 const BOUND: &str = "6";
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 21] = [
+const WITNESSES: [&str; 23] = [
     "witnessAdmitted", "witnessBusy", "witnessStale", "witnessExhausted", "witnessPeerPressure",
     "witnessTablePressure", "witnessEnded", "witnessEndedReplaced", "witnessUnbound", "witnessReleasedBound",
     "witnessReleasedBesideSuccessor", "witnessStaleRelease", "witnessReplaced",
     "witnessDrainingAfterReplacement", "witnessSuccessorBesideUnbound", "witnessReadmittedAfterReplacement",
     "witnessOlder", "witnessFresh", "witnessSame", "witnessWrongOperation", "witnessWrongOperationRow",
+    "witnessSuperseded", "witnessBusyOnPut",
 ];
 
 #[rustfmt::skip]
-const RUNS: [(&str, &[&str], &str); 2] = [
+const RUNS: [(&str, &[&str], &str); 3] = [
     ("identity-run-successor",
         &[r#"admit(1, 1, 1, "PUT", 1)"#, "end(1, 1)", "unbind(1, 1)", "refuse(1, 1, 1)",
           r#"admit(1, 1, 2, "GET", 2)"#, "release(1, 1, 1, 1)", "refuse(1, 1, 1)"],
@@ -31,26 +32,33 @@ const RUNS: [(&str, &[&str], &str); 2] = [
         &[r#"admit(1, 1, 1, "GET", 1)"#, "replace(1)", "refuse(1, 1, 1)", "end(1, 1)",
           "release(1, 1, 1, 1)", r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)"],
         r#"st.ev.res == "StaleRelease" and st.admits.get((1, 1, 1, 1)) == 1 and st.admits.get((2, 1, 1, 1)) == 1 and st.wire.get((1, 1)).active == 1"#),
+    ("identity-run-superseded",
+        &[r#"admit(1, 1, 1, "GET", 1)"#, "supersede(1, 1, 2)", r#"admit(1, 1, 2, "PUT", 2)"#, "refuse(1, 1, 3)",
+          "release(1, 1, 1, 1)"],
+        r#"st.ev.res == "Released" and st.admits.get((1, 1, 1, 2)) == 1 and st.wire.get((1, 1)).active == 2 and st.table.get(2).op == "PUT""#),
 ];
 
-/// Each mutant's first field is the invariant that rejects it.
+/// Each mutant names its case and the invariant that rejects it.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &[&str], forms::Mutation); 5] = [
-    ("OneAdmission",
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 6] = [
+    ("OneAdmission", "OneAdmission",
         &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)", r#"admit(1, 1, 1, "GET", 1)"#],
         ("else if (g <= w.mark) \"Stale\"\n", "")),
-    ("OneBindingPerHandle", &[r#"admit(1, 1, 1, "GET", 1)"#, r#"admit(1, 1, 2, "GET", 2)"#],
+    ("OneBindingPerHandle", "OneBindingPerHandle", &[r#"admit(1, 1, 1, "GET", 1)"#, r#"admit(1, 1, 2, "GET", 2)"#],
         ("if (w.active != 0) \"Busy\"\n    else if (g <= w.mark)", "if (g <= w.mark)")),
-    ("ExactBinding", &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 2, 1, 1)"],
+    ("ExactBinding", "ExactBinding", &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 2, 1, 1)"],
         ("tick, w.active == h or (rec.unbound and rec.peer == p), rec.ended,", "tick, rec.ended,")),
-    ("Capacity",
+    ("Capacity", "Capacity",
         &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "unbind(1, 1)", r#"admit(1, 1, 2, "GET", 2)"#,
           r#"admit(1, 2, 1, "GET", 3)"#],
         ("else if (held(p).size() >= SHARE) \"PeerPressure\"\n", "")),
-    ("ExactRelease",
+    ("ExactRelease", "ExactRelease",
         &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)", r#"admit(1, 1, 2, "GET", 1)"#,
           "end(1, 1)", "release(1, 1, 1, 1)"],
         ("val exact = tg == st.tgen.get(h)", "val exact = true")),
+    ("supersede-keeps-binding", "OneBindingPerHandle", &[r#"admit(1, 1, 1, "GET", 1)"#, "supersede(1, 1, 2)"],
+        ("        wire: st.wire.set((p, s), {...w, active: 0}),\n        table: st.table.setBy(h, r => {...r, ended: true, unbound: true}),",
+         "        table: st.table.setBy(h, r => {...r, ended: true, unbound: true}),")),
 ];
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
@@ -68,8 +76,8 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for (name, recipe, outcome) in RUNS {
         cases.extend(forms::directed(FAMILY_NAME, name, recipe, outcome)?);
     }
-    for (invariant, recipe, mutation) in MUTANTS {
-        let name = format!("{FAMILY_NAME}-mutant-{invariant}");
+    for (label, invariant, recipe, mutation) in MUTANTS {
+        let name = format!("{FAMILY_NAME}-mutant-{label}");
         cases.push(forms::mutant(
             FAMILY_NAME,
             name,

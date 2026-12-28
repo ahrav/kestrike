@@ -37,7 +37,7 @@ pub(super) fn cases() -> Vec<Case> {
     let gens = with(&one, &[("Gens", "{1, 2, 3}"), ("Linger", "0")]);
     let mismatch = with(&one, &[("Mismatch", "TRUE")]);
     let stale = with(&gens, &[("StaleData", "TRUE")]);
-    let owner_actions: Vec<&str> = IDENTITY_ACTIONS.iter().copied().filter(|a| !a.starts_with('C')).chain(["Done"]).collect();
+    let owner_actions: Vec<&str> = IDENTITY_ACTIONS.iter().copied().filter(|a| !a.starts_with('C')).chain(["Supersede", "Done"]).collect();
     let single: Vec<&str> = owner_actions.iter().copied().filter(|&a| a != "Replace").collect();
     let brief: Vec<&str> = single.iter().copied().filter(|&a| a != "Replay").collect();
     let board_actions = ["Admit", "End", "Release", "Tick", "CAdmit", "CHand", "CReturn", "CReturnStale", "CClose", "CAttach", "Done"];
@@ -63,18 +63,18 @@ pub(super) fn cases() -> Vec<Case> {
                     ..identity("identity-peer-put-cap-at-share", &with(&peer_caps, &[("PeerPutCap", "2")]), Some(&[])) });
     let cap_room = with(&slots, &[("Upload", "FALSE"), ("Slots", "{1, 2, 3}"), ("Share", "3"), ("Table", "3"), ("PutCap", "3"), ("PeerPutCap", "1")]);
     all.push(Case { extra: "INVARIANT IdNoSharedPressure\n".to_owned(), ..identity("identity-cap-without-pressure", &cap_room, Some(&[])) });
-    let violations: [(&str, &Settings); 20] = [
+    let violations: [(&str, &Settings); 21] = [
         ("IdNoRefusal", &owner), ("IdNoWrongOperation", &owner), ("IdNoConflict", &mismatch), ("IdNoUnknownAnswer", &owner),
         ("IdNoReplay", &owner), ("IdNoExpiredRetry", &owner), ("IdNoResolvedUnknown", &owner), ("IdNoRetainedUnknown", &owner),
         ("IdNoSharedPressure", &peers), ("IdNoReplacementDrain", &owner), ("IdNoStaleData", &stale),
         ("IdNoStaleRelease", &owner), ("IdNoUnbound", &owner), ("IdNoUnboundPut", &owner), ("IdNoReuseBesideUnbound", &gens),
         ("IdNoCappedPut", &caps), ("IdNoPeerCappedPut", &peer_caps), ("IdNoReservedGet", &share_caps),
-        ("IdNoOrphan", &board), ("IdNoOldLeaseReturn", &board),
+        ("IdNoOrphan", &board), ("IdNoOldLeaseReturn", &board), ("IdNoSuperseded", &owner),
     ];
     for (case, settings) in violations {
         all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ..identity(case, settings, Some(&[])) });
     }
-    let mutations: [(&str, &Settings, &str, &str, &str); 19] = [
+    let mutations: [(&str, &Settings, &str, &str, &str); 20] = [
         ("admit-without-wire-id", &owner, "OneAdmission",
          "Fresh(p, s, g) == g > wire[p][s].mark /\\ wire[p][s].active = 0 /\\ g < Limit",
          "Fresh(p, s, g) == wire[p][s].active = 0 /\\ g < Limit"),
@@ -109,6 +109,9 @@ pub(super) fn cases() -> Vec<Case> {
         ("unbind-without-mark", &owner, "OneBindingPerHandle",
          "        /\\ table' = [table EXCEPT ![h].unbound = TRUE]\n",
          "        /\\ UNCHANGED table\n"),
+        ("supersede-keeps-binding", &owner, "OneBindingPerHandle",
+         "        /\\ wire' = [wire EXCEPT ![p][s].active = 0] /\\ table' = [table EXCEPT ![h].ended = TRUE, ![h].unbound = TRUE]\n",
+         "        /\\ UNCHANGED wire /\\ table' = [table EXCEPT ![h].ended = TRUE, ![h].unbound = TRUE]\n"),
         ("reply-without-peer", &two_peers, "PublishedNeedsResult",
          "/\\ f.peer = upload.peer /\\ f.slot = upload.slot /\\ f.gen = upload.gen /\\ f.epoch = upload.epoch",
          "/\\ f.slot = upload.slot /\\ f.gen = upload.gen /\\ f.epoch = upload.epoch"),

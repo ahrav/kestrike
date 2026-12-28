@@ -85,23 +85,17 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
         assert_eq!(one_turn.refused_of(Status::RequestPressure), 2);
         assert_eq!(one_turn.requests, quiet.requests);
 
-        let busy = scene.get(0, request(2, 2), 1);
-        scene.inject(0, &busy);
         let stale = scene.get(0, request(3, 0), 1);
         scene.inject(0, &stale);
         let invalid = scene.get(0, request(9, 1), 1);
         scene.inject(0, &invalid);
         scene.polls(1);
         let mixed = scene.owner.serve_report();
-        assert_eq!(
-            pressure(&mixed),
-            (1, 1, 1),
-            "the busy wire slot counts under busy"
-        );
+        assert_eq!(pressure(&mixed), (0, 1, 1));
         assert_eq!(mixed.refused_of(Status::InvalidRequest), 1);
         assert_eq!(
             mixed.refused_by_status.iter().sum::<u64>(),
-            one_turn.refused_by_status.iter().sum::<u64>() + 2,
+            one_turn.refused_by_status.iter().sum::<u64>() + 1,
             "the stale generation's dropped frame is no refusal"
         );
 
@@ -112,7 +106,7 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
         }
         scene.polls(1);
         let ring = scene.owner.serve_report();
-        assert_eq!(pressure(&ring), (1, 1, 3));
+        assert_eq!(pressure(&ring), (0, 1, 3));
         assert!(
             ring.dropped_replies > dropped,
             "the one-reply ring dropped a refusal's ERROR"

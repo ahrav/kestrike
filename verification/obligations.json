@@ -10878,8 +10878,8 @@
     {
       "id": "exact-identity-gates-every-owner-mutation",
       "property": "P-N-150",
-      "transition": "admission, routing, retained-row replay, unbinding at the sent terminal, release and session retirement in the identity model",
-      "invariant": "a live binding names exactly its peer and wire slot and its watermark while its session lasts, every live record is bound once or marked unbound after its terminal went out, never both, each wire identity admits at most once per session, a release frees only the record it names, bound or marked, leaves a successor's binding alone and frees only under the table generation it names, a replay answers only from a current row of the frame's epoch and operation, and the client's Published names a RESULT of its exact peer, wire identity and epoch",
+      "transition": "admission, routing, retained-row replay, unbinding at the sent terminal, the end of a bound GET by a later generation on its wire slot, release and session retirement in the identity model",
+      "invariant": "a live binding names exactly its peer and wire slot and its watermark while its session lasts, every live record is bound once or marked unbound after its terminal went out or after a later generation on its wire slot ended it, never both, each wire identity admits at most once per session, a release frees only the record it names, bound or marked, leaves a successor's binding alone and frees only under the table generation it names, a replay answers only from a current row of the frame's epoch and operation, and the client's Published names a RESULT of its exact peer, wire identity and epoch",
       "job": "tlc",
       "module": "pr",
       "tests": [
@@ -10905,7 +10905,8 @@
         "IdNoStaleRelease",
         "IdNoUnbound",
         "IdNoUnboundPut",
-        "IdNoReuseBesideUnbound"
+        "IdNoReuseBesideUnbound",
+        "IdNoSuperseded"
       ],
       "controls": [
         {
@@ -10937,6 +10938,10 @@
           "violation": "OneBindingPerHandle"
         },
         {
+          "test": "supersede-keeps-binding",
+          "violation": "OneBindingPerHandle"
+        },
+        {
           "test": "reply-without-peer",
           "violation": "PublishedNeedsResult"
         },
@@ -10957,7 +10962,7 @@
           "violation": "PublishedNeedsResult"
         }
       ],
-      "reference": "tla/Identity.tla at the bounds tla/Identity.cfg and each case's settings state; witnesses are inverted invariants in tla/IdentityMC.tla, and each control removes one identity check: the wire generation, the busy binding, the share, the table generation, the released handle, the successor's binding at an unbound release, the unbound mark, the row's expiry and operation, and the reply's peer, generation and epoch. Refuse and Replace change only the refusal counters and the peer's epoch, watermarks and rows by their definitions, which the IdNoRefusal and IdNoReplacementDrain witnesses reach; those postconditions rest on the definitions, outside the credited invariant"
+      "reference": "tla/Identity.tla at the bounds tla/Identity.cfg and each case's settings state; witnesses are inverted invariants in tla/IdentityMC.tla, and each control removes one identity check: the wire generation, the busy binding, the share, the table generation, the released handle, the successor's binding at an unbound release, the unbound mark, the freed binding of a GET that a later generation ends, the row's expiry and operation, and the reply's peer, generation and epoch. Refuse and Replace change only the refusal counters and the peer's epoch, watermarks and rows by their definitions, which the IdNoRefusal and IdNoReplacementDrain witnesses reach; those postconditions rest on the definitions, outside the credited invariant"
     },
     {
       "id": "exact-token-terminal-returns-buffer-once",
