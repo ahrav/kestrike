@@ -704,12 +704,19 @@ replays first; a route with `onlink` needs neither, and its IPv4 gateway
 must be no address of the ENI, no broadcast address of one, and no
 address whose entry of the local table in the capture's route listing,
 under the longest prefix that holds it, is a `local`, `broadcast`,
-`anycast` or `multicast` entry of another interface, each of which the
-kernel refuses at the release; an
+`anycast` or `multicast` entry of another interface, an entry of those
+four types that lists no table counted with that table's, each of
+which the kernel refuses at the release; an
 address that another interface takes behind the capture refuses the
 release's replay all the same; an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
-a host whose `net.ipv6.conf.default.disable_ipv6` is 0. A
+a host whose `net.ipv6.conf.default.disable_ipv6` is 0. The capture
+holds an IPv6 gateway against no address of the host: the kernel
+refuses, with `Gateway can not be a local address.`, a link-local
+gateway that is the ENI's own address and any other gateway that an
+interface of the host holds as its own, and a release whose replay
+meets that keeps the record and leaves the ENI on its kernel driver
+without that route and each route that the replay orders behind it. A
 route line with whitespace outside ASCII refuses. An address has no
 line of its own: a label that holds such whitespace is a label other
 than the ENI's name and refuses with `label`.
