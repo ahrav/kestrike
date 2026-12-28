@@ -25,8 +25,9 @@ use crate::measure::tape;
 use crate::measure::workload::Workload;
 
 pub(super) const SEED: u64 = 1;
-/// The steady requests a second of [`WORKLOAD`]. A case reads the rate of the workload it runs
-/// through [`Case::due_us`]; this names the fixture's own for [`at_rate`], which replaces it.
+/// The steady requests a second of [`WORKLOAD`], which the checks of a case at the fixture's
+/// rate read. A case of another rate reads its own through [`Case::due_us`], and [`at_rate`]
+/// replaces this rate in the fixture's text.
 pub(super) const RATE: u64 = 30;
 pub(super) const CONCURRENCY: usize = 3;
 pub(super) const POPULATION: u64 = 12;
@@ -341,7 +342,8 @@ pub(super) const CALLS: usize = 100_000;
 /// clock. A case reads the calls answered `busy`, the admitted GETs and the turns through
 /// [`Rig::busy`], [`Rig::gets`] and [`Rig::turns`], which refuse a rig whose clock moved, and
 /// the turns' ends, which the rig stamps on the sample clock itself, through
-/// [`Rig::turn_ends`].
+/// [`Rig::turn_ends`]. A case that reads the stand-in's clock on purpose, on a rig whose clock
+/// moved, reads the three records through [`Rig::on_the_stand_in_clock`].
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
@@ -467,6 +469,19 @@ impl Rig {
     /// it, so the ends stand on the sample clock on every rig and no rig is refused.
     pub(super) fn turn_ends(&self) -> &[u64] {
         &self.turn_ends
+    }
+
+    /// The calls answered `busy`, the admitted GETs and the turns as they stand on the
+    /// stand-in's clock, on a rig whose clock moved as on any other. It is the one read for a
+    /// case that reads that clock on purpose and holds it to no stamp of a file but through
+    /// the time that moved the rig's clock; every other case reads through [`Rig::busy`],
+    /// [`Rig::gets`] and [`Rig::turns`], which refuse such a rig.
+    pub(super) fn on_the_stand_in_clock(&self) -> OnTheStandInClock<'_> {
+        OnTheStandInClock {
+            busy: &self.busy,
+            gets: &self.gets,
+            turns: &self.turns,
+        }
     }
 
     /// The count of requests in flight at the start of each turn that starts inside `span_us`,
@@ -995,4 +1010,13 @@ pub(super) fn at_rate(rate: u64) -> String {
     let found = WORKLOAD.split_once(&stated);
     let (ahead, behind) = found.expect("the workload states its requests a second");
     format!("{ahead}\"requests_per_second\": {rate},{behind}")
+}
+
+/// The rig's three records on the stand-in's clock, as [`Rig::on_the_stand_in_clock`] hands
+/// them out: each call answered `busy`, each admitted GET and each turn, with the stand-in's
+/// clock at it.
+pub(super) struct OnTheStandInClock<'r> {
+    pub(super) busy: &'r [(u64, Call, u64)],
+    pub(super) gets: &'r [(u64, u64)],
+    pub(super) turns: &'r [(u64, usize)],
 }

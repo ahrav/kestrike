@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use super::support_tests::{
-    CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, at_rate, content,
+    CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, at_rate, content,
 };
 use super::{TURN_US, planted_loop_tests};
 
@@ -20,6 +20,12 @@ const HELD_TO_A_TAPE_TIME: u64 = 166;
 /// The turns the client holds each decision back from the planted loop: with the turn that
 /// decides it, longer than the time between two steady requests.
 const LATE_TURNS: u64 = 39;
+
+/// The tape time of steady request `at` of a phase that begins at `begin_us`. It reads the
+/// fixture's rate: a check that may run a case of another rate calls [`Case::due_us`].
+fn due_us(begin_us: u64, at: usize) -> u64 {
+    begin_us + at as u64 * 1_000_000 / RATE
+}
 
 /// The first turn at or behind `at_us`: the stand-in's clock moves by the turn from the phase's
 /// begin, which stands on a turn.
@@ -209,7 +215,7 @@ fn a_fill_held_past_the_next_request_s_tape_time_delays_no_get() {
     let fill = fill.expect("the steady phase holds a fill");
     // The next request comes due while the fill is in flight.
     let next = file.steady_gets()[missed + 1];
-    let turn_us = first_turn_us(begin_us, case.due_us(begin_us, missed + 1));
+    let turn_us = first_turn_us(begin_us, due_us(begin_us, missed + 1));
     let flight_us = fill.start_us + 1..fill.end_us - TURN_US;
     assert!(flight_us.contains(&turn_us), "{}", next.line);
     let stamps = (next.attempted_us, next.start_us, next.end_us);
@@ -253,8 +259,8 @@ fn each_request_that_comes_due_in_one_long_turn_is_offered_at_its_end_and_each_m
     let keys = case.steady[first..first + 3].iter().map(|asked| asked.key);
     // One client turn lasts from the first miss's tape time to the tape time of the third request,
     // so the three come due inside it.
-    let ends_us = first_turn_us(begin_us, case.due_us(begin_us, first + 2));
-    let long_us = case.due_us(begin_us, first)..ends_us;
+    let ends_us = first_turn_us(begin_us, due_us(begin_us, first + 2));
+    let long_us = due_us(begin_us, first)..ends_us;
     let mut rig = Rig::default();
     rig.long_us = long_us.clone();
     let file = case.closes(&mut rig);
@@ -317,10 +323,11 @@ fn a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time
     }
 }
 
-/// The checks of this file read the rate of the case they run. A run at 40 requests a second,
-/// where the cases' workload sends 30, is intended 25,000 microseconds apart: it passes the
-/// tape check, and the late completion of its first request delays no later send. A check
-/// that read the fixture's 30 beside this case refuses the run at its second request.
+/// The tape check and the check of a late completion read the rate of the case they run. A
+/// run at 40 requests a second, where the cases' workload sends 30, is intended 25,000
+/// microseconds apart: it passes the tape check, and the late completion of its first request
+/// delays no later send. A check that read the fixture's 30 beside this case refuses the run
+/// at its second request.
 #[test]
 fn a_case_of_another_rate_is_held_to_its_own_tape_times() {
     let case = Case::of(&at_rate(40));
@@ -349,7 +356,7 @@ fn control_an_intended_send_set_to_the_admitting_turn_s_time_fails_the_tape_chec
     );
     let (begin_us, gets) = (planted.span("steady").begin_us, planted.steady_gets());
     for (at, row) in gets.iter().enumerate().skip(1) {
-        let late = row.start_us > case.due_us(begin_us, at);
+        let late = row.start_us > due_us(begin_us, at);
         assert!(late, "request {at} is admitted behind its tape time");
     }
     follows_the_tape(&case, &planted);

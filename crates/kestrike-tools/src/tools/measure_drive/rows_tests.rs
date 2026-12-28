@@ -617,13 +617,12 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
         let (first, rows) = (file.line_of(&span.name, 0), span.rows.len());
         let starts_us = &slow.line_starts_us;
         assert!(rows > 0, "phase {}", span.name);
-        // The stand-in's clock moves by its turns alone, a turn of `TURN_US` each, so where the
-        // phase's last turn ends it reads that turn's count of turns. The writer moved the
-        // rig's clock, so the rig's record of that clock is not read here. What the end stamp
-        // holds beside it is the writer's time by then: the time the writer
+        // The stand-in's clock where the phase's last turn ends is its start and a turn, and
+        // what the end stamp holds beside it is the writer's time by then: the time the writer
         // had taken where it took the phase's opening line, which stands ahead of the first row,
-        // so no line of the phase stands ahead of the stamp.
-        let turn_end_us = turns as u64 * TURN_US;
+        // so no line of the phase stands ahead of the stamp. The writer moved the rig's clock,
+        // so the turn's start is read on the stand-in's clock by name.
+        let turn_end_us = rig.on_the_stand_in_clock().turns[turns - 1].0 + TURN_US;
         assert_eq!(
             starts_us[first - 1],
             end_us - turn_end_us,

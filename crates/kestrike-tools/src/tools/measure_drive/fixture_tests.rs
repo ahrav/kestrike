@@ -3,7 +3,7 @@
 
 use std::io::Write;
 
-use super::support_tests::{CALLS, Case, Change, File, Rig};
+use super::support_tests::{CALLS, Call, Case, Change, File, Rig};
 use super::{Admission, Bound, Client, Phase, TURN_US};
 
 /// A driver that waits on the clock makes no offer and takes no turn. The rig's bound holds a
@@ -122,6 +122,26 @@ fn the_rig_s_turn_ends_are_read_on_the_sample_clock_where_an_offer_moved_the_clo
     assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
     assert_eq!(turn(&mut rig), 1, "the turn decides the GET");
     assert_eq!(rig.turn_ends(), [TURN_US + 1]);
+}
+
+/// A case that reads the stand-in's clock on purpose reads the three records by that clock's
+/// name on a rig whose clock moved. Two offers of a microsecond each, the second answered
+/// `busy` in the turn behind the first, leave the admitted GET at the stand-in's 0, the busy
+/// call at its first turn's end and the two turns at 0 and at that end, with the offers'
+/// microseconds in none of them.
+#[test]
+fn the_rig_s_records_are_read_on_the_stand_in_s_clock_by_name_where_offers_moved_the_clock() {
+    let mut rig = Rig::default();
+    rig.offer_us = 1;
+    rig.busy_us = TURN_US..2 * TURN_US;
+    assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
+    assert_eq!(turn(&mut rig), 1, "the turn decides the GET");
+    assert_eq!(Client::get(&mut rig, 1, 2), Admission::Busy);
+    assert_eq!(turn(&mut rig), 0, "no request is in flight");
+    let records = rig.on_the_stand_in_clock();
+    assert_eq!(records.gets, [(0, 1)]);
+    assert_eq!(records.busy, [(TURN_US, Call::Get, 2)]);
+    assert_eq!(records.turns, [(0, 1), (TURN_US, 0)]);
 }
 
 /// The file of a run that closed, less each line `dropped` takes.
