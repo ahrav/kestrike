@@ -228,7 +228,7 @@ impl Pass {
         let taken = self.capture.take_saved();
         assert_eq!(
             taken,
-            Ok(self.saved.clone()),
+            Ok(self.saved.clone().into()),
             "take_saved returns the removed unvisited snapshot members"
         );
         let mut all = self.emitted.clone();
