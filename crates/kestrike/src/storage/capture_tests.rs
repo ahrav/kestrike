@@ -110,7 +110,7 @@ fn batched_visits_emit_the_single_slot_entries() {
     }
     assert!(visits.iter().all(|&visited| visited <= 5));
     assert_eq!(visits.iter().sum::<usize>(), 16);
-    assert_eq!(s.capture_saved(1).unwrap(), Vec::new());
+    assert_eq!(s.capture_saved(1).unwrap(), Vec::new().into());
     finish(&s);
     s.start_capture(16, true, 16).unwrap();
     let single: Vec<_> = (0..16).filter_map(|_| s.capture_next(2).unwrap()).collect();
@@ -763,12 +763,12 @@ fn a_reservation_is_refused_as_full_where_the_fill_s_widest_record_would_pass_th
             s.with_suffix(|log| log.admits_fill(1)),
             s.admits_fill_record(1)
         ),
-        (Ok(Err(Refusal::Exhausted)), Err(HistoryFull)),
+        (Ok(Err(Refusal::Capacity)), Err(HistoryFull)),
         "65 bytes of the payload are left"
     );
     assert_eq!(
         sealed(RECORDS + 1),
-        Ok(Err(Refusal::Exhausted)),
+        Ok(Err(Refusal::Capacity)),
         "the log's own verdict on a further record"
     );
 }

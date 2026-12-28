@@ -606,7 +606,6 @@ fn a_failing_rule_restates_the_result_line_and_the_report_and_keeps_the_clock_li
 #[test]
 fn the_step_exits_2_where_the_cell_s_check_handed_over_no_report() {
     use super::super::cell::binding::Host;
-    use super::super::cell::commands::own_euid;
     use super::super::cell::inputs::Reader;
     use super::commands_tests::custody::Cycle;
     let host = Host::system();
@@ -618,14 +617,14 @@ fn the_step_exits_2_where_the_cell_s_check_handed_over_no_report() {
     cycle
         .vars
         .insert(Reader::name("EVENT"), "replace".to_owned());
+    let exercise = Exercise::read(&cycle.var()).unwrap();
     let connected = std::cell::Cell::new(0);
     let connect = |_: &Exercise, _: &Acts, _: &Opening| {
         connected.set(connected.get() + 1);
         Err::<Scripted, _>("no owner answers".to_owned())
     };
     let mut printed = PASSED.as_bytes().to_vec();
-    let caller = (own_euid(), (0, &host));
-    let ended = covered_as(&cycle.var(), caller, connect, (&mut printed, None));
+    let ended = covered_as(exercise, connect, &mut printed, (None, None, None));
     assert_eq!((ended, connected.get()), (2, 0));
     assert_eq!(String::from_utf8(printed).unwrap(), PASSED);
 }
@@ -667,6 +666,11 @@ struct Cycled {
     refused_bind: bool,
     /// The check runs a second time, with the owner's own answers.
     again: bool,
+    /// During the first check, a replacement directory takes the state path after the cell's
+    /// `commands::remote` succeeds.
+    substituted: bool,
+    /// During the first check, the cell's connection unlinks the ledger at its first get behind a refill.
+    unlinked: bool,
 }
 
 impl Cycled {
@@ -681,6 +685,8 @@ impl Cycled {
             unstated: false,
             refused_bind: false,
             again: false,
+            substituted: false,
+            unlinked: false,
         }
     }
 }
@@ -695,6 +701,8 @@ struct Checked {
     report: Option<Value>,
     /// The second check's exit and count of lines, and whether the report's text stood through it.
     again: Option<(i32, usize, bool)>,
+    replacement_entries: Option<Vec<std::ffi::OsString>>,
+    ledger_opened_once: bool,
 }
 
 fn tagged_result(text: &str) -> Option<Value> {
@@ -704,13 +712,24 @@ fn tagged_result(text: &str) -> Option<Value> {
 
 /// A connection that hands each request to the owner, or, where `fills` holds a reply and a session, answers
 /// each fill with that reply under that session, states no status, and hands the owner no fill.
+/// Where `unlinks` holds the ledger's name, the connection simulates another writer unlinking that name while
+/// the cell still holds the file.
 struct Standing<C> {
     call: C,
     fills: Option<(Replied, u64)>,
+    unlinks: Option<PathBuf>,
+    filled: bool,
 }
 
 impl<C: Call> Call for Standing<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.filled |= request.op == Op::Fill;
+        if let Some(ledger) = self
+            .unlinks
+            .take_if(|_| self.filled && request.op == Op::Get)
+        {
+            std::fs::remove_file(ledger).unwrap();
+        }
         match (request.op, &self.fills) {
             (Op::Fill, Some((replied, session))) => Ok(Reply {
                 session: *session,
@@ -734,10 +753,13 @@ impl<C: Call> Call for Standing<C> {
 fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
     use std::collections::HashMap;
     use std::ffi::OsString;
+    use std::fs::{DirBuilder, Permissions};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     use super::super::cell::binding::Host;
     use super::super::cell::commands::{self, Var, own_euid};
     use super::super::cell::inputs::Reader;
+    use super::super::cell::ledger::SCANNED;
     use super::super::cell::measure::{Stopped, clock_us};
     use super::check::{Witness, check_under};
     use super::owner_tests::Run;
@@ -817,30 +839,56 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
             assert_eq!(early.call(ahead).unwrap().replied, Replied::Acked);
         }
         let caller = (own_euid(), (0, &host));
+        let dir = &exercise.base.state;
+        let judged = &dir.with_file_name("judged");
         let standing = |fills: Option<Replied>| {
             move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
                 let call = commands::remote(exercise, pattern, opening)?;
                 let fills = fills.zip(opening.session);
-                Ok(Standing { call, fills })
+                Ok(Standing {
+                    call,
+                    fills,
+                    unlinks: None,
+                    filled: false,
+                })
             }
         };
-        let check = |forgetful: bool, unstated: bool| {
-            let seams = (
-                commands::answering,
-                standing(forgetful.then_some(Replied::Acked)),
-            );
+        let check = |forgetful: bool, unstated: bool, (swapped, unlinked): (bool, bool)| {
+            let answered = standing(forgetful.then_some(Replied::Acked));
+            let connected = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
+                let mut call = answered(exercise, pattern, opening)?;
+                call.unlinks = unlinked.then(|| dir.join(LEDGER));
+                if swapped {
+                    std::fs::rename(dir, judged).unwrap();
+                    DirBuilder::new().mode(0o700).create(dir).unwrap();
+                    std::fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+                }
+                SCANNED.set(Some(Box::new(|| {})));
+                Ok(call)
+            };
+            let seams = (commands::answering, connected);
             let step = standing(unstated.then_some(Replied::Refused));
             let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
                 checked(var, caller, seams, step, &mut clock_us, printed)
             };
             let mut out = Vec::new();
             let exit = check_under(&var, own_euid(), cell, &mut out);
-            (exit, String::from_utf8(out).unwrap())
+            let opened_once = SCANNED.take().is_some();
+            (exit, String::from_utf8(out).unwrap(), opened_once)
         };
-        let first = check(cycled.forgetful, cycled.unstated);
+        let planted = (cycled.substituted, cycled.unlinked);
+        let first = check(cycled.forgetful, cycled.unstated, planted);
+        let replacement_entries = cycled.substituted.then(|| {
+            let entries = std::fs::read_dir(dir).unwrap();
+            let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            std::fs::remove_dir_all(dir).unwrap();
+            std::fs::rename(judged, dir).unwrap();
+            names
+        });
         let report = state::read(&exercise.base.state, &report_name).unwrap();
         let again = cycled.again.then(|| {
-            let (exit, out) = check(false, false);
+            let (exit, out, _) = check(false, false, (false, false));
             let kept = state::read(&exercise.base.state, &report_name).unwrap() == report;
             (
                 exit,
@@ -848,7 +896,7 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
                 kept,
             )
         });
-        (first, report, again)
+        (first, report, again, replacement_entries)
     };
     let (mut spare, _) = rig(&arena);
     let run = Run {
@@ -857,7 +905,8 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
         ..cell.on(SPARE, ordinal)
     };
     let on = (&mut spare, &mut Doubled::new());
-    let (tenured, ((exit, out), report, again)) = cell.commanded(on, (run, WORKLOAD), checking);
+    let (tenured, ((exit, out, ledger_opened_once), report, again, replacement_entries)) =
+        cell.commanded(on, (run, WORKLOAD), checking);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let rows = Book::open(&base.state, &exercise.header()).unwrap();
     let open_name = record_name("open", ordinal);
@@ -871,6 +920,8 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
         behind: behind.unwrap(),
         report: report.map(|text| serde_json::from_str(text.trim_end()).unwrap()),
         again,
+        replacement_entries,
+        ledger_opened_once,
     })
 }
 
@@ -1066,4 +1117,57 @@ fn a_step_that_ends_in_an_error_leaves_no_report_and_a_second_check_exits_2() {
     let refills = (checked.rows.iter()).filter(|line| line.session == checked.behind);
     assert!(refills.count() > 0, "premise: the first check refilled");
     assert_eq!(checked.again, Some((2, 0, true)));
+}
+
+#[test]
+fn a_ledger_that_leaves_its_name_behind_the_cell_s_refills_ends_the_step_with_exit_1_and_no_report()
+{
+    let unlinked = Cycled {
+        unlinked: true,
+        ..Cycled::of(|_| {})
+    };
+    let Some(checked) = whole_cycle(&unlinked) else {
+        return;
+    };
+    assert!(checked.rows.is_empty(), "premise: the ledger left its name");
+    assert_eq!(
+        (checked.exit, checked.lines, &checked.report),
+        (1, 0, &None)
+    );
+}
+
+#[test]
+fn the_step_keeps_the_directory_and_the_ledger_hold_of_the_cell_s_check() {
+    let lost: Plant = |cell| assert!(emptied(cell) > 0, "premise: the pages held invalidations");
+    let kept: Plant = |_| {};
+    let rows = [
+        (false, kept, (true, "opened fresh")),
+        (true, kept, (true, "opened fresh")),
+        (true, lost, (false, COVERED)),
+    ];
+    for (substituted, plant, (ok, code)) in rows {
+        let row = format!("substituted {substituted}, {code}");
+        let cycled = Cycled {
+            substituted,
+            ..Cycled::of(plant)
+        };
+        let Some(checked) = whole_cycle(&cycled) else {
+            return;
+        };
+        assert_eq!(reason(&checked), (0, Some(ok), Some(code)), "{row}");
+        assert_eq!(checked.lines, 2, "{row}");
+        let report = checked
+            .report
+            .as_ref()
+            .expect("the judged directory's report");
+        let stated = &report["result"];
+        assert_eq!(
+            (stated["ok"].as_bool(), stated["reason_code"].as_str()),
+            (Some(ok), Some(code)),
+            "{row}: {report}"
+        );
+        let untouched = substituted.then(Vec::new);
+        assert_eq!(checked.replacement_entries, untouched, "{row}");
+        assert!(checked.ledger_opened_once, "{row}");
+    }
 }
