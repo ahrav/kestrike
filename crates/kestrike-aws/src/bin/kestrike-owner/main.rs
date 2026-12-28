@@ -10,8 +10,10 @@
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written. A lab build then answers its arguments: it answers five words, `init` and
 //! `reset` of its lab module, `run` of its module `run` and `supervise` and `status` of its module
-//! `supervise`, and refuses every other invocation
-//! with the refusal behind its lab line and exit status 2. The serving composition of `kestrike::host` stands
+//! `supervise`, and refuses every other invocation, one with no word among them,
+//! with a refusal of its own behind its lab line, one line that names the five words, and exit status 2: the
+//! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
+//! both gates. The serving composition of `kestrike::host` stands
 //! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
 //! manifest, Cargo configuration,
 //! workflow or unit file sets that cfg, so no shipped build of this binary is an owner. On 64-bit Linux, the one
@@ -55,9 +57,9 @@ mod supervise;
 #[cfg(all(test, kestrike_lab))]
 mod supervise_tests;
 
-/// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
-/// its lab line.
-/// A lab build that answers one of its five words prints no refusal.
+/// The refusal's line: the one line a default build prints. A build under the lab cfg prints it at no command
+/// line: `answered` gives a status for every one, and `main` returns that status ahead of the statement that
+/// writes this line.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 /// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
@@ -70,9 +72,18 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
+/// The lab build's refusal: the line a build under the lab cfg prints behind its lab line where its words open
+/// with none of its five lab words, a start with no word among them. It stands in the place of `REFUSAL`,
+/// whose words are untrue of a lab build: the word `run` of a lab build constructs both gates.
+#[cfg(kestrike_lab)]
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise and status, and this command line opens with none of them";
+
 /// A lab build's answer to `words`, the process's words behind its name: the lab line, and behind it the status
-/// of the lab word the words open with, `init`, `reset`, `run`, `supervise` or `status`. `None` where the first
-/// word is none of the five, which the binary refuses behind the lab line.
+/// of the lab word the words open with, `init`, `reset`, `run`, `supervise` or `status`. Where the words open
+/// with none of the five, or are none, the answer is the lab build's refusal: the line `UNANSWERED` on
+/// standard error behind the lab line, and the lab module's status for a refused command line. The answer is
+/// `Some` for every `words`, so in a lab build `main` returns it and runs neither of the two statements behind
+/// its read of it.
 ///
 /// The three signals a write to a descriptor can be answered with are set ignored first, ahead of the lab line
 /// and of all five words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
@@ -106,9 +117,13 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
         return Some(lab::FAILED);
     }
-    lab::invoked(words)
+    let answer = lab::invoked(words)
         .or_else(|| run::invoked(words))
-        .or_else(|| supervise::invoked(words))
+        .or_else(|| supervise::invoked(words));
+    Some(answer.unwrap_or_else(|| {
+        let _ = writeln!(std::io::stderr().lock(), "{UNANSWERED}");
+        lab::REFUSED
+    }))
 }
 
 fn main() -> ExitCode {

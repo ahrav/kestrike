@@ -554,8 +554,9 @@ fn limited() {
 /// binary's entry sets the write signals ignored ahead of `supervise` and `status` as ahead of its other
 /// words, and both are reached through that entry ([`limited`]). A child the signal ended is credited with
 /// nothing and fails the case, and so ends an entry that answers `supervise` ahead of the signals' setting.
-/// An entry that handed `status` to no module would answer nothing for it. The child's deadline runs from its
-/// start.
+/// An entry that handed `status` to no module would, behind its signals' setting, refuse the command line
+/// with status 2 and print neither `no start` nor `no end`, where the case requires status 0 and both lines
+/// on standard output. The child's deadline runs from its start.
 #[test]
 fn a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor() {
     let deadline = Duration::from_secs(60);

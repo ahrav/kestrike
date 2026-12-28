@@ -21,6 +21,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1957,18 +1958,37 @@ const KEPT_CASE: &str =
     "run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept";
 /// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
 const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
+/// The case whose child calls the binary's entry with a pipe or the full device in standard error's place:
+/// for command lines that open with no lab word, and for each lab word.
+const UNANSWERED_CASE: &str = "run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2";
+
+/// Holds a helper that changes the whole process to a one-case child: `swapped` replaces a standard stream
+/// for every thread, `file_at_its_limit` lowers the process's file size limit, and
+/// `exposed_to_the_size_signal` sets a signal's action. A child that `ExactChild` starts runs its one case
+/// on one test thread. A process that runs several cases, with a case's marker inherited from its
+/// environment, would enter that case's body among the others, which would then write to the replaced
+/// stream or meet the limit. The check reads the marker and the form of the process's arguments
+/// (`child::marked`), and not who started the process.
+#[track_caller]
+fn one_case_child() {
+    assert!(
+        child::marked(),
+        "this helper changes the whole process and runs in a one-case child alone"
+    );
+}
 
 /// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
 /// own back.
 pub(crate) struct Swapped(OwnedFd, i32);
 
 pub(crate) fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
+    one_case_child();
     let own = stream.try_clone_to_owned();
     let own = own.expect("the standard stream duplicates");
     let stream = stream.as_raw_fd();
-    // SAFETY: both descriptors are open. The caller is the case's one-test child, in which no other thread
-    // writes to `stream` while the case runs, so no thread uses the stream between this call and the guard's
-    // drop.
+    // SAFETY: both descriptors are open. The process is a one-case child (`one_case_child`), in which no
+    // other thread writes to `stream` while the case runs, so no thread uses the stream between this call
+    // and the guard's drop.
     assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), stream) }, stream);
     Swapped(own, stream)
 }
@@ -2081,6 +2101,7 @@ fn piped() {
 /// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
 /// file's size: a write that would grow it is refused. Returns its path, the file and that size.
 pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
+    one_case_child();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
@@ -2144,6 +2165,7 @@ fn limited() {
 /// signal on the calling thread, whatever action and mask the child inherited: an ignored signal stays
 /// ignored across the start of a process, and a blocked one stays blocked on the thread that runs the case.
 pub(crate) fn exposed_to_the_size_signal() {
+    one_case_child();
     // SAFETY: sets one signal's action for this one-case child, which holds no handler of its own.
     let unset = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
     assert_ne!(unset, libc::SIG_ERR, "the signal's default action is set");
@@ -2181,6 +2203,112 @@ fn unprotected() {
     let refused = [Some(2), Some(2)];
     assert_eq!(answers, refused, "`run` and `reset`, each refused");
     std::fs::remove_file(&path).expect("the case's file is removed");
+}
+
+/// The lab build's refusal with its line feed, written out: the one line the binary's entry writes behind
+/// the lab line for words that open with none of the five lab words.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise and status, and this command line opens with none of them\n";
+
+/// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
+/// child's own stands in that stream's place.
+fn answered_over_a_pipe(line: &[OsString]) -> (Option<u8>, String) {
+    let (said, saying) = io::pipe().expect("a pipe");
+    let answer = {
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+        crate::answered(line)
+    };
+    drop(saying);
+    (answer, heard(said))
+}
+
+/// The full device, opened for writing with no entry created, no byte cut and no link followed, and held on
+/// the opened descriptor to the character device 1:7. A stream of that device refuses each write, so a
+/// call that answers over it shows what the entry does with a refused line; a file of another kind under
+/// that name would take the lines and show nothing.
+fn full_device() -> std::fs::File {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = std::fs::OpenOptions::new();
+    let full = options.write(true).custom_flags(flags).open("/dev/full");
+    let full = full.expect("the full device opens for writing");
+    let status = full.metadata().expect("the descriptor's status reads");
+    assert!(
+        status.file_type().is_char_device() && status.rdev() == libc::makedev(1, 7),
+        "/dev/full is the character device 1:7"
+    );
+    full
+}
+
+/// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
+/// reads for each call but the last two, which go over the full device and over a pipe whose reader has
+/// gone. For a first word that is none of the five lab words, with a
+/// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
+/// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
+/// and two lines,
+/// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
+/// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
+/// its module answered from a command line the entry refused. For each of the five lab words in its full
+/// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
+/// again that status and, behind the lab line, the word's own line on the refused configuration and no
+/// other: the entry hands the word's module the whole command line. The answer to `run` sets the
+/// process's quiet panic hook, so the child takes the default hook back ahead of the assertions on those
+/// five, which then print. The lab line is put
+/// together here from the entry's own words and the pair of the build's digests, since the closed-gates
+/// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
+/// holds that line's words and the pair's form. With the full device in standard error's place, held to
+/// its kind on the opened descriptor ([`full_device`]), and then with
+/// a pipe whose reading end is closed, neither of which takes a byte of either line, the answer to no word
+/// is still that status: a refusal that its stream refuses
+/// changes no status and ends no process.
+fn unanswered() {
+    let pair = crate::lab::pair(kestrike::native::PATCHES);
+    let lab_line = format!("{}{pair}\n", crate::LAB);
+    let undecodable = OsString::from_vec(b"run\xff".to_vec());
+    let lines = [
+        words(&["owner", "reset"]),
+        Vec::new(),
+        vec![undecodable, "reset".into()],
+    ];
+    for line in &lines {
+        let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
+        assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
+    }
+    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+    let answer = answered_over_a_pipe(&words(&["reset"]));
+    assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
+    let run: Vec<&str> = std::iter::once("run")
+        .chain(line(Path::new("relative.conf"), "1", "none"))
+        .collect();
+    let forms: [&[&str]; 5] = [
+        &["init", "--config", "relative.conf"],
+        &["reset", "--config", "relative.conf"],
+        &["supervise", "--config", "relative.conf"],
+        &["status", "--config", "relative.conf"],
+        &run,
+    ];
+    let answers = forms.map(|form| answered_over_a_pipe(&words(form)));
+    drop(std::panic::take_hook());
+    for (form, answer) in forms.into_iter().zip(answers) {
+        let word = form[0];
+        let refused = format!(
+            "{lab_line}kestrike-owner: {word}: the configuration is refused: File(Relative)\n"
+        );
+        assert_eq!(answer, (Some(2), refused), "{form:?}");
+    }
+    let full = full_device();
+    let (gone, unread) = io::pipe().expect("a pipe");
+    drop(gone);
+    let refusing = [
+        (full.as_fd(), "the full device"),
+        (unread.as_fd(), "a pipe whose reader has gone"),
+    ];
+    for (stream, named) in refusing {
+        let answer = {
+            let _refusing = swapped(stream, io::stderr().as_fd());
+            crate::answered(&[])
+        };
+        assert_eq!(answer, Some(2), "no word, over {named}");
+    }
 }
 
 /// Starts a child of this target while no case holds an owner lock.
@@ -2391,12 +2519,31 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 /// ignored ahead of its lab line and of all five lab words, so the write of the lab line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
-/// child answers `run` and `reset` through the binary's entry and fails on the status it requires of each:
-/// an entry that hands `run` to no module answers nothing for it, and an entry that hands the lab module
-/// other words than the process's, or asks it under a wrong condition, answers nothing for `reset`. The
+/// child answers `run` and `reset` through the binary's entry and requires of each the status of a refused
+/// command line. That status is also the entry's own for a command line it refuses, so it does not tell a
+/// word that its module answered from one the entry refused: an entry that hands `run` to no module fails
+/// here on the panic the child contains, which the process keeps only behind the word `run`, and one that
+/// hands the lab module other words than the process's, or asks it under a wrong condition, fails the case
+/// of the lab build's refusal, which reads the lines of each lab word in its full form. The
 /// child's deadline runs from its start.
 #[test]
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
+}
+
+/// A command line that opens with none of the five lab words, one with no word among them, ends with the
+/// lab build's own refusal behind the lab line and with status 2 ([`unanswered`]): the default build's
+/// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
+/// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
+/// fails the case, and so does one that answers the refusal only where a first word stands, one that reads
+/// a lab word behind the first word, one that passes over a first word it cannot decode or decodes it with
+/// loss, one that writes the refusal ahead of the lab line or for a lab word
+/// as well, one that hands a lab word to no module or hands its module less than the whole command line,
+/// and one whose refusal, where its stream refuses the
+/// line, panics or gives another status. The child's deadline runs from its start.
+#[test]
+fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, UNANSWERED_CASE, deadline, unanswered);
 }
