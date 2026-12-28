@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 177 |
+| Revision | 183 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or gets a verdict from no run of a comparison, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or either of its lists shows a build that declares writes of shard record format 5, 6 or 7 while the target's declared row for the shard record reads below 7, or its list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the target's declared recovery block read range, or that list shows a build that declares writes of a record header or clock contract version outside the target's declared read range of that family, or a retained shard record is stored in a format that lies outside the target's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or a stored replacement receipt's format lies outside the receipt read range of the target or of a reconciler of the zone or cannot be read, or, while a stored shard record states single reach, the target, a planned rollback's artifact or a build that a host of the zone runs or can start is not shown to carry the single-reach window rule, or the record of an active volume names no shard while `{approver}` has accepted no list that holds the volume, or cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, or a `Start` or a `Rollback` of the release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). For a host's crossing (step 9): the controller stands bound under the record of the build crossed to, with the services that step stopped still stopped; or the host is withheld with its record, its binding and its services as they were; or the step stopped between its items 3 and 6, with nothing released, the record in the directory, the services item 3 stopped still stopped, each mask item 5 set still set and the escalation named; or the step stopped behind its release, with the controller on `nvme`, or with its function gone from the host behind a release that printed the skip's line, no record in the directory and the escalation named. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. One host's crossing of a mappings format step (step 9), which no wave makes: the gate refuses a `Start` and a `Rollback` across such a step, and the host crosses with its owner stopped. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -496,7 +496,7 @@ the runs behind this bound).
   The stop on a record header or a clock contract version holds those forms by the second list: a device that the zone retains may hold a cached record, a suffix block or a root's deadlines of a version that a listed build wrote, an entry whose kind reads unknown among them, which a target that reads another range does not decode.
   Each build of this revision reads and writes record header version 3 and clock contract version 2 alone, so between two builds of this revision that stop ends no wave.
   The read of the `checkpoint:` lines: `kestrike-record 'shard#<shard>'` prints `checkpoint: slot <slot> session <session> capture <capture> units <units>`, or `checkpoint: none` ([reading a store record](README.md#reading-a-store-record)), and the record's own session is its `generation:` times 4,294,967,296 plus twice its `attempts:`.
-  A line that reads `none`, or that names the record's own session, shows no slot or a slot that the serving tenure wrote.
+  A line that reads `none` shows no slot. A line that names the record's own session shows a slot of the version that the running owner process's build writes. Where that build is not shown, or writes a version outside the target's read range, the shard's restart meets the start over an unread version that this section states, and no wait changes it: record the shard as one that may open cold, or restart its owner first on a build that reads that version and writes one that the target reads, and wait for its next checkpoint.
   A line that names another session shows a slot that an earlier tenure wrote, whose version no record states: that shard's restart can start the target over a slot of a version it does not read.
   Such a start loads nothing from the slot and serves no entry of it: its warm load ends `entries.metadata` `unloadable` with `entries.load_refusal` `stale-write` and the cause `saved`, over a slot of one unit at unit 0's content check and over a slot of several units the same way, and where its composition calls the cold fallback and the fallback's conditions stand, the shard record names no checkpoint behind it and the next incarnation opens cold, with the shard's warm set lost ([RB-rollback](RB-rollback.md#what-the-code-does) states both); where a condition fails, the start holds with the checkpoint named.
   Wait for the owner's next checkpoint: a serving owner whose record names another tenure's checkpoint starts a capture pass at the 60 s time ceiling of its capture policy at the latest, once it is ready (`CAPTURE_CEILING_NS` and `checkpoint_current` of the owner's capture duties), and behind its Publish the line names the record's own session.
@@ -636,13 +636,16 @@ the runs behind this bound).
 
 ### The code at step 7
 
+- **Precondition:** A restart that read basic evidence is no longer unreleased, and an `Abandon` does nothing for it.
 - **Target proof:** The write is an exact-version compare-and-swap on the record version its certify committed at the action's `(g, E)`, and every later write raises that version.
+  The gate's `Held` with `moved` is the retry check of the first resumed action or the canary check of a wave candidate (`Gate::advance`, `Gate::retry` and `Gate::check` in `failover/rollout/gate.rs`).
+  Under proof 3 for a handoff, the record at a later tenure that names another host owner shows both halves of the Expected invariant: no copy withdraws the tenure the record has left, as that field's item below states, and the transfer write, which is computed from a read at the action's own tenure and commits by the compare above (`flip::transferred`, `Client::transfer`), commits no more. The gate reads such a record as an end of the abandoned request (`spent` in `failover/rollout/gate.rs`).
 - **Expected invariant:** A terminated instance runs nothing.
-  A stopped instance that starts again runs a new process, whose restart bumps `E` before it serves (`failover/restart.rs`), so a copy bound to the earlier `(g, E)` reads stale there (`Ledger::admit` in `failover/planned/request.rs`).
+  A stopped instance that starts again runs a new process, whose restart bumps `E` before it serves (`failover/restart.rs`), so a copy bound to the earlier `(g, E)` reads stale there (`Ledger::admit` in `failover/planned/request.rs`). Where the start ended the host's registration, that restart refuses `unheld` ahead of its bump and the record does not move.
   Under a `resumed-*` report, of a `moved` hold and of a `resumed-twice` halt alike, the operation stands in its owner's ledger at that tenure, where a later copy of it reads `Repeat` or `Consumed` and starts nothing (`Ledger::admit`); the action a retry replaced resumed before its retry was admitted and stands there too.
   Under a record that names another owner or generation than the action's, no copy withdraws the tenure the record has left, for a resumed and an unresumed action alike: a request starts only at the tenure it binds and withdraws only on a record that names that tenure (`Planned::requested` and `Planned::refusal` in `failover/planned/machine.rs`).
   The abandon frees no slot by itself: the action's host stays in the flight, and a transfer in the count, until a tick reads an end of its request, and until then the gate admits no action on that host and no transfer onto it (POSITIVE-RELEASE, What the code does).
-  Where the tick that decides the `Abandon` reads the same evidence in its own view, the operation `resumed-*` in the owner's fresh report at the action's tenure under proof 2 and proof 4 or the record past the restart's `(g, E)` under proof 3, the action leaves the flight on that tick and the loop sends no request for it.
+  Where the tick that decides the `Abandon` reads the same evidence in its own view, the operation `resumed-*` in the owner's fresh report at the action's tenure under proof 2 and proof 4 or the record past the action's `(g, E)` under proof 3, the action leaves the flight on that tick and the loop sends no request for it.
   Where that view holds a stale report, the action stays in the flight and the loop sends its request until a later tick reads an end; where it holds no record of the shard, the action stays in the flight and the loop sends no copy until a tick reads the record at the action's tenure again.
   A host of the wave's color that holds a verified action of the installed release stays in flight behind that end while a shard it owns holds its slot, the abandoned shard among them while its record stands at the abandoned action's generation (`Gate::owes`).
   So the slot holds, beside the proof, against the admission of the host's partner while the request could still run.
@@ -1294,7 +1297,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   a `Rollback` that `ZoneLoop::command` refused (`Closed`, `Ahead`, `Full`, `Oversized`) reaches no deploy phase and has
   no decision: the controller's record holds the refusal in the command's place, and the command counts as one not sent to that gate. A `Resume` or a `Rollback` that still waited in the loop's queue at a reopen passed to the gate that reopen installed (`ZoneLoop::open_deploy`) and counts as sent to that gate: its deploy phase decides the command, which can clear the halt that gate took from the gate it replaces. Where the record cannot show that it
   holds every `Resume` and `Rollback` passed to the lost gate, as behind a gap in its sends, a part of it that
-  cannot be read or a send it did not write ahead of its call, the lost gate's cause is unknown. Record the lost gate's last published state and any halt its record holds, where one exists, as evidence of the lost gate; the read that shows whether the lost gate latched a halt behind its last published status is `TBD - BLOCKS EXECUTION`, which is why the successor's gate opens halted. Step 6's precondition and target proof are read on the `gate` that the successor's open phase publishes. The rebuild restores each unreleased action of the record it takes, or of the controller's log where it takes none, and the presumed halt keeps its request from leaving: ahead of the `Resume` the controller queues an `Abandon` of each such action, under step 7's or, for a restart, step 5's proofs and approval, at most 64 ahead of one deploy phase, the bound past which `ZoneLoop::command` answers `Full` (`COMMANDS_MAX`), and reads it `Accepted`, or records why the gate sends it again or that step 5 leaves it to its evidence; where the rebuild takes a record, leaving an action out of the log ends none (HANDED), but for the record of a gate in a reopen's rebuild wait, whose first rebuild ends each unreleased action that the log leaves out. The progress bound of a restored action runs from the rebuild while the halt withholds its copies: a `Resume` decided later than `{wave_progress_us}` behind the rebuild halts the gate `progress-unverified` for an action that was kept and never sent (`Gate::action_halt`), but for a row of the record whose count had not begun (Timeout), and that action then ends by step 5's `progress-unverified` line.
+  cannot be read or a send it did not write ahead of its call, the lost gate's cause is unknown. Record the lost gate's last published state and any halt its record holds, where one exists, as evidence of the lost gate; the read that shows whether the lost gate latched a halt behind its last published status is `TBD - BLOCKS EXECUTION`, which is why the successor's gate opens halted. Step 6's precondition and target proof are read on the `gate` that the successor's open phase publishes. The rebuild restores each unreleased action of the record it takes, or of the controller's log where it takes none, and the presumed halt keeps its request from leaving: ahead of the `Resume` the controller queues an `Abandon` of each such action, under step 7's or, for a restart, step 5's proofs and approval, at most 64 ahead of one deploy phase, the bound past which `ZoneLoop::command` answers `Full` (`COMMANDS_MAX`), and reads it `Accepted`, or records why the gate sends it again or that step 5 leaves it to its evidence, which the `Resume` then waits for; where the rebuild takes a record, leaving an action out of the log ends none (HANDED), but for the record of a gate in a reopen's rebuild wait, whose first rebuild ends each unreleased action that the log leaves out. The progress bound of a restored action runs from the rebuild while the halt withholds its copies: a `Resume` decided later than `{wave_progress_us}` behind the rebuild halts the gate `progress-unverified` for an action that was kept and never sent (`Gate::action_halt`), but for a row of the record whose count had not begun (Timeout), and that action then ends by step 5's `progress-unverified` line.
   A controller that restarts and finds the loop's phase still
   open does not open it again: an open over a gate with no halt replaces the gate, and the new gate holds the earlier one's wave and verifications as the handover it takes holds them; an open over a latched halt keeps the gate with its wave and its rows and returns it to its rebuild wait, as the rule on a reopen below states. It reads `gate.state` and `gate.reason` and keeps the live gate. Where its record holds no successful rebuild of that gate it brings no row of its log into line with the gate and rebuilds the phase from its log under the replay rule below; where it holds one, it reconciles its log with the gate's unreleased actions only where its record tells a gate that forgot rows of the log from one that never took it, and otherwise escalates to `{escalation_owner}`; a latched halt stays latched for step 5 and step 6.
   A controller that keeps running holds a reopen to that halt as well: `ZoneLoop::open_deploy` on an open
@@ -1894,8 +1897,8 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
 - **Precondition:** an unreleased action whose host will not report again; or a resumed action that holds the
   gate `Held` with `moved`; or a handoff that resumed in place and holds the gate `Halted` with `takeover` behind each `Resume`, its target having taken the shard over; or an unreleased restart whose shard record names another owner or another generation
   than the restart's, the canary among them: under such a canary the gate then refuses every candidate of its release `moved` and reads `Held` with `moved`
-  unless a halt or an earlier hold stands (`Gate::check`); or a retry that halted the gate `resumed-twice`;
-  `{approver}` checked the target proof. A restart that read basic evidence is no longer unreleased, and an `Abandon` does nothing for it. A resumed action under a latched halt shows no `moved` hold: a halted gate reads `Halted` and reaches no retry (`Gate::advance`). So proof 2 waits there: the halt takes steps 5 and 6 first, and behind the `Resume` the gate reaches the action's retry again (`Gate::retry`), where a `moved` hold brings the action to this step. Proofs 1, 3 and 4 need no such hold and stay open under a latched halt, each with its own reads and approval. One latched halt gives proof 2 no such `Resume`: a handoff that resumed in place and whose target then took the shard over grades `takeover` on every tick while the target's entry at the record's tenure reports that takeover (`took_over` in `failover/rollout/grade.rs`, `Gate::action_halt`), so each `Resume` latches again and the gate reaches no retry. Proof 2 stands under that latched `takeover` halt too, on its two reads, and step 6 follows the abandon. A handoff whose owner reports `restarting-transfer-refused` and stays live meets none of the four proofs below: the target proof of its `Abandon` reads `TBD - BLOCKS EXECUTION`, as [RB-handoff](RB-handoff.md) step 3's Deviation states, so this step sends no `Abandon` for it and escalates to `{escalation_owner}`. Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, stop and go to the rebuild rule of step 3: the controller sends no command and moves no host outside the gate until its record holds a successful rebuild, and it then enters the step it left again and checks that step's preconditions anew.
+  unless a halt or an earlier hold stands (`Gate::check`); or an unreleased handoff whose shard record names another host owner at a later tenure than the action's; or a retry that halted the gate `resumed-twice`;
+  `{approver}` checked the target proof. A resumed action under a latched halt shows no `moved` hold: a halted gate reads `Halted` and reaches no retry (`Gate::advance`). So proof 2 waits there: the halt takes steps 5 and 6 first, and behind the `Resume` the gate reaches the action's retry again (`Gate::retry`), where a `moved` hold brings the action to this step. Proofs 1, 3 and 4 need no such hold and stay open under a latched halt, each with its own reads and approval. One latched halt gives proof 2 no such `Resume`: a handoff that resumed in place and whose target then took the shard over grades `takeover` on every tick while the target's entry at the record's tenure reports that takeover (`took_over` in `failover/rollout/grade.rs`, `Gate::action_halt`), so each `Resume` latches again and the gate reaches no retry. Proof 2 stands under that latched `takeover` halt too, on its two reads, and step 6 follows the abandon. A handoff whose owner reports `restarting-transfer-refused` and stays live meets none of the four proofs below: the target proof of its `Abandon` reads `TBD - BLOCKS EXECUTION`, as [RB-handoff](RB-handoff.md) step 3's Deviation states, so this step sends no `Abandon` for it and escalates to `{escalation_owner}`. Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, stop and go to the rebuild rule of step 3: the controller sends no command and moves no host outside the gate until its record holds a successful rebuild, and it then enters the step it left again and checks that step's preconditions anew.
 - **Target proof:** the action's id in the gate's action list (its readback: `TBD - BLOCKS EXECUTION`); for an
   action its retry replaced, the `Abandon` releases the retry, so the proof names the retry's operation id. Then
   one of these proofs, read now:
@@ -1906,9 +1909,8 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
      reading `false`, and read any other answer as a running host).
   2. For a resumed action under a `moved` hold, and for the resumed handoff under a latched `takeover` halt that the Precondition names, two reads. First the owner's report
      ([reading a host report](README.md#reading-a-host-report)) names the action's operation id in
-     `entries.exit.operation` with a status `resumed-*`. The gate's `Held` with `moved` names no action: it is
-     the retry check of the first resumed action or the canary check of a wave candidate (`Gate::advance`,
-     `Gate::retry` and `Gate::check` in `failover/rollout/gate.rs`), and a latched `takeover` names none either, so this read alone shows that the action to
+     `entries.exit.operation` with a status `resumed-*`. The gate's `Held` with `moved` names no action,
+     and a latched `takeover` names none either, so this read alone shows that the action to
      abandon resumed. Under any other status, or a report that does not name the operation, the proof fails: do
      not abandon. Then a shard-record read ([reading a store record](README.md#reading-a-store-record)) names
      another owner, generation or attempt counter than the action's, or, for a transfer, another standby than its
@@ -1924,7 +1926,11 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   3. For an unreleased restart whose record moved, the canary among them, a shard-record read
      ([reading a store record](README.md#reading-a-store-record)) names another owner or another generation than
      the restart's, the two fields the canary check compares (`Gate::check`). An attempt counter that alone
-     differs is no proof: the restart's own run raises it (`grade` in `failover/rollout/grade.rs`).
+     differs is no proof: the restart's own run raises it (`grade` in `failover/rollout/grade.rs`). For an
+     unreleased handoff, the read names another host owner at a tenure later than the action's `(g, E)`, and that
+     owner's entry in a fresh report reads `entries.recovery.outcome` `completed` and `entries.serving` `serving`
+     at the record's tenure. This proof needs no stop of the former owner's instance, and its record read is the
+     transfer write's read below.
   4. For a retry under a `resumed-twice` halt, the owner's report
      ([reading a host report](README.md#reading-a-host-report)) names the retry's operation id in
      `entries.exit.operation` with a status `resumed-*`: the retry ended in place at that tenure. Under any other
@@ -1984,7 +1990,8 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
 - **Evidence:** both persons, the action id, and the proof as read, with the time of each read. For each report
   read: the entry's `entries.shard` and `entries.tenure` with the report's boot and sequence. For proof 1: the
   instance state, and for a stopped instance the hibernation answer. For proof 2: the report entry
-  (`entries.exit.operation` and `entries.exit.status`) and the shard record. For proof 3: the shard record. For
+  (`entries.exit.operation` and `entries.exit.status`) and the shard record. For proof 3: the shard record, and for a
+  handoff its owner's report entry. For
   proof 4: the report entry (`entries.exit.operation` and `entries.exit.status`). For a transfer under proof 1: the
   report entry, or the shard record with its item's `ver`, its decoded `(g, owner, E)` and standby and the read's
   time, that shows its former owner's transfer write committed, refused or fenced.
@@ -2101,6 +2108,9 @@ Beside this step: [what the code does](#the-code-at-step-9).
     [RB-bind-volume](RB-bind-volume.md)'s section on the bind at boot, that unit reads `inactive`, or
     `failed` beside `MainPID=0`, by the read of item 5. Behind a run of this boot that exited 0 it reads
     `active`, which item 5 does not admit, so such a host is withheld here, ahead of the stops of item 3.
+  - The units' files. `systemctl show -p FragmentPath <unit>` prints a path outside `/etc/systemd/system`
+    for each unit of `{lock_units}` that is not masked already: `systemctl mask` sets its link at the unit's name there and refuses a
+    unit whose own file stands there, with `Failed to mask unit: File <path> already exists.` and exit 1.
   - No `reset` unfinished (item 2), and no hosted client on this boot (item 1).
   - The entry. An operator who comes by a line of the build that is installed and is not the writer, a
     refusal that names another format, has no Precondition to meet: the installed build did not write the
@@ -2153,12 +2163,15 @@ Beside this step: [what the code does](#the-code-at-step-9).
   5. Each read that writes nothing: the reads of the mount of `{bind_state_dir}` and the read that prints
      `absolute`, as RB-bind-volume's entry conditions state them, and
      `systemctl show -p UnitFileState -p ActiveState -p MainPID <unit>` for each unit of `{lock_units}`,
-     each of which reads `inactive`, or `failed` beside `MainPID=0`, and whose three values are kept. A unit
+     each of which reads `inactive`, or `failed` beside `MainPID=0`, and whose three values are kept; for a unit
+     that an earlier try of this step masked, the `UnitFileState` which that try kept stands in the place of
+     `masked`, and the hand-back unmasks it. A unit
      of a hosted client that passes this read and ran in this boot still bars the release and the bind, by
      the rule. Where a read fails, release nothing and escalate with the record and the binding as they
      were. Then the masks, on every unit of `{lock_units}` or on none, each one persistent:
      `systemctl mask <unit>`, with no `--runtime`; the read-back `systemctl is-enabled <unit>`, which prints
-     `masked`, for each; and `sync -f -- /etc/systemd/system`, which exits 0. Behind the masks, each unit's
+     `masked`, for each; and `sync -f -- /etc/systemd/system`, which exits 0. The read-back shows the mask
+     in this boot alone; the sync makes it stand across a power cut. Behind the masks, each unit's
      state is read again, by the same `systemctl show`, which prints `masked` and the state it printed
      before, and the rule's reads are made again. Where a mask, its read-back, the sync or one of these
      reads fails, the release does not run: install nothing and bind nothing, leave the masks that were
@@ -2193,7 +2206,8 @@ Beside this step: [what the code does](#the-code-at-step-9).
   each is that service's own procedure, made where the rule admits a start, and the start of an owner
   process is `TBD - BLOCKS EXECUTION`. The step runs no `reset`, removes no store entry, no local record and
   no saved state, and takes no other state directory: the directory's saved state stays byte for byte, and
-  the one change of a name is item 7's move to a `.legacy` name, which keeps the entry's bytes.
+  the one change of a name is item 7's move to a `.legacy` name, which keeps the entry's bytes; that move's
+  lock also sets the mode of `bind.lock` to `0600`, where a build of format 3 left `0644`.
 - **Timeout:** `{bind_wait}` for the release and for the bind, each from its start to its return, on the
   operator's clock.
 - **Deviation:** output that is missing or cut proves no success and no refusal, and it does not prove that no
@@ -2231,18 +2245,25 @@ Beside this step: [what the code does](#the-code-at-step-9).
   inside item 8 stops the step: move nothing further, start no process that takes the lock, keep the units
   masked and escalate. A boot in any stretch of the step asks for the reads below and an escalation, and
   for no second try, and so do missing output, an exclusion that was lost and a holder that nobody
-  explains. The reads: the boot ID against the one item 1 kept; `systemctl is-enabled <unit>` for each unit
-  this step masked; `LC_ALL=C ls -la {bind_state_dir}`; the driver link; and the rule. What a boot leaves,
-  by the stretch it falls in. Ahead of the masks' sync: a mask can be gone, and a unit of `{lock_units}`
-  can have started; where that is the unit of the bind at boot, it can have bound again over the record,
-  which the read of the driver link shows. Behind the masks' sync and ahead of the release: the masks
+  explains. The reads: the boot ID against the one item 1 kept; `systemctl is-enabled <unit>` and item 5's
+  `systemctl show` for each unit this step masked; `LC_ALL=C ls -la {bind_state_dir}` and, where it lists an
+  entry `mappings`, the Target proof's read of the record's lines; the driver link; and the rule. What a
+  boot leaves, by the stretch it falls in. Ahead of the masks' sync: each mask can be gone, one whose
+  read-back printed `masked` among them, and each unit of `{lock_units}` can have started; where that is the
+  unit of the bind at boot, it can have bound again over the record: the driver link then ends in
+  `/vfio-pci`, and the record's `boot=` line holds the ID of this boot. Behind the masks' sync and ahead of
+  the release: the masks
   stand. In both, where no such bind ran, the binding is gone with the boot: a boot between the masks and
   the release makes the record one of an earlier boot,
   which the Precondition's rule on such a record alone crosses, and this step releases none. Behind the
   release, with no move made: the masks stand, the directory holds no record, and each staging entry
   stands as the release left it. Around the move: a move that had not ended at exit 0 can stand or be
-  undone, so an entry can be back under its staging name. Behind the bind and
-  ahead of the hand-back: the masks stand, and the record is the installed build's and of an earlier boot.
+  undone, so an entry can be back under its staging name. Behind a move that ended at exit 0 and ahead of
+  the bind: the masks stand, the directory holds no record, and each moved entry stands under its `.legacy`
+  name. Behind the bind and
+  ahead of the hand-back: the masks stand, and the record is the installed build's and of an earlier boot;
+  where that build is of format 3, as behind a return, no command of it ends such a record, and the host
+  has no crossing by this step.
   An operator who takes the step up between two items makes four reads ahead of the next item: the boot ID
   equals the one item 1 kept; `systemctl is-enabled <unit>` prints `masked` for each unit this step masked;
   behind item 6, `LC_ALL=C ls -la {bind_state_dir}` lists no entry `mappings` and the driver link ends in
@@ -2283,7 +2304,7 @@ Beside this step: [what the code does](#the-code-at-step-9).
 
 ## What has been run of step 9
 
-The crossing ran once on one `ebs` host, on 26 December 2026: the bind and the release of a build of
+The crossing first ran on one `ebs` host, on 26 December 2026: the bind and the release of a build of
 format 3 and of a build of format 4, in both directions, seven commands. The build of format 3 is commit
 `a6887b8829ef`, 33 landings ahead of `fb7eb6773d`, the first parent of the merge that moved the format
 to 4; `binder.rs`, `mappings.rs` and `lock.rs` of the bind module and the tool's `kestrike-bind.rs` are
@@ -2293,8 +2314,7 @@ record and the device as they were. It was the bind and the release alone: no in
 listing, move or saved state was part of it, and no hosted client had started on that host or that boot.
 It did not show: a release under a namespace that something holds, an ENI in the record, a record of an
 earlier boot, a second owner's directory, a bind without `--allow-no-iommu`, the kinds `nvme` and `hdd`.
-The tool of format 3 was built with another commit's lock file. Step 9 as a whole is unrehearsed at every
-rung.
+The tool of format 3 was built with another commit's lock file.
 
 On one aarch64 worker with no cache device and no VFIO module, as root of a user namespace for
 `kestrike-bind` and as an unprivileged user for the other programs, the release, the bind and the soak of
@@ -2311,6 +2331,35 @@ the build of format 4 removed its record and its own empty staging file and kept
 and the staging entry its sweep keeps. The Target proof's read of the record's lines ran over one record
 of each format and printed the lines that field states. No mask was set in those runs, and no boot fell
 in one.
+
+On 28 December 2026 the masks, the release, the move, a copy in the place of the install, the bind and the
+hand-back ran in both directions on one aarch64 `ebs` host (Linux 6.12, systemd 252, `/etc` and the state
+directories on one XFS), with the build of format 3 above and a build of format 4, commit `c399a0bb0ec9`,
+which stands on a branch and not in this file's history.
+Two stand-in units stood for `{lock_units}`, and in two histories the unit of the bind at boot beside them.
+It was thirteen histories, eleven of them with one boot each: behind the masks and ahead of their sync,
+behind the sync, behind the release, behind the move, and behind the bind. Each state behind a boot was one
+that the Deviation states. No release, move or bind of the sequence failed: 19 binds printed `bound`, 18 by
+hand and 1 by the unit of the bind at boot, 11 releases printed `released`, and 6 moves ended at exit 0.
+The masks that were synced stood in 8 of 8 boots, 4 of them resets behind the release or the move. Of the
+3 resets ahead of the sync, each one second behind the last read-back `masked`, 2 left no mask and the
+units had started; one of the 2 held the unit of the bind at boot, and that unit had bound again over the record: the
+driver link ended in `/vfio-pci` and the record was of the new boot. The resets were `reboot -f -n`, which
+made no `sync` ahead of its reboot call under `strace`; one reset more, by
+`systemctl reboot --force --force`, which made one, kept both masks and shows nothing of a power cut.
+`systemctl mask` refused, once, a unit whose own file stood in `/etc/systemd/system`, with the line the
+Precondition quotes and exit 1. Behind the orderly boot that followed the sync, the release of the build of
+format 3 kept its record of the earlier boot with `Mappings(Boot)` and exit 1, once; it was not run over
+such a record behind a return. The move of the build of format 4 set `bind.lock` from mode `0644` to
+`0600`. In both directions, in the history with no boot, `systemctl unmask` gave each unit back as
+`enabled`, the value item 5 kept, and started none. It did not show: a cut inside an act, since each reset
+fell one second behind an act's end; an orderly boot between the masks and their sync; a rate at which a mask is lost, the count being of one host; a boot
+between the install and the bind; an `io2` volume, the volume being `gp3`, which the Precondition
+withholds; steps 1 and 2 of RB-bind-volume, or a bind without `--allow-no-iommu`; an owner process, a
+hosted client, saved state, a second owner's directory, an ENI, the kinds `nvme` and `hdd`; on the return,
+a staging entry ahead of the later build's release. The tool of format 3 was built with a lock file
+resolved on that day, since its commit holds none. Step 9 as a whole stays unrehearsed at every rung:
+items 1 to 4 and the install of item 8 had nothing to act on in that run.
 
 ## Rehearsal (game day GD-12)
 

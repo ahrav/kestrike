@@ -2811,8 +2811,8 @@ mod format_words {
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=GenerationWait reads=1-1 writes=1-1");
-        assert_eq!(lines[6], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=SuffixRun reads=1-1 writes=1-1");
+        assert_eq!(lines[7], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
         let _ = fs::remove_dir_all(&dir);
@@ -3295,7 +3295,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1088192776 headroom_bytes=1073741824 sum_bytes=2698805512"
+            "budgets start_bytes=1088192809 headroom_bytes=1073741824 sum_bytes=2698805545"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -4557,6 +4557,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 family=TakeoverFence reads=2-4294967295 writes=2-2
 family=WaveGrade reads=1-4294967295 writes=1-1
 family=GenerationWait reads=1-1 writes=1-1
+family=SuffixRun reads=0-1 writes=0-0
 ";
 
     /// One entry as `format-set` prints a set: the form line, the digest line `build` and `rows`.
@@ -4734,7 +4735,7 @@ family=GenerationWait reads=1-1 writes=1-1
                 "{changed}"
             );
         }
-        assert_eq!(ROWS.lines().count(), 24, "premise: the fixture's 24 rows");
+        assert_eq!(ROWS.lines().count(), 25, "premise: the fixture's 25 rows");
         for row in ROWS.lines() {
             let (name, _) = row["family=".len()..].split_once(' ').unwrap();
             let (head, high) = row.rsplit_once('-').unwrap();
@@ -4960,11 +4961,11 @@ family=GenerationWait reads=1-1 writes=1-1
         assert_ne!(second_form, whole, "premise: the form line is changed");
         for (file, refusal) in [
             (&other, "Line(6)"),
-            (&twice, "Repeated(27)"),
+            (&twice, "Repeated(28)"),
             (&downward, "Range(6)"),
             (&orphan, "Line(1)"),
             (&undigested, "Line(2)"),
-            (&ended, "Line(28)"),
+            (&ended, "Line(29)"),
             (&early, "Line(1)"),
             (&second_form, "Line(1)"),
         ] {
@@ -5026,8 +5027,8 @@ family=GenerationWait reads=1-1 writes=1-1
         }
     }
 
-    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,067 bytes
-    /// each, 1,241,988 bytes, every one of another digest. `listed` prints the file back and ends 0, and
+    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,105 bytes
+    /// each, 1,286,220 bytes, every one of another digest. `listed` prints the file back and ends 0, and
     /// `compare` ends 0 with `equal` for the file's last build as the one printed build, and with `equal`
     /// for each of the 1,164 builds where the file is the printed one as well. A word that refused a file
     /// above a mebibyte would end 2 with no entry and no verdict.
@@ -5041,8 +5042,8 @@ family=GenerationWait reads=1-1 writes=1-1
         let many = prints.concat();
         assert_eq!(
             (prints[0].len(), many.len()),
-            (1067, 1_241_988),
-            "premise: 1,164 prints of 1,067 bytes stand above a mebibyte"
+            (1105, 1_286_220),
+            "premise: 1,164 prints of 1,105 bytes stand above a mebibyte"
         );
         let file = files.write("many", &many);
         assert!(

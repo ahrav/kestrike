@@ -1399,12 +1399,12 @@ fn a_requested_restart_whose_deadline_passes_under_an_awaited_reading_resumes_de
     assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
 }
 
-/// When `standby` is `None`, a requested restart reuses the file's first judgment while its admission waits for
-/// the clock. After that request ends on its deadline, the bound roll's first ask passes `again` set.
-#[test]
-fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_has_the_file_read_again()
- {
-    const CAP: u64 = 10_000;
+/// The returned vectors contain `again` flags for the requested restart and the bound roll, respectively.
+fn asks_behind_a_request_that_ended(ends: Resume) -> (Vec<bool>, Vec<bool>) {
+    let cap = match ends {
+        Resume::Deadline => crate::failover::planned::Deadline::new(10_000),
+        _ => Ok(super::super::roll_tests::deadline()),
+    };
     ASKS.with(|asks| asks.borrow_mut().clear());
     let volume = warm();
     crate::failover::takeover::tests::designate(&volume.0, None);
@@ -1415,11 +1415,12 @@ fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_h
     let seen = Rc::clone(&ended_behind);
     let waited = Rc::new(Cell::new(false));
     let awaited_seen = Rc::clone(&waited);
+    let mut closed = None::<u64>;
     let left = requested_with(
         (volume, restart_request, at_open),
         Answer::Commit,
         Built::BOTH,
-        crate::failover::planned::Deadline::new(CAP).expect("a request cap above zero"),
+        cap.expect("a request cap above zero"),
         |slot| {
             let duties = slot.as_mut().expect("the harness keeps its duties");
             duties.set_composing(Box::new(Next {
@@ -1431,11 +1432,18 @@ fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_h
             let duties = slot.as_mut().expect("the harness keeps its duties");
             if duties.start_refused() == Some(awaited(UNSYNCHRONIZED)) {
                 awaited_seen.set(true);
+                if ends == Resume::Cut && closed.is_none() {
+                    let capture = duties.capture.as_mut().expect("a capture policy");
+                    closed = Some(std::mem::replace(&mut capture.start_at, u64::MAX));
+                }
             }
-            let ended = super::super::roll_tests::resumed_reason() == Some(Resume::Deadline);
+            let ended = super::super::roll_tests::resumed_reason() == Some(ends);
             if ended && seen.get().is_none() {
                 seen.set(Some(ASKS.with(|asks| asks.borrow().len())));
                 switch.set(1);
+                if let Some(start_at) = closed {
+                    duties.capture.as_mut().expect("a capture policy").start_at = start_at;
+                }
                 duties.roll_due = true;
                 super::super::roll_tests::reset();
             }
@@ -1443,12 +1451,22 @@ fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_h
     );
     assert_eq!(bindings(), [Binding::Accept]);
     let asks = ASKS.with(|asks| asks.borrow().clone());
-    let ended = ended_behind
-        .get()
-        .expect("the request ended on its deadline");
+    let ended = ended_behind.get().expect("the request ended");
     let (request, roll) = asks.split_at(ended);
+    assert!(waited.get(), "premise: the request's admission waited");
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    (request.to_vec(), roll.to_vec())
+}
+
+/// When `standby` is `None`, a requested restart reuses the file's first judgment while its admission waits for
+/// the clock. After that request ends on its deadline, the bound roll's first ask passes `again` set.
+#[test]
+fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_has_the_file_read_again()
+ {
+    let (request, roll) = asks_behind_a_request_that_ended(Resume::Deadline);
     assert!(
-        waited.get() && request.first() == Some(&true) && !request[1..].contains(&true),
+        request.first() == Some(&true) && !request[1..].contains(&true),
         "premise: one read for the request, whose admission then waited for the clock: {request:?}"
     );
     assert_eq!(
@@ -1456,8 +1474,17 @@ fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_h
         [true, false],
         "the roll asks for a new read, whose judgment stands at its withdrawal"
     );
-    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
-    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
+#[test]
+fn a_roll_behind_a_request_that_resumed_cut_under_an_awaited_reading_has_the_file_read_again() {
+    let (request, roll) = asks_behind_a_request_that_ended(Resume::Cut);
+    assert_eq!(request, [true], "premise: one read for the request");
+    assert_eq!(
+        roll,
+        [true, false],
+        "the roll asks for a new read, whose judgment stands at its withdrawal"
+    );
 }
 
 #[test]

@@ -164,6 +164,7 @@ pub(crate) fn lineage_on(
             host: *host,
             pair: *pair,
             attach,
+            limits: None,
         });
     }
     volume
@@ -183,6 +184,7 @@ pub(crate) fn with_b(mut volume: VolumeRecord) -> VolumeRecord {
         host: b_host(),
         pair: b_pair(),
         attach,
+        limits: None,
     });
     volume
 }
@@ -911,6 +913,7 @@ fn with_d(mut volume: VolumeRecord, kind: EventKind, paired: bool) -> VolumeReco
             host: d_host(),
             pair: successor_record(d_host(), key, 0x5d).pair(),
             attach: seq,
+            limits: None,
         });
     }
     volume
@@ -4981,6 +4984,7 @@ fn a_holder_recorded_for_the_own_hosts_earlier_entry_is_not_preempted() {
         host: c_host(),
         pair: c_pair(),
         attach: new,
+        limits: None,
     });
     assert_eq!(VolumeRecord::decode(&volume.encode()), Ok(volume.clone()));
     for (holder, expected) in [
@@ -5057,6 +5061,7 @@ fn reattached_holder(key: crate::failover::identity::Key) -> (VolumeRecord, Pair
         host: c_host(),
         pair: h,
         attach: new,
+        limits: None,
     });
     let x = Pair {
         exhid: Exhid::new([0x5d; 16]).unwrap(),
@@ -5625,6 +5630,7 @@ fn a_pair_enrolled_again_seen_at_the_second_takeover_reread_refuses_with_no_capa
                 host: c_host(),
                 pair: c_pair(),
                 attach,
+                limits: None,
             });
         });
     }));
@@ -5981,6 +5987,7 @@ fn with_c_and_bound_b() -> (VolumeRecord, Pair) {
         host: b_host(),
         pair,
         attach: seq,
+        limits: None,
     });
     (volume, pair)
 }
