@@ -1686,7 +1686,19 @@ impl Coverage {
             return;
         }
         let (chunks, _) = value.entries.as_chunks::<ENTRY_LEN>();
-        self.reserve(chunks.len());
+        let mut more = chunks.len();
+        if self.full + self.deleted + more > self.limit() {
+            more = chunks
+                .iter()
+                .filter(|chunk| {
+                    let (key, interval) =
+                        entry_of(chunk).expect("entries_on checked every interval");
+                    let held = |other| interval.within(other);
+                    self.find(&key, self.hash(&key), held).is_none()
+                })
+                .count();
+        }
+        self.reserve(more);
         let mut hashes = [KeyHash(0); 32];
         for batch in chunks.chunks(hashes.len()) {
             for (hash, chunk) in hashes.iter_mut().zip(batch) {
