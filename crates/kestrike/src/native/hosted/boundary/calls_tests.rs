@@ -1312,6 +1312,50 @@ fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_han
     assert_eq!(stop(result.runtime, &mut report), OK);
 }
 
+/// The rows' call allocates nothing and leaves no note. Over a shell the case made, whose polling side reports one row in its first turn and takes no note: a call with room for the row returns `OK` and writes it, this thread's count of allocations stands where it stood ahead of the call, behind one allocation of the case's own that shows the counter counts, and no note stands behind the call, so a C caller's read of the rows asks the polling thread no read of the port.
+///
+/// The case rejects a call that collects the rows' records into a vector ahead of its write, and one that reads the handle's counters through the call that leaves its note.
+#[test]
+fn the_rows_call_allocates_nothing_and_leaves_no_note() {
+    let mut made = None;
+    let stated = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let row = held(5, true);
+    let start = |config: Config| {
+        let shell = Shell::new(
+            Table::new(config.entries, config.limits()),
+            config.clients.len(),
+        );
+        made = Some(Arc::clone(&shell));
+        polled(shell, proven(), reporting(vec![row]), || {})
+    };
+    assert_eq!(start_over(&stated.record, &mut result, start), OK);
+    let shell = made.expect("the start made the shell");
+    let token = handle_of(result.runtime);
+    assert_eq!(reported(token), 1);
+
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 2];
+    let mut count = u32::MAX;
+    let counted = crate::instrument::allocations();
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(1)));
+    assert_eq!(
+        crate::instrument::allocations(),
+        counted + 1,
+        "the counter counts this thread's allocations"
+    );
+    let before = crate::instrument::allocations();
+    let code = peers(token, ROW, rows.as_mut_ptr(), 2, &mut count);
+    assert_eq!(
+        crate::instrument::allocations(),
+        before,
+        "the rows' call allocated"
+    );
+    assert_eq!((code, count, rows), (OK, 1, [calls::row(&row), stood]));
+    assert!(!shell.take_note(), "the rows' call left no note");
+    assert_eq!(stop(result.runtime, &mut sentinel::<StopReport>()), OK);
+}
+
 /// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
 #[test]
 fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_written() {
