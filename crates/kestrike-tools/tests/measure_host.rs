@@ -1128,3 +1128,20 @@ fn a_faulty_call_exits_2_by_its_reason_and_writes_no_record() {
         assert!(record.symlink_metadata().is_err(), "{reason}");
     }
 }
+
+#[test]
+fn an_owner_s_queue_pairs_are_carried_and_another_count_than_was_asked_is_refused() {
+    let mut case = Case::new();
+    let queue = "{\"pairs_requested\":2,\"pairs\":2}".to_owned();
+    case.units[1].record.push(("queue", queue));
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    numbers(&record, &[("owners.1.queue.pairs", 2)]);
+    assert_eq!(*at(&record, "owners.0.queue"), Value::Null);
+    let why = "states 1 queue pairs where 2 were asked";
+    refused("unlike", SECOND, why, |case| {
+        let queue = "{\"pairs_requested\":2,\"pairs\":1}".to_owned();
+        case.units[1].record.push(("queue", queue));
+    });
+}
