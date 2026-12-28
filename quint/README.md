@@ -4536,7 +4536,11 @@ what that state leaves unread in the log: it acknowledges the landed write,
 reads each block still pending as the front one and acknowledges it, and seals
 and reads a record that is still open. So the bytes of block 2 of
 `frontierBehindHole` and of the last record of six runs are compared there. None
-of these calls is a step of the model.
+of these calls is a step of the model. No run leaves a split record open at its
+last driven state, so the seal of such a record behind that state and the read
+of its second block are shown by one control alone, at state 1 of `splitCut`. No
+run leaves a pending block and an open record there together, so no run and no
+control shows that the pending blocks are read ahead of that seal.
 
 A trace is held to its own recipe by the names of the recorded actions. A
 driven step takes its picks as Quint recorded them: the lane's runner holds
@@ -4585,7 +4589,10 @@ of an entry, or an entry on another unit, on two units, with a second extent
 on a model unit, under another key or under another id, fails it at state 2
 on the front block. A record handed to the log under another version at the last
 append of `splitTombFirstDamaged` and of `frontierBehindHole` fails at the read
-behind their last driven states. One that removes
+behind their last driven states. A split record handed to the log with the last
+extent of its entry on another unit fails `splitCut`, which a control of its own
+drives to state 1 and no further, on block 1 at the read behind that state,
+where the record stands open. One that removes
 another version of an entry fails `sameLevelDamage` at state 5, one that hands
 the log a REPLACE as an INSERT, or lands a split record's second block under
 another sequence number, fails `splitTombFirstDamaged` at states 5 and 7, a

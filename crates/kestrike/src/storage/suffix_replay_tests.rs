@@ -105,7 +105,10 @@
 //!
 //! Behind the last state the replay drives, once that state is compared, the replay reads what it leaves unread in the
 //! log: the landed write is acknowledged, each block still pending is read as the front one and acknowledged, and a
-//! record still open is sealed and read. None of these calls is a step of the model.
+//! record still open is sealed and read. None of these calls is a step of the model. No run leaves a split record open
+//! at its last driven state, so the seal of such a record behind that state and the read of its second block are shown
+//! by one control alone, at state 1 of `splitCut`. No run leaves a pending block and an open record there together, so
+//! no run and no control shows that the pending blocks are read ahead of that seal.
 //!
 //! A trace is held to its own recipe by the names of the recorded actions, and a driven step takes its picks as Quint
 //! recorded them. The tools crate holds each committed file to the recipe and the limit registered for its name, and
@@ -270,6 +273,9 @@ enum Driver {
     /// The append at this head hands the log its record under another version than the one the replay holds, which keeps
     /// the record's length and its number.
     AnotherVersion(u64),
+    /// The append hands the log its record with the last extent of its new entry on another unit than the one the replay
+    /// holds, which keeps the record's length and its number.
+    AnotherLastExtent,
     /// The entry that stands for a new model id departs from it by this edit.
     Entry(fn(&mut CaptureEntry)),
     /// The identity that a removal names departs from the removed entry's by this edit.
@@ -998,6 +1004,12 @@ impl Replay {
                 Record::Remove { identity, .. } => identity.version += 1,
             }
         }
+        if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
+            (self.driver, &mut record)
+        {
+            let past_its_range = ExtentLocator::new((m.id + 1) * SPLIT_UNITS, 1).unwrap();
+            *new.extents.last_mut().unwrap() = past_its_range.bits();
+        }
         if matches!(self.driver, Driver::Closed) && after.refused() {
             world.log().close();
         }
@@ -1469,7 +1481,9 @@ fn region(trace: &mut Value, i: usize, at: usize) -> &mut Value {
 
 /// Each driver departs from the table of the module doc in one call or in one value of its mapping and disagrees at the
 /// first state that shows it: a completed block the log is never told of; a record under another version, also in a block
-/// that stays pending behind the last driven step and in one that stays open there; an entry on another unit, on two
+/// that stays pending behind the last driven step and in one that stays open there; a split record whose entry's last
+/// extent stands on another unit, read at its second block behind state 1 of `splitCut`, where no later step is driven;
+/// an entry on another unit, on two
 /// units, with a second extent on a model unit, under another key and under another id; a removal of another version of
 /// its entry; a REPLACE that stands as an INSERT; a second block under another sequence number; a landed block handed
 /// back; a front block that a comparison keeps; a split record's early block kept with a byte altered; a log that holds
@@ -1603,6 +1617,25 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
     };
     assert_eq!(under("uncertifiedCap", 4), "state 7: append Ok(2)");
     assert_eq!(under("logFull", 3), "state 12: append Err(Uncertified)");
+    let trace = parsed(run("splitCut").json, "suffix", MODEL).unwrap();
+    let limit = trace["#meta"]["suffix"]["uncertified"].as_u64().unwrap();
+    let start = State::read(&trace, 0).unwrap();
+    let open = State::read(&trace, 1).unwrap();
+    let drained_at_its_open_record = |driver| -> Result<(), String> {
+        let (action, arguments) = declared(&trace, 1)?;
+        let picks = &trace["states"][1]["mbt::nondetPicks"];
+        let fill = Step::parse(action, arguments, picks).ok_or("recipe")?;
+        let mut owned = opened(limit);
+        let mut world = owned.world();
+        let mut replay = Replay::new(driver, limit);
+        replay.agree(&mut world, &start)?;
+        replay.act(&mut world, fill, (&start, &open))?;
+        replay.agree(&mut world, &open)?;
+        replay.drained(&mut world, open.clone())
+    };
+    assert_eq!(drained_at_its_open_record(Driver::Faithful), Ok(()));
+    let unread = drained_at_its_open_record(Driver::AnotherLastExtent);
+    assert_eq!(unread, Err("block 1 left unread: front block".into()));
 }
 
 /// Each edit to one compared variable of a recorded state or to one field of a refused removal's pick, made alone,
