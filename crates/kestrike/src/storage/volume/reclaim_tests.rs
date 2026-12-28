@@ -1281,8 +1281,8 @@ fn a_continuing_poll_on_a_closed_volume_preempts_and_drops_nothing() {
     assert_eq!(commands_since(&registry, before), Vec::<&str>::new());
 }
 
-/// The ended preempt is a command of the volume's table. While it is outstanding the volume's close reports
-/// `Draining` with that one command and the volume keeps its driver; the close that takes the preempt's completion
+/// The ended preempt is a command of the volume's table. While it is outstanding, each close of the volume reports
+/// `Draining` with that one command and the volume keeps its driver. The close that takes the preempt's completion
 /// reports `Quiesced`, and the driver is then lent.
 #[test]
 fn an_outstanding_ended_preempt_holds_the_volume_s_close_until_its_completion() {

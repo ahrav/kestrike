@@ -387,8 +387,8 @@ fn a_read_inside_its_buffers_takes_its_next_command_past_the_clients_grant() {
 }
 
 /// Nine retained chunks fill the slots of a request that reads `MAX_READ_AHEAD` commands ahead, and devices read
-/// the fourth and the ninth. The receipt of all eighteen fragments keeps those two chunks, and each later reap
-/// drops the chunk whose device returned it.
+/// the fourth and the ninth. The receipt of all eighteen fragments keeps those two chunks. Each later reap drops the
+/// chunk whose device returned it.
 #[test]
 fn a_full_request_keeps_the_chunk_of_its_last_slot_until_the_reap_after_its_device_returns_it() {
     const FULL: usize = BUFFERS_PER_READ as usize + MAX_READ_AHEAD as usize;
