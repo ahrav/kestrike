@@ -475,6 +475,29 @@ fn a_failed_poll_of_the_second_pair_turns_the_driver_gone_behind_the_first_pair_
 }
 
 #[test]
+fn a_failed_poll_of_the_pair_polled_first_leaves_the_other_pair_unpolled() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-failed-first", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, true)));
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the failed poll's terminal is held, and the other pair's command stays out"
+    );
+    assert_eq!(
+        polled_from(mark).len(),
+        1,
+        "the pick ends at its first failed poll"
+    );
+    assert!(disk.lost());
+    assert!(!disk.drained(), "a pair with a command out went unpolled");
+}
+
+#[test]
 fn a_proven_stop_frees_every_pair_and_ends_the_commands_of_each() {
     let mut pages = vec![0u8; 4 * PAGE];
     let mut disk = driver("scripted:pairs-stopped", limits_of(8, 10, 2), 2, &mut pages);
