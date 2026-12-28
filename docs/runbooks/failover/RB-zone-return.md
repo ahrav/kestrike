@@ -923,7 +923,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   Where this step does not
   clear the hold, it writes nothing. Where this step's operations in `{evidence_store}` under the lock take in
   sum longer than `{evidence_store_wait}` as step 1 of RB-zone-hold counts them, follow the stop in that step:
-  leave the hold unchanged, release the lock and stop.
+  leave the hold unchanged, release the lock and stop. For the read that the Rollback of step 1 of RB-zone-hold
+  asks ahead of a restore that writes `false`, where this step's Rollback brings that read about, the order of
+  the Rollback that asks it holds in the place of this stop, and for that read alone: this stop stands as it
+  reads for every other operation of this step.
   Where the hold reads true under the lock and this step leaves it set, the return is complete with the hold
   recorded as inherited, or as this run's own hold left set.
   Where it reads false, record that the

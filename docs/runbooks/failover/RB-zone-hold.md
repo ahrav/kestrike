@@ -317,8 +317,9 @@ escalate to `{escalation_owner}` with the rows.
   refused the file, or could not read it, and the two take different acts; leave
   the unit running, since a restart admits the file on disk with no comparison, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback
-  asks for it. A run cannot complete the search for its claim's read-back, or cannot read back that claim
-  through it: it stops as the Action states.
+  asks for it. Where the file that the loop refused is itself a restore that this step's Rollback orders, make
+  no repair of it by that rule and follow that Rollback. A run cannot complete the search for its claim's
+  read-back, or cannot read back that claim through it: it stops as the Action states.
   The README's rule acts on `directory_read` alone and waits three tick periods where this step's timeout is
   shorter.
   Check the restore with `--prior` and the kept copy, as that rule's repair states: its line names the kept copy as
@@ -337,8 +338,16 @@ escalate to `{escalation_owner}` with the rows.
   Evidence whether the reads exclude its admission or leave it unknown. Where the README's wait ends without
   proof, change nothing and take its escalation. On a refusal of this file follow the README's rule for the
   end of an edit and the repair of a refused edit, and ahead of a restore that writes `false` make the read if
-  this Rollback asks for it. A restore of a refused edit after which the run goes on is not the run's end and
-  ends no claim; record that run's end only where the execution goes no further.
+  this Rollback asks for it. That repair is for the edit that was refused and not for its restore: where a
+  restore that this Rollback orders, whichever value of `zone_hold` it wrote and with or without the read ahead
+  of it, itself ends `refused` by the README's rule for the end of an edit, then at that first refusal make no
+  repair of it, no second restore and no write of the opposite value, change nothing more, leave the unit
+  running, keep the kept copy and its digest, release the lock, take the README's escalation and stop; the
+  rollback stays open, the record in this step's Evidence names the refused restore's version, the tick of the
+  refusal and its `check` or `succession`, that escalation carries them with the admitted version and with the
+  attempted version of the edit that was refused, and neither the release nor the stop waits for that record or
+  for a reply. A restore of a refused edit after which the run goes on is not the run's end and ends no claim;
+  record that run's end only where the execution goes no further.
   For a later clear by that run, follow the Action's rule for the run it
   names as setter, with the two persons' read of relying runs under the lock first. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
@@ -378,9 +387,11 @@ escalate to `{escalation_owner}` with the rows.
   release of the lock waits for the record of a pass that a stop ended. For each write through this step,
   including a rollback, keep the compared versions and what the comparison showed, without key material. Record
   the document showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an
-  unproved outcome unknown. On refusal record the attempted version and the refusal tick and journal check as
-  available. If the previous content was not restored, record that. For a restore, link those records to its
-  recorded new version.
+  unproved outcome unknown. On a refusal of an edit that is no restore record the attempted version, the tick of
+  the refusal and its `check` or `succession`, whichever the document that reads `refused` holds; on a refusal
+  of a restore that this step's Rollback orders record the refused restore's version, the tick of the refusal
+  and its `check` or `succession`. If the previous content was not restored, record that. For a restore, link
+  those records to its recorded new version.
   Keep the document showing the restored version and flag, or record whether the reads exclude its admission
   or leave it unknown. Record whether the reads from the attempt through the restore rule out admission of the
   attempted edit. A run that sets the hold records its
