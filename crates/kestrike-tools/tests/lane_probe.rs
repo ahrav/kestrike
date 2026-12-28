@@ -355,7 +355,9 @@ fn a_command_that_does_not_start_exits_1_with_the_reason() {
 /// reason, behind the copy as each refusal there stands: on a line of its own behind a last line
 /// with no line feed, and with no byte of the tool's ahead of it behind a last line that ended and
 /// behind no output. `env` starts the tool with SIGCHLD ignored, in the tool's process alone, so
-/// the system takes the command's exit itself and the tool's wait for it fails.
+/// the system takes the command's exit itself and the tool's wait for it fails with `ECHILD`. The
+/// case states the reason as the system's text of that error and compares both streams whole, so
+/// a line that gives another reason, or a second line, fails it.
 #[test]
 fn a_command_whose_exit_is_not_read_exits_1_with_the_reason_on_a_line_of_its_own() {
     let rows = [
@@ -377,14 +379,9 @@ fn a_command_whose_exit_is_not_read_exits_1_with_the_reason_on_a_line_of_its_own
         let ran = started(ignoring, &script("2", "", LAB, program));
         let (out, err) = (text(&ran.stdout), text(&ran.stderr));
         assert_eq!(ran.status.code(), Some(1), "{row}: {out}{err}");
-        let reason = err
-            .strip_prefix(ahead)
-            .and_then(|line| line.strip_prefix("lane-probe: the command's exit was not read: "))
-            .and_then(|reason| reason.strip_suffix('\n'));
-        assert!(
-            out.is_empty() && reason.is_some_and(|reason| !reason.contains('\n')),
-            "{row}: {out}{err}"
-        );
+        let reason = std::io::Error::from_raw_os_error(libc::ECHILD);
+        let line = format!("{ahead}lane-probe: the command's exit was not read: {reason}\n");
+        assert_eq!((out.as_str(), err), ("", line), "{row}");
     }
 }
 
