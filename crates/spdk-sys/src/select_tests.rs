@@ -1261,6 +1261,128 @@ fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
     assert_eq!(crate::COMMIT_PATCHES, env!("SPDK_SYS_COMMIT_PATCHES"));
 }
 
+/// The library's `ENA_STATISTICS_MARK` and `ENA_PROBE_MARK` are each the mark's name as the
+/// build script handed it, which is the name the script reads the driver's archive for, and
+/// `ENA_STATISTICS_MARKED` and `ENA_PROBE_MARKED` are each whether the script handed that name
+/// a second time, as it does for a linked driver archive that defines it. A library that read
+/// one of a mark's two variables for the other, or one mark's variables for the other mark's,
+/// fails in a build over an archive that defines one mark alone.
+#[test]
+fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
+    for (mark, name, marked, in_build, handed) in [
+        (
+            crate::ENA_STATISTICS_MARK,
+            env!("SPDK_SYS_ENA_STATISTICS_MARK"),
+            crate::ENA_STATISTICS_MARKED,
+            crate::metadata::ENA_STATISTICS_MARK,
+            env!("SPDK_SYS_ENA_STATISTICS_MARKED"),
+        ),
+        (
+            crate::ENA_PROBE_MARK,
+            env!("SPDK_SYS_ENA_PROBE_MARK"),
+            crate::ENA_PROBE_MARKED,
+            crate::metadata::ENA_PROBE_MARK,
+            env!("SPDK_SYS_ENA_PROBE_MARKED"),
+        ),
+    ] {
+        assert_eq!(mark, in_build);
+        assert_eq!(mark, name);
+        assert!(handed.is_empty() || handed == mark, "{handed}");
+        assert_eq!(marked, !handed.is_empty(), "{mark}");
+    }
+    assert_eq!(
+        crate::ENA_PROBE_MARKED,
+        cfg!(spdk_sys_ena_probe_marked),
+        "the probe's mark and the configuration the build set for it"
+    );
+}
+
+/// The build reads the linked ENA driver's archive for the two marks of the patch set, of its
+/// statistics reads and of its failed probe, hands the library what it found of each and
+/// refuses no install for either. Over a copy of the host's install the build passes and its
+/// script's lines hold each mark's name once and each mark's second variable once, whatever the
+/// host's driver holds. With the copy's driver archive replaced by a stand-in whose object holds
+/// the two queue release functions with their null test, which the build's check of the second
+/// patch asks of every driver, and defines the statistics mark alone, under a changed measure of
+/// the archives, the build passes, that mark's second variable holds its name and the probe's
+/// holds no bytes. With a stand-in whose object defines both, each second variable holds its
+/// name. With one whose object defines neither, a stand-in for a driver that defines no mark,
+/// the build passes all the
+/// same, each second variable holds no bytes, and the library of that build holds
+/// `ENA_STATISTICS_MARKED` and `ENA_PROBE_MARKED` as false: the case of the four constants
+/// passes inside it, and the nested run is held to that case's own passing line. The script
+/// sets `cfg(spdk_sys_ena_probe_marked)` in the builds whose archive defines the probe's mark
+/// and in no other. A build script that refused the archive without a mark, handed a mark for
+/// every archive or for none, handed one mark's finding for the other's, or read the archive
+/// for another name than the patch's, and a library that read a name's variable for the fact's,
+/// fail here.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark() {
+    const STATISTICS: &str = "ena_xstats_return_failed_command";
+    const PROBE: &str = "ena_probe_reset_before_free";
+    const CONFIGURED: &str = "cargo::rustc-cfg=spdk_sys_ena_probe_marked";
+    const CONSTANT: &str = "select_tests::the_library_s_ena_marks_are_the_ones_the_build_handed_it";
+    let warm = Warm::new("ena-marks");
+    let driver = std::format!("lib{}.a", crate::metadata::ENA_ARCHIVE);
+    let driver = warm.lib.join(driver);
+    // What the script handed for each mark's fact, the statistics mark's first, behind a build
+    // that passed, named each mark once and set the configuration with the probe's fact.
+    let handed = |measure: &str| {
+        let built = warm.cargo(&["build"], measure, None);
+        assert!(built.passed, "{measure} builds:\n{}", built.stderr);
+        let lines = built.script.unwrap().out.with_file_name("output");
+        let lines = std::fs::read_to_string(lines).unwrap();
+        let facts = [("STATISTICS", STATISTICS), ("PROBE", PROBE)].map(|(variable, mark)| {
+            let name = std::format!("cargo::rustc-env=SPDK_SYS_ENA_{variable}_MARK={mark}");
+            let named = lines.lines().filter(|line| **line == name).count();
+            assert_eq!(named, 1, "{measure}: {lines}");
+            let marked = std::format!("cargo::rustc-env=SPDK_SYS_ENA_{variable}_MARKED=");
+            let mut facts = lines.lines().filter_map(|line| line.strip_prefix(&marked));
+            let fact = facts.next().map(ToString::to_string);
+            assert_eq!(facts.next(), None, "{measure}: {lines}");
+            fact.unwrap_or_else(|| std::panic!("{measure} hands no fact of {mark}: {lines}"))
+        });
+        let configured = lines.lines().filter(|line| *line == CONFIGURED).count();
+        assert_eq!(
+            configured,
+            usize::from(!facts[1].is_empty()),
+            "{measure}: {lines}"
+        );
+        facts
+    };
+    let [statistics, probe] = handed("the install's own driver");
+    assert!(
+        statistics.is_empty() || statistics == STATISTICS,
+        "{statistics}"
+    );
+    assert!(probe.is_empty() || probe == PROBE, "{probe}");
+    let definition = |mark: &str| std::format!("const char {mark}[] = \"1\";\n");
+    ena_archive(&warm.tree.0, &driver, true, true, &definition(STATISTICS));
+    assert_eq!(
+        handed("a driver that defines the statistics mark alone"),
+        [STATISTICS, ""]
+    );
+    let both = std::format!("{}{}", definition(STATISTICS), definition(PROBE));
+    ena_archive(&warm.tree.0, &driver, true, true, &both);
+    assert_eq!(
+        handed("a driver that defines both marks"),
+        [STATISTICS, PROBE]
+    );
+    ena_archive(&warm.tree.0, &driver, true, true, "");
+    let earlier = "a driver of an earlier patch set";
+    assert_eq!(handed(earlier), ["", ""]);
+    let constant = warm.cargo(&["test", CONSTANT, "--lib"], earlier, None);
+    // The status alone would pass a run whose filter names no case.
+    let passing = std::format!("test {CONSTANT} ... ok");
+    assert!(
+        constant.passed && constant.stdout.lines().any(|line| line == passing),
+        "{CONSTANT}:\n{}\n{}",
+        constant.stdout,
+        constant.stderr
+    );
+}
+
 /// The digest of the commit's patch set has two holders: the build script, which takes it of
 /// `native/patches` and hands it to the library as `COMMIT_PATCHES`, and the word `patches` of
 /// the tool `native-install`, by which `native/install.sh build` writes an install's `Patches`
@@ -5093,6 +5215,78 @@ fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_
     );
 }
 
+/// The files of the driver's tree in which a patch of `directory` adds a line that opens with
+/// `definition`, one entry for each such line: the path behind the last `+++ b/` header above it.
+/// A patch is an entry whose name ends in `.patch` and opens with no dot, the rule by which
+/// `commit_patches` of the build script and the tool `native-install` take the patch set; the
+/// install applies no other entry. The scan reads bytes, so a patch that holds bytes that are no
+/// UTF-8 is read as any other.
+fn defining(directory: &Path, definition: &str) -> Vec<String> {
+    let mut defined = Vec::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let name = entry.unwrap().file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b".") || !bytes.ends_with(b".patch") {
+            continue;
+        }
+        let patch = std::fs::read(directory.join(&name)).unwrap();
+        let mut changed: &[u8] = b"";
+        for line in patch.split(|byte| *byte == b'\n') {
+            if let Some(path) = line.strip_prefix(b"+++ b/") {
+                changed = path;
+            } else if line.starts_with(definition.as_bytes()) {
+                defined.push(String::from_utf8_lossy(changed).into_owned());
+            }
+        }
+    }
+    defined
+}
+
+/// Each mark the build reads the ENA driver's archive for is defined by a patch of the checkout:
+/// over every patch of `native/patches`, one added line opens with the definition of a constant
+/// of the mark's name, behind the header of the driver's file. The case reads the patches' text:
+/// it compiles no C and applies no hunk. A name in the build that no patch defines would read
+/// every install as one without the mark, an install built from this tree among them.
+#[test]
+fn one_patch_of_the_checkout_defines_each_mark_in_the_ena_driver_s_file() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    for mark in [
+        crate::metadata::ENA_STATISTICS_MARK,
+        crate::metadata::ENA_PROBE_MARK,
+    ] {
+        let definition = std::format!("+const char {mark}[] = ");
+        assert_eq!(
+            defining(&directory, &definition),
+            ["dpdk/drivers/net/ena/ena_ethdev.c"],
+            "{mark}"
+        );
+    }
+}
+
+/// The scan of the case above counts the patches the install applies and no other entry. Beside
+/// one patch that defines a name stand a copy of it under a name that opens with a dot, a copy
+/// whose name ends otherwise than in `.patch`, and a patch of another file that holds bytes that
+/// are no UTF-8: the scan reads the one definition. A scan that took each entry of the extension
+/// `patch` would count the hidden copy as a second definition, and one that read text would stop
+/// at the bytes that are none.
+#[test]
+fn the_scan_for_a_mark_s_definition_reads_the_patches_the_install_applies_as_bytes() {
+    let tree = Tree::new("mark-scan");
+    let patch = "+++ b/dpdk/driver.c\n+const char the_mark[] = \"1\";\n";
+    std::fs::write(tree.0.join("0001-mark.patch"), patch).unwrap();
+    std::fs::write(tree.0.join(".0001-mark.patch"), patch).unwrap();
+    std::fs::write(tree.0.join("0001-mark.patch.orig"), patch).unwrap();
+    std::fs::write(
+        tree.0.join("0002-other.patch"),
+        b"+++ b/other.c\n+\xff\xfe\n",
+    )
+    .unwrap();
+    assert_eq!(
+        defining(&tree.0, "+const char the_mark[] = "),
+        ["dpdk/driver.c"]
+    );
+}
+
 /// `json_strings` returns a scalar string as a singleton vector and preserves array order when reading a
 /// Cargo JSON message.
 #[cfg(not(spdk_sys_asan))]
@@ -7371,6 +7565,7 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     read.sort_unstable();
     let checked = [
         ("nm", "rte_bus_pci"),
+        ("nm", "rte_net_ena"),
         ("nm", "spdk_env_dpdk"),
         ("nm", "spdk_nvme"),
         ("objdump", "rte_net_ena"),
@@ -7386,8 +7581,10 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
 /// With `guarded`, each function returns for a null queue slot before reading through it.
 /// With `reported`, `ena_copy_customer_metrics` returns `-EINVAL` for a count other than 6, and
 /// `ena_xstats_get_by_id` returns 0 before reading `metrics` if the copy returns a nonzero value.
+/// The C text `marks` stands behind the functions in the object's source, for a case that has
+/// the driver define a mark of the patch set.
 #[cfg(not(spdk_sys_asan))]
-fn ena_archive(scratch: &Path, archive: &Path, guarded: bool, reported: bool) {
+fn ena_archive(scratch: &Path, archive: &Path, guarded: bool, reported: bool, marks: &str) {
     const SOURCE: &str = "\
 struct ring { void *info; void *refill; int configured; };
 struct data { void **rx_queues; void **tx_queues; };
@@ -7450,7 +7647,7 @@ int (*const ena_xstats_by_id)(struct dev *, const unsigned long *, unsigned long
 ";
     let (source, object) = (scratch.join("ena.c"), scratch.join("ena.o"));
     let made = scratch.join("ena.a");
-    std::fs::write(&source, SOURCE).unwrap();
+    std::fs::write(&source, std::format!("{SOURCE}{marks}")).unwrap();
     match std::fs::remove_file(&made) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             std::panic!("{}: {error}", made.display())
@@ -7484,7 +7681,7 @@ int (*const ena_xstats_by_id)(struct dev *, const unsigned long *, unsigned long
 fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_null_test() {
     let warm = Warm::new("ena-guard");
     let archive = warm.lib.join("librte_net_ena.a");
-    ena_archive(&warm.tree.0, &archive, false, true);
+    ena_archive(&warm.tree.0, &archive, false, true, "");
     let refused = warm.cargo(&["build"], "measured", None);
     assert!(
         !refused.passed,
@@ -7499,7 +7696,7 @@ fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_nu
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
-    ena_archive(&warm.tree.0, &archive, true, true);
+    ena_archive(&warm.tree.0, &archive, true, true, "");
     let built = warm.cargo(&["build"], "measured", None);
     assert!(
         built.passed,
@@ -7515,7 +7712,7 @@ fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_nu
 fn the_build_refuses_an_install_whose_ena_driver_returns_no_einval_from_its_metrics_copy() {
     let warm = Warm::new("ena-metrics");
     let archive = warm.lib.join("librte_net_ena.a");
-    ena_archive(&warm.tree.0, &archive, true, false);
+    ena_archive(&warm.tree.0, &archive, true, false, "");
     let refused = warm.cargo(&["build"], "measured", None);
     assert!(
         !refused.passed,
@@ -7534,7 +7731,7 @@ fn the_build_refuses_an_install_whose_ena_driver_returns_no_einval_from_its_metr
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
-    ena_archive(&warm.tree.0, &archive, true, true);
+    ena_archive(&warm.tree.0, &archive, true, true, "");
     let built = warm.cargo(&["build"], "measured", None);
     assert!(
         built.passed,

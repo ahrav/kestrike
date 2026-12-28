@@ -527,8 +527,10 @@ pub(crate) fn resolved<const N: usize>(
 /// read by ID allocate nothing. Each of `ids` is a statistic of the
 /// driver's own: with a basic statistic among them the library allocates
 /// a table of every statistic and, where a driver's statistic stands
-/// beside it, fills the table through the driver's other read, which
-/// counts the allowance counters as read behind a failed fetch.
+/// beside it, fills the table through the driver's read of every
+/// statistic, which in a driver without the statistics mark of the native
+/// install's patch set counts the allowance counters as read behind a
+/// failed fetch.
 fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     counted(|values| {
         // SAFETY: both arrays hold `N` entries.
@@ -536,13 +538,31 @@ fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     })
 }
 
-/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` leaves each allowance counter unwritten and out of its count, so a read of them gives `None`.
+/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error and writes no allowance counter, and the driver of an install without the eighth of them, which the build links as well, leaves each allowance counter unwritten and out of its count: a read of them gives `None` over both.
 pub(crate) fn counted<const N: usize>(
     read: impl FnOnce(&mut [u64; N]) -> c_int,
 ) -> Option<[u64; N]> {
     let mut values = [0; N];
     let n = read(&mut values);
     (usize::try_from(n) == Ok(N)).then_some(values)
+}
+
+/// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The line is a notice that the install lacks the patch and changes no read: the port reads its allowance counters over every driver the build links. The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
+pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
+    (!marked).then(|| {
+        format!(
+            "the linked ENA driver lacks {mark}: it predates the repair of its statistics reads; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    })
+}
+
+/// The line a start writes beside that of [`unmarked`] over a linked ENA driver that lacks the probe's mark `mark`, and `None` over one that defines it (`marked`). The driver's probe of the port's device has run by then, inside the environment's initialization, so the line says what the driver is and stops nothing.
+pub(crate) fn unreset(marked: bool, mark: &str) -> Option<String> {
+    (!marked).then(|| {
+        format!(
+            "the linked ENA driver lacks {mark}: it predates the repair of its probe, which on a failure may free memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    })
 }
 
 /// The values of the statistics `ids`, each by itself: absent where its ID was not found, and every one absent where `read` fails. `read` is given one whole array, in which an ID not found stands as the first ID found, so one call reads every ID found; it is not called where none was found.
@@ -630,6 +650,10 @@ impl<'e> EnaPort<'e> {
     /// function at the same address as `Function::open` judges it under
     /// `host`, and leases it from `registration`. Descriptors name arena
     /// memory only once the port starts.
+    ///
+    /// The attach writes no line of its own to the process's error stream.
+    /// What a start says of the linked driver once the port is attached is
+    /// its stage's to put where the start puts its native log: [`unmarked`].
     ///
     /// The judged open describes the host at one moment, and the port's
     /// stop proof rests on it. It takes the calling thread's mount table
@@ -903,7 +927,7 @@ impl<'e> EnaPort<'e> {
         })
     }
 
-    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
         each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
