@@ -808,13 +808,6 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
     assert_eq!(refusal(&sized(6, 3)), (vec!["client"], words.to_owned()));
 }
 
-/// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
-/// words, and one the plan's own arithmetic refuses with the plan's and with the keys that arithmetic was
-/// handed: a volume on which the layout's four checkpoint slots do not fit, a volume off the storage's unit, a
-/// key count whose entry cap passes its type, a volume whose warm guard
-/// passes the plan's limit and a key count whose slots alone pass it.
-/// Both refusals name the settings that reduce the charge. The guard refusal calls for multiple owners when the
-/// required settings exceed the guard limit.
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -853,42 +846,6 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         refusal(&countless),
         (vec!["keys_max", "object_bytes"], words)
     );
-    // The warm load's guard holds a bit for each object slot and each payload unit, in words of 64, and the
-    // plan's limit of 64 MiB holds 2^23 words.
-    let widest = ((1_u64 << 29) + 3_132) * IO_UNIT as u64;
-    let fits = Config {
-        volume_bytes: widest,
-        ..configured()
-    };
-    assert!(planned(&fits).is_ok());
-    let wide = Config {
-        volume_bytes: widest + IO_UNIT as u64,
-        ..configured()
-    };
-    let words = "the warm load's guard for 1088 object slots and 536869825 payload units passes its limit of \
-        67108864 bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a smaller \
-        `volume_bytes` the payload units, and a sizing that needs both as they are needs more than one owner; on \
-        one device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
-        unused";
-    assert_eq!(refusal(&wide), (sizing.clone(), words.to_owned()));
-    let crowded_slots = Config {
-        volume_bytes: 1 << 40,
-        keys_max: 600_000_000,
-        object_bytes: 1 << 10,
-        ..configured()
-    };
-    let (keys, words) = refusal(&crowded_slots);
-    assert_eq!(keys, sizing);
-    let slots = "the warm load's guard for 600000064 object slots and ";
-    let named = "a smaller `keys_max` lowers the slots";
-    assert!(words.starts_with(slots) && words.contains(named), "{words}");
-    let guard =
-        |payload| super::recovery(cpus(), 12, payload, 262_144).map(|limits| limits.input_bytes);
-    assert_eq!(guard((1 << 29) - 64), Ok(67_108_864 + 2 * 262_144));
-    let past = guard((1 << 29) - 63).expect_err("a word past the limit");
-    let words = "the warm load's guard for 12 object slots and 536870849 payload units passes its limit of \
-        67108864 bytes";
-    assert!(past.starts_with(words), "{past}");
     // Four million keys on 256 GiB charge the engine more than its budget of 256 MiB, which the storage's own
     // budget refuses. The charge asked is the storage's figure, so the case holds the budget's words up to it,
     // and behind them the plan's, which name the keys that lower the charge.
@@ -5235,7 +5192,7 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
     let limits = plan.storage.volume().recovery;
     assert_eq!(limits.input_bytes, 32_384 + 2 * 262_144);
     assert_eq!(limits.output_bytes, 2 * 262_144 * 24);
-    let small = super::recovery(cpus(), 12, 640, 262_144).expect("a guard under the limit");
+    let small = super::recovery(cpus(), 12, 640, 262_144).expect("a small guard");
     assert_eq!(small.input_bytes, 88 + 2 * 262_144);
     let pools = plan
         .dataplane()
@@ -5858,7 +5815,6 @@ fn a_wave_of_expiry_behind_the_suffixs_opening_refuses_no_miss_and_serves_no_exp
 const KIB: u64 = 1 << 10;
 const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
-const GUARD: &str = "the warm load's guard for ";
 const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
     (4 * KIB, 1_533_878),
     (64 * KIB, 1_533_878),
@@ -5868,6 +5824,7 @@ const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [7; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
 const START_COVERAGE_ENTRIES: usize = 3_670_015;
 const WARM_ATTACH_BYTES_AN_ENTRY: usize = 136;
+const DRIVE: u64 = 5_624_999_997_440;
 
 fn sized(volume_bytes: u64, object_bytes: u64, keys_max: u64) -> Result<Plan, Refused> {
     planned(&Config {
@@ -5879,7 +5836,7 @@ fn sized(volume_bytes: u64, object_bytes: u64, keys_max: u64) -> Result<Plan, Re
 }
 
 #[test]
-fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_guard_s() {
+fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_a_payload_past_two_tib() {
     for (object, keys) in OWNER_KEYS_AT_ONE_TIB {
         let (mut admitted, mut refused) = (3_u64, 1_u64 << 32);
         assert!(sized(TIB, object, admitted).is_ok(), "{object}");
@@ -5899,16 +5856,105 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard = |payload| super::recovery(cpus(), 1, payload, 262_144).is_ok();
-    assert!(guard(GUARD_PAYLOAD_UNITS) && !guard(GUARD_PAYLOAD_UNITS + 1));
+    let guard =
+        |payload| super::recovery(cpus(), 1, payload, 262_144).map(|limits| limits.input_bytes);
+    assert_eq!(guard(GUARD_PAYLOAD_UNITS), Ok((1 << 26) + 2 * 262_144));
+    assert_eq!(
+        guard(GUARD_PAYLOAD_UNITS + 1),
+        Ok((1 << 26) + 8 + 2 * 262_144)
+    );
     assert_eq!((GUARD_PAYLOAD_UNITS * IO_UNIT) as u64, 2 * TIB - 256 * KIB);
     for keys in (3..=4096).chain((13..29).map(|step| 1 << step)) {
-        let wide =
-            sized(2 * TIB + (1 << 30), 4 * KIB, keys).expect_err("a payload past the guard's");
-        assert!(wide.refusal.starts_with(GUARD), "{keys}: {}", wide.refusal);
+        let wide = sized(2 * TIB + (1 << 30), 4 * KIB, keys);
+        assert_eq!(wide.is_ok(), keys <= 1 << 20, "{keys}");
+        if let Err(past) = wide {
+            assert_eq!(past.keys, super::ENGINE, "{keys}");
+            assert!(past.refusal.starts_with(ENGINE), "{keys}: {}", past.refusal);
+        }
     }
     let owners = OWNER_KEYS_AT_ONE_TIB.map(|(_, keys)| 10_000_000_u64.div_ceil(keys));
     assert_eq!(owners, OWNERS_OF_TEN_MILLION_KEYS);
+}
+
+#[test]
+fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_three_times() {
+    let keyed = |volume_bytes, keys_max, engine_bytes| {
+        planned(&Config {
+            volume_bytes,
+            keys_max,
+            object_bytes: KIB,
+            engine_bytes,
+            ..configured()
+        })
+    };
+    let unit = IO_UNIT as u64;
+    assert_eq!(DRIVE, 5_625_000_000_000 / unit * unit);
+    let (mut admitted, mut refused) = (3_u64, 1_u64 << 32);
+    while refused - admitted > 1 {
+        let middle = admitted + (refused - admitted) / 2;
+        match keyed(DRIVE, middle, ENGINE_BYTES) {
+            Ok(_) => admitted = middle,
+            Err(_) => refused = middle,
+        }
+    }
+    assert!((4..1_533_878).contains(&admitted), "{admitted}");
+    let past = keyed(DRIVE, admitted + 1, ENGINE_BYTES).expect_err("one key more");
+    assert_eq!(past.keys, super::ENGINE);
+    let asked = (past.refusal.strip_prefix(ENGINE))
+        .and_then(|rest| rest.strip_prefix("used: 0, requested: "))
+        .and_then(|rest| rest.split_once(' '))
+        .and_then(|(least, _)| least.parse::<u64>().ok());
+    let least = asked.expect("the refusal states the charge it asked");
+    assert!(keyed(DRIVE, admitted + 1, least).is_ok(), "{least}");
+    let under = keyed(DRIVE, admitted + 1, least - 1).expect_err("one byte under the charge");
+    assert_eq!(under.keys, super::ENGINE);
+
+    let narrow = keyed(64 << 30, 8_000_000, 2 << 30).expect("64 GiB plan");
+    let wide = keyed(DRIVE, 8_000_000, 2 << 30).expect("the drive plans");
+    let layout = wide.layout();
+    assert_eq!(layout, narrow.layout());
+    assert_eq!((layout.entries, layout.units), (8_000_064, 796_896));
+    let payload = |volume: u64| volume / unit - layout.units;
+    assert_eq!(
+        (payload(64 << 30), payload(DRIVE)),
+        (15_980_320, 1_372_494_119)
+    );
+    assert_eq!(
+        (8_000_064 / 64, 15_980_320_u64.div_ceil(64)),
+        (125_001, 249_693)
+    );
+    assert_eq!(1_372_494_119_u64.div_ceil(64), 21_445_221);
+    let bits = [(125_001 + 249_693) * 8, (125_001 + 21_445_221) * 8];
+    assert_eq!(bits, [2_997_552, 172_561_776]);
+    let input = |plan: &Plan| plan.storage.volume().recovery.input_bytes;
+    assert_eq!(
+        [input(&narrow), input(&wide)],
+        bits.map(|bits| bits + 2 * 262_144)
+    );
+    let grown = bits[1] - bits[0];
+    assert_eq!(
+        wide.allowance() - narrow.allowance(),
+        3 * grown + 3 * grown / 32
+    );
+    assert_eq!(wide.headroom(), narrow.headroom());
+
+    let short = keyed(DRIVE, 82_000_000, 8 << 30).expect_err("an engine budget of 8 GiB");
+    assert_eq!(short.keys, super::ENGINE);
+    let full = keyed(DRIVE, 82_000_000, 16 << 30).expect("the drive plans at 82 million keys");
+    let entries = 82_000_064_usize;
+    assert_eq!(
+        (full.layout().entries as usize, full.layout().units),
+        (entries, 8_016_408)
+    );
+    assert_eq!((DRIVE / unit - 8_016_408).div_ceil(64), 21_332_416);
+    let guard = (entries / 64 + 21_332_416) * 8;
+    assert_eq!(input(&full), guard + 2 * 262_144);
+    let start = 353 * entries + 3 * guard..=375 * entries + (1 << 29) + 3 * guard + 3 * guard / 32;
+    assert!(start.contains(&full.allowance()), "{}", full.allowance());
+    let pass = 188 * entries..=200 * entries + (1 << 20);
+    assert!(pass.contains(&full.headroom()), "{}", full.headroom());
+    let sum = (16 << 30) + (full.allowance() + full.headroom()) as u64;
+    assert_eq!(full.budgets(), sum);
 }
 
 #[test]
@@ -6132,6 +6178,48 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
 }
 
 #[test]
+fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows_with_it() {
+    let keyed = |volume_bytes, keys_max, engine_bytes| {
+        planned(&Config {
+            volume_bytes,
+            keys_max,
+            object_bytes: KIB,
+            engine_bytes,
+            ..configured()
+        })
+    };
+    let grown = 73 << 20;
+    let rows = [
+        (8_u64 << 30, 1_834_172, ENGINE_BYTES, false),
+        (64 << 30, 8_000_000, 2 << 30, true),
+    ];
+    for (bytes, keys, engine, past) in rows {
+        let plan = keyed(bytes, keys, engine).expect("the sizing plans");
+        let layout = plan.layout();
+        let volume = plan.storage.volume();
+        let payload = bytes as usize / IO_UNIT - layout.units as usize;
+        let guard = volume.recovery.input_bytes;
+        let mut side = EngineBudget::new(usize::MAX);
+        CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+        let arena = plan.dataplane().arena.validate();
+        let backing = arena.expect("the arena validates").charge();
+        assert!(backing >= 19 * (2 << 20), "{backing}");
+        let terms = |backing| {
+            let fixed = (side.used(), backing);
+            super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
+        };
+        assert_eq!(plan.allowance(), terms(backing).max(BUDGET), "{keys}");
+        assert_eq!(BUDGET < terms(backing), past, "{keys}");
+        assert_eq!(
+            terms(backing + grown) - terms(backing),
+            grown + grown / 32,
+            "{keys}"
+        );
+        assert!(BUDGET < terms(backing + grown), "{keys}");
+    }
+}
+
+#[test]
 fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_the_engine_budget_and_none_of_one_more()
  {
     let largest = [
@@ -6191,7 +6279,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
             "{volume} {object}: {room} bytes beside {sum}"
         );
         let at_the_limit = BUDGET.checked_sub(sum - 2 * guard + 2 * (1 << 26));
-        at_the_limit.expect("the terms fit with both guards at the plan's limit");
+        at_the_limit.expect("the terms fit with both guards at 64 MiB");
         let four = BUDGET.checked_sub(sum - read + chained);
         four.expect("the terms fit with four suffixes behind one cut over the region");
     }

@@ -24,12 +24,12 @@
 //!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a value that
 //!   passes its type, under the entry cap's two keys, the key count's or the
 //!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
-//!   for; a warm load's guard above the plan's own limit and a sizing that keeps no object at rest, under the
+//!   for; a warm load's guard that passes its type and a sizing that keeps no object at rest, under the
 //!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
 //!   largest command; and, under the clients' key, a client count the write share of the command table does
 //!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
-//!   refusals at the engine budget or guard limit name the configuration keys that lower the charge.
+//!   refusal at the engine budget names the three sizing keys and `engine_bytes`.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -227,8 +227,6 @@ const CHANGES_A_KEY: u64 = 4;
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
-/// The widest guard a warm load's input holds, in bytes.
-const GUARD_LIMIT: usize = 1 << 26;
 const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grows with the entry \
     cap, `keys_max` and the spare slots, and with the units of `volume_bytes`, so fewer keys or a \
     smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner or a \
@@ -426,10 +424,6 @@ fn warm_windows(buffer_bytes: u32) -> usize {
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
 /// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
 /// each payload unit in words of 64.
-///
-/// # Errors
-///
-/// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the keys that lower each.
 fn recovery(
     cpus: CpuSet,
     slots: usize,
@@ -437,15 +431,10 @@ fn recovery(
     buffer_bytes: u32,
 ) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
-        .and_then(|words| words.checked_mul(8))
-        .filter(|&guard| guard <= GUARD_LIMIT);
+        .and_then(|words| words.checked_mul(8));
     let guard = guard.ok_or_else(|| {
         format!(
-            "the warm load's guard for {slots} object slots and {payload} payload units passes its limit of \
-             {GUARD_LIMIT} bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a \
-             smaller `volume_bytes` the payload units, and a sizing that needs both as they are needs more than \
-             one owner; on one device a `volume_bytes` below the device's size is admitted, and the rest of the \
-             device then stays unused"
+            "the warm load's guard for {slots} object slots and {payload} payload units passes its type"
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
@@ -727,7 +716,7 @@ impl Plan {
     ///   volume's key for a value that passes its type, which no value does on the 64-bit targets the storage
     ///   builds for.
     /// - The sizing keys for a layout of four checkpoint slots that the records' rule for a created volume
-    ///   refuses on the configuration's volume; for a warm load's guard above the plan's limit, in the plan's
+    ///   refuses on the configuration's volume; for a warm load's guard that passes its type, in the plan's
     ///   words; for a storage configuration with its maintenance watermarks that its constructor refuses, a
     ///   structural floor above the placeable ceiling and a free-slot floor that leaves no slot among them; for
     ///   a sizing that keeps no object of the largest size its storage places at rest, in the plan's words; and
