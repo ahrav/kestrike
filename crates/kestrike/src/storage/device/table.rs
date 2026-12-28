@@ -445,6 +445,9 @@ struct Record<'a> {
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
 ///     }
+///     fn ring(&mut self) -> u32 {
+///         0
+///     }
 /// }
 ///
 /// let pools = [
@@ -1710,6 +1713,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
             self.disk.service();
+        }
+    }
+
+    pub fn ring_disk(&mut self) -> u32 {
+        match custody::reaches_driver(self.admission) {
+            true => self.disk.ring(),
+            false => 0,
         }
     }
 

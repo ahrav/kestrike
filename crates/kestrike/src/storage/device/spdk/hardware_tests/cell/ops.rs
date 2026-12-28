@@ -1617,6 +1617,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             true => self.progress(ended),
             false => self.advance(ended),
         }
+        self.volume.ring();
         self.reclaim();
         if !self.planned {
             let _ = self.storage.certify(&mut budget());
