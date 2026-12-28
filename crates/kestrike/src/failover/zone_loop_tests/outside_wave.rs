@@ -1505,3 +1505,26 @@ fn outside_a_wave_goes_on_once_the_directory_reads_the_lost_host_retired() {
     let restarts = restarts_behind_a_takeover(true);
     assert!(restarts > 0, "no restart behind the last takeover");
 }
+
+#[test]
+fn outside_wave_bare_rollback_sweep() {
+    let times = times_of_env();
+    for hosts in numbers_of("WAVE_HOSTS", "8") {
+        let whole = whole_of(hosts, times);
+        let mut refusals: Vec<usize> = Vec::new();
+        for at in 0..whole - 1 {
+            let mut day = standing_with(hosts, times);
+            forward(&mut day, at, "any");
+            let back = order_back(&mut day, &[1, 0], "no hold");
+            assert!(back.accepted, "tick {at}");
+            refusals.push(back.refused);
+        }
+        let busy = refusals.iter().filter(|&&refused| refused > 0).count();
+        println!(
+            "BARE hosts {hosts} cap {} ticks {} the first rollback reads busy at {busy}, refusals {:?}",
+            times.cap,
+            whole - 1,
+            counted(refusals.iter().copied()),
+        );
+    }
+}
