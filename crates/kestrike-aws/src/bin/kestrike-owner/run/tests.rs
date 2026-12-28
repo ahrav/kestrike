@@ -43,8 +43,8 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
-    Cause, DataplaneError, Ended, EnvError, Held, PortError, RegistrationError, RegistrationStep,
-    ReleaseReport, ReleaseStage, StartError,
+    Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PortError,
+    RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage, StartError,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
@@ -1514,6 +1514,26 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     assert_eq!(
         read(Some(claim)),
         "released Failed: the dataplane did not start: CallerClaim(\"no mark\")"
+    );
+    let area = OpenRoad::ContiguousMemory { bytes: 128 << 20 };
+    let roads = OpenRoads(area, Some(OpenRoad::SoftOffline));
+    let words = "no IOMMU pins a huge page here, and the kernel may move one that a device addresses: \
+                 CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
+                 host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let movable = Ended {
+        body: Err(StartError::Dma(DmaObserved {
+            guest_iommu: Some(false),
+            vfio_no_iommu: Some(true),
+            movable: Some(roads),
+        })),
+        release: whole(&[]),
+    };
+    assert_eq!(
+        read(Some(movable)),
+        format!(
+            "released Failed: the dataplane did not start: Dma(DmaObserved {{ guest_iommu: Some(false), \
+             vfio_no_iommu: Some(true), movable: Some({words}) }})"
+        )
     );
     let down = [
         PortBack,
