@@ -67,6 +67,8 @@ mod second_store_tests;
 #[cfg(test)]
 mod shared_store_tests;
 #[cfg(test)]
+pub(crate) use shared_store_tests::week;
+#[cfg(test)]
 mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
@@ -97,7 +99,8 @@ pub(crate) use receipt::digested;
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
 pub(crate) use store::{
-    gated_client, planted, recorded_tenure_authority, tenancy, tenure_authority,
+    WEEK_NAMESPACE, gated_client, planted, recorded_tenure_authority, tenancy, tenure_authority,
+    week_laid, week_read,
 };
 
 #[cfg(any(test, feature = "measure"))]

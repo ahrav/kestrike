@@ -3260,3 +3260,78 @@ fn labelled(dir: HeldDir, owner: u32, first: bool) -> Result<VolumeLabel, Unopen
     }
     Ok(label)
 }
+
+#[cfg(test)]
+pub(crate) const WEEK_NAMESPACE: Namespace = NAMESPACE;
+
+/// Lays each key's versions, oldest first, as the versions of its record file behind those that stand, and reads
+/// each shard record and coverage page through the store's client, whose watermark log then holds their marks.
+///
+/// # Errors
+///
+/// The refusal of the client's open or of one of its reads.
+#[cfg(test)]
+pub(crate) fn week_laid(lock: &OwnerLock, history: &[(Key, Vec<Vec<u8>>)]) -> Result<(), String> {
+    gated_client(lock).map(drop)?;
+    let (dir, owner) = store_dir(lock)?;
+    let mut store = LocalStore::over(dir, owner).map_err(|error| error.to_string())?;
+    for (key, versions) in history {
+        let mut held = store.read(key).unwrap().map(|item| item.version);
+        let stand = held.map_or(0, |version| version.get() as usize);
+        for value in &versions[stand..] {
+            let value = value.clone();
+            let write = match held {
+                None => Write::Create(value),
+                Some(expect) => Write::Exact { expect, value },
+            };
+            match store.write(key, &write) {
+                Outcome::Committed(version) => held = Some(version),
+                other => return Err(format!("{key:?}: {other:?}")),
+            }
+        }
+    }
+    drop(store);
+    week_read(lock, history.iter().map(|(key, _)| *key)).map(drop)
+}
+
+/// The records of `keys` as the store's client reads them behind its own open: the shard record and the coverage
+/// pages through the typed reads that hold each to its mark, and every other record as its file holds it.
+#[cfg(test)]
+pub(crate) fn week_read(
+    lock: &OwnerLock,
+    keys: impl IntoIterator<Item = Key>,
+) -> Result<Vec<(Key, Vec<u8>)>, String> {
+    use crate::failover::records::{CoveragePage, Record};
+    let mut read = Vec::new();
+    let mut others = Vec::new();
+    {
+        let (mut client, _) = gated_client(lock)?;
+        for key in keys {
+            let failed = |error: StoreError| format!("{key:?}: {error:?}");
+            let value = match key {
+                Key::Shard(_) => client
+                    .read::<ShardRecord>(key)
+                    .map_err(failed)?
+                    .value()
+                    .encode(),
+                Key::Page(..) => client
+                    .read::<CoveragePage>(key)
+                    .map_err(failed)?
+                    .value()
+                    .encode(),
+                _ => {
+                    others.push(key);
+                    continue;
+                }
+            };
+            read.push((key, value));
+        }
+    }
+    let (dir, owner) = store_dir(lock)?;
+    let mut store = LocalStore::over(dir, owner).map_err(|error| error.to_string())?;
+    for key in others {
+        let item = store.read(&key).unwrap().ok_or("an absent record")?;
+        read.push((key, item.value));
+    }
+    Ok(read)
+}

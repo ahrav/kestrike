@@ -4505,3 +4505,6 @@ fn a_tenure_cut_past_two_to_the_32_less_one_restarts_and_is_taken_over_with_each
 mod replacement_tests;
 
 pub(crate) use replacement_tests::single_reach_replacements;
+
+#[path = "duties_put_back_tests.rs"]
+mod put_back;

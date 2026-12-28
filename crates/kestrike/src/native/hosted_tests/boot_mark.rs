@@ -494,3 +494,56 @@ fn a_start_whose_mark_is_not_lifted_ends_at_one_and_names_the_reboot() {
         assert_eq!(held_at(&site.entry()), laid(), "the mark stands");
     });
 }
+
+const PUT_BACK: &str = "native::hosted_tests::boot_mark::a_copy_of_the_directories_put_back_behind_an_unproven_stop_admits_no_start_in_that_boot";
+
+/// A start whose stop is not proved leaves its mark, and the boot's next start is refused. A copy of both
+/// directories from ahead of that start, put back in the same boot, admits no start either.
+#[test]
+fn a_copy_of_the_directories_put_back_behind_an_unproven_stop_admits_no_start_in_that_boot() {
+    crate::exact_child::run(PUT_BACK, DEADLINE, || {
+        let site = Site::new();
+        let words = &site.client.start;
+        // The directory at `dir` made anew with `files`: the first start's held release keeps the lock of the
+        // directory it opened for this process's life, where on a host that process has ended by then.
+        let anew = |dir: &Path, files: &[(String, Vec<u8>)], ended: &str| {
+            std::fs::rename(dir, dir.with_extension(ended)).unwrap();
+            let mut private = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private.create(dir).unwrap();
+            for (name, bytes) in files {
+                staged_record(&dir.join(name), bytes);
+            }
+        };
+        let dirs = [&site.client.bound, &words.state];
+        let copy = dirs.map(|dir| kept_files(dir));
+        let stop = Plant::Refuse(ReleaseStage::PortStop);
+        let ran = started(&site, words, Some(stop), Vec::new());
+        assert_eq!(
+            (ran.status, held_at(&site.entry())),
+            (1, laid()),
+            "the premise"
+        );
+
+        let left = dirs.map(|dir| kept_files(dir));
+        anew(dirs[0], &left[0], "ended");
+        anew(dirs[1], &copy[1], "ended");
+        let marked = started(&site, words, None, Vec::new());
+        let refusal = (marked.status, marked.stages, &marked.heard);
+        let by_the_mark = (1, (0, 0), &vec![CURRENT_LINE.to_owned()]);
+        assert_eq!(
+            refusal, by_the_mark,
+            "the control: the mark refuses the boot's next start"
+        );
+
+        anew(dirs[0], &copy[0], "marked");
+        anew(dirs[1], &copy[1], "marked");
+        let behind = started(&site, words, None, Vec::new());
+        assert_eq!(
+            (behind.status, behind.stages, &behind.heard),
+            (1, (0, 0), &vec![CURRENT_LINE.to_owned()]),
+            "a start in the boot of an unproven stop, behind a copy put back: {:?}",
+            behind.said
+        );
+    });
+}

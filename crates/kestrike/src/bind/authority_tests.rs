@@ -8169,3 +8169,16 @@ fn an_unread_overflow_user_id_refuses_ahead_of_the_type_rule_in_both_checks() {
          overflow user ID file, then with an ID no file carries"
     );
 }
+
+pub(crate) fn seeded_record() -> LocalRecord {
+    record()
+}
+
+/// An empty private state directory in a directory of its own.
+pub(crate) fn scratch_state() -> PathBuf {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(owner), "s", 0o700).join("s");
+    super::prepare_state_dir(&state, owner).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    state
+}

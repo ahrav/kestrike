@@ -5907,3 +5907,6 @@ fn a_second_store_over_a_single_reach_device_is_refused_at_every_run() {
     remove(&state);
     remove(&other_state);
 }
+
+#[path = "state_week_reach_tests.rs"]
+mod week;

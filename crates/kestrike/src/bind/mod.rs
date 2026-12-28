@@ -483,6 +483,8 @@ mod route_step_lock_tests;
 mod shown_ids_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
+#[cfg(test)]
+mod state_week_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;

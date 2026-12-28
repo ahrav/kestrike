@@ -2492,6 +2492,92 @@ mod tests {
     use kestrike::bind::{DeviceState, LockOwnerRefusal, Mappings};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
+    /// The lines and the status of each end an ordinary week of the state directory gives a bind and a release.
+    #[test]
+    fn week_lines_and_statuses() {
+        let full = |errno| io::Error::from_raw_os_error(errno);
+        let on_vfio = || DeviceState {
+            bdf: "0000:00:1f.0".into(),
+            driver: Some("nvme".into()),
+            driver_override: None,
+        };
+        let mut ended = Vec::new();
+        for errno in [libc::ENOSPC, libc::EROFS, libc::EIO] {
+            ended.push(BindError::Step {
+                step: "mappings",
+                error: Some(full(errno)),
+                state: on_vfio(),
+            });
+            ended.push(BindError::Lock(full(errno)));
+        }
+        ended.push(BindError::Identity(IdentityError::NotFound));
+        ended.push(BindError::EarlierRecord(EarlierRecord::ThisBoot));
+        ended.push(BindError::Mappings(MappingsError::Boot));
+        ended.push(BindError::EarlierBoot(EarlierBoot::Device {
+            bdf: "0000:00:1f.0".into(),
+            kernel: "nvme",
+            recorded: "nvme".into(),
+            pci: Some((0x1d0f, 0x8061)),
+            driver: Some(Some("vfio-pci".into())),
+        }));
+        for (word, arguments) in [
+            ("the unit's bind", bind_request(&["--earlier-boot"])),
+            ("a bind", bind_request(&[])),
+            ("a release", release_request(&[])),
+        ] {
+            ended.push(already_bound(&arguments));
+            for error in &ended {
+                let lines = bind_lines(error, &arguments, None).join(" // ");
+                let status = exit_status(&Err(clone_of(error)), &arguments);
+                println!("ROW|{word}|status {status}|{lines}");
+            }
+            ended.pop();
+        }
+    }
+
+    /// A bind over an earlier boot's record that finds no room for its own record made no driver write and leaves
+    /// that record, and the same command passes once room is back: the unit starts it again.
+    #[test]
+    fn a_full_file_system_at_the_unit_s_bind_ends_with_the_status_of_a_retry() {
+        let full = BindError::Step {
+            step: "mappings",
+            error: Some(io::Error::from_raw_os_error(libc::ENOSPC)),
+            state: DeviceState {
+                bdf: "0000:00:1f.0".into(),
+                driver: Some("nvme".into()),
+                driver_override: None,
+            },
+        };
+        let arguments = bind_request(&["--earlier-boot"]);
+        assert_eq!(exit_status(&Err(full), &arguments), AGAIN);
+    }
+
+    fn clone_of(error: &BindError) -> BindError {
+        match error {
+            BindError::Step { step, error, state } => BindError::Step {
+                step,
+                error: error
+                    .as_ref()
+                    .map(|error| io::Error::from_raw_os_error(error.raw_os_error().unwrap())),
+                state: state.clone(),
+            },
+            BindError::Lock(error) => {
+                BindError::Lock(io::Error::from_raw_os_error(error.raw_os_error().unwrap()))
+            }
+            BindError::Identity(_) => BindError::Identity(IdentityError::NotFound),
+            BindError::EarlierRecord(unmet) => BindError::EarlierRecord(*unmet),
+            BindError::Mappings(_) => BindError::Mappings(MappingsError::Boot),
+            BindError::EarlierBoot(_) => BindError::EarlierBoot(EarlierBoot::BootId),
+            BindError::AlreadyBound {
+                state_dir,
+                requested_volume,
+            } => BindError::AlreadyBound {
+                state_dir: state_dir.clone(),
+                requested_volume: requested_volume.clone(),
+            },
+            other => panic!("{other}"),
+        }
+    }
 
     #[test]
     fn a_bind_that_names_no_eni_opens_no_metadata_session() {

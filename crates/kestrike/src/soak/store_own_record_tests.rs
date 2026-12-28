@@ -338,3 +338,43 @@ fn owner() -> u32 {
     use std::os::unix::fs::MetadataExt;
     fs::metadata("/proc/self").unwrap().uid()
 }
+
+/// The file store of a lab owner, over its client of the test build: a copy of the directory put back behind a
+/// later bump opens with no regression told, and the next bump is acknowledged at the epoch of a session that the
+/// store acknowledged before.
+#[test]
+fn week_file_store_put_back() {
+    let (state, mut lock) = ran_once("week-file-store");
+    let bumped = |lock: &mut Held| {
+        let nvme = crate::soak::shared_store_tests::week_binding();
+        open(lock, &nvme).map(|opened| opened.session.get())
+    };
+    let store = state.join(STORE_DIR);
+    let files = |store: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+        let entries = std::fs::read_dir(store).unwrap();
+        entries
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect()
+    };
+    let copy = files(&store);
+    let first = bumped(&mut lock).unwrap();
+    for (path, _) in files(&store) {
+        std::fs::remove_file(path).unwrap();
+    }
+    for (path, bytes) in &copy {
+        super::tests::staged(path, bytes);
+    }
+    let opened = gated_client(&lock).map(drop);
+    println!("ROW|file store, the directory put back|the client's open|{opened:?}");
+    let again = bumped(&mut lock);
+    println!(
+        "ROW|file store, the directory put back|session before {first:#x}, session behind it {again:#x?}"
+    );
+    drop(lock);
+    crate::soak::store::tests::remove(&state);
+    assert_ne!(again, Ok(first), "one session is acknowledged twice");
+}

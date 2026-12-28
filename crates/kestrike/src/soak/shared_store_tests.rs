@@ -720,3 +720,10 @@ fn a_store_restored_from_an_older_copy_is_refused_until_the_copy_behind_its_last
     drop(lock);
     remove(&state);
 }
+
+#[path = "state_week_tests.rs"]
+pub(crate) mod week;
+
+pub(super) fn week_binding() -> NvmeBinding {
+    shared()
+}
