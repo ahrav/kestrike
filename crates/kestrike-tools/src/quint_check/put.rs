@@ -8,11 +8,12 @@ use crate::json::Integer;
 pub const BOUND: &str = "10";
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 16] = [
+const WITNESSES: [&str; 20] = [
     "witnessPublished", "witnessOutOfOrder", "witnessDuplicate", "witnessConflictEnded", "witnessConflictDraining",
     "witnessCancelAtAuthority", "witnessCancelDraining", "witnessDrained", "witnessDeviceErrorDraining",
     "witnessDeviceErrorEnded", "witnessRevokedAtData", "witnessRevokedAtCompletion", "witnessSuccessorBesideOldWrite",
     "witnessLateTerminalAfterSuccessor", "witnessSuccessorFailed", "witnessRevokedBehindBase",
+    "witnessHeaderTerminalFirst", "witnessHeaderAtCheck", "witnessRefutedDraining", "witnessRefutedBehindWritten",
 ];
 
 macro_rules! ready {
@@ -32,6 +33,18 @@ macro_rules! written {
     };
 }
 pub(crate) use written;
+
+/// Before the supplied actions run, both fragments have credit and owe checks, and payload ranges 1 and 2 are submitted.
+macro_rules! lent {
+    ($($action:expr),* $(,)?) => {
+        &["begin", "prepare", "lend(0)", "lend(1)", $($action),*]
+    };
+}
+pub(crate) use lent;
+
+const HEADER_OWED: forms::Mutation = ("else if (whole and owing(st.owed)) {", "else if (false) {");
+const REFUTED: &str =
+    r#"{...st, refuted: true, stage: ending(st.ws), ev: event("check", i, ok, "Refuted", 0)}"#;
 
 pub const SUCCESSOR: &[&str] = written!["invalidate", "sbegin", "sterminal(true)"];
 #[rustfmt::skip]
@@ -61,7 +74,7 @@ const BESIDE: [(&str, &[&str], &str); 2] = [
 
 /// Each recipe exposes a violation of the named invariant after the model edit.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 7] = [
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 11] = [
     ("PublishedComplete-missing-range", "PublishedComplete", ready!["terminal(0, true)"], (
         r#"val complete = RANGES.forall(x => ws.get(x) == "written")"#,
         r#"val complete = ws.get(0) == "written""#,
@@ -86,6 +99,17 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 7] = [
     ("SuccessorIsolated", "SuccessorIsolated", ready!["invalidate", "sbegin"], (
         r#"st' = {...st, succ: "writing", ev: event("sbegin", 0, true, "ACK", 1)}"#,
         r#"st' = {...st, succ: "published", published: 2, ev: event("sbegin", 0, true, "ACK", 1)}"#,
+    )),
+    ("HeaderLast-check-owed", "HeaderLast", &["begin", "prepare", "lend(0)", "data(1)"], HEADER_OWED),
+    ("PublishedComplete-check-owed", "PublishedComplete", &[
+        "begin", "prepare", "lend(0)", "data(1)", "terminal(1, true)", "terminal(2, true)", "terminal(0, true)",
+    ], HEADER_OWED),
+    ("PublishedComplete-refuted", "PublishedComplete", lent![
+        "check(0, false)", "check(1, true)", "terminal(1, true)", "terminal(2, true)", "terminal(0, true)",
+    ], (REFUTED, r#"{...st, refuted: true, owed: owed, ev: event("check", i, ok, "", 0)}"#)),
+    ("WriteCustody-refuted", "WriteCustody", lent!["check(0, false)"], (
+        REFUTED,
+        r#"{...st, refuted: true, stage: "ended", ev: event("check", i, ok, "Refuted", 0)}"#,
     )),
 ];
 

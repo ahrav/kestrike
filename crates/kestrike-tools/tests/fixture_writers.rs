@@ -407,7 +407,7 @@ const WRITERS: [Writer; 29] = [
     Writer {
         tool: "put_fixtures",
         style: Style::Record,
-        count: 19,
+        count: 25,
         recipes: &[
             "published",
             "out_of_order",
@@ -425,6 +425,12 @@ const WRITERS: [Writer; 29] = [
             "revoked_at_completion",
             "revoked_behind_base",
             "revoked_behind_base_failed",
+            "lent_checked_ahead",
+            "lent_published",
+            "lent_refuted_draining",
+            "lent_refuted_behind_written",
+            "lent_refuted_ended",
+            "lent_failed_payload",
         ],
         model: "put",
         fixtures: "crates/kestrike/src/net/put_replay_fixtures",
