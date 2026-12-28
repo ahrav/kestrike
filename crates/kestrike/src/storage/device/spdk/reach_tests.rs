@@ -3747,11 +3747,16 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
                 volume.report().metadata_submitted
             ),
             (
-                vec![0, crate::storage::IO_UNIT as u64],
+                vec![
+                    0,
+                    crate::storage::IO_UNIT as u64,
+                    0,
+                    crate::storage::IO_UNIT as u64
+                ],
                 MetadataOutcome::Unformatted,
-                2
+                4
             ),
-            "behind the applied probe of slot A the bootstrap reads slot B's root block and ends its two probes unformatted"
+            "behind the applied probe of slot A the bootstrap reads slot B's root block, reads each slot a second time and ends unformatted"
         );
         assert!(!storage.is_closed(), "the open is not held");
     });
@@ -3823,11 +3828,16 @@ fn an_overdue_bootstrap_read_the_second_native_poll_reaps_applies_at_the_next_ti
                 storage.is_closed()
             ),
             (
-                vec![0, crate::storage::IO_UNIT as u64],
+                vec![
+                    0,
+                    crate::storage::IO_UNIT as u64,
+                    0,
+                    crate::storage::IO_UNIT as u64
+                ],
                 MetadataOutcome::Unformatted,
                 false
             ),
-            "behind the applied probe of slot A the bootstrap reads slot B's root block and ends its two probes unformatted"
+            "behind the applied probe of slot A the bootstrap reads slot B's root block, reads each slot a second time and ends unformatted"
         );
     });
 }

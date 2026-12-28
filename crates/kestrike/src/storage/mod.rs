@@ -283,8 +283,10 @@
 //!   validity. The `expire` module states the rules.
 //! - [`Storage::maintain`] runs the persistent cycle Fills, Certify,
 //!   Reclaim, Expiry, Headroom (fill service, one certification call, slot
-//!   service, one expiry step and one headroom decision), each under a
-//!   persistent cursor that advances after its unit, behind a root gate
+//!   service, one expiry step and one or more headroom steps; the last three
+//!   do nothing while an attach is unfinished, and no headroom step runs
+//!   behind an expiry step of the same call that removed a resident), each
+//!   under a persistent cursor that advances after its unit, behind a root gate
 //!   distinct from the grace maintenance and close gates; busy inner gates
 //!   are counted and skipped. It reports the bytes of the full extents
 //!   Reclaim returned and the storage I/O the call debited, which is zero. It refuses below a minimum derived
@@ -726,6 +728,8 @@ mod config_reserve_fit_tests;
 mod coverage_advance_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_hull_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod coverage_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fill_close_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1293,6 +1297,10 @@ pub(crate) use recovery::checkpoint::{
     KEPT_VERSION as CHECKPOINT_KEPT_VERSION, KEYED_VERSION as CHECKPOINT_KEYED_VERSION,
     LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
     WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
+};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta::{
+    PAYLOAD_BLOCKS as SUFFIX_PAYLOAD_BLOCKS, payload_cap as suffix_payload_cap, room as delta_room,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};

@@ -1,7 +1,7 @@
 //! Whether `status` is canonical for `kind`. GET's ERROR carries a GET status, PUT ERROR any
 //! status, both CANCEL kinds `Cancelled` or `TimedOut`, and every other kind zero.
 //!
-//! The base frame of each of the 29 kinds is the first committed version 3 vector of that kind
+//! The base frame of each of the 29 kinds is the first committed version 4 vector of that kind
 //! (`fuzz/corpus/frame`), which parses as it stands. The first two tests set the status field of every base to
 //! every value from 0 through 29 and to `u16::MAX`, and the third to every value from 29 through `u16::MAX`.
 //! Each leaves every other field canonical and compares what the frame code accepts with `listed`, a table

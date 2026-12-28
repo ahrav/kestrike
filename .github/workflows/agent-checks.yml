@@ -390,9 +390,16 @@ jobs:
     timeout-minutes: 445
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
-      # The AArch64 host keeps its native install; the portable install is
-      # x86-64 only.
-      SPDK_PKG_CONFIG_PATH: /usr/local/lib/pkgconfig
+      # The operator of this job's runner makes the install at PREFIX,
+      # `/opt/spdk-v25.05.1-aarch64`. Where root owns `/opt`, root runs
+      # `mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`; that
+      # user runs `crates/spdk-sys/native/install.sh build PREFIX`, which
+      # writes the record `PREFIX/share/spdk-sys/build.txt`. The operator then
+      # makes the install read-only for the account that runs jobs. A change
+      # that takes `false &&` from the condition of `isa-aarch64` first shows
+      # that record on this job's runner, with a `Patches:` line that holds
+      # the digest of the tree's patch set.
+      SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-aarch64/lib/pkgconfig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -775,9 +782,16 @@ jobs:
     timeout-minutes: 75
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
-      # The AArch64 host keeps its native install; the portable install is
-      # x86-64 only.
-      SPDK_PKG_CONFIG_PATH: /usr/local/lib/pkgconfig
+      # The operator of this job's runner makes the install at PREFIX,
+      # `/opt/spdk-v25.05.1-aarch64`. Where root owns `/opt`, root runs
+      # `mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`; that
+      # user runs `crates/spdk-sys/native/install.sh build PREFIX`, which
+      # writes the record `PREFIX/share/spdk-sys/build.txt`. The operator then
+      # makes the install read-only for the account that runs jobs. A change
+      # that takes `false &&` from the condition of `barriers` first shows
+      # that record on this job's runner, with a `Patches:` line that holds
+      # the digest of the tree's patch set.
+      SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-aarch64/lib/pkgconfig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -849,9 +863,16 @@ jobs:
     timeout-minutes: 90
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
-      # The AArch64 host keeps its native install; the portable install is
-      # x86-64 only.
-      SPDK_PKG_CONFIG_PATH: /usr/local/lib/pkgconfig
+      # The operator of this job's runner makes the install at PREFIX,
+      # `/opt/spdk-v25.05.1-aarch64`. Where root owns `/opt`, root runs
+      # `mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`; that
+      # user runs `crates/spdk-sys/native/install.sh build PREFIX`, which
+      # writes the record `PREFIX/share/spdk-sys/build.txt`. The operator then
+      # makes the install read-only for the account that runs jobs. A change
+      # that takes `false &&` from the condition of `tag-compare-aarch64` first
+      # shows that record on this job's runner, with a `Patches:` line that
+      # holds the digest of the tree's patch set.
+      SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-aarch64/lib/pkgconfig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

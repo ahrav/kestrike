@@ -250,7 +250,18 @@ pub(crate) fn keys(own: Host) -> Keys {
 
 pub(crate) fn directory_keyed(
     version: u64,
+    listed: (&[(Host, Partition)], &[Host]),
+    beat_key: impl Fn(Host) -> [u8; 32],
+    probe_key: impl Fn(Host) -> [u8; 32],
+) -> Directory<HostProjection> {
+    directory_stated(version, listed, &[], beat_key, probe_key)
+}
+
+/// `retired` selects which hosts from `placement` and `elsewhere` receive `DirectoryState::Retired`.
+pub(crate) fn directory_stated(
+    version: u64,
     (placement, elsewhere): (&[(Host, Partition)], &[Host]),
+    retired: &[u64],
     beat_key: impl Fn(Host) -> [u8; 32],
     probe_key: impl Fn(Host) -> [u8; 32],
 ) -> Directory<HostProjection> {
@@ -262,7 +273,10 @@ pub(crate) fn directory_keyed(
             partition,
             color: Color(0),
         },
-        state: DirectoryState::Active,
+        state: match retired.contains(&host.get()) {
+            true => DirectoryState::Retired,
+            false => DirectoryState::Active,
+        },
     };
     let placed = placement
         .iter()
@@ -313,12 +327,16 @@ const STATED: &str = "i-0123456789abcdef0";
 pub(crate) const REPORT_US: u64 = 3 * H;
 
 pub(crate) fn agent() -> Agent {
+    agent_reporting_each(REPORT_US)
+}
+
+pub(crate) fn agent_reporting_each(period_us: u64) -> Agent {
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         bounds(),
         keys(host(OWN)),
-        reporting(host(OWN), REPORT_US),
+        reporting(host(OWN), period_us),
     )
     .unwrap()
 }
@@ -4142,6 +4160,40 @@ fn successive_requests_ask_every_partition_when_more_than_max_probers_are_placed
 }
 
 #[test]
+fn requests_beside_two_kept_probers_still_ask_every_other_host() {
+    let mut placement = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
+    placement.extend((40..56).map(|h| (host(h), Partition(h as u32 / 2))));
+    let records = [record(1, 11, Some(OWN))];
+    let mut watch = bounds();
+    watch.detect.hosts = 64;
+    let mut agent = probing_agent_bounded(OWN, &placement, &records, &[], watch);
+    let mut beside = std::collections::BTreeSet::new();
+    let mut replies = Vec::new();
+    for now in (10..=110).step_by(10) {
+        let out = at(&mut agent, now, &replies);
+        let asked = asked_by(&out);
+        let kept = [40, 42].into_iter().filter(|prober| asked.contains(prober));
+        replies = kept
+            .map(|prober| answer(sent_request(&out, prober), prober, host(OWN), SILENT))
+            .collect();
+        if now >= 50 {
+            assert_eq!(
+                replies.len(),
+                2,
+                "hosts 40 and 42 keep their places at {now}"
+            );
+            beside.extend(asked);
+        }
+    }
+    assert_eq!(
+        beside.into_iter().collect::<Vec<_>>(),
+        (40..56).collect::<Vec<_>>(),
+        "eight partitions of two hosts, six places a request beside the two kept: the requests from 50 on, \
+         behind the DEAD answers of hosts 40 and 42 to the request of 40, cover every host"
+    );
+}
+
+#[test]
 fn two_suspects_probed_in_the_same_windows_each_ask_every_partition() {
     // A request covers at most eight partitions, so each silent suspect needs at least two requests to reach all
     // nine.
@@ -4168,6 +4220,236 @@ fn two_suspects_probed_in_the_same_windows_each_ask_every_partition() {
             "successive requests about suspect {suspect} cover all nine partitions"
         );
     }
+}
+
+fn sparse_placement(partitions: u64) -> Vec<(Host, Partition)> {
+    let mut placement = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
+    for p in 2..2 + partitions {
+        placement.extend((0..16).map(|at| (host(20 * p + at), Partition(p as u32))));
+    }
+    placement
+}
+
+fn standby_over(
+    placement: &[(Host, Partition)],
+    retired: &[u64],
+    (owner, rounds): (u64, u32),
+) -> Agent {
+    let mut watch = bounds();
+    watch.detect.hosts = 64;
+    watch.arbiter.rounds = rounds;
+    let records = [record(1, owner, Some(OWN))];
+    let mut agent = Agent::new(
+        (&HostGate::qualified(), &Source::INITIAL),
+        (host(OWN), BOOT, 500),
+        watch,
+        keys(host(OWN)),
+        reporting(host(OWN), REPORT_US),
+    )
+    .unwrap();
+    let out = agent.turn(
+        0,
+        Inputs {
+            statuses: &[status(1, Phase::Standby)],
+            sync: Some(Synced {
+                records: &records,
+                directory: &directory_stated(1, (placement, &[]), retired, host_key, host_key),
+            }),
+            clock: clock(0),
+            ..Inputs::NONE
+        },
+    );
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    agent
+}
+
+fn asked_by(out: &Outputs) -> Vec<u64> {
+    let mut to: Vec<u64> = out.probes.iter().map(|(prober, _)| prober.get()).collect();
+    to.sort_unstable();
+    to
+}
+
+fn nominated_by(agent: &mut Agent, answering: [u64; 2], until: u64) -> Option<u64> {
+    let mut replies = Vec::new();
+    for now in (10..=until).step_by(10) {
+        let out = at(agent, now, &replies);
+        if !nominations(&out).is_empty() {
+            return Some(now);
+        }
+        let asked = asked_by(&out);
+        let answering = answering.into_iter();
+        replies = (answering.filter(|prober| asked.contains(prober)))
+            .map(|prober| answer(sent_request(&out, prober), prober, host(OWN), SILENT))
+            .collect();
+    }
+    None
+}
+
+#[test]
+fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_each_of_two_partitions()
+ {
+    // Requests about the silent owner leave at 30, 40 and 50 and then three every five windows: a cycle with no
+    // quorum spends three rounds, its judging window and one UNKNOWN window. Without a kept prober, host 1's
+    // request `n` asks four consecutive places per partition, starting at `(n + 1) % 16` and wrapping at 16, so
+    // the sixteen requests through 280 ask every host. A prober keeps a place from its first DEAD answer. Both
+    // probers answer the same request by 280, so the next tick nominates the owner by 290 for every pair of
+    // places among the 30 silent hosts.
+    let nominated_at = |a: u64, b: u64| {
+        let mut agent = standby_over(&sparse_placement(2), &[], (11, 3));
+        nominated_by(&mut agent, [40 + a, 60 + b], 290)
+    };
+    for (a, b) in (0..16).flat_map(|a| (0..16).map(move |b| (a, b))) {
+        assert!(nominated_at(a, b).is_some(), "places {a} and {b}");
+    }
+    assert_eq!(
+        nominated_at(1, 4),
+        Some(40),
+        "the request of 30 asks places 1 to 4"
+    );
+    assert_eq!(
+        nominated_at(0, 8),
+        Some(240),
+        "place 8 answers the fifth request, of 90, and holds its place beside place 0 in the thirteenth, of 230"
+    );
+    let apart: Vec<(Host, Partition)> = (1..=11).map(|h| (host(h), Partition(h as u32))).collect();
+    for (a, b) in (3..=11).flat_map(|a| (a + 1..=11).map(move |b| (a, b))) {
+        let mut agent = standby_over(&apart, &[], (2, 1));
+        assert!(
+            nominated_by(&mut agent, [a, b], 70).is_some(),
+            "hosts {a} and {b}: nine prober partitions of one host and eight places, so the request of 30 asks \
+             hosts 3 to 10 and the next, of 60 under one round, asks host 11 beside a prober kept from the first"
+        );
+    }
+}
+
+#[test]
+fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind() {
+    use Reading::{Alive, Unknown};
+    type Row = (
+        &'static str,
+        (u64, u64),
+        &'static [&'static [(u64, Reading)]],
+        [u64; 8],
+    );
+    let rotation = [42, 43, 44, 45, 62, 63, 64, 65];
+    let rows: [Row; 9] = [
+        ("no answer", (2, 0), &[&[]], rotation),
+        ("an UNKNOWN answer", (2, 0), &[&[(41, Unknown)]], rotation),
+        ("an ALIVE answer", (2, 0), &[&[(41, Alive)]], rotation),
+        (
+            "a DEAD answer",
+            (2, 0),
+            &[&[(41, SILENT)]],
+            [41, 42, 43, 44, 45, 62, 63, 64],
+        ),
+        (
+            "two DEAD answers of one partition",
+            (2, 0),
+            &[&[(41, SILENT), (42, SILENT)], &[(41, SILENT), (42, SILENT)]],
+            [41, 43, 44, 45, 46, 63, 64, 65],
+        ),
+        (
+            "a DEAD answer and then none",
+            (2, 0),
+            &[&[(41, SILENT)], &[]],
+            [43, 44, 45, 46, 63, 64, 65, 66],
+        ),
+        (
+            "a DEAD answerer that a sync moves beside the suspect",
+            (2, 0),
+            &[&[(41, SILENT)]],
+            [43, 44, 45, 46, 62, 63, 64, 65],
+        ),
+        (
+            "DEAD answers of three partitions under a quorum of two",
+            (3, 0),
+            &[&[(41, SILENT), (61, SILENT), (81, SILENT)]],
+            [41, 42, 43, 61, 62, 63, 82, 83],
+        ),
+        (
+            "fifteen retired hosts ahead of each partition's one other host",
+            (2, 15),
+            &[],
+            [41, 42, 43, 55, 61, 62, 63, 75],
+        ),
+    ];
+    for (name, (partitions, retired), answers, expected) in rows {
+        let retired: Vec<u64> = (2..2 + partitions)
+            .flat_map(|p| 20 * p..20 * p + retired)
+            .collect();
+        let mut agent = standby_over(&sparse_placement(partitions), &retired, (11, 3));
+        let mut now = 0;
+        let mut request = |agent: &mut Agent| loop {
+            now += 10;
+            let out = at(agent, now, &[]);
+            assert!(now <= 100, "{name}: a request leaves inside ten windows");
+            if !out.probes.is_empty() {
+                return (now, out);
+            }
+        };
+        let (mut sent_at, mut sent) = request(&mut agent);
+        for answers in answers {
+            let replies: Vec<Vec<u8>> = (answers.iter())
+                .map(|&(prober, reading)| {
+                    answer(sent_request(&sent, prober), prober, host(OWN), reading)
+                })
+                .collect();
+            let taken = at(&mut agent, sent_at + 1, &replies);
+            assert!(
+                taken.refused.is_empty() && taken.probes_refused.is_empty(),
+                "{name}"
+            );
+            if name.contains("sync") {
+                let beside: Vec<_> = (sparse_placement(partitions).into_iter())
+                    .map(|(h, p)| (h, if h == host(41) { Partition(1) } else { p }))
+                    .collect();
+                let moved = agent.turn(
+                    sent_at + 2,
+                    Inputs {
+                        sync: Some(Synced {
+                            records: &[record(1, 11, Some(OWN))],
+                            directory: &directory(2, &beside),
+                        }),
+                        clock: clock(sent_at + 2),
+                        ..Inputs::NONE
+                    },
+                );
+                assert!(moved.refused.is_empty(), "{name}: {:?}", moved.refused);
+            }
+            (sent_at, sent) = request(&mut agent);
+        }
+        assert_eq!(
+            asked_by(&sent),
+            expected,
+            "{name}: with no prober kept, host 1's request n asks four places of each partition from place \
+             (n + 1) % 16 on, one per partition before a second of any, and a kept prober takes the last of them"
+        );
+    }
+    let mut apart = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
+    apart.extend((100..148).map(|h| (host(h), Partition(h as u32))));
+    let retired: Vec<u64> = (100..148).filter(|h| ![120, 147].contains(h)).collect();
+    let mut agent = standby_over(&apart, &[], (11, 3));
+    let again = agent.turn(
+        1,
+        Inputs {
+            sync: Some(Synced {
+                records: &[record(1, 11, Some(OWN))],
+                directory: &directory_stated(1, (&apart, &[]), &retired, host_key, host_key),
+            }),
+            clock: clock(1),
+            ..Inputs::NONE
+        },
+    );
+    assert!(again.refused.is_empty(), "{:?}", again.refused);
+    for now in [10, 20] {
+        at(&mut agent, now, &[]);
+    }
+    assert_eq!(
+        asked_by(&at(&mut agent, 30, &[])),
+        [100, 101, 102, 103, 104, 105, 120, 147],
+        "48 partitions of one host, 46 of them listed retired by a second directory of the version in force: \
+         the first request asks the two other hosts and six retired ones"
+    );
 }
 
 #[test]
@@ -4938,6 +5220,8 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
 /// one, a new incarnation's `Starting` status, a sync that no longer names this host owner of the volume at the
 /// read target or one above it, and the agent's restart each clear the latch; a late final status of a process a
 /// successor replaced latches nothing.
+/// A new incarnation's `Starting` status keeps the latch when its exit label is `held` and clears the latch when
+/// its exit label is `rerun`.
 #[test]
 fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status() {
     let records = [record(1, OWN, None)];
@@ -5231,6 +5515,7 @@ fn a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit() {
 /// `Starting` status, of a higher incarnation, clears the latch, and its own final status latches, while the
 /// predecessor's late final status leaves the successor's row and the host's health as they were. After a `Closing`
 /// status, a later incarnation that published no `Starting` status still latches.
+/// The successor's `Starting` status labelled `held` keeps the latch and allows its final status to set the latch.
 #[test]
 fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_changes_no_row() {
     let records = [record(1, OWN, Some(11))];
@@ -5937,7 +6222,8 @@ fn a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_ta
 /// status is replaced there, so the agent's caller takes the successor's status alone and the cell drops the final
 /// one.
 #[test]
-fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_order_do() {
+fn a_final_status_replaced_untaken_by_a_successor_leaves_the_successor_s_row_and_health_and_no_latch()
+ {
     use super::super::link::StatusCell;
     use super::super::recover::hand_over;
     let records = [record(1, OWN, Some(11))];
@@ -6316,6 +6602,8 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
 /// `(g, 2E)` its restart's bump wrote and with the load's refusal, in every report while the latch stands, past the
 /// status's freshness bound; it gives no heartbeat entry and no progress credit. The latch clears on the next
 /// incarnation's `Starting` status and on a sync that names another owner.
+/// The `Starting` status labelled `held` keeps the latch; the subsequent incarnation's `Starting` status labelled
+/// `rerun` clears it.
 #[test]
 fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry() {
     let records = [record(1, OWN, None), record(2, OWN, None)];
@@ -8455,15 +8743,40 @@ fn a_starting_status_whose_label_is_not_held_ends_a_latch_whose_successor_the_ce
 fn a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latch_and_no_row() {
     let records = [record(1, OWN, Some(11))];
     let volume = records[0].active;
+    let moved = [ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..records[0]
+    }];
+    let other = [record(2, OWN, Some(11))];
+    // During restart grace, `agent.healthy(now)` returns `false` for `held_final` and `true` for `first_report`.
     let finals = [
-        held_final(&records[0], run(8)),
-        first_report(&records[0], 8),
+        (held_final(&records[0], run(8)), false),
+        (first_report(&records[0], 8), true),
     ];
-    for last in finals {
-        let shape = last.entry.unwrap().held_shape();
+    type History<'a> = (
+        &'a str,
+        Option<&'a [ShardRecord]>,
+        &'a [&'a [ShardRecord]],
+        bool,
+    );
+    let histories: [History<'_>; 3] = [
+        ("the latch stands", None, &[], true),
+        ("a sync dropped the latch", None, &[&other, &records], false),
+        ("a sync kept the latch unset", Some(&moved), &[], false),
+    ];
+    for ((last, healthy), (history, with, later, stands)) in
+        (finals.iter()).flat_map(|last| histories.iter().map(move |history| (*last, *history)))
+    {
+        let name = format!("{:?}, {history}", last.entry.unwrap().held_shape());
         let starting = starting_behind(&records[0], 8, None);
         let mut agent = synced(&records, &[starting]);
-        assert_eq!(held_entries(&mut agent, REPORT_US, &[last]), 1, "{shape:?}");
+        sealed_entries(&mut agent, REPORT_US, &[last], with);
+        let mut now = REPORT_US;
+        for sync in later {
+            now += REPORT_US;
+            sealed_entries(&mut agent, now, &[], Some(sync));
+        }
+        now += REPORT_US;
         let row = |agent: &Agent| {
             let kept = agent
                 .statuses
@@ -8471,26 +8784,27 @@ fn a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latc
                 .find(|kept| kept.status.volume == volume);
             kept.map(|kept| (kept.status.phase, kept.at))
         };
-        let (before, healthy) = (row(&agent), agent.healthy(REPORT_US));
-        assert_eq!(
-            held_entries(&mut agent, 2 * REPORT_US, &[starting]),
-            1,
-            "{shape:?}: the replay keeps the latch"
-        );
-        assert_eq!(row(&agent), before, "{shape:?}: the replay moves no row");
-        assert_eq!(agent.healthy(2 * REPORT_US), healthy, "{shape:?}");
+        let (before, latched) = (row(&agent), agent.latched.clone());
+        assert_eq!(latched.len(), usize::from(stands), "{name}");
+        assert_eq!(agent.healthy(now), healthy, "{name}");
+        sealed_entries(&mut agent, now, &[starting], None);
+        assert_eq!(agent.latched, latched, "{name}: the replay moves no latch");
+        assert_eq!(row(&agent), before, "{name}: the replay moves no row");
+        assert_eq!(agent.healthy(now), healthy, "{name}");
     }
 }
 
 #[test]
 fn a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_moves_no_health() {
     let records = [record(1, OWN, Some(11))];
-    for last in [
+    let finals = [
         held_final(&records[0], run(7)),
         first_report(&records[0], 7),
-    ] {
-        let shape = last.entry.unwrap().held_shape();
+    ];
+    for (last, second) in finals.iter().flat_map(|last| [(*last, 8), (*last, 9)]) {
+        let shape = (last.entry.unwrap().held_shape(), second);
         let starting = starting_behind(&records[0], 8, Some(Ended::Held));
+        let later = starting_behind(&records[0], second, Some(Ended::Held));
         let mut agent = synced(&records, &[last]);
         let mut bare = synced(&records, &[]);
         assert_eq!(
@@ -8505,8 +8819,8 @@ fn a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_move
         );
         let carried = REPORT_US;
         let again = carried + RESTART_GRACE_US / 2;
-        assert_eq!(held_entries(&mut agent, again, &[starting]), 1, "{shape:?}");
-        sealed_entries(&mut bare, again, &[starting], None);
+        assert_eq!(held_entries(&mut agent, again, &[later]), 1, "{shape:?}");
+        sealed_entries(&mut bare, again, &[later], None);
         for (after, kept) in [(RESTART_GRACE_US, 1), (RESTART_GRACE_US + REPORT_US, 0)] {
             let now = carried + after;
             assert_eq!(
@@ -8567,31 +8881,95 @@ fn a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_
     let records = [record(1, OWN, Some(11))];
     let volume = records[0].active;
     let closing = Status::idle(records[0].shard, volume, run(7), Phase::Closing);
-    for with_row in [true, false] {
-        let before: &[Status] = if with_row { &[closing] } else { &[] };
-        let mut agent = synced(&records, before);
-        let mut bare = synced(&records, before);
+    let cases = [
+        ("a Closing row of an earlier run", vec![closing], None),
+        ("no row", vec![], None),
+        (
+            "a latch of an earlier run",
+            vec![first_report(&records[0], 7)],
+            Some(Ended::Held),
+        ),
+    ];
+    for (name, before, label) in cases {
+        let mut agent = synced(&records, &before);
+        let mut bare = synced(&records, &before);
         let last = first_report(&records[0], 8);
-        let starting = starting_behind(&records[0], 8, None);
-        assert_eq!(
-            held_entries(&mut agent, REPORT_US, &[last]),
-            1,
-            "{with_row}"
-        );
+        let starting = starting_behind(&records[0], 8, label);
+        assert_eq!(held_entries(&mut agent, REPORT_US, &[last]), 1, "{name}");
         sealed_entries(&mut bare, REPORT_US, &[starting], None);
         assert_eq!(
             row_of(&agent, volume),
             Some((run(8), Phase::Starting)),
-            "{with_row}"
+            "{name}"
+        );
+        assert_eq!(
+            (agent.healthy(REPORT_US), bare.healthy(REPORT_US)),
+            (label.is_none(), label.is_none()),
+            "{name}: a row labelled held reads a hold inside the grace"
         );
         for now in [2 * REPORT_US, RESTART_GRACE_US, 2 * RESTART_GRACE_US] {
             sealed_entries(&mut agent, now, &[], None);
             sealed_entries(&mut bare, now, &[], None);
-            assert_eq!(agent.healthy(now), bare.healthy(now), "{with_row} at {now}");
+            assert_eq!(agent.healthy(now), bare.healthy(now), "{name} at {now}");
         }
         assert!(
             !agent.healthy(2 * RESTART_GRACE_US),
-            "{with_row}: silent past the grace"
+            "{name}: silent past the grace"
+        );
+    }
+}
+
+#[test]
+fn a_carried_latch_that_ends_ahead_of_its_grace_leaves_the_next_latch_of_its_volume_its_own() {
+    let records = [record(1, OWN, None)];
+    let other = [record(2, OWN, None)];
+    let unlabelled = starting_behind(&records[0], 9, None);
+    type End<'a> = (
+        &'a str,
+        &'a [Status],
+        Option<&'a [ShardRecord]>,
+        Option<&'a [ShardRecord]>,
+    );
+    let ends: [End<'_>; 2] = [
+        (
+            "a sync with no record of the shard",
+            &[],
+            Some(&other),
+            Some(&records),
+        ),
+        (
+            "a Starting status with no exit label",
+            &[unlabelled],
+            None,
+            None,
+        ),
+    ];
+    let held = |agent: &mut Agent, now, statuses: &[Status], sync| {
+        let entries = sealed_entries(agent, now, statuses, sync);
+        let held = entries.iter().filter(|entry| entry.held_shape().is_some());
+        held.count()
+    };
+    for (name, statuses, sync, relisted) in ends {
+        let mut agent = synced(&records, &[first_report(&records[0], 7)]);
+        let starting = starting_behind(&records[0], 8, Some(Ended::Held));
+        let carried = REPORT_US;
+        assert_eq!(held(&mut agent, carried, &[starting], None), 1, "{name}");
+        assert_eq!(
+            held(&mut agent, 2 * REPORT_US, statuses, sync),
+            0,
+            "{name}: the carried latch ends"
+        );
+        let last = first_report(&records[0], 9);
+        assert_eq!(
+            held(&mut agent, 3 * REPORT_US, &[last], relisted),
+            1,
+            "{name}"
+        );
+        let past = carried + RESTART_GRACE_US + REPORT_US;
+        assert_eq!(
+            held(&mut agent, past, &[], None),
+            1,
+            "{name}: one grace behind the earlier latch's carried status"
         );
     }
 }
@@ -8661,12 +9039,20 @@ fn a_refusal_s_latch_keeps_no_row_of_an_unlisted_role_past_the_restart_grace() {
         Check::FirstReport(Failed(None)),
         Check::Lineage(Lineage::Preempt(Failed(None))),
     ];
-    for check in checks {
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let rows = [
+        Status::idle(shard, volume, run(8), Phase::Closing),
+        starting_behind(&records[0], 8, None),
+        starting_behind(&records[0], 8, Some(Ended::Held)),
+    ];
+    for (check, row) in checks
+        .iter()
+        .flat_map(|check| rows.iter().map(move |row| (check.clone(), *row)))
+    {
         let last = refused_final(&records[0], run(8), check);
-        let shape = last.entry.unwrap().held_shape();
-        let closing = Status::idle(records[0].shard, records[0].active, run(8), Phase::Closing);
-        let mut agent = synced(&records, &[closing]);
-        let mut bare = synced(&records, &[closing]);
+        let shape = (last.entry.unwrap().held_shape(), row.phase, row.ended);
+        let mut agent = synced(&records, &[row]);
+        let mut bare = synced(&records, &[row]);
         sealed_entries(&mut agent, REPORT_US, &[last], None);
         sealed_entries(&mut bare, REPORT_US, &[], None);
         let lagging = RESTART_GRACE_US + 2 * REPORT_US;
