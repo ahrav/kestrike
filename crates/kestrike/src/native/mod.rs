@@ -239,6 +239,9 @@ pub(crate) mod mock;
 mod pci;
 #[cfg(test)]
 pub(crate) mod pci_tests;
+mod pin;
+#[cfg(test)]
+pub(crate) mod pin_tests;
 mod recovery;
 mod registration;
 #[cfg(test)]
@@ -295,6 +298,7 @@ pub use mempool::{MempoolError, OpsReport, PacketMempool};
 pub(crate) use mempool::{OpsState, Role};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
+pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
     ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,

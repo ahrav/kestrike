@@ -157,6 +157,9 @@ pub(crate) trait DmaPort {
     /// by the calling thread is charged against; memory the process already
     /// locked counts against the same ceiling.
     fn memlock_limit(&self) -> u64;
+    /// Whether the process's pin holds every page of `va..va + len` at its
+    /// frame for the lifetime of the pin.
+    fn pinned(&self, va: usize, len: usize) -> bool;
     /// The physical address backing each of `pages` addresses `page` bytes
     /// apart from `va`. An error holds the index of the first address
     /// without one, or 0 when the lookup cannot start.
@@ -382,6 +385,10 @@ impl DmaPort for NativeDma {
         let initial_user_ns =
             fs::metadata("/proc/thread-self/ns/user").is_ok_and(|ns| ns.ino() == 0xEFFF_FFFD);
         lock_limit(soft, &status, initial_user_ns)
+    }
+
+    fn pinned(&self, va: usize, len: usize) -> bool {
+        super::pin::covers(va, len)
     }
 
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {

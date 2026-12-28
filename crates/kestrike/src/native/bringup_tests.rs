@@ -40,6 +40,8 @@ use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
 use super::pci::{BUS_MASTER, Command, Function};
 use super::pci_tests::{Dir, function_files};
+use super::pin::{self, PinError, PinStep};
+use super::pin_tests::{Event, Made, Setter};
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
@@ -60,7 +62,13 @@ use crate::storage::{
 };
 
 mod boot_mark;
+mod pin_order;
 mod runner;
+
+/// The bytes of one page the made library takes.
+const LIBRARY_PAGE: usize = 2 << 20;
+/// The pages the made library takes inside the environment's initialization, at addresses no arena of a case holds.
+const STARTED: [usize; 2] = [0x7000_0000_0000, 0x7000_0000_0000 + LIBRARY_PAGE];
 
 /// The acquisition order.
 pub(super) const UP: [Stage; 16] = [
@@ -304,6 +312,8 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// The made kernel and library the start's pin runs over, where a case sets them. With none, the pin's step pins nothing and the scripted DMA port answers that every range is pinned.
+    pub(super) made: RefCell<Option<Made>>,
     /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
     pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
@@ -633,6 +643,13 @@ impl Stages<TestPlatform> for Scripted {
         reservation
             .expect("the start holds its reservation")
             .spent();
+        // The native initialization maps the libraries' first pages, whatever it then returns.
+        if let Some(made) = self.script.made.borrow().as_ref() {
+            for page in STARTED {
+                made.library.take(page, LIBRARY_PAGE);
+            }
+            made.started();
+        }
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
@@ -1088,6 +1105,29 @@ impl Stages<TestPlatform> for Scripted {
             self.script.down(ReleaseStage::PayloadPool);
         }
         released
+    }
+
+    fn pin(&mut self, arena: &BufferArena<TestPlatform>) -> Result<(), PinError> {
+        let made = self.script.made.borrow();
+        let Some(made) = made.as_ref() else {
+            return Ok(());
+        };
+        let journal = made.journal.clone();
+        self.fake
+            .pins(pin::covers, move |va, len| journal.frame(va, len));
+        let backing = arena.backing();
+        made.begin(backing.base().as_ptr().addr(), backing.extent())
+    }
+
+    fn unpin(&mut self, arena: &BufferArena<TestPlatform>, quiet: bool) {
+        if self.script.made.borrow().is_none() {
+            return;
+        }
+        if quiet {
+            return pin::end();
+        }
+        let backing = arena.backing();
+        pin::release(backing.base().as_ptr().addr(), backing.extent());
     }
 
     fn native_log(&mut self) -> Option<String> {

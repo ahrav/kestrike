@@ -144,7 +144,12 @@ struct State {
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
     spdk: bool,
+    /// What the port answers for a range's pin, and what it calls with the range of each frame read; `None` answers that every range is pinned.
+    pins: Option<Pins>,
 }
+
+/// A case's answer for a range's pin and its record of a frame read.
+type Pins = (Box<dyn Fn(usize, usize) -> bool>, Box<dyn Fn(usize, usize)>);
 
 #[derive(Clone)]
 pub(super) struct Fake(Rc<RefCell<State>>);
@@ -174,7 +179,17 @@ impl Fake {
             unmaps: Vec::new(),
             ranges: Vec::new(),
             spdk: false,
+            pins: None,
         })))
+    }
+
+    /// Gives the port `pinned` as its answer for a range's pin and `read` as its record of each frame read.
+    pub(super) fn pins(
+        &self,
+        pinned: impl Fn(usize, usize) -> bool + 'static,
+        read: impl Fn(usize, usize) + 'static,
+    ) {
+        self.0.borrow_mut().pins = Some((Box::new(pinned), Box::new(read)));
     }
 
     fn no_iommu() -> Self {
@@ -277,9 +292,16 @@ impl DmaPort for Fake {
     fn memlock_limit(&self) -> u64 {
         self.0.borrow().memlock
     }
+    fn pinned(&self, va: usize, len: usize) -> bool {
+        let s = self.0.borrow();
+        s.pins.as_ref().is_none_or(|(pinned, _)| pinned(va, len))
+    }
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {
         let (offset, reversed) = {
             let s = self.0.borrow();
+            if let Some((_, read)) = s.pins.as_ref() {
+                read(va, page * pages);
+            }
             (s.physical.ok_or(0usize)?, s.reversed)
         };
         Ok((0..pages)

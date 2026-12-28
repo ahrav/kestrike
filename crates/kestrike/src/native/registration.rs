@@ -27,6 +27,8 @@ pub enum RegistrationStep {
     Capacity(Capacity),
     /// A backing page's physical address lookup fails, or its IOVA violates hugepage alignment.
     Address,
+    /// In no-IOMMU mode, registration stops before frame lookup if any part of the arena lies outside the process's pin.
+    Pin,
     ExtmemRegister,
     SpdkRegister,
     /// `map` ran before, or the container refused the mapping.
@@ -405,13 +407,21 @@ impl<'a> ArenaRegistration<'a> {
                     .collect(),
                 0,
             ),
-            DmaMode::NoIommu => match port.physical_addresses(base, page, pages) {
-                Ok(addresses) => {
-                    let found = addresses.len();
-                    (addresses, found)
+            DmaMode::NoIommu => {
+                // A frame is the page's device address only while the pin holds the page there.
+                if !port.pinned(base, extent) {
+                    return refuse(hold, RegistrationStep::Pin, None, None);
                 }
-                Err(index) => return refuse(hold, RegistrationStep::Address, None, Some(index)),
-            },
+                match port.physical_addresses(base, page, pages) {
+                    Ok(addresses) => {
+                        let found = addresses.len();
+                        (addresses, found)
+                    }
+                    Err(index) => {
+                        return refuse(hold, RegistrationStep::Address, None, Some(index));
+                    }
+                }
+            }
         };
         if let Some(index) = iovas
             .iter()

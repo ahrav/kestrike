@@ -304,7 +304,8 @@ pub(crate) fn in_reach<E>(
             | Refused::BootMark(_)
             | Refused::Config(_)
             | Refused::Dma(_)
-            | Refused::Arena(_),
+            | Refused::Arena(_)
+            | Refused::Pin(_),
         ) => false,
         Some(Refused::Environment(refused)) => refused.probed(),
         Some(Refused::Registration(_) | Refused::CallerAttach(_) | Refused::PortAttach(_)) => {

@@ -1,0 +1,300 @@
+//! The start's pin over a made kernel and a made library: each frame is read
+//! behind its range's pin, a pin that fails ends the start ahead of the
+//! environment's stage, and the pin ends where the devices' memory access has
+//! ended. Each case runs in a child of its own, since the pin's table is the
+//! process's.
+
+use super::*;
+
+const CHILD: Duration = Duration::from_secs(120);
+
+/// The page the made library takes while the body runs, as a heap that grows behind the start.
+const GROWN: usize = STARTED[1] + LIBRARY_PAGE;
+
+/// A fresh process on a host with no guest IOMMU whose pin runs over `made`.
+fn process_over(made: &Made) -> Process {
+    let process = Process::new();
+    process.script.physical.set(true);
+    *process.script.made.borrow_mut() = Some(made.clone());
+    process
+}
+
+/// One start to its end over `made`. The made library takes [`STARTED`] inside the environment's initialization. In the body it takes [`GROWN`], frees it and takes it again. The value is the arena's range and whether the ring had ended when the arena's unmap began.
+fn run_to_its_end(made: &Made) -> ((usize, usize), bool) {
+    let mut process = process_over(made);
+    let (library, journal) = (made.library.clone(), made.journal.clone());
+    let ended_ahead = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&ended_ahead);
+    let ahead_of_the_unmap = move || seen.set(journal.events().last() == Some(&Event::End));
+    process.stages.inside_release = Some(Box::new(ahead_of_the_unmap));
+    let (ended, _) = process.start(None, None, &admitting(), |dataplane, _| {
+        let backing = dataplane.arena.backing();
+        let arena = (backing.base().as_ptr().addr(), backing.extent());
+        assert!(library.take(GROWN, LIBRARY_PAGE), "the grown page");
+        library.free(GROWN, LIBRARY_PAGE);
+        assert!(library.take(GROWN, LIBRARY_PAGE), "the page taken again");
+        (Returned::Transport(dataplane.transport), arena)
+    });
+    let arena = ended.body.expect("the start reached its body");
+    assert_eq!(released(ended.release), release_of(&UP));
+    (arena, ended_ahead.get())
+}
+
+const ORDER: &str = concat!(
+    "native::bringup_tests::pin_order::",
+    "each_frame_is_read_behind_its_range_s_pin_at_the_start_and_at_a_later_growth",
+);
+
+/// Over the made kernel and library, a start on a host with no guest IOMMU
+/// reads each frame behind the pin of its range: the arena's frames at the
+/// registration, the frames of the pages the library takes inside the
+/// environment's initialization, and the frame of a page the library takes
+/// later, while the body runs. The journal holds every pin, unpin and frame
+/// read in order, and no read's range holds a byte outside the ranges pinned
+/// at that moment. A page the library frees leaves the table and is pinned
+/// again when the library takes it again. The ring ends ahead of the arena's
+/// unmap.
+///
+/// The case rejects a start that pins behind its environment's
+/// initialization and one that pins the arena alone: the two cases below run
+/// those orders and read frames outside every pin.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn each_frame_is_read_behind_its_range_s_pin_at_the_start_and_at_a_later_growth() {
+    run_in_scratch(ORDER, CHILD, || {
+        let made = Made::new();
+        let ((base, extent), ended_ahead) = run_to_its_end(&made);
+        let events = made.journal.events();
+        assert_eq!(made.journal.unpinned_reads(), [], "{events:?}");
+        assert_eq!(events.first(), Some(&Event::Pin(base, extent)));
+        let page = |at: usize| (at, LIBRARY_PAGE);
+        let reads: Vec<(usize, usize)> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Frame(va, len) => Some((va, len)),
+                _ => None,
+            })
+            .collect();
+        let read = [
+            page(STARTED[0]),
+            page(STARTED[1]),
+            (base, extent),
+            page(GROWN),
+            page(GROWN),
+        ];
+        assert_eq!(reads, read, "{events:?}");
+        let grown: Vec<&Event> = events
+            .iter()
+            .filter(|event| {
+                let (Event::Pin(va, _) | Event::Unpin(va, _) | Event::Frame(va, _)) = **event
+                else {
+                    return false;
+                };
+                va == GROWN
+            })
+            .collect();
+        let (pin, frame) = (
+            Event::Pin(GROWN, LIBRARY_PAGE),
+            Event::Frame(GROWN, LIBRARY_PAGE),
+        );
+        let unpin = Event::Unpin(GROWN, LIBRARY_PAGE);
+        assert_eq!(grown, [&pin, &frame, &unpin, &pin, &frame], "{events:?}");
+        assert!(ended_ahead, "the ring ended ahead of the arena's unmap");
+        assert_eq!(events.last(), Some(&Event::End));
+        assert!(!pin::covers(base, extent));
+    });
+}
+
+const LATE: &str = concat!(
+    "native::bringup_tests::pin_order::",
+    "a_pin_behind_the_environment_s_initialization_shows_frames_read_outside_every_pin",
+);
+
+/// The control of the order's judge for a pin behind the first read: a start
+/// whose pin begins once the environment's initialization returned runs to
+/// its end, and the journal shows the frames of the library's first pages
+/// read outside every pin.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_pin_behind_the_environment_s_initialization_shows_frames_read_outside_every_pin() {
+    run_in_scratch(LATE, CHILD, || {
+        let mut made = Made::new();
+        made.late = true;
+        run_to_its_end(&made);
+        let outside = STARTED.map(|page| Event::Frame(page, LIBRARY_PAGE));
+        assert_eq!(made.journal.unpinned_reads(), outside);
+    });
+}
+
+const ALONE: &str = concat!(
+    "native::bringup_tests::pin_order::",
+    "a_pin_of_the_arena_alone_shows_the_library_s_frames_read_outside_every_pin",
+);
+
+/// The control of the order's judge for a pin of the arena alone: under a
+/// library that was given no page hold the start runs to its end, and the
+/// journal shows each frame of the library's pages read outside every pin,
+/// at the start and at the later growth.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_pin_of_the_arena_alone_shows_the_library_s_frames_read_outside_every_pin() {
+    run_in_scratch(ALONE, CHILD, || {
+        let mut made = Made::new();
+        made.setter = Setter::Drops;
+        run_to_its_end(&made);
+        let outside = [STARTED[0], STARTED[1], GROWN, GROWN];
+        let outside = outside.map(|page| Event::Frame(page, LIBRARY_PAGE));
+        assert_eq!(made.journal.unpinned_reads(), outside);
+    });
+}
+
+const REFUSED: &str = concat!(
+    "native::bringup_tests::pin_order::",
+    "a_pin_that_fails_ends_the_start_by_name_ahead_of_the_environment_s_stage",
+);
+
+/// Each way a pin fails ends the start with [`StartError::Pin`], which
+/// names the step and the error number, and whose text names the cause: a
+/// kernel that refuses the ring, as under `kernel.io_uring_disabled`; a
+/// kernel without io_uring; a table and an arena above the limit on locked
+/// memory; and a linked install built without the page hold. The start
+/// asked its arena's stage and no other, so the environment, whose probe
+/// is the first to touch a device, was given no address: the scripted
+/// function's command register reads as before the start. The arena was
+/// unmapped once, the release ran to its end, the process's one environment
+/// is unspent, no range is left pinned, and nothing was asked of the
+/// supervisor.
+///
+/// The case rejects a start that warns and goes on: its log then holds the
+/// environment's stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_pin_that_fails_ends_the_start_by_name_ahead_of_the_environment_s_stage() {
+    run_in_scratch(REFUSED, CHILD, || {
+        let at = |step, code| PinError { step, code };
+        let ringless = |step, code| {
+            let mut made = Made::new();
+            made.ringless = Some(at(step, code));
+            made
+        };
+        let (mut above, mut lacks) = (Made::new(), Made::new());
+        above.refuse = Some((1, libc::ENOMEM));
+        lacks.setter = Setter::Lacks;
+        let rows = [
+            (
+                ringless(PinStep::Ring, libc::EPERM),
+                at(PinStep::Ring, libc::EPERM),
+                "kernel.io_uring_disabled",
+            ),
+            (
+                ringless(PinStep::Ring, libc::ENOSYS),
+                at(PinStep::Ring, libc::ENOSYS),
+                "this kernel has no io_uring",
+            ),
+            (
+                ringless(PinStep::Table, libc::ENOMEM),
+                at(PinStep::Table, libc::ENOMEM),
+                "the ring is above the limit on locked memory",
+            ),
+            (
+                above,
+                at(PinStep::Arena, libc::ENOMEM),
+                "the arena is above the limit on locked memory",
+            ),
+            (
+                lacks,
+                at(PinStep::Library, libc::ENOSYS),
+                "built without the EAL's page hold",
+            ),
+        ];
+        for (made, refused, cause) in rows {
+            let mut process = process_over(&made);
+            let before = process.stages.pci.command();
+            let (ended, log) = process.start::<()>(None, None, &admitting(), |_, _| {
+                panic!("{refused:?}: the start reached its body")
+            });
+            let error = ended.body.expect_err("the pin refused");
+            assert_eq!(error, StartError::Pin(refused));
+            assert_eq!(error.stage(), Some(Stage::Arena), "{refused:?}");
+            assert!(refused.to_string().contains(cause), "{refused}");
+            // The line a start writes of its refusal prints the error as it reads.
+            assert!(format!("{error:?}").contains(cause), "{error:?}");
+            assert_eq!(ups(&log), [Stage::Arena], "{refused:?}");
+            assert_eq!(downs(&log), [ReleaseStage::ArenaRelease], "{refused:?}");
+            let ran = released(ended.release);
+            assert_eq!(ran, [ReleaseStage::ArenaRelease], "{refused:?}");
+            assert_eq!(process.stages.pci.command(), before, "{refused:?}");
+            assert_eq!(process.unmaps(), 1, "{refused:?}");
+            assert!(!process.latched(), "{refused:?}");
+            assert_eq!(process.supervisor.requests(), 0, "{refused:?}");
+            let events = made.journal.events();
+            let left = events
+                .iter()
+                .rev()
+                .take_while(|event| **event != Event::End);
+            assert_eq!(left.count(), 0, "{refused:?}: {events:?}");
+        }
+    });
+}
+
+const ENDS: &str = concat!(
+    "native::bringup_tests::pin_order::",
+    "the_pin_outlasts_an_initialization_that_may_have_probed_and_ends_behind_one_that_made_no_call",
+);
+
+/// A start whose environment refuses its configuration made no native call:
+/// its release ends the ring ahead of the arena's unmap. A start whose
+/// environment's initialization failed may have probed, and neither that
+/// failure nor the process's end proves a device's writes stopped: its
+/// release takes the arena's range out of the table, since no device was
+/// given a frame of it, and keeps the ring, so the pages the library mapped
+/// stay pinned.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_pin_outlasts_an_initialization_that_may_have_probed_and_ends_behind_one_that_made_no_call() {
+    run_in_scratch(ENDS, CHILD, || {
+        let ended_by = |plant: Option<Plant>| {
+            let made = Made::new();
+            let mut process = process_over(&made);
+            let fail = Some(Stage::Environment);
+            let (ended, _) = process.start::<()>(fail, plant, &admitting(), |_, _| {
+                panic!("the start reached its body")
+            });
+            let error = ended.body.expect_err("the environment refused");
+            assert!(matches!(error, StartError::Environment(_)), "{error:?}");
+            assert_eq!(released(ended.release), [ReleaseStage::ArenaRelease]);
+            assert_eq!(process.unmaps(), 1);
+            made.journal.events()
+        };
+        let unconfigured = ended_by(Some(Plant::Unconfigured));
+        let [Event::Pin(base, extent), Event::End] = unconfigured[..] else {
+            panic!("a refused configuration: {unconfigured:?}");
+        };
+        assert!(!pin::covers(base, extent));
+        let probed = ended_by(None);
+        let page = |at: usize| [Event::Pin(at, LIBRARY_PAGE), Event::Frame(at, LIBRARY_PAGE)];
+        let [Event::Pin(base, extent), started @ .., out] = &probed[..] else {
+            panic!("an initialization that failed: {probed:?}");
+        };
+        let (base, extent) = (*base, *extent);
+        assert_eq!(*out, Event::Unpin(base, extent), "{probed:?}");
+        assert_eq!(started, [page(STARTED[0]), page(STARTED[1])].concat());
+        assert!(!pin::covers(base, extent));
+        assert!(STARTED.iter().all(|at| pin::covers(*at, LIBRARY_PAGE)));
+    });
+}
