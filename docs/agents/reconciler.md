@@ -799,7 +799,7 @@ than two tick periods at the default `tick_us`. A step acts only within
 `tick_us` of its survey's time (`Discard::Overrun` in
 `crates/kestrike/src/failover/zone_loop/actuate.rs`), so a loop whose survey
 takes that long plans each repair and makes none: at 7 ms a read that holds
-from 477 shards on, and no lost shard of such a zone comes back by itself.
+from 476 shards on, and no lost shard of such a zone comes back by itself.
 The figure assumes one
 read at a time and a read that takes 7 ms. This tree holds no measurement
 of a deployed store. A zone's own journal gives its mean read time on the
@@ -1771,8 +1771,9 @@ pages, 15,020 a second with the tenth, and 960,000 for 2,400 pages,
 units a second.
 
 A zone's owners start again and again, so the table takes their rent as
-well. An owner whose objects change ends its tenure in a restart once a
-tenure, 303 s today
+well. An owner whose objects change ends its tenure in a restart once its
+changes fill the journal: at 4,096 keys or more that is 2,709.7 s at 6
+journal blocks a second and about 301 s at 54
 ([How a tenure ends](../sizing.md#how-a-tenure-ends)), and each restart
 writes every page. `N` owners of one shape therefore ask the table
 `N x pages x KB a page / tenure` write units a second for their starts
@@ -1783,7 +1784,8 @@ each fence then ends later than 30 s, and all of them end where the
 table admits each a page inside each 30 s and all its pages inside
 600 s. Under the rent the table admits less than the starts ask, and by
 the units alone each shard is then dark for at least the share of time
-by which the table falls short of the rent. In the model below, four
+by which the table falls short of the rent. In the model below, whose
+tenures of 303 s are those of an owner of 54 blocks a second, four
 owners of 430 pages of 400 KB on 6,307 units a second, the capacity of
 one start and 2.8 times their rent, end each start of ten tenures where
 two of their starts overlap, and 48 such owners on 54,494 units, twice
