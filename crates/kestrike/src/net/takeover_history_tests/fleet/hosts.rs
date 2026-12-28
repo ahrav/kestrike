@@ -4498,6 +4498,7 @@ impl<'c> Fleet<'c> {
         };
         let inputs = AgentInputs {
             statuses: &statuses,
+            other_version_statuses: 0,
             heartbeats: &heartbeat_bytes,
             probes: &probe_bytes,
             sync,

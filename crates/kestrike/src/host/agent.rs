@@ -233,6 +233,7 @@ pub struct Inputs<'a> {
     /// ([`StatusCell::take`](super::link::StatusCell::take)). A heartbeat counts each status's ages
     /// from the previous turn's time. A status withheld for more turns reports a read age below its true age.
     pub statuses: &'a [Status],
+    pub other_version_statuses: u64,
     pub heartbeats: &'a [&'a [u8]],
     pub probes: &'a [&'a [u8]],
     pub sync: Option<Synced<'a>>,
@@ -245,6 +246,7 @@ pub struct Inputs<'a> {
 impl Inputs<'_> {
     pub const NONE: Inputs<'static> = Inputs {
         statuses: &[],
+        other_version_statuses: 0,
         heartbeats: &[],
         probes: &[],
         sync: None,
@@ -495,6 +497,8 @@ pub struct Agent {
     /// tenure, the first accepted status adds its full count, and a later status adds its increase above the
     /// highest accepted count.
     other_version_frames: u64,
+    /// `other_version_statuses` sums [`Inputs::other_version_statuses`] over the agent's turns.
+    other_version_statuses: u64,
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
@@ -618,6 +622,7 @@ impl Agent {
             kept: Vec::new(),
             progress: (0, 0),
             other_version_frames: 0,
+            other_version_statuses: 0,
             baselines: Vec::new(),
             peer_read_at: None,
             placed_read_at: None,
@@ -658,6 +663,8 @@ impl Agent {
         }
         self.expire(now);
         self.receive(inputs.statuses, now);
+        self.other_version_statuses =
+            (self.other_version_statuses).saturating_add(inputs.other_version_statuses);
         self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
         (self.outstanding).retain(|(sent, _, _)| sent.issued.saturating_add(kept_for) >= now);
@@ -1077,6 +1084,7 @@ impl Agent {
             instance: self.instance,
             entries_refused: Some(refused),
             other_version_frames: Some(self.other_version_frames),
+            other_version_statuses: Some(self.other_version_statuses),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => {

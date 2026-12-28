@@ -801,6 +801,13 @@ pub(crate) fn frames_other_version() -> Twin<[u64; 2]> {
     }
 }
 
+pub(crate) fn statuses_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
 pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     Twin {
         fault: Some(Metadata::Unformatted),
@@ -912,7 +919,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 95] = [
+    let rows: [(&'static str, Build); 96] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1492,6 +1499,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = frames_other_version().pick(f);
             hosts(span(row), |at, h| {
                 h.other_version_frames = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("statuses_other_version", |row, f| {
+            let counts = statuses_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_statuses = Some(counts[(at as usize).min(1)])
             })
         }),
         ("first_format_held", |row, f| {

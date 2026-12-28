@@ -2328,6 +2328,11 @@
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub enum DropReason",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "fn framed",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2337,6 +2342,7 @@
     "handoff-due",
     "report-label",
     "report-schema",
+    "statuses-other-version",
     "wave-halted",
     "wave-held"
    ],

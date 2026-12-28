@@ -340,6 +340,7 @@ impl Hosts {
         });
         let inputs = Inputs {
             statuses: &statuses,
+            other_version_statuses: 0,
             heartbeats: &beats,
             probes: &probes,
             sync,

@@ -49,7 +49,7 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use super::agent::Agent;
@@ -741,6 +741,7 @@ pub struct StatusCell {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
+    other_version: AtomicU64,
 }
 
 impl StatusCell {
@@ -768,6 +769,17 @@ impl StatusCell {
     /// the turn it was taken for, before that turn seals a report.
     pub fn waiting(&self) -> bool {
         self.full.load(Ordering::Relaxed)
+    }
+
+    /// Each call records one other-version status frame in the cell's count, which saturates at `u64::MAX`.
+    pub fn count_other_version(&self) {
+        let add = |count: u64| Some(count.saturating_add(1));
+        let _ = (self.other_version).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    /// Each take returns the other-version frame count accumulated since the previous take.
+    pub fn take_other_version(&self) -> u64 {
+        self.other_version.swap(0, Ordering::Relaxed)
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of

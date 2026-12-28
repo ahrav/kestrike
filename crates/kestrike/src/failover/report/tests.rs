@@ -136,6 +136,7 @@ pub(crate) fn unobserved(build: BuildIdentity, headroom: Headroom) -> HostState 
         instance: None,
         entries_refused: None,
         other_version_frames: None,
+        other_version_statuses: None,
     }
 }
 
@@ -166,6 +167,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         instance: InstanceId::new(STATED),
         entries_refused: Some(1),
         other_version_frames: Some(7),
+        other_version_statuses: Some(4),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -723,6 +725,7 @@ pub(crate) fn view(report: &HostReport) -> Value {
         "instance": report.host.instance.map(|id| id.as_str().to_owned()),
         "entries_refused": report.host.entries_refused,
         "other_version_frames": report.host.other_version_frames,
+        "other_version_statuses": report.host.other_version_statuses,
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -961,10 +964,11 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 18] = [
+const COUNTS: [(&str, &str); 19] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
+    ("other_version_statuses", "writer.boot"),
     ("entries.recovery.attempts", "writer.boot"),
     ("entries.captures.refused", "tenure"),
     ("entries.captures.abandoned", "tenure"),
@@ -2334,6 +2338,7 @@ mod field_by_field {
         };
         let entries_refused = take_u64(&mut r)?;
         let other_version_frames = take_u64(&mut r)?;
+        let other_version_statuses = take_u64(&mut r)?;
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2357,6 +2362,7 @@ mod field_by_field {
                 instance,
                 entries_refused,
                 other_version_frames,
+                other_version_statuses,
             },
             entries,
         })
@@ -3762,7 +3768,7 @@ fn a_sealed_schema_6_report_refuses_by_schema() {
 #[test]
 fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
     let (state, entries) = owner_serving();
-    let at = HEADER_LEN + HOST_LEN - 39;
+    let at = HEADER_LEN + HOST_LEN - 48;
     assert_eq!(at, 48 + 226);
     for stated in [Some(STATED), Some("i-01234567"), None] {
         let host = HostState {
@@ -4342,6 +4348,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         instance: InstanceId::new(STATED),
         entries_refused: Some(u64::MAX),
         other_version_frames: Some(u64::MAX),
+        other_version_statuses: Some(u64::MAX),
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
     let flipped = largest(0);
@@ -6864,7 +6871,7 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     12,
     13,
-    "4c51deb5f9f4f4093c7ea70b92d5d3259414118a65a5f173140c42dee12c57fd",
+    "c0d5a725ea577cbcf78b378267f042a42a7b918d55521eb67edf76d937ffbab8",
 );
 
 #[test]
@@ -6937,7 +6944,7 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 
 const TABLES: (u16, &str) = (
     12,
-    "e6b543f07e780611095c007eafb928be1a36a5bd55caf454a01b7a936d2ab739",
+    "bb3bec8839ea7b5638beb2da7a363f210301af381ad7eeecc6abd6590ca3e1c0",
 );
 
 #[test]

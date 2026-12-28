@@ -24,6 +24,7 @@ fn state() -> HostState {
         instance: None,
         entries_refused: None,
         other_version_frames: None,
+        other_version_statuses: None,
     }
 }
 
@@ -81,6 +82,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     };
     let counted = HostState {
         other_version_frames: Some(7),
+        other_version_statuses: Some(0x0304),
         ..state()
     };
     let id = (host(1), &KEY, [9; 16]);
@@ -97,7 +99,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let twelve = writer.seal(&counted, &[counting], 0, 0).unwrap();
     assert_eq!(
         (nine.len(), ten.len(), eleven.len(), twelve.len()),
-        (336 + 518, 336 + 544, 345 + 548, 345 + 571)
+        (336 + 518, 336 + 544, 345 + 548, 354 + 571)
     );
     let mut reader = Reader::default();
     let third = reader.accept(&eleven, key).unwrap();
@@ -109,7 +111,30 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     assert_eq!((second.schema, second.entries), (10, vec![carrying]));
     assert_eq!((third.schema, third.entries), (11, vec![disputed]));
     let fourth = Reader::default().accept(&twelve, key).unwrap();
+    let hosts = [first.host, second.host, third.host, fourth.host];
+    let statuses = hosts.map(|host| host.other_version_statuses);
+    assert_eq!(statuses, [None, None, None, Some(0x0304)]);
+    assert_eq!(fourth.host, counted);
     assert_eq!((fourth.schema, fourth.entries), (12, vec![counting]));
+    let mut tail = vec![1, 0, 0, 0, 0, 0, 0, 0, 7];
+    tail.extend([1, 0, 0, 0, 0, 0, 0, 3, 4]);
+    assert_eq!(twelve[48 + 256..48 + 274], tail);
+    assert_eq!(twelve[48..48 + 265], eleven[48..48 + 265]);
+    for (flag, low) in [(2, 4), (0, 4)] {
+        let mut body = twelve[..twelve.len() - TAG_LEN].to_vec();
+        (body[48 + 265], body[48 + 273]) = (flag, low);
+        let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &body);
+        body.extend_from_slice(&tag);
+        let refused = Reader::default().accept(&body, key);
+        assert_eq!(refused, Err(ReportError::Flag), "flag {flag}");
+    }
+    let unstated = HostState {
+        other_version_statuses: None,
+        ..counted
+    };
+    let none = sealed_as::<ENTRY_12>(12, id, &unstated, &[counting], (1, 0));
+    assert_eq!(none[48 + 265..48 + 274], [0; 9]);
+    assert_eq!(Reader::default().accept(&none, key).unwrap().host, unstated);
     let mut counts = vec![1, 0, 0, 0, 0, 0, 0, 0, 3];
     counts.extend([1, 0, 0, 0, 0, 0, 0, 1, 2]);
     counts.extend([1, 0, 0, 0, 5]);
@@ -118,7 +143,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
         counts
     );
     assert_eq!(
-        twelve[..twelve.len() - TAG_LEN - 23][345..],
+        twelve[..twelve.len() - TAG_LEN - 23][354..],
         eleven[345..eleven.len() - TAG_LEN]
     );
     let mut expected = vec![5];
@@ -541,8 +566,8 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
         .collect();
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let bytes = writer.seal(&state(), &entries, 0, 0).unwrap();
-    assert_eq!((bytes.len(), MAX_LEN), (73_433, 73_433));
-    assert_eq!(bytes.len(), 48 + 265 + 128 * (548 + 9 + 9 + 5) + 32);
+    assert_eq!((bytes.len(), MAX_LEN), (73_442, 73_442));
+    assert_eq!(bytes.len(), 48 + 265 + 9 + 128 * (548 + 9 + 9 + 5) + 32);
     assert!(bytes.len() <= 18 * 4_096, "REPORT-BOUNDED's 73,728 bytes");
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
@@ -660,22 +685,23 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
     let blocks = ".entries[0].retention.disputed_blocks";
     let units = ".entries[0].retention.disputed_units";
     let frames = ".other_version_frames";
+    let statuses = ".other_version_statuses";
     let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
     let late = ".entries[0].reports_late";
     let rows = [
         (
             "owner-serving",
             &[
-                exit, evicted, missed, late, blocks, units, expired, witness, frames,
+                exit, evicted, missed, late, blocks, units, expired, witness, frames, statuses,
             ][..],
         ),
         (
             "replacement-restarting",
-            &[exit, evicted, missed, late, witness, frames][..],
+            &[exit, evicted, missed, late, witness, frames, statuses][..],
         ),
         (
             "standby-unavailable",
-            &[exit, evicted, missed, late, witness, frames][..],
+            &[exit, evicted, missed, late, witness, frames, statuses][..],
         ),
     ];
     assert_eq!(cases.as_object().unwrap().len(), rows.len());

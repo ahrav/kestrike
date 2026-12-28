@@ -53,7 +53,7 @@ use crate::failover::report::tests::bare;
 use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry, Withdrawal};
 use crate::failover::serving;
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, encode_status};
+use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, VERSION, encode_status};
 use crate::host::supervise::{Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -405,6 +405,8 @@ fn ran(
             assert_eq!(encode_status(&laid, &mut frame), Ok(STATUS_LEN));
             fs::write(file(name), frame).unwrap();
             fs::write(file("short"), &frame[..STATUS_LEN - 1]).unwrap();
+            frame[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+            fs::write(file("later"), frame).unwrap();
         }
         let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
         let dir = stage.dir.as_os_str().to_owned();
@@ -2069,6 +2071,55 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 "status 1 phase=Serving",
                 "end 1 exit=3 label=rerun",
                 "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+#[test]
+fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line() {
+    exact_child::run(
+        "bind::supervise::tests::each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-later");
+            let cell = StatusCell::default();
+            let acts = [
+                "f=starting,f=later,f=short,f=later,f=serving,b,x=3",
+                "t,f=later,f=serving,b,i",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &tenure, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let starts = stage.starts();
+            let line = |began: &Began, refusal: &str| {
+                format!(
+                    "kestrike-owner: supervise: a frame of incarnation {}'s status pipe is refused and \
+                     dropped: {refusal}\n",
+                    began.incarnation
+                )
+            };
+            let version = "Version; the child's later frames of another link version are counted and not said";
+            let lines = [
+                line(&starts[0], version),
+                line(&starts[0], "Length"),
+                line(&starts[1], version),
+            ];
+            assert_eq!(said, lines.concat());
+            assert_eq!(cell.take_other_version(), 3);
+            assert_eq!(cell.take_other_version(), 0);
+            let serving = status(run_of(&starts[1]), Phase::Serving, Some(Ended::Rerun));
+            assert_eq!(cell.take(), Some(serving));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);

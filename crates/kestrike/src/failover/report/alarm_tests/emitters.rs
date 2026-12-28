@@ -1862,3 +1862,17 @@ fn the_owner_s_drops_under_version_give_the_frames_row() {
         controls::frames_other_version()
     );
 }
+
+#[test]
+fn the_cell_s_count_of_frames_of_another_link_version_gives_the_statuses_row() {
+    let cell = crate::host::link::StatusCell::default();
+    let counted = |frames: u64| {
+        (0..frames).for_each(|_| cell.count_other_version());
+        cell.take_other_version()
+    };
+    let first = counted(3);
+    assert_eq!(
+        twin([first, first + counted(1)], [first, first + counted(0)]),
+        controls::statuses_other_version()
+    );
+}

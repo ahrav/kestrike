@@ -202,7 +202,8 @@ const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
 /// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
 const HOST_10: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 9;
-const HOST_LEN: usize = HOST_10 + 9;
+const HOST_11: usize = HOST_10 + 9;
+const HOST_LEN: usize = HOST_11 + 9;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -236,7 +237,8 @@ const fn entry_len(schema: u16) -> Option<usize> {
 const fn host_len(schema: u16) -> Option<usize> {
     match schema {
         9 | 10 => Some(HOST_10),
-        11 | 12 => Some(HOST_LEN),
+        11 => Some(HOST_11),
+        12 => Some(HOST_LEN),
         _ => None,
     }
 }
@@ -274,8 +276,9 @@ const _: () = assert!(
         && ENTRY_11 == 548
         && ENTRY_12 == 571
         && HOST_10 == 256
-        && HOST_LEN == 265
-        && MAX_LEN == 73_433
+        && HOST_11 == 265
+        && HOST_LEN == 274
+        && MAX_LEN == 73_442
 );
 const _: () = assert!(
     MAX_LEN <= 73_728
@@ -340,6 +343,7 @@ pub struct HostState {
     pub entries_refused: Option<u64>,
     /// The frames the host's owner processes dropped because their version field names another wire version.
     pub other_version_frames: Option<u64>,
+    pub other_version_statuses: Option<u64>,
 }
 
 /// What the host's failure detector holds about its peers when the producer samples it.
@@ -2231,7 +2235,11 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
             report.host.other_version_frames = take_count(bytes)?;
             match schema {
                 11 => take_entries::<ENTRY_11>(rest.as_chunks().0, entries)?,
-                _ => take_entries::<ENTRY_12>(rest.as_chunks().0, entries)?,
+                _ => {
+                    let (bytes, rest) = rest.split_first_chunk().ok_or(ReportError::Length)?;
+                    report.host.other_version_statuses = take_count(bytes)?;
+                    take_entries::<ENTRY_12>(rest.as_chunks().0, entries)?;
+                }
             }
         }
         found => return Err(ReportError::Schema { found }),
@@ -2306,6 +2314,7 @@ fn take_host(
             instance,
             entries_refused,
             other_version_frames: None,
+            other_version_statuses: None,
         },
         entries: Vec::new(),
     })
@@ -2994,20 +3003,21 @@ impl Writer {
             w.at == HEADER_LEN + HOST_10,
             "the fields cover the host part"
         );
-        let rest = match host_len(schema) {
-            Some(HOST_10) => rest,
-            _ => {
-                let (count, rest) = rest
-                    .split_first_chunk_mut::<9>()
-                    .expect("a body of schema 11 or later holds the host part's last count");
-                let mut w = Wire {
-                    bytes: count,
-                    at: 0,
-                };
-                w.count(host.other_version_frames);
-                rest
-            }
+        let behind = [host.other_version_frames, host.other_version_statuses];
+        let counts = match host_len(schema) {
+            Some(HOST_10) => 0,
+            Some(HOST_11) => 1,
+            _ => 2,
         };
+        let mut rest = rest;
+        for count in &behind[..counts] {
+            let (bytes, left) = rest
+                .split_first_chunk_mut::<9>()
+                .expect("a body holds each count of its schema's host part");
+            let mut w = Wire { bytes, at: 0 };
+            w.count(*count);
+            rest = left;
+        }
         // The buffer holds one entry's bytes for each entry after the host part.
         for (bytes, entry) in (rest.as_chunks_mut::<N>().0.iter_mut()).zip(entries) {
             put_entry(entry, bytes);

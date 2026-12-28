@@ -1179,6 +1179,49 @@ fn the_report_sums_each_process_s_frames_of_another_version_and_the_heartbeat_co
     assert_eq!(beats, quiet_beats);
 }
 
+#[test]
+fn the_report_sums_the_statuses_refused_for_their_link_version_beside_no_entry_of_their_process() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let placement = placement();
+    let mut agent = agent();
+    let mut sealed = Vec::new();
+    for (at, refused) in [3, 2, 0].into_iter().enumerate() {
+        let now = at as u64 * REPORT_US;
+        let out = agent.turn(
+            now,
+            Inputs {
+                statuses: &[reporting_status(1)],
+                other_version_statuses: refused,
+                sync: (at == 0).then_some(Synced {
+                    records: &records,
+                    directory: &directory(1, &placement),
+                }),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        let report = out.report.as_ref().expect("a report each period");
+        let report = Reader::default().accept(report, reader_key).unwrap();
+        let shards: Vec<u32> = (report.entries.iter().map(|e| e.shard.get())).collect();
+        let host = report.host;
+        sealed.push((
+            host.other_version_statuses,
+            host.other_version_frames,
+            shards,
+            host.producer_missing,
+        ));
+    }
+    let one_of_two = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed,
+        [
+            (Some(3), Some(0), vec![1], one_of_two),
+            (Some(5), Some(0), vec![1], one_of_two),
+            (Some(5), Some(0), vec![1], one_of_two),
+        ]
+    );
+}
+
 /// A sync that stops listing shard 2 keeps its fresh status: the next heartbeat still carries the process's entry,
 /// and the same process's statuses after the sync add only their increase.
 #[test]

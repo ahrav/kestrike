@@ -203,6 +203,7 @@ mod verification {
                 instance: None,
                 entries_refused: None,
                 other_version_frames: None,
+                other_version_statuses: None,
             },
             entries: Vec::new(),
         }

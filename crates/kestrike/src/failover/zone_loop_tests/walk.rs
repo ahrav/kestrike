@@ -261,6 +261,7 @@ impl Walk {
             let heard = senders.contains(&records[0].owner);
             let inputs = Inputs {
                 statuses: &statuses[at],
+                other_version_statuses: 0,
                 heartbeats: &slices(&beats),
                 probes: &slices(&probes),
                 sync: Some(Synced {
