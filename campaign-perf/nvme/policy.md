@@ -74,10 +74,12 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   spends on its clock provider and on its storage's tick. A change of the provider itself
   is no change that these units can judge.
 - **The evidence of a run.** The check and the driver each hold the run's `cell-record` to
-  the run, the kind, the seed, the workload and the shape that they launched, and the
-  samples file to the SHA-256 that the record states. The driver takes exactly one valid
-  line of each word, `BUSY` and `FILL-BUSY`, and holds their spans, hits and fills to the
-  samples file. Each ends at 128 where one of these does not hold.
+  the form they read and an exit of 0, to the run, the kind, the seed, the workload, the
+  shape and the compare that they launched, and the samples file to the SHA-256 that the
+  record states. Each ends at 128 where one of these does not hold. The driver alone reads
+  the lines `BUSY` and `FILL-BUSY`: it takes exactly one valid line of each word, holds
+  their spans, hits and fills to the samples file, and ends at 128 where one of those does
+  not hold.
 - **The generator's bound (working).** The record states `generator.share_ppm`, the time of
   the harness's own compare over the saturation's span, in parts per million. The driver
   computes it from the generator's members, and at 250,000 or more, or with no such
@@ -149,11 +151,16 @@ difference as `fill_ns`.
   pattern bytes under the compare `whole`. Under `edges` no byte is made there, and
   `made_ns` read 56 to 60 ns a fill in the plants' series. The load's first fills are prepared
   ahead of its first turn, so their preparation is in neither `busy_ns` nor `made_ns`.
-- Under `edges` a fill's bytes come from a pool of 64 MiB. The load fills its keys in their
-  order, and each key's slice starts 32,768 bytes behind the last one's, so a fill reads
-  again a part of what the fills ahead of it read. What the number holds of a read from
-  memory therefore depends on the host's caches. It compares two builds on one host and is
-  no price of a fill from memory.
+- Under `edges` a fill's bytes come from a pool that the measure draws once, ahead of the
+  first zeroing: 8,192 blocks of 64 bytes and a run of 2,147,483,648 bytes, which the
+  run's record states as `pool_bytes`. Each of the fifteen records of the plants' series
+  states that count. A fill's body
+  is one block and then a slice of the run. The load fills its keys in their order, and
+  each key's slice starts 253,952 bytes behind the last one's, which is the largest record
+  of this workload or more. The slices of keys in a row share no byte, and the load takes
+  each of the run's 262,144 starts once before it takes one again. What the number holds
+  of a read from memory therefore depends on the host's caches. It compares two builds on
+  one host and is no price of a fill from memory.
 - The measured owner acknowledges a fill with its journal closed, so the number holds none
   of the journal's writes that a shipped owner makes.
 - What else the harness does in a busy turn stays inside the number: the loop's own clock
