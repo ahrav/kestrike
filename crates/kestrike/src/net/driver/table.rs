@@ -76,7 +76,7 @@ impl Done {
         &self.terminal
     }
 
-    /// The clock read behind the deciding turn, as the polling side published it; the terminal's own `decided_us` where the table built the terminal, in a take, in the stop, or in a turn that found the request at its deadline unstarted.
+    /// The clock read behind the deciding turn, as the polling side published it; the terminal's own `decided_us` where the table built the terminal, in a take, in the stop, in a containment, or in a turn that found the request at its deadline unstarted.
     pub fn end_us(&self) -> u64 {
         self.end_us
     }
@@ -583,7 +583,7 @@ impl Table {
             return Some(Work::Cancel { started });
         }
         let at = self.inbox.head;
-        // Behind the close the stop ends what is queued, with each buffer in its entry.
+        // Behind the close the stop or a containment ends what is queued, with each buffer in its entry.
         if at == NONE || self.closed.is_some() {
             return None;
         }
