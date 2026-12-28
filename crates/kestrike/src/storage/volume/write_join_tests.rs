@@ -1570,6 +1570,96 @@ fn a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both() {
     held_matches_census(&volume, "the tick");
 }
 
+fn driver_submits(registry: &super::gate_fixture::Control) -> usize {
+    let registry = registry.borrow();
+    registry.log.len() + registry.medium
+}
+
+#[test]
+fn a_flush_and_a_turn_kick_the_driver_once_at_their_end_when_they_submitted_and_not_when_they_submitted_nothing()
+ {
+    let storage = crowd_storage();
+    let arena = super::gate_fixture::arena_with(8, 8);
+    let (mut volume, control, registry, _sets) = crowded(&storage, &arena, CROWDED);
+    let kicks = || registry.borrow().kicks;
+    let (kicked, submitted) = (kicks(), driver_submits(&registry));
+    volume.flush_writes();
+    assert_eq!(
+        driver_submits(&registry) - submitted,
+        2,
+        "premise: the flush submitted both runs"
+    );
+    assert_eq!(kicks() - kicked, 1, "the flush that submitted kicks once");
+    volume.flush_writes();
+    assert_eq!(
+        kicks() - kicked,
+        1,
+        "a flush with no run and no submit behind the last kick kicks nothing"
+    );
+    let mut out = Vec::with_capacity(16);
+    let (mut with, mut without) = (0, 0);
+    for turn in 0..64 {
+        let (kicked, submitted) = (kicks(), driver_submits(&registry));
+        control.tick(64);
+        out.clear();
+        let report = volume.poll_storage(0, &mut out);
+        let submitted = driver_submits(&registry) > submitted;
+        assert_eq!(
+            kicks() - kicked,
+            usize::from(submitted),
+            "turn {turn}: one kick exactly where the turn's tick called a submit: {report:?}"
+        );
+        with += usize::from(submitted);
+        without += usize::from(!submitted);
+    }
+    assert!(
+        with > 0 && without > 0,
+        "premise: turns that submitted and turns that did not: {with} and {without}"
+    );
+}
+
+#[test]
+fn a_flush_with_no_run_kicks_the_driver_behind_a_write_sent_as_its_own_command_and_a_kick_that_unwinds_leaves_the_volume_lost()
+ {
+    let storage =
+        storage_changed(CROWD as u32, |volume| volume.read_commands = READ_SHARE).expect("valid");
+    let arena = super::gate_fixture::arena_with(8, 8);
+    let (mut volume, _control, registry, sets) = crowded_with(&storage, &arena, CROWDED, false);
+    let kicks = || registry.borrow().kicks;
+    let (kicked, submitted) = (kicks(), driver_submits(&registry));
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    assert_eq!(
+        (
+            driver_submits(&registry) - submitted,
+            volume.open_runs.len()
+        ),
+        (1, 0),
+        "premise: the segment went out as its own command and opened no run"
+    );
+    assert_eq!(kicks(), kicked, "the write's submit kicks nothing");
+    volume.flush_writes();
+    assert_eq!(kicks() - kicked, 1, "the flush behind the write kicks once");
+    volume.flush_writes();
+    assert_eq!(kicks() - kicked, 1, "and the next flush kicks nothing");
+
+    assert_eq!(segment(&mut volume, &arena, sets[2].1, 2, 1), Ok(()));
+    let ready = volume.readiness();
+    assert!(!volume.is_lost(), "premise: the volume serves");
+    registry.borrow_mut().kick_unwinds = true;
+    let unwound = catch_unwind(AssertUnwindSafe(|| volume.flush_writes())).is_err();
+    registry.borrow_mut().kick_unwinds = false;
+    assert!(unwound, "premise: the driver's kick unwound");
+    assert_eq!(kicks() - kicked, 2);
+    assert!(
+        volume.readiness() != ready,
+        "the unwound kick withdraws readiness"
+    );
+    assert!(
+        volume.is_lost(),
+        "the table recorded the unwound kick as a loss"
+    );
+}
+
 #[test]
 fn a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts() {
     use super::volume_tests::{queue_full, refused};

@@ -1029,12 +1029,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick, `close`, `write_at` or `flush_writes` that unwound while armed.
     pub(crate) fn flush_writes(&mut self) {
         if self.open_runs.is_empty() {
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            self.table.kick_disk();
+            withdrawal.returned();
             return;
         }
         self.observe_unwound();
         self.armed.set(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         self.flush_runs();
+        self.table.kick_disk();
         withdrawal.returned();
         self.armed.set(false);
     }

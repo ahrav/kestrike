@@ -122,6 +122,10 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.service();
     }
 
+    fn kick(&mut self) {
+        self.disk.kick();
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }

@@ -1989,6 +1989,53 @@ fn an_open_table_services_its_driver() {
     assert_eq!(table.disk_mut().map(|disk| disk.calls), Some(1));
 }
 
+#[test]
+fn a_table_kicks_its_driver_once_behind_a_submit_that_called_it_and_a_stopped_table_kicks_nothing()
+{
+    use crate::storage::volume::gate_fixture::reserving;
+    for stops in [false, true] {
+        let (arena, _log) = arena();
+        let (disk, control) = sim(config(23));
+        let (disk, registry) = reserving(disk);
+        let mut table = CommandTable::new(
+            disk.without_reservations(),
+            &arena,
+            DEPTH,
+            &mut EngineBudget::new(usize::MAX),
+        )
+        .map_err(|(error, _)| error)
+        .unwrap();
+        let kicks = || registry.borrow().kicks;
+        table.kick_disk();
+        assert_eq!(kicks(), 0, "no submit has called the driver");
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        table.submit_read(buffer, block(0)).unwrap();
+        assert_eq!(kicks(), 0, "a submit kicks nothing");
+        if stops {
+            control.set_quiesce(QuiesceMode::Reset);
+            let mut out = Vec::with_capacity(1);
+            let stopped = table.quiesce(&mut out);
+            assert!(
+                matches!(stopped, QuiesceProgress::Quiesced(_)),
+                "premise: the stop is proven: {stopped:?}"
+            );
+            assert_eq!(table.report().admission, Admission::Stopped);
+        }
+        table.kick_disk();
+        assert_eq!(
+            kicks(),
+            usize::from(!stops),
+            "stops {stops}: an open table kicks behind its submit, and a stopped table calls no driver"
+        );
+        table.kick_disk();
+        assert_eq!(
+            kicks(),
+            usize::from(!stops),
+            "stops {stops}: a second kick with no submit between calls no driver"
+        );
+    }
+}
+
 /// A reserved command whose driver call never returned matches no completion, even one carrying its exact token.
 #[test]
 fn a_reserved_command_ignores_a_completion_with_its_token() {

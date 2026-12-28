@@ -380,6 +380,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     turn: usize,
+    /// `unrung[pair]` records whether a native submission to `pair` succeeded since its last completion poll.
+    unrung: Box<[bool]>,
     held: Vec<HeldRead>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
@@ -1593,6 +1595,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             authority: None,
             ctrlr,
             ns: configured.ns,
+            unrung: vec![false; configured.pairs.len()].into_boxed_slice(),
             pairs: configured.pairs,
             turn: 0,
             held: Vec::with_capacity(configured.limits.depth as usize),
@@ -1993,6 +1996,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             authority: None,
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
             ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
+            unrung: vec![false; pairs as usize].into_boxed_slice(),
             pairs: (0..pairs as usize)
                 .map(|pair| std::ptr::without_provenance_mut(SCRIPTED_QPAIR + pair))
                 .map(|handle| NonNull::new(handle).unwrap())
@@ -2793,6 +2797,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
         });
         if rc == 0 {
+            self.unrung[placed] = true;
             if !write {
                 (self.staging()).keep_read(index, (device.start(), device.end()));
             }
@@ -2824,7 +2829,26 @@ impl<N: Native> SpdkDisk<'_, N> {
             let rc = self.native_read(read);
             if rc != 0 {
                 self.failed(ControllerEvent::Reset, Some(-rc));
+            } else {
+                self.unrung[read.pair] = true;
             }
+        }
+    }
+
+    /// Returns `Some(reaped)` when the poll certifies its completions and `None` when it records a reset.
+    fn poll(&mut self, pair: usize, limit: u32) -> Option<u32> {
+        // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
+        let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
+        // SAFETY: reads the controller's failure flag, which only a successful poll consults.
+        let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
+        self.latch_staged_event();
+        self.unrung[pair] = false;
+        if certify::certifies(rc, failed) {
+            self.staging().certify();
+            u32::try_from(rc).ok()
+        } else {
+            self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
+            None
         }
     }
 
@@ -3151,27 +3175,30 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             let limit = u32::try_from(sink.remaining())
                 .unwrap_or(u32::MAX)
                 .min(self.limits.depth);
-            // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
-            let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
-            // SAFETY: reads the controller's failure flag, which only a successful poll consults.
-            let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-            self.latch_staged_event();
-            let healthy = certify::certifies(rc, failed);
-            if healthy {
-                self.staging().certify();
-            } else {
-                self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
-            }
+            let reaped = self.poll(pair, limit);
             if self.staging().certified() > 0 {
                 self.deliver(sink);
             }
             // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
             let budget = limit.min(completion_cap(self.limits.io_queue_size));
-            dry &= healthy && u32::try_from(rc).is_ok_and(|reaped| reaped < budget);
+            dry &= reaped.is_some_and(|reaped| reaped < budget);
             polled = true;
         }
         self.drained =
             polled && dry && self.state == State::Running && self.staging().certified() == 0;
+    }
+
+    /// On NVMe, the one-completion poll rings the pair's submission doorbell.
+    fn kick(&mut self) {
+        if self.facts.kind != DeviceKind::Nvme || self.state != State::Running {
+            return;
+        }
+        self.submit_held();
+        for pair in 0..self.pairs.len() {
+            if self.unrung[pair] && self.state == State::Running {
+                self.poll(pair, 1);
+            }
+        }
     }
 
     fn drained(&self) -> bool {

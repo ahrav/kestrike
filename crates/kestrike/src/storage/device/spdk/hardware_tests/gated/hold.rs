@@ -2552,6 +2552,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         self.disk.service();
     }
 
+    fn kick(&mut self) {
+        self.disk.kick();
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost() || self.writes.borrow().latched()
     }

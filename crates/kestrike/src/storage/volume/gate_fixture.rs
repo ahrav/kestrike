@@ -429,6 +429,8 @@ pub(crate) struct Registry {
     pub(crate) fail_after: Option<(usize, DeviceStatus)>,
     /// The driver housekeeping calls the driver took.
     pub(crate) services: usize,
+    pub(crate) kicks: usize,
+    pub(crate) kick_unwinds: bool,
     /// Medium admissions the volume granted, each with the reservation commands logged when it came and whether a
     /// medium command had already been submitted.
     pub(crate) admissions: Vec<(usize, bool)>,
@@ -570,6 +572,8 @@ impl Default for Registry {
             mutation_status: None,
             fail_after: None,
             services: 0,
+            kicks: 0,
+            kick_unwinds: false,
             admissions: Vec::new(),
             admission_panics: false,
             reach_at_report: None,
@@ -1070,6 +1074,12 @@ unsafe impl Disk for Reserving {
             control.set_gone();
         }
         self.inner.service();
+    }
+
+    fn kick(&mut self) {
+        let mut registry = self.registry.borrow_mut();
+        registry.kicks += 1;
+        assert!(!registry.kick_unwinds, "the scripted kick unwinds");
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

@@ -644,3 +644,215 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
         assert!(left.is_empty(), "{why}: the stop freed each pair");
     }
 }
+
+#[test]
+fn on_nvme_a_kick_sends_the_held_reads_in_the_reverse_of_their_submits_and_polls_each_pair_with_an_entry_unrung()
+ {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 8 * PAGE];
+    let disk = driver("scripted:pairs-kicked", limits_of(8, 10, 2), 2, &mut pages);
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    let turn = [
+        (Read, 0, "the first object's first piece"),
+        (Read, 8, "the second object"),
+        (Read, 1, "the first object's second piece"),
+        (Write, 30, "a write"),
+    ];
+    for (token, (kind, unit, why)) in turn.into_iter().enumerate() {
+        let taken = submit_at(&mut disk, kind, (token as u64, unit), &mut pages);
+        assert_eq!(taken, Ok(()), "{why}");
+    }
+    assert_eq!(reached(), [(true, 30)], "each read waits");
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 2]));
+    let mark = calls().len();
+    disk.kick();
+    let sent = [(true, 30), (false, 1), (false, 8), (false, 0)];
+    assert_eq!(
+        reached(),
+        sent,
+        "the kick sends the reads, the last submitted first"
+    );
+    assert_eq!(placed(), [0, 0, 1, 0], "the write, then the reads as sent");
+    assert_eq!(
+        polled_from(mark),
+        [0, 1],
+        "one poll of each pair, which rings the entries written to it"
+    );
+    let limits = SCRIPT.with_borrow(|script| script.poll_limits.clone());
+    assert_eq!(
+        limits,
+        [1, 1],
+        "a kick's poll takes one completion at the most"
+    );
+    let mark = calls().len();
+    disk.kick();
+    assert_eq!(
+        calls().len(),
+        mark,
+        "a second kick finds nothing held and no entry unrung"
+    );
+    let mut picked = pick(&mut disk, 8);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1, 2, 3], "each command is reported once");
+    assert_eq!(reached(), sent, "the pick sends no read again");
+}
+
+#[test]
+fn a_completion_that_a_kick_s_poll_takes_is_reported_once_by_the_next_pick() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let disk = driver(
+        "scripted:pairs-kick-took",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    assert_eq!(submit(&mut disk, Kind::Write, 0, &mut pages), Ok(()));
+    disk.kick();
+    assert_eq!(count(Call::Poll), 1, "the kick polls the write's pair");
+    assert_eq!(
+        pick(&mut disk, 8),
+        [0],
+        "the pick delivers what the kick's poll took"
+    );
+    assert_eq!(
+        count(Call::Poll),
+        1,
+        "no command is out, so the pick polls no pair"
+    );
+    assert!(pick(&mut disk, 8).is_empty(), "the write is reported once");
+}
+
+#[test]
+fn a_kick_polls_no_pair_that_a_pick_polled_behind_its_last_entry_and_none_on_ebs_or_hdd() {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 4 * PAGE];
+    let disk = driver(
+        "scripted:pairs-kick-rung",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    assert_eq!(submit(&mut disk, Write, 0, &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+    assert!(pick(&mut disk, 8).is_empty(), "the device has not finished");
+    assert_eq!(
+        count(Call::Poll),
+        1,
+        "the pick's poll rang the write's entry"
+    );
+    let mark = calls().len();
+    disk.kick();
+    assert_eq!(calls().len(), mark, "no entry is unrung behind the pick");
+    assert_eq!(pick(&mut disk, 8), [0]);
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:pairs-kick-{kind}");
+        let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, kind);
+        assert_eq!(submit(&mut disk, Read, 0, &mut pages), Ok(()), "{kind}");
+        assert_eq!(submit(&mut disk, Write, 1, &mut pages), Ok(()), "{kind}");
+        let mark = calls().len();
+        disk.kick();
+        assert_eq!(calls().len(), mark, "{kind}: the next pick rings");
+        let mut picked = pick(&mut disk, 8);
+        picked.sort_unstable();
+        assert_eq!(picked, [0, 1], "{kind}");
+    }
+}
+
+#[test]
+fn a_kick_whose_poll_fails_turns_the_driver_gone_and_a_gone_driver_s_kick_sends_no_held_read() {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 4 * PAGE];
+    let disk = driver(
+        "scripted:pairs-kick-failed",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    assert_eq!(submit(&mut disk, Write, 0, &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, true)));
+    disk.kick();
+    assert!(disk.lost(), "a failed poll is a failed poll in a kick too");
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the failed poll certified nothing"
+    );
+
+    let mut pages = vec![0u8; 4 * PAGE];
+    let disk = driver(
+        "scripted:pairs-kick-gone",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    assert_eq!(submit_at(&mut disk, Read, (0, 0), &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    assert_eq!(
+        submit_at(&mut disk, Write, (1, 30), &mut pages),
+        Err(RefusalReason::DeviceGone),
+        "the native layer refuses the write and the driver turns gone"
+    );
+    let mark = calls().len();
+    disk.kick();
+    assert_eq!(
+        calls().len(),
+        mark,
+        "a gone driver's kick makes no native call"
+    );
+    assert!(reached().is_empty(), "the held read is not sent");
+}
+
+#[test]
+fn a_stop_with_a_read_held_and_an_entry_unrung_sends_no_read_and_polls_no_pair() {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 4 * PAGE];
+    let disk = driver(
+        "scripted:pairs-stopped-unrung",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    assert_eq!(submit_at(&mut disk, Write, (0, 30), &mut pages), Ok(()));
+    assert_eq!(submit_at(&mut disk, Read, (1, 0), &mut pages), Ok(()));
+    assert_eq!(
+        reached(),
+        [(true, 30)],
+        "premise: the read is held, and no poll has rung the write's entry"
+    );
+    assert_eq!(count(Call::Poll), 0);
+    let mark = calls().len();
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let stopping = calls().len();
+    disk.kick();
+    assert_eq!(
+        calls().len(),
+        stopping,
+        "a kick behind the disable's start makes no native call"
+    );
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(named_from(Call::Free, mark), [0, 1]);
+    let stopped = calls().len();
+    disk.kick();
+    assert_eq!(
+        calls().len(),
+        stopped,
+        "a stopped driver's kick names no freed pair"
+    );
+    assert!(polled_from(mark).is_empty(), "the stop polls no pair");
+    assert_eq!(
+        reached(),
+        [(true, 30)],
+        "the held read never reaches the native layer"
+    );
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "a proven stop reports no command"
+    );
+}

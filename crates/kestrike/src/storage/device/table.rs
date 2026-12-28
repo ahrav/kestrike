@@ -519,6 +519,8 @@ pub struct CommandTable<'a, D: Disk> {
     scratch: Vec<Completion>,
     admission: Admission,
     gone: bool,
+    /// Whether a submit called the driver since the last [`kick_disk`](CommandTable::kick_disk).
+    submitted: bool,
     /// Detached records; the attached count is the depth less the free, released, retired and detached slots, so the conservation equation holds by construction.
     abandoned: u32,
     retired: u32,
@@ -769,6 +771,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             scratch: Vec::with_capacity(usize::from(depth)),
             admission: Admission::Open,
             gone: false,
+            submitted: false,
             abandoned: 0,
             retired: 0,
             stale: 0,
@@ -1193,6 +1196,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             };
             memory
         };
+        self.submitted = true;
         let record = &mut self.records[usize::from(slot)];
         // A slot that issued the maximum generation retired when it last freed, so a free slot's next generation fits above the slot bits.
         let token = custody::next_token(record.token.raw())
@@ -1358,6 +1362,24 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
             self.disk.service();
+        }
+    }
+
+    /// The table calls [`Disk::kick`] only when admission permits driver calls and a submit has called the driver since the last `kick_disk`.
+    /// A kick that unwinds records a loss and then resumes its unwind into the table's caller.
+    #[inline]
+    pub fn kick_disk(&mut self) {
+        if !self.submitted {
+            return;
+        }
+        self.submitted = false;
+        if !custody::reaches_driver(self.admission) {
+            return;
+        }
+        let kicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.disk.kick()));
+        if let Err(payload) = kicked {
+            self.record_loss();
+            std::panic::resume_unwind(payload)
         }
     }
 

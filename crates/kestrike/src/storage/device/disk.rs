@@ -368,6 +368,10 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    /// Sends the device each command the driver accepted and has yet to hand it.
+    /// Drivers that send every accepted command to the device during submission can use the default `kick`.
+    fn kick(&mut self) {}
+
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {

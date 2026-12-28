@@ -144,6 +144,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.halt_metadata();
         }
         let report = self.tick(now, out);
+        self.table.kick_disk();
         withdrawal.returned();
         self.armed.set(false);
         if self.lost {
