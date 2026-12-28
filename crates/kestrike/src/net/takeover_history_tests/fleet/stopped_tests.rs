@@ -50,6 +50,7 @@ struct Asked {
 pub(super) struct Asks {
     after: u64,
     first: usize,
+    ended: bool,
     skips: Skips,
     due: Vec<(usize, u64)>,
     asked: Vec<Asked>,
@@ -187,8 +188,17 @@ impl Fleet<'_> {
         let Some(mut asks) = self.asks.take() else {
             return;
         };
+        for at in 0..self.cells.len() {
+            let asked = asks.due.iter().any(|&(slot, _)| slot == at);
+            let idle = self.flights.iter().all(|flight| flight.at != at);
+            let opened = self.windowed(live, at) && self.attach_ended(at);
+            if asks.ended && !asked && idle && opened {
+                asks.due.push((at, self.round));
+            }
+        }
         for (index, &(slot, round)) in asks.due.iter().enumerate() {
-            let (at, _) = self.deposed[slot - self.cells.len()];
+            let deposed = slot.checked_sub(self.cells.len());
+            let at = deposed.map_or(slot, |index| self.deposed[index].0);
             let serves = |serving: &&mut Serving<'_>| {
                 round == self.round && serving.owner.authority_state() == State::Serving
             };
@@ -239,6 +249,9 @@ impl Fleet<'_> {
             let read = |at: &usize| matches!(world.events[*at], Event::Read { .. });
             world.stale_reads.extend(rows.filter(read));
             self.cells[at].asked.get_or_insert(from);
+            if deposed.is_none() {
+                continue;
+            }
             let successor = live[at].as_mut().expect("the successor");
             let mut turn = cell_turn(&mut self.flights, at);
             let ended = got(&mut self.cells[at].world, successor, &mut turn);
@@ -322,21 +335,28 @@ fn control_a_deposed_owner_with_no_bound_and_no_fence_breaks_the_history_by_each
     }
 }
 
-fn behind_a_crash(
+fn crash_then(
     (crashed, hit): (usize, usize),
     (at, action, heal): (u64, Action, Option<u64>),
-) -> (Report, (usize, usize)) {
-    let row = format!("H{hit} is hit in round {at} for {heal:?}");
+) -> Vec<Episode> {
     let episode = |at, member, action, heal| Episode {
         trigger: Trigger::AtTime(at),
         scope: vec![member],
         action,
         heal,
     };
-    let script = vec![
+    vec![
         episode(31, crashed, Action::Crash, None),
         episode(at, hit, action, heal),
-    ];
+    ]
+}
+
+fn behind_a_crash(
+    (crashed, hit): (usize, usize),
+    (at, action, heal): (u64, Action, Option<u64>),
+) -> (Report, (usize, usize)) {
+    let row = format!("H{hit} is hit in round {at} for {heal:?}");
+    let script = crash_then((crashed, hit), (at, action, heal));
     let (report, _, left_out) = played(&Config::impaired_reread(1), script, None);
     let failed = report.failures().next();
     assert_eq!(failed, None, "{row}: {}", report.summary());
@@ -361,6 +381,25 @@ fn a_host_that_loads_a_shard_behind_its_pause_is_asked_no_get_its_lapsed_owners_
     for pause in [(41, 20), (57, 50)] {
         let (report, _) = beside_a_crash((3, 0), pause);
         assert!(taken(&report).contains(&(4, 1001)), "{:?}", taken(&report));
+    }
+}
+
+#[test]
+fn a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_its_window_opens() {
+    for first in 0..KINDS.len() {
+        let asks = Asks {
+            first,
+            ended: true,
+            ..Asks::default()
+        };
+        let script = crash_then((3, 0), (57, Action::Pause, Some(50)));
+        let (report, asked, _) = played(&Config::impaired_reread(1), script, Some(asks));
+        assert_eq!(asked.first().map(|ask| ask.kind), Some(KINDS[first]));
+        for ask in &asked {
+            let windowed = ask.report_age_us.is_some_and(|age| age < WINDOW);
+            assert_eq!((windowed, ask.answered), (true, false), "{ask:?}");
+        }
+        assert_eq!(report.failures().next(), None, "{}", report.summary());
     }
 }
 

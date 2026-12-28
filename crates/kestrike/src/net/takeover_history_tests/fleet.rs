@@ -5761,11 +5761,19 @@ impl<'c> Fleet<'c> {
     }
 
     fn serves(&self, live: &Live<'_>, at: usize) -> bool {
-        let (cell, record) = (&self.cells[at], self.cells[at].record_read());
-        let serves = |serving: &Serving<'_>| {
-            serves(cell, serving, &record) && !cell.fenced_tenure(serving.tenure, &record)
-        };
+        self.windowed(live, at) && !self.attach_ended(at)
+    }
+
+    fn windowed(&self, live: &Live<'_>, at: usize) -> bool {
+        let cell = &self.cells[at];
+        let serves = |serving: &Serving<'_>| serves(cell, serving, &cell.record_read());
         self.stepping(at) && live[at].as_ref().is_some_and(serves)
+    }
+
+    fn attach_ended(&self, at: usize) -> bool {
+        let (cell, record) = (&self.cells[at], self.cells[at].record_read());
+        let named = owners::tenure_at(crate::failover::retire::Target::of(&record));
+        cell.fenced_tenure(named, &record)
     }
 
     fn awaited(&self, live: &Live<'_>, flight: &Flight) -> bool {
