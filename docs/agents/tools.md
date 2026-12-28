@@ -4892,7 +4892,8 @@ without words prints the words of a refusal and the exit codes.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
-  first request. They hold the order that the series states, and no record is named by two sides.
+  first request. They hold the order that the series states, and no record is named by two sides. A side that was
+  cut states a planned release and first request, so the side behind it is held to the end of its condition alone.
 
 ## The raw drive words
 

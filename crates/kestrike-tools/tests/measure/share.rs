@@ -736,6 +736,39 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
 }
 
 #[test]
+fn a_side_that_ended_ahead_of_its_planned_release_puts_no_later_side_out_of_order() {
+    let planned: Edit = |name, text| match name {
+        "cache-3" => {
+            let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+            let own = "\"refusal\": {\"word\": \"missing\", \"reason\": \"in-use device=made\"}";
+            swapped(text, "\"refusal\": null", own)
+        }
+        "series" => {
+            let text = swapped(
+                text,
+                "\"released_us\": 1261000000",
+                "\"released_us\": 1401000001",
+            );
+            swapped(text, "\"first_us\": 1261000900", "\"first_us\": 1401000001")
+        }
+        _ => text,
+    };
+    judged(&edited("hit", "half", planned));
+    let whole: Edit = |name, text| match name {
+        "series" => {
+            let text = swapped(
+                text,
+                "\"released_us\": 1261000000",
+                "\"released_us\": 1401000001",
+            );
+            swapped(text, "\"first_us\": 1261000900", "\"first_us\": 1401000001")
+        }
+        _ => text,
+    };
+    refused("order", &["pair 4"], &edited("hit", "half", whole));
+}
+
+#[test]
 fn a_side_that_was_cut_is_compared_with_none() {
     judged(&edited("hit", "half", |name, text| match name {
         "raw-3" => {

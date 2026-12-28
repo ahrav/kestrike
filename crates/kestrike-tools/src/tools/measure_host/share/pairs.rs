@@ -141,7 +141,12 @@ impl Series {
                     );
                     return Err(refusal("order", why));
                 }
-                last = side.first_us;
+                let failed = cut(side).map_err(unread)?.is_some();
+                last = if failed {
+                    side.conditioned_us
+                } else {
+                    side.first_us
+                };
             }
         }
         Ok(())
