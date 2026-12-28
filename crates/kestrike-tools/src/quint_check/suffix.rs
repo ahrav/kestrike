@@ -192,8 +192,7 @@ const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
 const SKIP_HOLES: (&str, &str) = (r#"lsns(ks._2).filter(l => l < firstHole(ks._2))).filter(r => r.kind != "rem")"#,
                                   r#"lsns(ks._2)).filter(r => r.kind != "rem")"#);
 const LOADED: &str = "val loaded = candidates.filter(p => candidates.forall(q => q == p or q._2.unit != p._2.unit or q._1 < p._1))";
-const EXCLUDED: &str =
-    r#"acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => (ks._1, r.old))))"#;
+const EXCLUDED: &str = r#"acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => (ks._1, r.old))))"#;
 #[rustfmt::skip]
 const RELEASE_EARLY: &[(&str, &str)] = &[("        held' = held.union(Set(r.unit)), removedIds' = removedIds.union(Set(r.id)),",
                                           "        held' = held, removedIds' = removedIds.union(Set(r.id)),")];

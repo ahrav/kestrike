@@ -464,9 +464,10 @@ Three notes on the grid, each from a cited place.
   unflushed tail states.
 - The suffix model reads a followed suffix as the code does. In the tree that holds this sentence its load reads a
   suffix that a later tenure's suffix follows below its certified end and no further (row `suffix-closed`), and its
-  property `ClosedEndExact` says that each later load applies from that suffix exactly the records that the load which
-  established the end applied. At the commit that this record cites the model read every suffix whole. The property is
-  a `bounded check` over chains of up to four tenures (record `suffix-closed-end-model`), and 21 committed traces of
+  property `ClosedEndExact` says that each later load that installs takes from that suffix exactly the records that the
+  load which established the end took. It speaks of that suffix's records and of no answered INVALIDATE, which its
+  coverage page holds. At the commit that this record cites the model read every suffix whole. The property is
+  a `bounded check` over chains of up to four tenures (record `suffix-closed-end-model`), and 24 committed traces of
   the model agree with the code through every restart of their chain, a `simulation result` (record
   `suffix-chain-trace-correspondence`).
 - A recovered entry is served under the read's checks (`crates/kestrike/src/storage/mod.rs`, the module's index

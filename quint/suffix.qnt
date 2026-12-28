@@ -629,8 +629,8 @@ module suffix {
 /// in one step.
 ///
 /// The suffix's `fill` and `replace` stand for the fills that end while admission is open. One claim runs at a time. It
-/// ends at its write or at a refusal, gives its unit back in that step and publishes no entry, and a claim that wants a
-/// free unit finds one or waits. A second close changes nothing and is no action here.
+/// ends at its write or at a refusal, gives its unit back in that step and publishes no entry. With no unit free, `take`
+/// is a refusal or no step, and `place` is no step. A second close changes nothing and is no action here.
 module suffixClosed {
   pure val BOUND = 12
   import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S
