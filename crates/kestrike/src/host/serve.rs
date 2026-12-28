@@ -1085,7 +1085,7 @@ where
         }
     };
     if !body_check_cpus.is_empty()
-        && let Err(error) = owner.check_bodies_on(&body_check_cpus)
+        && let Err(error) = owner.check_bodies_on(&body_check_cpus, budget)
     {
         return Err(fault(
             format!("body checks: {error}"),

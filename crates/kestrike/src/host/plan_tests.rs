@@ -3028,14 +3028,15 @@ fn nvme_owner_room(queue: Option<u32>) -> usize {
     room
 }
 
-#[test]
-fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_is_out() {
+/// For a `len`-byte fill, `lent_on_an_nvme_plan` returns `(bytes copied, fragments taken in place)`.
+fn lent_on_an_nvme_plan(len: u32) -> (usize, usize) {
     let config = Config {
         volume_bytes: 1 << 25,
         object_bytes: 253_888,
         ..six_keys()
     };
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    assert!(plan.lends(), "the plan's owner lends");
     assert_eq!(
         plan.dataplane().receive,
         1_336,
@@ -3051,7 +3052,7 @@ fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_
         media: media(config.volume_bytes),
         registry: shared_table(Vec::new()),
     };
-    let object: Vec<u8> = (0..241_011_u32).map(|at| (at % 251) as u8).collect();
+    let object: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
     let (mut upload, mut outcome, mut fetch) = (None, None, None);
     LENT.set((0, 0));
     let script = &mut |round: &mut Round<'_, '_>| {
@@ -3066,11 +3067,22 @@ fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_
     let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(outcome, Some(UploadOutcome::Published));
+    LENT.get()
+}
+
+#[test]
+fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_is_out() {
     assert_eq!(
-        LENT.get(),
+        lent_on_an_nvme_plan(241_011),
         (0, 30),
         "the bytes the fill copied and the fragments it took in place"
     );
+}
+
+#[test]
+fn on_an_nvme_plan_a_fill_of_two_fragments_lends_both_and_a_fill_of_one_fragment_is_copied() {
+    assert_eq!(lent_on_an_nvme_plan(15_743), (0, 2));
+    assert_eq!(lent_on_an_nvme_plan(8_076), (8_076, 0));
 }
 
 #[test]

@@ -1265,6 +1265,12 @@ impl Plan {
         &self.checks.cpus
     }
 
+    pub fn lends(&self) -> bool {
+        let dataplane = self.dataplane();
+        let data = dataplane.receive - dataplane.reserve;
+        self.owner.put.lends(data, FRAGMENT_LEN)
+    }
+
     /// The body-check capacity counts one window of fragments per PUT record, capped at `u32::MAX`.
     pub fn body_checks(&self) -> u32 {
         (self.owner.put.puts).saturating_mul(self.owner.put.window)
