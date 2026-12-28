@@ -1,9 +1,8 @@
 /// The owner and device half of one remote PUT of two fragments, in the steps the owner shows at its
 /// frames and its device terminals: BEGIN, PREPARE, DATA and CANCEL frames, an invalidation, the
 /// terminal of each write, and one successor upload of the same key after a revocation. The owner
-/// answers, submits, fails and publishes inside the step that enables it. Range 0 is the write of the
-/// record's header page, range 1 the payload write at the lower device offset and range 2 the other
-/// payload write.
+/// answers, submits, fails and publishes inside the step that enables it. Range 0 is the write that
+/// carries the record's header and range 1 the other payload write.
 module put {
   const BOUND: int
   type Event = {act: str, arg: int, ok: bool, reply: str, base: int}
@@ -15,7 +14,7 @@ module put {
   var st: State
   var turn: int
   pure val FRAGS = Set(0, 1)
-  pure val RANGES = Set(0, 1, 2)
+  pure val RANGES = Set(0, 1)
   pure def event(act: str, arg: int, ok: bool, reply: str, base: int): Event =
     {act: act, arg: arg, ok: ok, reply: reply, base: base}
   pure def base(credit: int -> int): int = if (credit.get(0) == 0) 0 else if (credit.get(1) == 0) 1 else 2
@@ -46,7 +45,7 @@ module put {
           ev: event("data", i, true, "ACK", base(credit))}
         else if (st.revoked) {...st, stage: "ended", ev: event("data", i, true, "Contended", 0)}
         else if (whole) {...st, credit: credit, data: st.data.set(i, 1),
-          ws: RANGES.mapBy(_ => "submitted"), order: List(1, 2, 0), ev: event("data", i, true, "ACK", base(credit))}
+          ws: RANGES.mapBy(_ => "submitted"), order: List(1, 0), ev: event("data", i, true, "ACK", base(credit))}
         else {...st, credit: credit, data: st.data.set(i, 1), ev: event("data", i, true, "ACK", base(credit))}),
         repeated: st.credit.get(i) > 0}
     }
@@ -89,8 +88,7 @@ module put {
   val PublishedComplete = st.published == 1 implies (FRAGS.forall(i => st.credit.get(i) == 1) and
     RANGES.forall(w => st.ws.get(w) == "written") and not(st.conflict) and not(st.revoked))
   val PublishedClientBytes = st.published == 1 implies FRAGS.forall(i => st.bytes.get(i) == 1)
-  val HeaderLast = st.ws.get(0) != "none" implies
-    (RANGES.forall(w => st.ws.get(w) != "none") and st.order == List(1, 2, 0))
+  val HeaderLast = st.ws.get(0) != "none" implies (st.ws.get(1) != "none" and st.order == List(1, 0))
   val WriteCustody = st.stage == "ended" implies not(outstanding(st.ws))
   val SuccessorIsolated = st.succ == "published" implies st.sterm
   val safety = PublishedComplete and PublishedClientBytes and HeaderLast and WriteCustody and SuccessorIsolated

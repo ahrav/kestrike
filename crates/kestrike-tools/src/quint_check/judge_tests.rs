@@ -4502,12 +4502,11 @@ fn a_tlc_case_s_log_is_of_the_module_its_command_names() {
     };
     let fill = listed("fill-run-exhausted-reached");
     let put = listed("put-run-late-write-beside-successor-reached");
-    let violated =
-        |case: &Case| crate::quint_check::case_tests::violation(case.fields().recipe.len() + 1);
-    let trace = violated(fill);
+    assert_eq!(fill.fields().recipe.len(), put.fields().recipe.len());
+    let states = fill.fields().recipe.len() + 1;
+    let trace = crate::quint_check::case_tests::violation(states);
     let root = |module: &str| format!("Parsing file /scratch/quint-tlc-qRWE8G/{module}.tla");
     for (case, own, other) in [(fill, "fillCase", "putCase"), (put, "putCase", "fillCase")] {
-        let trace = violated(case);
         let credited = judged(case, 1, &trace);
         assert!(credited.is_ok(), "{credited:?}");
         let parsed = format!("{}\n{trace}", root(own));

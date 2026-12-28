@@ -407,12 +407,10 @@ const WRITERS: [Writer; 29] = [
     Writer {
         tool: "put_fixtures",
         style: Style::Record,
-        count: 19,
+        count: 17,
         recipes: &[
             "published",
             "out_of_order",
-            "header_first_published",
-            "header_first_failed_payload",
             "successor",
             "failed_header",
             "failed_payload",
@@ -2032,7 +2030,7 @@ fn resized(trace: &Committed, count: usize) -> String {
 fn a_put_trace_of_another_count_than_its_declared_one_exits_1_with_both_counts() {
     let put = &WRITERS[11];
     for (name, count, held, declared, later) in [
-        ("published", 7, "6", 8, "out_of_order"),
+        ("published", 7, "6", 7, "out_of_order"),
         ("step_a", 5, "4", 5, "step_b"),
         ("step_a", 11, "10", 5, "step_b"),
         ("step_a", 0, "-1", 5, "step_b"),
