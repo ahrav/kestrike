@@ -2357,6 +2357,15 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the 174 TLC and typecheck cases of the suffix family over the model that holds a
+  closed end to what each load took and a refused load to the record it read,
+  which took 4,379 case-seconds at eight
+  workers three cases at a time on that host under the same versions,
+  1,192 of them in the twelve cases of the close of admission and 626 in the
+  seventeen of `quint/attempt.qnt`, `suffix-safety` 575 seconds for 11,073,948
+  distinct states, the two searches that share `closedSafety` 467 and 460 for
+  20,173,323 each, `suffix-attempt-safety` 302 for 8,587,070 and the two
+  searches behind a lost tenure 283 and 207,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,

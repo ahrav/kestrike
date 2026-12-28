@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 80] = [
+const CITED: [(&str, &str, &str); 99] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -980,6 +980,101 @@ const CITED: [(&str, &str, &str); 80] = [
         "suffix-handoff-cut-model",
         "suffix-mutant-standing-leaves-pass",
         "violation TransferNamesOwnCheckpoint",
+    ),
+    (
+        "suffix-closed-admission-model",
+        "suffix-closed-mutant-close-read-ahead-of-the-gate-alone",
+        "violation ClosedReturnUntaken",
+    ),
+    (
+        "suffix-closed-admission-model",
+        "suffix-closed-mutant-placement-granted-with-the-close-unread",
+        "violation ClosedReturnUngranted",
+    ),
+    (
+        "suffix-closed-admission-model",
+        "suffix-closed-mutant-placement-writes-with-the-close-unread",
+        "violation ClosedReleaseUnclaimed",
+    ),
+    (
+        "suffix-closed-admission-model",
+        "suffix-closed-mutant-capture-starts-behind-the-drain",
+        "violation DrainedEntryRetained",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-open-tail",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-record-read-past-the-closed-end",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-own-suffix-with-no-raised-end",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-end-past-hole",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-end-read-again-at-the-write",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-closed-insert-skipped",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-load-ignores-its-damage",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-refused-load-writes-an-end",
+        "violation ClosedEndExact",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-visit-asks-no-right",
+        "violation ReturnMeetsNoRight",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-visit-and-return-ask-no-right",
+        "violation FreeHoldsNoCommand",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-right-ends-at-the-first-terminal",
+        "violation FreeHoldsNoCommand",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-right-ends-at-the-first-terminal-and-loses-the-entry",
+        "violation KeptContractKeepsEntry",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-read-asks-no-checksum",
+        "violation StaleAttemptServesNoHit",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-read-asks-the-key-alone",
+        "violation StaleAttemptServesNoHit",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-hand-off-reads-the-unit-again",
+        "violation StaleAttemptServesNoHit",
     ),
 ];
 

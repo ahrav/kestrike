@@ -723,6 +723,21 @@ outputs and refusals. The loss writer's recording test in
 `crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
 counts.
 
+A model file can hold a second module behind its first, as `quint/suffix.qnt` holds `suffixClosed`.
+`opening_end` of `crates/kestrike-tools/src/quint_check/forms.rs` gives the end of the first one: behind the
+first line that is `}` where a later line opens with `module `, and the file's end where none does. The
+text up to there is the copy that every case over the first module takes and that a join takes of each
+source, and it is what the replay traces' `model_sha256` and the recordings' pins digest. The writer
+`suffix_fixtures` puts that text into a new directory under `TMPDIR`, hands it to the shared trace
+writer as the model and removes the directory. So a change of the second module moves none of them. The cases over the second module copy the
+whole file. The two readers of a model's credited properties (`crates/kestrike-tools/src/judge_quint/properties.rs`
+and `crates/kestrike-tools/src/verify_receipts/models.rs`) take a copy of either extent as the file's own,
+and they look a property up over the whole file, so no value of the second module takes the name of one of
+the first. `quint/joins.qnt` is read apart from this: its typecheck copies the whole file, and each other case
+one projection. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
+whole beside the first module of `quint/suffix.qnt`, and the two readers of credited properties, which
+look a family's properties up in the file of the family's name, credit none of its own.
+
 `crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
 declares beyond the rows of the recorded documents: its family, its name and the case the runner
 lists directly ahead of it. A change that declares a case adds its row there and leaves the recorded
@@ -802,7 +817,8 @@ which changed behind the document's `commit`, it gives the changed model's blob,
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. In `quint_check/traces_recorded.json`,
+document that holds its text. In `quint_check/join_recorded.json`, `quint_check/join_cli_recorded.json`,
+`quint_check/traces_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
 `quint_check/standbys/writer_recorded.json` and `tests/quint_check_command_recorded.json` the header's
 `again` is a list of such objects, one for each set of rows the recording took over a later tree, and each
@@ -825,6 +841,14 @@ and its refusal rows that render the model, with one mutant that takes another r
 property there and the row of `suffix-mutant-transfer-on-earlier-publish` taken out; each digest of the
 model's copy in `suffix_run_recorded.json`, with those two cases in its roster; and the pin and the rows
 of the join of capture with suffix in `join_recorded.json` and `join_cli_recorded.json`.
+The suffix model whose load reads a suffix that a later one follows below its certified end alone was
+laid this way under four recordings, with the `quint/joins.qnt` that carries its four further
+variables: the 120 input rows of `suffix_recorded.json`, its refusal rows that render the model and the
+fields of eight of its case rows, whose two runs, their reach twins and one mutant take other recipes and
+whose three further mutants replace other text;
+each digest of the model's copy in `suffix_run_recorded.json`, with the probes and results of the five
+cases of other recipes in its roster; and the two pins, the typecheck rows and the rows of the join of capture with
+suffix in `join_recorded.json` and `join_cli_recorded.json`.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
