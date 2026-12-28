@@ -311,7 +311,7 @@ const FAMILIES: [(&str, usize); 6] = [
     ("cpu_model_read", 24),
     ("read", 17),
     ("device_identities", 29),
-    ("host_facts", 130),
+    ("host_facts", 129),
     ("device_identities_tree", 25),
 ];
 
@@ -393,7 +393,7 @@ fn each_recorded_host_gives_the_recorded_facts() {
         judged(row, found, &tree, key).map_err(|why| format!("{label}: {why}"))
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 130);
+    assert_eq!(rows.len(), 129);
     assert_eq!(moded, 6);
     assert!(
         bypassed == 0 || bypassed == moded,
@@ -789,6 +789,95 @@ fn a_read_of_a_target_that_is_no_regular_file_gives_no_text() {
         move || partner(&cpuinfo),
     );
     assert_eq!(model.expect("no byte is decoded"), "word");
+}
+
+/// What stands at the name of the VFIO parameter `enable_unsafe_noiommu_mode` in a row of
+/// [`a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable`].
+#[derive(Clone, Copy, Debug)]
+enum Parameter {
+    Absent,
+    Holds(&'static str),
+    Directory,
+    Fifo,
+    /// A file that holds `Y` and whose mode grants no read.
+    Closed,
+    /// A link to `/proc/self/mem`, which opens as a regular file and fails its first read with `EIO`.
+    Failing,
+}
+
+/// A parameter that stands and was not read may hold `Y`, so `vfio` is `unreadable` for it, beside
+/// an IOMMU group and beside none, and `vfio_noiommu` is null. A directory and a FIFO at the
+/// parameter's name give no user a text. A file of mode 0 gives none to a user whom its mode bits
+/// bind; a user who passes them, as root does, reads its `Y`, and the row then holds `noiommu`. A
+/// link to `/proc/self/mem` opens for every user and gives none its first read. The control rows
+/// hold the facts of an absent parameter and of each text. A read that waited for the FIFO's
+/// writer fails the case at the bound.
+#[test]
+fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
+    use Parameter::{Absent, Closed, Directory, Failing, Fifo, Holds};
+    // What stands, `vfio` beside an IOMMU group and beside none, and `vfio_noiommu`.
+    let rows: [(Parameter, [&str; 2], Option<&str>); 8] = [
+        (Directory, ["unreadable", "unreadable"], None),
+        (Fifo, ["unreadable", "unreadable"], None),
+        (Closed, ["unreadable", "unreadable"], None),
+        (Failing, ["unreadable", "unreadable"], None),
+        (Absent, ["iommu", "unavailable"], None),
+        (Holds("N"), ["iommu", "unavailable"], Some("N")),
+        (Holds("Y"), ["noiommu", "noiommu"], Some("Y")),
+        (Holds(""), ["iommu", "unavailable"], Some("")),
+    ];
+    let kernel = Kernel::new(
+        ["Linux", "node", "6.12.0", "#1 SMP", "aarch64"].map(Text::from),
+        Text::from("aarch64"),
+        4096,
+        [65536, 65536],
+    );
+    let mut failed = Vec::new();
+    for (planted, vfio, noiommu) in rows {
+        for (grouped, vfio) in [true, false].into_iter().zip(vfio) {
+            let tree = Scratch::new("host-vfio");
+            let (proc, sys) = (tree.0.join("proc"), tree.0.join("sys"));
+            let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
+            let above = parameter.parent().expect("the parameter's directory");
+            fs::create_dir_all(above).expect("the parameter's directory is made");
+            if grouped {
+                fs::create_dir_all(sys.join("kernel/iommu_groups/0")).expect("the group is made");
+            }
+            let mut expected = (vfio, noiommu);
+            match planted {
+                Absent => {}
+                Holds(text) => fs::write(&parameter, text).expect("the parameter is written"),
+                Directory => fs::create_dir(&parameter).expect("the directory is made"),
+                Fifo => fifo(&parameter),
+                Failing => symlink("/proc/self/mem", &parameter).expect("the link is made"),
+                Closed => {
+                    fs::write(&parameter, "Y").expect("the parameter is written");
+                    fs::set_permissions(&parameter, fs::Permissions::from_mode(0o000))
+                        .expect("the mode is set");
+                    if fs::File::open(&parameter).is_ok() {
+                        expected = ("noiommu", Some("Y"));
+                    }
+                }
+            }
+            let (held, kernel) = (parameter.clone(), kernel.clone());
+            let facts = released(
+                "the facts' read of the parameter",
+                move || host_facts(&proc, &sys, &kernel, &Value::Null),
+                move || partner(&held),
+            )
+            .expect("the facts are read");
+            let string = |text: &str| Value::String(Text::from(text));
+            let wanted = (string(expected.0), expected.1.map_or(Value::Null, string));
+            let fact = |name: &str| facts.get(name).unwrap_or_else(|| panic!("the fact {name}"));
+            let found = (fact("vfio"), fact("vfio_noiommu"));
+            if found != (&wanted.0, &wanted.1) {
+                failed.push(format!(
+                    "{planted:?}, grouped {grouped}: {found:?}, not {wanted:?}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// Each padded root holds enough `/.` components to exceed `PATH_MAX`, so the kernel refuses every

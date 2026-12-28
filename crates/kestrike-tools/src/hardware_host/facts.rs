@@ -226,8 +226,9 @@ impl std::error::Error for FactsError {}
 /// `read` opens `path` in its pure POSIX form, with empty and `.` components dropped, and decodes the
 /// bytes as UTF-8, replacing each invalid sequence with U+FFFD. It converts `\r\n` and `\r` to `\n`
 /// and strips Python whitespace from both ends. The open follows links in nonblocking mode. `read`
-/// returns `None` for a non-regular target, a FIFO or a directory included, and when the open, the
-/// read or the close fails. It is [`read_within`] with no bound on the file's length.
+/// returns `None` for an absent path, for a non-regular target, a FIFO or a directory included,
+/// and when the open, the read or the close fails. It is [`read_within`] with no bound on the
+/// file's length.
 pub fn read(path: &Path) -> Option<Text> {
     read_within(path, usize::MAX).unwrap_or(None)
 }
@@ -245,19 +246,37 @@ pub(crate) struct TooLong;
 /// byte behind the first past `most`, so a file whose read would fail only there is refused as
 /// too long, where `read` returns `None` for it.
 pub(crate) fn read_within(path: &Path, most: usize) -> Result<Option<Text>, TooLong> {
+    match text_within(path, most) {
+        Err(Unread::TooLong) => Err(TooLong),
+        found => Ok(found.unwrap_or(None)),
+    }
+}
+
+/// Why [`text_within`] has no text of a path that it does not find absent.
+enum Unread {
+    /// The target is no regular file, or its status, open, read or close failed.
+    Failed,
+    TooLong,
+}
+
+/// The module's one reader, from which [`read`] and [`read_within`] answer. `Ok(None)` is a path
+/// absent by [`Opened::Absent`] alone, so a caller tells an absent file from one it could not read.
+fn text_within(path: &Path, most: usize) -> Result<Option<Text>, Unread> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
-    let Ok(Opened::File(file)) = open_regular(Path::new(OsStr::from_bytes(&pure))) else {
-        return Ok(None);
+    let file = match open_regular(Path::new(OsStr::from_bytes(&pure))) {
+        Ok(Opened::File(file)) => file,
+        Ok(Opened::Absent) => return Ok(None),
+        Ok(Opened::Other) | Err(_) => return Err(Unread::Failed),
     };
     let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
     let read = (&file).take(past).read_to_end(&mut bytes);
     let closed = close(file);
     if read.and(closed).is_err() {
-        return Ok(None);
+        return Err(Unread::Failed);
     }
     if bytes.len() > most {
-        return Err(TooLong);
+        return Err(Unread::TooLong);
     }
     let text = newlines(String::from_utf8_lossy(&bytes).into_owned());
     Ok(Some(Text::from(text).strip()))
@@ -386,8 +405,11 @@ fn optional(text: Option<Text>) -> Value {
 /// `cpu` its processor word. `hugepage_size` is the stripped value of the first `Hugepagesize` line of
 /// `meminfo`, and `hugepages` every line that starts with `HugePages_` or `Hugepagesize`.
 /// `iommu_groups` counts the entries of `<sys>/kernel/iommu_groups` where it is a directory;
-/// `vfio` is `noiommu` for a `vfio_noiommu` of `Y`, else `iommu` for a count above 0, else
-/// `unavailable`; `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
+/// `vfio` is read from `<sys>/module/vfio/parameters/enable_unsafe_noiommu_mode`: `noiommu` for a
+/// text of `Y`, else `unreadable` where that file could not be read and is not absent by
+/// [`Opened::Absent`], as a link to itself or to nothing is, else `iommu` for a count above 0,
+/// else `unavailable`. A null `vfio_noiommu` is an absent or an unread file, and `vfio` tells the
+/// two apart. `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
 ///
 /// `host_facts` normalizes each root lexically: it drops empty and `.` components and preserves `..`
 /// and symbolic-link names. Status checks, directory listings and reads use the normalized root, and
@@ -414,7 +436,8 @@ pub fn host_facts(
     let groups = sys.join("kernel/iommu_groups");
     let cpuinfo = read(&proc.join("cpuinfo")).unwrap_or_default();
     let flags = cpu_features(&cpuinfo);
-    let noiommu = read(&sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode"));
+    let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
+    let noiommu = text_within(&parameter, usize::MAX);
     let members = match found(&groups, "iommu_groups")? {
         Some(status) if status.is_dir() => entries(&groups)?,
         _ => 0,
@@ -448,8 +471,10 @@ pub fn host_facts(
     };
     facts.insert("cpu_family", family);
     facts.insert("kernel", Value::String(kernel.release().clone()));
-    let vfio = if noiommu.as_ref().is_some_and(|value| *value == "Y") {
+    let vfio = if matches!(&noiommu, Ok(Some(value)) if *value == "Y") {
         "noiommu"
+    } else if noiommu.is_err() {
+        "unreadable"
     } else if members > 0 {
         "iommu"
     } else {
@@ -474,7 +499,7 @@ pub fn host_facts(
     facts.insert("firmware", known(dmi("bios_version")));
     let loaded = found(&sys.join("module/vfio_pci"), "vfio_pci_loaded")?.is_some();
     facts.insert("vfio_pci_loaded", Value::Bool(loaded));
-    facts.insert("vfio_noiommu", optional(noiommu));
+    facts.insert("vfio_noiommu", optional(noiommu.unwrap_or(None)));
     facts.insert("iommu_groups", Value::Integer(Integer::from(members)));
     let pages = lines
         .into_iter()
