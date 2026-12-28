@@ -5332,7 +5332,14 @@ fn seated(record: &ShardRecord) -> Actuated {
     let last = spare_host.into_iter().chain([record.owner, standby]).max();
     let mut cell = Actuated::new(last.unwrap().get(), number);
     let hosts = &mut cell.fixture.listing.as_mut().unwrap().hosts;
-    let color = |host| hosts.iter().find(|row| row.host == host).unwrap().placement.color;
+    let color = |host| {
+        hosts
+            .iter()
+            .find(|row| row.host == host)
+            .unwrap()
+            .placement
+            .color
+    };
     let other = Color(u16::from(color(record.owner) == Color(0)));
     let row = hosts.iter_mut().find(|row| row.host == standby);
     row.unwrap().placement.color = other;
