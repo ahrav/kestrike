@@ -114,6 +114,9 @@ pub(crate) fn recovered_answer(outcome: Option<Outcome>, bytes: &[u8]) -> Option
     }
 }
 
+/// The client that reads the workload's keys behind a recovery.
+const READER: usize = 1;
+
 /// Manifest bounds for the recovery lifecycle, incarnation links, and turn
 /// controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,12 +189,15 @@ impl Turn {
 /// the first check without a verdict reached none, whether a check passed
 /// the Restart obligation, whether a cut was skipped at the restart bound,
 /// and the lifecycle step that refused or the conservation snapshot's
-/// reason for reading nothing, when either ended the run. The write check keeps its diagnostics in memory.
+/// reason for reading nothing, when either ended the run. The write check keeps its diagnostics in memory, and
+/// so does the lookup.
 pub(crate) struct Ran {
     /// The table index and reason for the first cut with an undeclared write or incomplete capture.
     pub(crate) write_gap: Option<(u32, measure::WriteGap)>,
     /// Cut index and inspected-write count for each write check with a complete capture.
     pub(crate) compared_writes: Vec<(u32, usize)>,
+    /// Cut index and key of each lookup GET the reader's client admitted, in the order issued.
+    pub(crate) admitted: Vec<(u32, u8)>,
     pub(crate) report: Report,
     pub(crate) draws: Rc<RefCell<Chooser>>,
     pub(crate) failed: Option<RuleText>,
@@ -238,6 +244,8 @@ struct Recovering<'r, 's, 'm> {
     /// The oracle rows of the cut under check: its Restart, once the
     /// relaunch recorded it, then its recovered lookups.
     rows: Option<Script>,
+    /// The cut index and key of each lookup GET the reader's client admitted.
+    admitted: Vec<(u32, u8)>,
     /// The workload's keys and the bytes each fill writes.
     keys: &'static [u8],
     object: usize,
@@ -253,7 +261,20 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
     /// The write check starts at the ordinal recorded here. The attach's
     /// RESET writes precede the bootstrap rebase; session opens and the initial
     /// fixture publication precede scene install.
-    fn install(&mut self, scene: Scene<'s, 'm>) {
+    ///
+    /// The reader's setup GET ends here, ahead of the manifest's link bounds: its client cancels it, the CANCEL
+    /// leaves on the scene's own link, which clears it before the owner polls, as it cleared the GET, and the
+    /// client retires it. The reader's session then holds both of its wire slots free, one for each workload
+    /// key of a lookup, whatever the link carries afterwards.
+    fn install(&mut self, mut scene: Scene<'s, 'm>) {
+        let setup = scene.template_id(READER);
+        scene.clients[READER].cancel(setup);
+        let _ = scene.clients[READER].poll(scene.turn * 100);
+        scene.nets[READER].borrow_mut().clear(1);
+        assert!(
+            scene.clients[READER].retire(setup),
+            "the reader's setup GET left its table"
+        );
         for net in &scene.nets {
             net.borrow_mut().set_limits(self.link);
         }
@@ -524,6 +545,10 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
     /// The Lookup turn: reads every workload key from the relaunched owner
     /// and judges each answer as a recovered lookup after the restart; the
     /// turn's outcome is the hits it saw.
+    ///
+    /// Each key's GET takes a wire slot of the reader's session, both of which [`install`](Self::install) left
+    /// free: a GET still undecided behind its bounded rounds keeps its slot, and the next key takes the other.
+    /// So the one turn issues a GET for every workload key, and `admitted` lists each.
     fn lookup(&mut self) -> u64 {
         let (index, _) = self.target().expect("a planned cut");
         let mut rows = self.rows.take().expect("the relaunch recorded its Restart");
@@ -531,7 +556,9 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
         let mut answered = true;
         for &name in self.keys {
             let scene = self.scene.as_mut().expect("a living scene");
-            let (outcome, bytes) = scene.read(1, name, 0);
+            // The read returns only for a GET the reader's client admitted.
+            let (outcome, bytes) = scene.read(READER, name, 0);
+            self.admitted.push((index, name));
             let outcome = if self.plant == Plant::Revived {
                 Some(Outcome::Complete)
             } else {
@@ -815,6 +842,7 @@ pub(super) fn run_planted(
                 skipped: false,
                 broken: None,
                 rows: None,
+                admitted: Vec::new(),
                 keys: &KEYS[..recovery.workload().0],
                 object: object(recovery.workload().1),
                 plant,
@@ -838,6 +866,7 @@ pub(super) fn run_planted(
             ran = Some(Ran {
                 write_gap: world.write_gap,
                 compared_writes: std::mem::take(&mut world.compared_writes),
+                admitted: std::mem::take(&mut world.admitted),
                 report,
                 draws: Rc::clone(&draws),
                 failed: world.failed,

@@ -162,7 +162,10 @@ fn the_uploaders_get_is_admitted_inside_its_reserve_and_a_full_share_refuses_the
             ran.seen[own[1].issued].live, 2,
             "the refused GET meets a full share"
         );
-        assert!(own[1].issued < own[0].decided);
+        assert!(
+            own[0].decided < own[1].issued,
+            "the refused GET is issued on the wire slot the collected GET left"
+        );
         assert_eq!(ran.own_get, Some(Some(Outcome::Complete)));
         assert!(accepted(&ran, super::super::bundle::FRAGMENTS));
         assert_eq!(ran.get, Some((Some(Outcome::Complete), true)));

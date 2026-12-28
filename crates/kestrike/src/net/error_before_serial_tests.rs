@@ -104,7 +104,7 @@ fn a_begin_refused_before_a_serial_is_answered_with_allocation_zero() {
     let mut ended = (0, Vec::new());
     scene(&PRINCIPALS, |mut scene| {
         let serial = scene.begin(1, request(1, 1), 5);
-        let other = scene.frame(0, Kind::PutBegin, request(2, 1), 5, |_| {});
+        let other = scene.frame(0, Kind::PutBegin, request(0, 1), 5, |_| {});
         held = answers(&mut scene, 0, &other);
         set_clock(scene.storage, &[Some(1)]);
         let over = prepare(serial, BODY_CAP + 1, 1_000);

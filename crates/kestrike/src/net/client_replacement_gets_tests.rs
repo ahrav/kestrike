@@ -15,7 +15,8 @@
 //!   after `Client::session` and after each turn of the handshake, while the first session still serves
 //!   them. The outcomes are read in the READY's turn, long before either GET's 30-second wait, and each
 //!   carries that poll's time as the time it was decided. The owner then counts both requests draining. The
-//!   second GET's read returns, and the successor runs beside the first GET's draining custody: the owner
+//!   second GET's read returns and the client retires that GET, which frees a wire slot of the new session,
+//!   and the successor runs beside the first GET's draining custody: the owner
 //!   refuses a successor issued beside both draining requests with `Pressure(RequestPressure)`, since each
 //!   draining request keeps its share of the peer's cap.
 //! - `without_a_replacement_both_gets_stay_undecided_and_complete_once_their_reads_return`: the control.
@@ -70,6 +71,8 @@ struct Observed {
     owner_after: (u32, u32),
     /// The same counts when the successor is admitted, once the second GET's read returned.
     owner_beside: Option<(u32, u32)>,
+    /// Whether the client retired the replaced second GET ahead of the successor; `None` in the control.
+    second_retired: Option<bool>,
     /// The outcome of the GET that follows, and whether the bytes it returned are the object's: the
     /// successor on the first GET's key after a replacement, the two GETs themselves in the control.
     served: Vec<(Option<Outcome>, bool)>,
@@ -186,6 +189,7 @@ fn observe(replace: bool) -> Observed {
     });
     let owner_after = (owner.census().active, owner.census().draining);
     let mut owner_beside = None;
+    let mut second_retired = None;
 
     // What follows: a successor of the new session on the first GET's key, or the two GETs themselves once
     // their reads return.
@@ -204,6 +208,7 @@ fn observe(replace: bool) -> Observed {
             |_| false,
         );
         owner_beside = Some((owner.census().active, owner.census().draining));
+        second_retired = Some(client.retire(second));
         let successor = client.get(key(1), 0, 1 << 20, turn * 100, 30_000_000);
         let mut bytes = Vec::new();
         if let Ok(successor) = successor {
@@ -274,6 +279,7 @@ fn observe(replace: bool) -> Observed {
         fragment_kept_its_bytes,
         owner_after,
         owner_beside,
+        second_retired,
         served,
     }
 }
@@ -354,6 +360,11 @@ fn a_replacement_ends_both_undecided_gets_session_mismatch_at_the_activation() {
         "premise: the successor starts beside the first GET's draining custody"
     );
     assert_eq!(
+        seen.second_retired,
+        Some(true),
+        "premise: the client retires the replaced second GET, whose wire slot the successor takes"
+    );
+    assert_eq!(
         seen.served,
         [(Some(Outcome::Complete), true)],
         "a successor on the same key is admitted and served to exact bytes"
@@ -400,8 +411,8 @@ fn without_a_replacement_both_gets_stay_undecided_and_complete_once_their_reads_
         "the held fragment keeps its bytes while both GETs complete"
     );
     assert_eq!(
-        (seen.owner_after, seen.owner_beside),
-        ((2, 0), None),
+        (seen.owner_after, seen.owner_beside, seen.second_retired),
+        ((2, 0), None, None),
         "both requests stay active at the owner"
     );
     assert_eq!(

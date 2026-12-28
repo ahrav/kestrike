@@ -875,7 +875,7 @@ fn recorded_failures_name_their_site_and_rule() {
 /// the writer's layout and not only with a hand-built one.
 #[test]
 fn a_recorded_cluster_configuration_admits_the_derived_cause() {
-    let bytes = super::super::tests::recorded("cluster-broad", 5);
+    let bytes = super::super::tests::recorded("cluster-broad", 4);
     let (loaded, manifest) = super::super::super::replay::recorded(&bytes).unwrap();
     let mut recorder = Recorder::new(Vec::new(), manifest.capacity());
     for record in bytes.as_chunks::<RECORD>().0 {

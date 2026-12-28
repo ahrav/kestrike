@@ -259,6 +259,9 @@ fn a_cut_past_the_restart_bound_leaves_the_campaign_inconclusive() {
     assert!(!loaded.terminal.counts());
 }
 
+/// Under a link that carries no frame, every cut's lookup still issues a GET for each of the two workload keys,
+/// 10 and 11, in order, and no answer reaches the reader: each of the four cuts fails its check with no
+/// verdict, and the run ends inconclusive by the first.
 #[test]
 fn a_recovery_run_holds_its_links_to_the_manifest_bounds() {
     let table = Recovery::Kib16.table();
@@ -277,6 +280,36 @@ fn a_recovery_run_holds_its_links_to_the_manifest_bounds() {
         Some(Campaign::Inconclusive(Gap::Failed { cut: 0 }))
     );
     assert!(!counts(&loaded));
+    let ran = super::run(
+        admit(&tight).unwrap().recorder(),
+        &super::super::upload_profile(tight.root),
+        Recovery::Kib16,
+        bounds(&tight),
+        &mut (),
+    );
+    assert_eq!(
+        ran.admitted,
+        [
+            (0, 10),
+            (0, 11),
+            (1, 10),
+            (1, 11),
+            (2, 10),
+            (2, 11),
+            (3, 10),
+            (3, 11)
+        ],
+        "the reader's client admitted a GET for each workload key in each cut's lookup"
+    );
+    assert_eq!(
+        (ran.failed, ran.inconclusive, ran.restarted),
+        (
+            None,
+            Some("the relaunched owner answered a recovered lookup with neither a hit nor Missing"),
+            false
+        ),
+        "no lookup was answered"
+    );
 }
 
 /// The omitted-cut control: a bundle whose ledger lacks a required cut's

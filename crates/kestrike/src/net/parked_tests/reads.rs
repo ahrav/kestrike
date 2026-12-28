@@ -7,9 +7,9 @@ use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, Outcome};
 use crate::net::frame::Status;
 use crate::net::link::Faults;
 use crate::net::owner::{OwnerConfig, OwnerError};
-use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{SOURCES, Scene, scene, scene_built, scene_with_client};
+use crate::net::put_tests::{SOURCES, Scene, scene_built, scene_with_client};
 use crate::net::requests::RequestId;
 use crate::net::serve::ServeConfig;
 use crate::net::session::Caps;
@@ -18,7 +18,7 @@ use crate::sim::round::Actor;
 use crate::storage::owner_fixture::{Fault, SimControl};
 use crate::storage::{CacheVersion, DeviceStatus, Operation};
 
-use super::{NAME, drive, fragment};
+use super::{NAME, drive, fragment, scene, scene_with};
 
 const TURN_US: u64 = 100;
 const WAIT_US: u64 = 30_000_000;
@@ -65,7 +65,7 @@ impl Disk {
     }
 }
 
-fn pending_reads(control: &SimControl) -> Vec<crate::storage::CommandToken> {
+pub(super) fn pending_reads(control: &SimControl) -> Vec<crate::storage::CommandToken> {
     (control.held().into_iter())
         .filter(|command| command.operation == Operation::Read && !command.posted)
         .map(|command| command.token)
@@ -800,9 +800,7 @@ fn mixed_owner(replies: u32) -> OwnerConfig {
             replies,
             ..OWNER.serve
         },
-        request_slots: 8,
-        peer_requests: 4,
-        ..OWNER
+        ..FOUR_SLOTS
     }
 }
 
@@ -896,9 +894,9 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
             burst: 1,
             ..OWNER.serve
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
-    crate::net::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(config, &PRINCIPALS, |mut scene| {
         drive(&mut scene, 6_000);
         let mut disk = Disk {
             once: true,
@@ -1232,6 +1230,12 @@ fn a_refused_ladder_ends_on_a_healthy_owner_and_an_admitted_one_outlasts_each_re
             scene_with_client(OWNER, client, SOURCES, &PRINCIPALS, |mut scene| {
                 let object = publish(&mut scene);
                 drive(&mut scene, 40);
+                // The scene's own GET leaves the reader's table, whose two wire slots it shared with the upload.
+                let template = scene.template_id(0);
+                assert!(
+                    scene.clients[0].retire(template),
+                    "premise: the scene's own GET ended"
+                );
                 drained(&mut scene);
                 for get in 0..4 {
                     let disk = Disk::slow(&scene, period);
