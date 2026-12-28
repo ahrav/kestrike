@@ -2262,10 +2262,9 @@ Beside this step: [what the code does](#the-code-at-step-9).
   release, leave the record and the binding as they stand, and escalate with the output and the driver link's
   read; such a line can follow a driver write. A release that prints `cleared the record of the earlier boot`
   met a record that the Target proof's read did not show: stop and escalate. A release that prints
-  `skipped the controller <address>, whose PCI function has left the host, and removed the record` wrote
-  nothing at the controller's address and removed the record: the function left the host behind the Target
-  proof's read, as behind a detach of the volume. It names `network interface` for a recorded ENI and adds
-  `and whose address another PCI function holds` where another function took the address. Run no bind and no second release, and escalate to
+  `skipped the controller` or `skipped the network interface`, each with its address, wrote nothing at it and
+  removed the record: the function left the host behind the Target proof's read, as behind a detach of the
+  volume. Run no bind and no second release, and escalate to
   `{escalation_owner}` with the output, the driver link's read and the directory's listing, and name each
   service that item 3 stopped and each unit that item 5 masked: the services stay stopped and the masks
   stay set until the escalation rules. A release or a bind by the other
