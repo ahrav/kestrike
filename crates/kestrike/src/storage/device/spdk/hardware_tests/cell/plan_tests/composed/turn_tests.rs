@@ -1,5 +1,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -7,8 +9,8 @@ use super::cell::binding::{OwnerTurn, owner_turn};
 use super::cell::ops::{Claimed, Class, Local, Op, Ops, Outcome, Request, Unbegun};
 use super::cell::owner::{ENGINE_BUDGET, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
-use super::cell::phases::{End, Plan};
-use super::cell::phases_tests::FIRST_US;
+use super::cell::phases::{End, Peer, Plan, Step};
+use super::cell::phases_tests::{FIRST_US, form};
 use super::cell::sim::Sim;
 use super::cell::tools::sha256_of;
 use super::input::Fills;
@@ -16,7 +18,7 @@ use super::ops::{Counted, Ended, Reporting};
 use super::plan::{marked, planned};
 use super::rig::{Composed, substitute};
 use super::rig_tests::member;
-use super::run::{Given, Ran, five_phases};
+use super::run::{Given, Ran, five_phases, gated};
 use super::run_tests::{
     FULL_RATE, FULL_SEED, STEP_US, full_plan, full_tape, full_workload, phased, ruled,
 };
@@ -654,6 +656,180 @@ fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_a
         ran_phases(&mixed),
         ["load", "fills-load", "steady", "saturation"]
     );
+}
+
+#[derive(Debug, Clone)]
+struct Stand {
+    word: String,
+    stood: u64,
+    released: Option<u64>,
+    behind: u64,
+}
+
+#[derive(Default)]
+struct Stands {
+    count: u64,
+    words: [Vec<Stand>; 2],
+    ended: [bool; 2],
+}
+
+impl Stands {
+    fn next(&mut self) -> u64 {
+        self.count += 1;
+        self.count
+    }
+}
+
+struct Stood {
+    unit: usize,
+    line: usize,
+    stands: Arc<Mutex<Stands>>,
+}
+
+impl Peer for Stood {
+    fn say(&mut self, line: Vec<u8>) {
+        let mut stands = self.stands.lock().unwrap();
+        let stood = stands.next();
+        self.line = line.len();
+        let word = String::from_utf8(line).unwrap().trim_end().to_owned();
+        stands.words[self.unit].push(Stand {
+            word,
+            stood,
+            released: None,
+            behind: 0,
+        });
+    }
+
+    fn look(&mut self, heard: usize) -> Option<usize> {
+        let mut stands = self.stands.lock().unwrap();
+        let other = 1 - self.unit;
+        let behind = stands.words[other].len() < stands.words[self.unit].len();
+        if behind && !stands.ended[other] {
+            stands.words[self.unit].last_mut()?.behind += 1;
+            drop(stands);
+            std::thread::sleep(Duration::from_millis(1));
+            return Some(0);
+        }
+        let released = stands.next();
+        stands.words[self.unit].last_mut()?.released = Some(released);
+        self.line.checked_sub(heard)
+    }
+}
+
+const GATED: [&str; 5] = ["load", "fills-load", "fills-back", "steady", "saturation"];
+
+fn gated_hits(
+    unit: usize,
+    stands: &Arc<Mutex<Stands>>,
+    population: u64,
+    fills: Fills,
+) -> (Ran, Vec<(u64, u64)>) {
+    let turn = OwnerTurn {
+        puts: 4,
+        run_waiters: 4,
+        requests: 12,
+        ..TURN
+    };
+    let text = full_workload(population, 531, 8);
+    let (mut composed, plan) = full_plan(population, 531, 8);
+    composed.spared(fills, 8).unwrap();
+    let tape = Taped::read(&hit_tape(&text, population), None).unwrap();
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        turn: Some(turn),
+        member: Some(composed.member),
+        fills,
+        end: End::Saturation,
+        pool: None,
+        clocks: None,
+    };
+    let peer = Stood {
+        unit,
+        line: 0,
+        stands: stands.clone(),
+    };
+    let mut step = Step::apart(peer).unwrap();
+    let (mut now, mut read) = (FIRST_US, Vec::new());
+    let clock = || {
+        now += STEP_US;
+        read.push((now, stands.lock().unwrap().next()));
+        Some(now)
+    };
+    let dir = Scratch::new();
+    let ran = gated(&mut rig, dir.path(), &given, clock, Some(&mut step));
+    stands.lock().unwrap().ended[unit] = true;
+    (ran, read)
+}
+
+#[test]
+fn two_runs_under_one_gate_do_no_work_of_a_phase_until_both_stand_at_its_word() {
+    let population = ruled(531, 8) * 3 / 4;
+    let fills = Fills {
+        load: true,
+        reads: false,
+        seconds: 3,
+    };
+    let stands = Arc::new(Mutex::new(Stands::default()));
+    let ran = std::thread::scope(|scope| {
+        let first = scope.spawn(|| gated_hits(0, &stands, population, fills));
+        let waited = || {
+            let stands = stands.lock().unwrap();
+            stands.words[0]
+                .first()
+                .is_some_and(|stand| stand.behind > 8)
+                || stands.ended[0]
+        };
+        let until = Instant::now() + Duration::from_secs(120);
+        while !waited() {
+            assert!(Instant::now() < until, "the first run stands at load");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let second = scope.spawn(|| gated_hits(1, &stands, population, fills));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    let stands = stands.lock().unwrap();
+    for (unit, (ran, read)) in ran.iter().enumerate() {
+        assert_eq!(ran.cell.cut, None, "run {unit}");
+        assert_eq!(ran_phases(ran), GATED, "run {unit}");
+        let stood = &stands.words[unit];
+        let words: Vec<&str> = stood.iter().map(|stand| stand.word.as_str()).collect();
+        assert_eq!(words, GATED, "run {unit}: the words it stood at");
+        let between = |from: u64, to: u64| {
+            let inside = |(_, count): &&(u64, u64)| from < *count && *count < to;
+            read.iter().filter(inside).count() as u64
+        };
+        for (at, stand) in stood.iter().enumerate() {
+            let word = stand.word.as_str();
+            let both = stands.words[0][at].stood.max(stands.words[1][at].stood);
+            let released = stand.released.expect("a release");
+            assert!(released > both, "run {unit} at {word}: {stand:?}");
+            assert_eq!(
+                between(stand.stood, released),
+                stand.behind,
+                "run {unit} at {word}: one reading for each look that found the other run behind"
+            );
+            let next = stood.get(at + 1).map_or(u64::MAX, |next| next.stood);
+            let worked = between(released, next);
+            assert!(worked > 8, "run {unit} at {word}: {worked} readings");
+        }
+        let (_, _, phases) = form(ran.cell.samples.text());
+        for phase in &phases {
+            let at = GATED.iter().position(|word| *word == phase.name);
+            let stand = &stood[at.expect("a gated phase")];
+            let begun = read.binary_search_by_key(&phase.begin_us, |(now, _)| *now);
+            let begun = read[begun.expect("a reading of the run's clock")].1;
+            assert!(Some(begun) > stand.released, "run {unit} at {}", phase.name);
+        }
+        assert_eq!(phases.len(), 3, "run {unit}: load, steady and saturation");
+    }
+    let first = &stands.words[0][0];
+    assert!(first.behind > 8, "the first run waited at load: {first:?}");
+    let held = &stands.words[1][0];
+    assert!(first.released > Some(held.stood), "{first:?} {held:?}");
 }
 
 super::cell::binding::head_form! {

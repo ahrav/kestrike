@@ -14,14 +14,14 @@ use super::cell::inputs::{Inputs, Reader};
 use super::cell::measure::{
     Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
     Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides, concluded,
-    device_of, finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged,
-    inside, kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular,
-    release, runnable, sealing_inputs, settled, shaped, shed, short_held, stopped_in, tenures,
-    timely, unwound,
+    device_of, finished_held, free_pages_of, generator, generator_timed, guarded, handed_closed,
+    hugepaged, inside, kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued,
+    regular, release, runnable, sealing_inputs, settled, shaped, shed, short_held, stopped_in,
+    taken, tenures, timely, unwound,
 };
 use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
-use super::cell::phases::{self, End, Plan, Stretch};
+use super::cell::phases::{self, End, Plan, Step, Stretch, ended_behind};
 use super::cell::record::{
     Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
 };
@@ -48,7 +48,11 @@ KESTRIKE_CELL_SHAPE and KESTRIKE_CELL_CLOCK among them: with no shape named each
 that the product selects for the file's kind, and with no clock word it attaches the shipped provider. RECORD
 states shape_selected, shape_run, shape_product, clock, clock_cause and concurrency as that command's RECORD
 does. It ignores KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT: it keeps the journal closed and fills
-at rates.concurrency. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
+at rates.concurrency. It takes KESTRIKE_CELL_STEP as that command does, with its own words: it writes a word
+and waits for the same line ahead of load, behind the first zeroing and ahead of the load's open, and ahead of
+the opening readings of fills-load, fills-back, steady and saturation, each where the run holds that phase,
+with the tenure open and the rig stepped between looks. It waits at no restart and no refill. The file's kind
+picks the binder: ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
@@ -238,6 +242,7 @@ pub(super) struct Checked {
     hugepages: Option<serde_json::Value>,
     targets: Option<Pinned>,
     workload: Pinned,
+    pub(super) step: Option<Step>,
     limit_us: u64,
 }
 
@@ -269,9 +274,6 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    if inputs.step.is_some() {
-        return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
-    }
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
     let clock = Provider::named(var)?;
     if inputs.class != "characterization" {
@@ -360,6 +362,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let pools = Arena::Cell.pools(&plan.shape);
     let hugepages = hugepaged(inputs.hugepages, pools, free_pages)?;
+    let step = inputs.step.map(taken).transpose()?;
     Ok(Checked {
         inputs,
         composed,
@@ -376,6 +379,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         hugepages,
         targets,
         workload,
+        step,
         limit_us,
     })
 }
@@ -667,12 +671,17 @@ fn measured(var: Var<'_>) -> i32 {
         hugepages,
         targets,
         workload,
+        mut step,
         limit_us,
     } = match checked(var) {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
     let host = Host::system();
+    if let Some(handed) = inputs.step {
+        // SAFETY: the caller transfers sole ownership of both descriptors, and `checked` duplicated each while it was open.
+        unsafe { handed_closed(handed) };
+    }
     if own_euid() != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
@@ -749,7 +758,7 @@ fn measured(var: Var<'_>) -> i32 {
         unproven: false,
     };
     let Concluded {
-        mut ran,
+        ran,
         released,
         teardown,
         unstopped,
@@ -803,7 +812,7 @@ fn measured(var: Var<'_>) -> i32 {
                         pool: pool.as_ref(),
                         clocks: Some(&clocks),
                     };
-                    let ran = run::five_phases(bench, &inputs.state, &given, clock_us);
+                    let ran = run::gated(bench, &inputs.state, &given, clock_us, step.as_mut());
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
                     *generated = match pool.as_ref() {
@@ -828,6 +837,7 @@ fn measured(var: Var<'_>) -> i32 {
         Err((why, standing)) => unbound(why, standing),
     };
     drop(cycle);
+    let mut ran = ran.map_err(|why| ended_behind(why, step.as_mut()));
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);

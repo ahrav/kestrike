@@ -9,10 +9,12 @@ use super::cell::ops::{
     Compared, Drained, Local, Op, Outcome, Pool, STAGED_LIMIT, Written, overstaged,
 };
 use super::cell::owner::{
-    Attach, CellRig, Cut, OpenRecord, Storages, Tenure, Turn, clean_stop, open, stop,
+    Attach, CellRig, Cut, OpenRecord, Storages, Tenure, Turn, clean_stop, idle, open, stop,
     warm_reads_peak, zero, zero_held,
 };
-use super::cell::phases::{self, Busy, End, Plan, REFILL_OPENS, SERVE_OPENS, Stretch, spent};
+use super::cell::phases::{
+    self, Busy, End, Plan, REFILL_OPENS, SERVE_OPENS, Step, Stretch, released, spent,
+};
 use super::cell::samples::{Samples, unwritten};
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forward};
@@ -99,6 +101,7 @@ pub(super) struct Runner<'r, C> {
     fills: Fills,
     end: End,
     pool: Option<&'r Pool>,
+    step: Option<&'r mut Step>,
     fresh: u64,
     settings: Option<serde_json::Value>,
     commands: Vec<(&'static str, [u64; 2])>,
@@ -281,6 +284,31 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
 
     fn now(&mut self) -> Result<u64, Cut> {
         reading(&mut self.clock, self.plan.limit_us)
+    }
+
+    /// When `step` is `Some`, `waited` calls `turn` between release checks at `word` until release or a cut. When `step` is `None`, `waited` returns `Ok(())` immediately.
+    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<(), Cut> {
+        let Some(step) = self.step.as_deref_mut() else {
+            return Ok(());
+        };
+        let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut self.clock, self.plan.limit_us);
+        released(step, word, clock, turn).map(drop)
+    }
+
+    /// When `step` is `Some`, `stepped` calls `idle` on the open tenure's volume between release checks at `word`.
+    fn stepped<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        word: &str,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        if self.step.is_none() {
+            return Ok(tenure);
+        }
+        let (volume, _) = tenure.parts();
+        let mut out = Vec::with_capacity(super::cell::binding::events(volume));
+        let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
+        live(rig, tenure, waited).map(|(tenure, ())| tenure)
     }
 
     fn open<'s, 'a, R: CellRig<'a> + Opening>(
@@ -613,20 +641,28 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             filling: true,
             ..Span::of("load")
         };
+        self.waited("load", &mut || {})?;
         self.now()?;
         let storages = Storages::default();
         let (tenure, _) = self.open(rig, &storages, None, None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, (tape.load(), Mode::Closed), whole)?;
         let tenure = match self.fills.load {
-            true => self.filled(rig, tenure, "fills-load")?,
+            true => {
+                let tenure = self.stepped(rig, tenure, "fills-load")?;
+                self.filled(rig, tenure, "fills-load")?
+            }
             false => tenure,
         };
         let tenure = match self.fills.load && self.backed(steady) {
-            true => self.returned(rig, tenure)?,
+            true => {
+                let tenure = self.stepped(rig, tenure, "fills-back")?;
+                self.returned(rig, tenure)?
+            }
             false => tenure,
         };
 
+        let tenure = self.stepped(rig, tenure, "steady")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "steady")?;
         let rows = &tape.open()[..steady];
         let open = Mode::Open {
@@ -635,6 +671,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         let tenure = self.timed(rig, tenure, (rows, open), Span::of("steady"))?;
 
+        let tenure = self.stepped(rig, tenure, "saturation")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "saturation")?;
         let (tenure, until_us) = live(rig, tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
@@ -790,11 +827,23 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     bench.over(run, Stretch::Refill)
 }
 
+#[cfg(test)]
 pub(super) fn five_phases<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
     given: &Given<'_>,
     clock: impl FnMut() -> Option<u64>,
+) -> Ran {
+    gated(bench, dir, given, clock, None)
+}
+
+/// When `step` is `Some`, `gated` calls [`Step::end`] even if the run produced a cut. An end error becomes the cut or follows the run's existing cut.
+pub(super) fn gated<'a, B: Bench<'a>>(
+    bench: &mut B,
+    dir: &Path,
+    given: &Given<'_>,
+    clock: impl FnMut() -> Option<u64>,
+    step: Option<&mut Step>,
 ) -> Ran {
     let Given {
         plan,
@@ -827,6 +876,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         fills,
         end,
         pool,
+        step,
         fresh: plan.shape.keys,
         settings: None,
         commands: Vec::new(),
@@ -837,6 +887,11 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         Some(_) => (runner.samples.header(tape.header(), &plan.run))
             .and_then(|()| ordered(bench, &mut runner))
             .err(),
+    };
+    let ended = runner.step.as_deref_mut().map_or(Ok(()), Step::end);
+    let cut = match cut {
+        Some(cut) => Some(cut.behind(ended)),
+        None => ended.err(),
     };
     Ran {
         cell: phases::Ran {

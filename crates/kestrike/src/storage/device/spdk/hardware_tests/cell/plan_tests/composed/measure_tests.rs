@@ -46,8 +46,9 @@ fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> String 
 }
 
 #[test]
-fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_and_an_input_at_the_composed_file_s_name()
+fn the_input_check_takes_a_composed_file_and_a_step_gate_and_refuses_a_plain_file_and_an_input_at_the_composed_file_s_name()
  {
+    use std::os::fd::AsRawFd;
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
     let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
@@ -64,9 +65,19 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
         "KESTRIKE_CELL_WORKLOAD: composition: the key is missing"
     );
     assert_eq!(
-        refusal(&whole, &[("STEP", "3,4")]),
-        "KESTRIKE_CELL_STEP: the composed measure takes no step gate"
+        refusal(&whole, &[("STEP", "1000000,1000001")]),
+        "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side"
     );
+    assert!(read.step.is_none(), "no gate without the variable");
+    let (go, _release) = std::io::pipe().unwrap();
+    let (_word, ready) = std::io::pipe().unwrap();
+    let pair = format!("{},{}", go.as_raw_fd(), ready.as_raw_fd());
+    let gated = given(&whole, &[("STEP", &pair)]);
+    let taken = on_low_cpus(|| checked(&|name| gated.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    assert!(taken.step.is_some(), "the gate of two pipe ends");
+    assert_eq!(taken.inputs.step, Some((go.as_raw_fd(), ready.as_raw_fd())));
+    drop(taken);
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let vacant = state.join("vacant");
@@ -1013,7 +1024,9 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
         "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
         "Each attach takes as its budget attach_budget_bytes less the invalidation history, the bytes of a\ncoverage table of one entry for each key of sizes.population_objects",
         "command holds the plan that the tape's new keys size to its watermarks and to the dry charge",
-        "refuses a set KESTRIKE_CELL_STEP",
+        "It takes KESTRIKE_CELL_STEP as that command does, with its own words",
+        "fills-load, fills-back, steady and saturation",
+        "It waits at no restart and no refill.",
         "KESTRIKE_CELL_TOOLS\nnames a build that holds measure-composed with its words tape and judge",
     ] {
         assert!(USAGE.contains(stated), "{stated}");
