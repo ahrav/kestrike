@@ -437,6 +437,7 @@ fn stopped(units: u32) -> OwnerFile {
         session: 0,
         captured: Captured { named, entries: 0 },
         nonce: DRY_NONCE,
+        format: None,
     }
 }
 

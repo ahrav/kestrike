@@ -266,7 +266,7 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
         Ok(volume)
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 

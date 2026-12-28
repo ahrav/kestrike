@@ -296,7 +296,7 @@ impl<'a> CellRig<'a> for Hooked<'a, '_> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

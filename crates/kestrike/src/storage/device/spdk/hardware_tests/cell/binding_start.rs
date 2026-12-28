@@ -2163,6 +2163,40 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     None
 }
 
+/// The cell's device directory, held by one descriptor. [`DeviceDir::open`] opens the entry at the directory's name itself (`O_NOFOLLOW`), and [`DeviceDir::path`] stays anchored to the held directory even if its original name refers to another entry.
+#[derive(Debug)]
+pub(crate) struct DeviceDir(File);
+
+impl DeviceDir {
+    /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
+    pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        match (OpenOptions::new().read(true).custom_flags(flags)).open(dir) {
+            Ok(held) => Ok(Some(Self(held))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.0.metadata()
+    }
+
+    /// The returned path resolves to the held directory while `self` lives.
+    pub(crate) fn path(&self) -> PathBuf {
+        Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+    }
+}
+
+pub(crate) const FORMAT_IDS: bool = false;
+
+pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u128> {
+    let _ = volume;
+    None
+}
+
 /// `start-form` labels both the install and commit patch sets.
 pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (Some("start-form"), "start-form")

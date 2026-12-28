@@ -5206,12 +5206,12 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     let same = |_: &Path| Ok((7, 11, 1));
     let fed = scratch.path().join("fed");
     std::os::unix::fs::symlink(&target, &fed).unwrap();
-    let admitted = admitted_device_dir(&fed, own_uid(), &same);
+    let admitted = admitted_device_dir(&fed, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted, refusal("view InvalidData"), "fed views");
     let slashed = PathBuf::from(format!("{}/", fed.display()));
-    let spelled = admitted_device_dir(&slashed, own_uid(), &same);
+    let spelled = admitted_device_dir(&slashed, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(spelled, refusal("parent"), "a trailing separator");
-    let direct = admitted_device_dir(&target, own_uid(), &same);
+    let direct = admitted_device_dir(&target, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(direct.map(Path::to_owned), Ok(target.clone()));
     let rows = [
         ("dangling", scratch.path().join("missing"), "view NotFound"),
@@ -5220,7 +5220,7 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     for (name, to, reason) in rows {
         let link = scratch.path().join(name);
         std::os::unix::fs::symlink(&to, &link).unwrap();
-        let admitted = admitted_device_dir(&link, own_uid(), &viewed);
+        let admitted = admitted_device_dir(&link, own_uid(), &viewed).map(|(dir, _)| dir);
         assert_eq!(admitted, refusal(reason), "{name}");
         assert_eq!(std::fs::read_link(&link).unwrap(), to, "{name}");
     }
@@ -5228,23 +5228,22 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     let device = scratch.path().join("device");
     made(&device);
     std::fs::write(device.join("entry"), b"kept\n").unwrap();
-    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
     std::os::unix::fs::symlink(&target, device.join("linked")).unwrap();
-    let holding = admitted_device_dir(&device, own_uid(), &same);
+    let holding = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(holding.map(Path::to_owned), Ok(device.clone()), "a link");
     made(&device.join("inner"));
-    let held = admitted_device_dir(&device, own_uid(), &same);
+    let held = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(held, refusal("entry directory"));
     assert!(device.join("inner").is_dir());
     std::fs::remove_dir(device.join("inner")).unwrap();
-    if own_uid() != 0 {
-        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let unlisted = admitted_device_dir(&device, own_uid(), &same);
-        assert_eq!(unlisted, refusal("view PermissionDenied"));
-        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let unlisted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
+    let reason = format!("owner {} mode 300", own_uid());
+    assert_eq!(unlisted, refusal(&reason));
+    std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
     assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
 }
@@ -5265,7 +5264,7 @@ fn a_device_directory_with_no_absolute_parent_or_no_name_is_refused_ahead_of_any
         "/parent//device",
     ];
     for dir in spellings {
-        let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread);
+        let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread).map(|(dir, _)| dir);
         assert_eq!(admitted, refusal("parent"), "{dir}");
     }
 }
@@ -5297,12 +5296,12 @@ fn a_write_bit_for_group_or_others_above_the_device_directory_refuses_it_by_the_
             made(&device);
         }
         for shared in [&parent, &above] {
-            let private = admitted_device_dir(&device, own_uid(), &same);
+            let private = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
             assert_eq!(private.map(Path::to_owned), Ok(device.clone()), "{stands}");
             for bits in [0o720, 0o702, 0o722] {
                 mode(shared, bits);
                 views.set(0);
-                let admitted = admitted_device_dir(&device, own_uid(), &same);
+                let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
                 let reason = format!("parent {}", shared.display());
                 assert_eq!(admitted, refusal(&reason), "{bits:o} {stands}");
                 assert_eq!(views.get(), 0, "{bits:o} {stands}: no view is read");
@@ -5311,7 +5310,7 @@ fn a_write_bit_for_group_or_others_above_the_device_directory_refuses_it_by_the_
         }
         assert_eq!(device.is_dir(), stands, "the admission makes no directory");
     }
-    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
 }
 
@@ -5408,11 +5407,15 @@ fn a_view_of_process_one_that_differs_from_the_caller_s_or_cannot_be_read_refuse
         if !stands && device.is_dir() {
             std::fs::remove_dir(&device).unwrap();
         }
-        let viewed = |path: &Path| match path == changed {
-            true => read.map_err(std::io::Error::from),
-            false => agreed(path, stands).map_err(std::io::Error::from),
+        let viewed = |path: &Path| {
+            let held = path.starts_with("/proc/thread-self/fd");
+            let path = if held { device.as_path() } else { path };
+            match path == changed {
+                true => read.map_err(std::io::Error::from),
+                false => agreed(path, stands).map_err(std::io::Error::from),
+            }
         };
-        let admitted = admitted_device_dir(&device, own_uid(), &viewed);
+        let admitted = admitted_device_dir(&device, own_uid(), &viewed).map(|(dir, _)| dir);
         match reason {
             Some(reason) => assert_eq!(admitted, refusal(reason), "row {row}"),
             None => assert_eq!(admitted, Ok(device.as_path()), "row {row}"),
@@ -5436,7 +5439,7 @@ fn the_bound_rig_holds_var_lib_kestrike_cell_to_root_s_rule_and_admits_it_where_
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
     let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-    let admitted = rig.device_dir();
+    let admitted = rig.device_dir().map(|(dir, _)| dir);
     let namespace = std::fs::read_link("/proc/thread-self/ns/mnt").unwrap();
     match std::fs::read_link("/proc/1/ns/mnt") {
         Ok(host) if host == namespace => assert_eq!(admitted, Ok(fixed)),

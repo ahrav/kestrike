@@ -647,13 +647,17 @@ pub(crate) fn private_dir(dir: &Path, user: u32) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+    if !private(&meta, user) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} is no private directory", dir.display()),
         ));
     }
     Ok(true)
+}
+
+pub(crate) fn private(meta: &fs::Metadata, user: u32) -> bool {
+    meta.is_dir() && meta.uid() == user && meta.mode() & 0o7777 == 0o700
 }
 
 /// `Install` renames a staged directory onto its live name and returns `AlreadyExists` where an entry stands at the live name.

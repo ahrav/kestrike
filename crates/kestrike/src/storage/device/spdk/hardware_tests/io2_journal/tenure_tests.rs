@@ -236,7 +236,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Latching<'_, 'a, POLLS> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

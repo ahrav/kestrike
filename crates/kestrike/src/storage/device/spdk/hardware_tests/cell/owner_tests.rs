@@ -169,7 +169,7 @@ pub(super) fn authorized_owned<'a>(
     line: impl AsRef<[u8]>,
     bytes: u64,
 ) {
-    owner::authorize(rig.device_dir().unwrap(), rig.serial(), line.as_ref()).unwrap();
+    owner::authorize(rig, rig.device_dir().unwrap(), line.as_ref()).unwrap();
     owned(dir, line, bytes);
 }
 
@@ -457,7 +457,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Tight<'a, POLLS> {
         self.sim.try_attach(storage, authority)
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 
@@ -1286,6 +1286,7 @@ fn the_owner_file_line_of_a_fixed_value_is_one_literal() {
             entries: 12,
         },
         nonce: 0x0000_4567_89ab_cdef_fedc_ba98_7654_3210,
+        format: None,
     };
     let line = concat!(
         r#"{"checkpoint":"captured slot 1 session 12884901890 capture 1 units 2 entries 12","#,
@@ -1316,6 +1317,31 @@ fn the_owner_file_line_of_a_fixed_value_is_one_literal() {
     let absent = line.replace(&format!("{nonce},"), "");
     assert_eq!(absent.len() + nonce.len() + 1, line.len());
     assert_eq!(OwnerFile::parse(&absent), None);
+
+    let stated = OwnerFile {
+        format: Some(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
+        ..OwnerFile::parse(line).unwrap()
+    };
+    let format = r#""format_id":"0123456789abcdef0011223344556677","#;
+    let with = line.replace(r#""nonce":"#, &format!(r#"{format}"nonce":"#));
+    assert_eq!(with.len(), line.len() + format.len());
+    assert_eq!(stated.line(), with);
+    assert_eq!(OwnerFile::parse(&with), Some(stated));
+    for other in [
+        r#""format_id":"123456789abcdef0011223344556677","#,
+        r#""format_id":"0123456789ABCDEF0011223344556677","#,
+        r#""format_id":"00123456789abcdef0011223344556677","#,
+        r#""format_id":"0123456789abcdef001122334455667g","#,
+        r#""format_id":1512366075204170929049582354406559215,"#,
+        r#""format_id":"","#,
+        r#""format_id":null,"#,
+    ] {
+        assert_eq!(
+            OwnerFile::parse(&with.replace(format, other)),
+            None,
+            "{other}"
+        );
+    }
 }
 
 #[test]
@@ -2077,7 +2103,10 @@ fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publi
     state::publish(&scratch.anchored(), state::OWNER, b"an owner\n").unwrap();
     let staging = dir.join(format!("{}.tmp", state::OWNER));
     std::fs::create_dir(&staging).unwrap();
-    let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
+    let mut marks = super::owner::Marks::new(
+        dir,
+        (super::owner::held_device(&device).unwrap(), "vol0abc"),
+    );
     let first = marks.retire();
     std::fs::remove_dir(&staging).unwrap();
     std::fs::write(&staging, b"another writer's file").unwrap();
@@ -2146,7 +2175,10 @@ fn a_retirement_passes_over_the_empty_stages_that_cut_empty_publishes_of_its_two
         options.write(true).create_new(true).mode(0o600);
         drop(options.open(stage).unwrap());
     }
-    let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
+    let mut marks = super::owner::Marks::new(
+        dir,
+        (super::owner::held_device(&device).unwrap(), "vol0abc"),
+    );
     let retired = marks.retire();
     let left = stages.map(|stage| stage.exists());
     assert_eq!(
@@ -4283,6 +4315,7 @@ fn a_warm_guard_past_its_limit_leaves_the_cold_plan_alone() {
             entries: 1,
         },
         nonce: 1,
+        format: None,
     };
     let (fits, wide) = (shape().layout().unwrap(), large.layout().unwrap());
     assert_eq!(owner::placed(&shape(), fits, &file(&fits, 0, 0)), Ok(()));
@@ -10050,7 +10083,7 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
         let storages = Storages::default();
         let (_, mut tenure) = opened(&mut rig, dir, &storages);
         drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
-        owner::revoke(&device, rig.serial()).unwrap();
+        owner::revoke(owner::held_device(&device).unwrap().as_ref(), rig.serial()).unwrap();
         let staging = held.join(format!("{record}.tmp"));
         std::fs::write(&staging, b"another").unwrap();
         let cut = clean_stop(&mut rig, tenure).unwrap_err();
@@ -10823,30 +10856,7 @@ fn an_owner_file_behind_a_zeroing_opens_cold_where_a_later_clean_stop_repeats_it
     let (a, b) = (Scratch::new(), Scratch::new());
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
-    let sessions = rig.attempts;
-    let stopped_without = |rig: &mut Sim<'_>, dir: &std::path::Path, key: u64| {
-        let fills: Vec<_> = (all(Op::Fill).into_iter())
-            .filter(|fill| fill.key != key)
-            .collect();
-        let storages = Storages::default();
-        let (record, mut tenure) = opened(rig, dir, &storages);
-        let read = (record.open, record.reason_code.as_str(), record.fallback);
-        assert_eq!(read, (Opened::Cold, "Open", false));
-        let acked = drive(rig, dir, &mut tenure, &fills);
-        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
-        clean_stop(rig, tenure).unwrap()
-    };
-    let file = stopped_without(&mut rig, a.path(), 5);
-    zero(&mut rig, b.path(), &shape()).unwrap();
-    rig.attempts = sessions;
-    let later = stopped_without(&mut rig, b.path(), 3);
-    assert_eq!(
-        (later.session, later.captured),
-        (file.session, file.captured)
-    );
-    let owner = state::read(a.path(), state::OWNER).unwrap();
-    assert_eq!(owner, Some(file.line()), "A's owner file stands");
-    assert!(state::read(a.path(), state::SCOPE).unwrap().is_some());
+    repeated(&mut rig, (a.path(), b.path()));
 
     let stops = rig.stops;
     let storages = Storages::default();
@@ -10858,6 +10868,130 @@ fn an_owner_file_behind_a_zeroing_opens_cold_where_a_later_clean_stop_repeats_it
     let read = drive(&mut rig, a.path(), &mut tenure, &gets);
     assert_eq!(read, [Outcome::Miss, Outcome::Miss]);
     assert_eq!(state::read(a.path(), state::OWNER).unwrap(), None);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// After zeroing, the clean stop in `second` reproduces the `session` and `captured` values from `first` with a different key set: `first` skips key 5; `second` skips key 3. The original owner file and scope remain in `first`.
+fn repeated<'a>(
+    rig: &mut Sim<'a>,
+    (first, second): (&std::path::Path, &std::path::Path),
+) -> (OwnerFile, OwnerFile) {
+    let sessions = rig.attempts;
+    let stopped_without = |rig: &mut Sim<'a>, dir: &std::path::Path, key: u64| {
+        let fills: Vec<_> = (all(Op::Fill).into_iter())
+            .filter(|fill| fill.key != key)
+            .collect();
+        let storages = Storages::default();
+        let (record, mut tenure) = opened(rig, dir, &storages);
+        let read = (record.open, record.reason_code.as_str(), record.fallback);
+        assert_eq!(read, (Opened::Cold, "Open", false));
+        let acked = drive(rig, dir, &mut tenure, &fills);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+        clean_stop(rig, tenure).unwrap()
+    };
+    let file = stopped_without(rig, first, 5);
+    zero(rig, second, &shape()).unwrap();
+    rig.attempts = sessions;
+    let later = stopped_without(rig, second, 3);
+    assert_eq!(
+        (later.session, later.captured),
+        (file.session, file.captured)
+    );
+    let owner = state::read(first, state::OWNER).unwrap();
+    assert_eq!(owner, Some(file.line()), "A's owner file stands");
+    assert!(state::read(first, state::SCOPE).unwrap().is_some());
+    (file, later)
+}
+
+#[test]
+fn a_volume_formatted_anew_opens_cold_as_other_device_under_the_first_format_s_owner_line_and_entry()
+ {
+    let (a, b) = (Scratch::new(), Scratch::new());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let (file, later) = repeated(&mut rig, (a.path(), b.path()));
+    let compared = super::binding::FORMAT_IDS;
+    assert_eq!(later.format != file.format, compared, "one ID a format");
+    let first = owner::Authorization {
+        serial: rig.serial().to_owned(),
+        owner_sha256: super::tools::sha256_of(file.line().as_bytes()),
+    };
+    let name = owner::entry(rig.serial());
+    state::publish(&rig.device_path, &name, first.line().as_bytes()).unwrap();
+
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, a.path(), &storages);
+    let read = (record.open, record.reason_code.as_str(), record.fallback);
+    let gets = [request(Op::Get, 3), request(Op::Get, 5)];
+    let served = drive(&mut rig, a.path(), &mut tenure, &gets);
+    match compared {
+        true => {
+            assert_eq!(read, (Opened::Cold, "OtherDevice", true));
+            assert_eq!(served, [Outcome::Miss, Outcome::Miss]);
+            assert_eq!(state::read(a.path(), state::OWNER).unwrap(), None);
+        }
+        false => assert_eq!(read, (Opened::Warm, "Open", false)),
+    }
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn an_owner_line_that_states_no_format_id_opens_cold_once_and_warm_behind_the_next_clean_stop() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let file = stopped_clean_in(&mut rig, dir);
+    let compared = super::binding::FORMAT_IDS;
+    assert_eq!(file.format.is_some(), compared);
+    let earlier = OwnerFile {
+        format: None,
+        ..file
+    };
+    authorized_owned(&rig, dir, earlier.line(), shape().bytes);
+
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    let read = (record.open, record.reason_code.as_str(), record.fallback);
+    match compared {
+        true => assert_eq!(read, (Opened::Cold, "Unauthorized", true)),
+        false => assert_eq!(read, (Opened::Warm, "Open", false)),
+    }
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    let later = clean_stop(&mut rig, tenure).unwrap();
+    assert_eq!(later.format.is_some(), compared);
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    let read = (record.open, record.reason_code.as_str(), record.fallback);
+    assert_eq!(read, (Opened::Warm, "Open", false));
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_nothing() {
+    use crate::storage::device::sim::Captured as Seen;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    stopped_clean_in(&mut rig, dir);
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let capture = rig.control().unwrap().capture();
+    assert!(!capture.overflow);
+    let submitted = |event: &Seen| match event {
+        Seen::Submitted {
+            operation, device, ..
+        } => Some((*operation, device.start(), device.byte_len())),
+        Seen::Delivered { .. } => None,
+    };
+    let commands: Vec<_> = capture.events.iter().filter_map(submitted).collect();
+    let read = |start, len| (Operation::Read, start, len);
+    let restart = [read(0, 4096), read(4096, 4096), read(36864, 8192)];
+    assert_eq!(commands, restart);
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -10976,7 +11110,11 @@ fn an_owner_file_with_no_authorization_opens_cold_and_the_cold_open_retires_it()
     let sibling = owner::entry("another-serial");
     state::publish(&rig.device_path, &sibling, b"kept\n").unwrap();
     state::publish(&rig.device_path, "unrelated", b"other\n").unwrap();
-    owner::revoke(&rig.device_path, rig.serial()).unwrap();
+    owner::revoke(
+        owner::held_device(&rig.device_path).unwrap().as_ref(),
+        rig.serial(),
+    )
+    .unwrap();
     assert_eq!(state::read(&rig.device_path, &name).unwrap(), None);
     let kept = state::read(&rig.device_path, &sibling).unwrap();
     assert_eq!(kept.as_deref(), Some("kept\n"));
@@ -11119,7 +11257,7 @@ fn an_unreadable_authorization_refuses_the_open_the_zeroing_and_the_clean_stop()
         std::fs::remove_file(&entry).unwrap();
         std::fs::create_dir(&entry).unwrap();
     };
-    type Refusal<'r> = (&'r dyn Fn(), &'r dyn Fn(), &'r str);
+    type Refusal<'r> = (&'r dyn Fn(), &'r dyn Fn(), (&'r str, &'r str), &'r str);
     let aside = device.with_file_name("aside");
     let linked = || {
         std::fs::rename(&device, &aside).unwrap();
@@ -11129,20 +11267,28 @@ fn an_unreadable_authorization_refuses_the_open_the_zeroing_and_the_clean_stop()
         std::fs::remove_file(&device).unwrap();
         std::fs::rename(&aside, &device).unwrap();
     };
+    let shared = format!("owner {} mode 755", own_uid());
     let refusals: [Refusal<'_>; 3] = [
         (
             &|| mode(0o755).unwrap(),
             &|| mode(0o700).unwrap(),
-            "InvalidData",
+            ("device-directory", &shared),
+            &format!("device-directory {shared}"),
         ),
         (
             &directory,
             &|| std::fs::remove_dir(&entry).unwrap(),
-            "AlreadyExists",
+            ("owner-file", "authorization InvalidData"),
+            "owner-file AlreadyExists",
         ),
-        (&linked, &unlinked, "InvalidData"),
+        (
+            &linked,
+            &unlinked,
+            ("device-directory", "view NotADirectory"),
+            "device-directory view NotADirectory",
+        ),
     ];
-    for (refuse, restore, kind) in refusals {
+    for (refuse, restore, (code, reason), zeroing) in refusals {
         let line = state::read(&device, &name).unwrap();
         refuse();
         let sessions = rig.sessions();
@@ -11154,11 +11300,10 @@ fn an_unreadable_authorization_refuses_the_open_the_zeroing_and_the_clean_stop()
             record.reason_code.as_str(),
             record.reason.as_deref(),
         );
-        let reason = Some("authorization InvalidData");
-        assert_eq!(read, (Opened::Refused, "owner-file", reason));
+        assert_eq!(read, (Opened::Refused, code, Some(reason)));
         assert_eq!((rig.sessions(), rig.attached()), (sessions, false));
         let cut = zero(&mut rig, dir, &shape()).unwrap_err();
-        assert_eq!(cut.what, format!("owner-file {kind}"));
+        assert_eq!(cut.what, zeroing);
         assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
         restore();
         if let Some(line) = line {
@@ -11171,7 +11316,7 @@ fn an_unreadable_authorization_refuses_the_open_the_zeroing_and_the_clean_stop()
     drive(&mut rig, dir, &mut tenure, &[request(Op::Get, 0)]);
     mode(0o755).unwrap();
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
-    assert_eq!(cut.what, "owner-file InvalidData");
+    assert_eq!(cut.what, format!("device-directory {shared}"));
     assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
     mode(0o700).unwrap();
 }
@@ -11196,7 +11341,7 @@ fn an_authorization_at_its_bound_admits_and_one_byte_past_it_does_not() {
         rig.serial = format!("{}{}", super::sim::SERIAL, "a".repeat(pad + extra));
         let record = of(&rig.serial).line();
         assert_eq!(record.len(), limit + extra);
-        let published = owner::authorize(&rig.device_path, rig.serial(), line.as_bytes());
+        let published = owner::authorize(&rig, rig.device_dir().unwrap(), line.as_bytes());
         if extra == 0 {
             published.unwrap();
         } else {
@@ -11210,7 +11355,11 @@ fn an_authorization_at_its_bound_admits_and_one_byte_past_it_does_not() {
             state::publish(&rig.device_path, &name, record.as_bytes()).unwrap();
         }
         assert_eq!(
-            owner::authorized(&rig.device_path, rig.serial(), &file),
+            owner::authorized(
+                owner::held_device(&rig.device_path).unwrap().as_ref(),
+                rig.serial(),
+                &file
+            ),
             Ok(extra == 0),
             "{extra}"
         );
@@ -11433,7 +11582,8 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "revoke the line durably ahead of their first write",
         "no lock spans two state directories",
         "A state directory at, inside or holding the device directory is refused (state-directory)",
-        "a device directory that is no directory of mode 0700 of the cell's user, refuses the open (owner-file)",
+        "and an unreadable line refuses the open (owner-file)",
+        "A device directory that is no directory of mode 0700 of the cell's user refuses an open, a clean stop and a zeroing alike (device-directory)",
         "none that overlap",
         "A tenure on another host revokes nothing here",
         "or a line restored from a copy, lie outside the claim",
@@ -11449,7 +11599,15 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "the caller's root must be the same mount as process 1's root, by its mount id",
         "whose mount namespace, root, /var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it",
         "or whose /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others",
-        "The operator's precondition: the same device directory and /var/lib stay in place and visible during each tenure and between successive tenures of the device, across reboots too, with no change of an ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition, and the claim holds only while it is kept",
+        "The operator's precondition: /var/lib and its ancestors stay in place and visible during each tenure and between successive tenures of the device, across reboots too, with no host mount that redirects or hides /var/lib or the device directory. The cell does not detect a breach of that precondition, and the claim holds only while it is kept",
+        "An open, a clean stop and a zeroing each open the device directory once, with no link followed at its name, read its type, owner and mode on that descriptor, and read, remove and write the line through it",
+        "The open's descriptor lives as long as its tenure, and the tenure's first fill or invalidation revokes the line through it",
+        "A device directory that is moved away between two tenures takes its line along, and the next open goes cold (Unauthorized)",
+        "One that is moved away or replaced between a tenure's open and its clean stop cuts the stop (`device-directory moved`) ahead of the owner file's retirement and of the checkpoint's writes: the owner file, its scope line and the line stay as they stood, and the stop writes no line elsewhere",
+        "A clean stop makes the device directory only where its tenure's open found none and none stands at the stop",
+        "Another ID, or a device that holds none, shuts the warm volume and opens cold as the fallback with the reason OtherDevice, on a volume of the kind ebs as on nvme and hdd, whose root gate answers that word for another label",
+        "An owner line without the ID, as an earlier build wrote it, opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID",
+        "A build of the binding file's start form writes no ID and compares none; it loads a line that states one by the line's digest, which holds the ID",
         "Every build that runs a tenure on the device must hold the authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first directory's next open then attempts a warm load behind it; the load's own checks of the session and of the checkpoint it reads from the medium decide whether that open is warm",
         "A creator tries the lock up to 100 times and pauses 10 ms between a try that finds it held and the next; where the hundredth try still finds it held, the clean stop is cut with `owner-authorization WouldBlock`",
         "A device directory that is a symbolic link, or that holds an entry that is itself a directory, is refused the same way (device-directory)",
@@ -11482,6 +11640,10 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
             super::inputs::USAGE,
             "Where a check cannot read the device directory or /var/lib, for a cause other than an absent entry, the run is refused as it reads its inputs (`device-directory view <kind>`).",
         ),
+        (
+            super::inputs::USAGE,
+            "A run cut there ends with exit 1 and that cut in RECORD: the rows of load, steady and saturation stay in its samples file as measured, and it holds no restart and no refill row, so no warm row of that run counts.",
+        ),
     ];
     for (usage, sentence) in own {
         assert_eq!(folded(usage).matches(sentence).count(), 1, "{sentence}");
@@ -11494,7 +11656,7 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_holds_or_lies_inside_the_
     let mut rig = Sim::new(&arena, shape().bytes);
     let device = rig.device_path.clone();
     let holding = device.parent().unwrap().to_owned();
-    std::fs::create_dir(&device).unwrap();
+    private(&device);
     let inside = device.join("state");
     private(&inside);
     let unmade = holding.join("unmade");
@@ -11876,7 +12038,7 @@ fn mirrored_admission() -> super::sim::Admission {
             };
             super::device::viewed(&caller)
         };
-        super::device::admitted_device_dir(dir, own_uid(), &mirrored).map(drop)
+        super::device::admitted_device_dir(dir, own_uid(), &mirrored).map(|(_, held)| held)
     })
 }
 
@@ -12384,6 +12546,7 @@ fn quiet() -> super::binding::Quiet {
     super::binding::spawn_quiet()
 }
 
+mod device_dir;
 mod reach;
 
 /// The 16 KiB `write_join` case fits four checkpoint units per buffer, leaving one unit for the final write.

@@ -7501,7 +7501,7 @@ impl<'a> CellRig<'a> for Replanned<'a> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

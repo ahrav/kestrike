@@ -2058,6 +2058,40 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     Some(volume.recovery_report().warm_reads_peak)
 }
 
+/// The cell's device directory, held by one descriptor. [`DeviceDir::open`] opens the entry at the directory's name itself (`O_NOFOLLOW`), and [`DeviceDir::path`] stays anchored to the held directory even if its original name refers to another entry.
+#[derive(Debug)]
+pub(crate) struct DeviceDir(bind::HeldDirectory);
+
+impl DeviceDir {
+    /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
+    pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let (parent, name) = bind::HeldDirectory::split(dir)?;
+        let parent = bind::HeldDirectory::open(parent);
+        match parent.and_then(|parent| parent.subdirectory(name)) {
+            Ok(held) => Ok(Some(Self(held))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.0.metadata()
+    }
+
+    /// The returned path resolves to the held directory while `self` lives.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.0.anchored()
+    }
+}
+
+pub(crate) const FORMAT_IDS: bool = true;
+
+pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u128> {
+    (volume.format_id()).map(|format| u128::from_be_bytes(format.bytes()))
+}
+
 pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
 }

@@ -12,14 +12,14 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{
-    Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
 };
 use super::cap::Capped;
 use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
-    CellRig, Cpus, Cut, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape, condemned_at_draw,
-    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted,
-    store_absent, variant,
+    AdmittedDevice, CellRig, Cpus, Cut, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
+    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
+    held_device, state_admitted, store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -107,12 +107,12 @@ pub(crate) fn mount_id(file: &std::fs::File) -> std::io::Result<u64> {
     Ok(found.stx_mnt_id)
 }
 
-/// `admitted_device_dir` refuses with `parent` unless `dir` has a file name and an absolute parent whose join with that name exactly matches `dir`. A trailing separator fails this check. The parent must pass [`private_state_dir`] for `owner`. The function refuses a symbolic link with `view <kind>`, using the error kind from `viewed(dir)` or `InvalidData` on success. The caller and process 1 must see matching device numbers, inode numbers, and mount IDs for the mount namespace, root, parent, and `dir`. Paired `NotFound` results match only when the pair permits absence. If `dir` exists, the function refuses an immediate subdirectory with `entry directory` and reports listing or file-type errors as `view <kind>`. Failed checks produce a `device-directory` refusal.
+/// `dir` must exactly match its absolute parent joined with its file name; a trailing separator produces a `parent` refusal. The parent must pass [`private_state_dir`] for `owner`. A symbolic link produces `view <kind>` with the error kind from `viewed(dir)`, or `InvalidData` if `viewed(dir)` succeeds. The caller and process 1 must agree on the device number, inode number, and mount ID of the mount namespace, root, parent, and device directory. For an existing directory, admission checks identity and lists entries through the held descriptor; an immediate subdirectory produces `entry directory`. For an absent directory, process 1's lookup must return `NotFound`.
 pub(crate) fn admitted_device_dir<'d>(
     dir: &'d Path,
     owner: u32,
     viewed: Viewed<'_>,
-) -> Result<&'d Path, Refused> {
+) -> Result<AdmittedDevice<'d>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("device-directory")
@@ -135,45 +135,48 @@ pub(crate) fn admitted_device_dir<'d>(
         }
         _ => {}
     }
+    let held = held_device(dir)?;
+    let anchored = held.as_ref().map(DeviceDir::path);
     let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
     let pairs = [
         (
-            Path::new("/proc/thread-self/ns/mnt"),
+            Some(Path::new("/proc/thread-self/ns/mnt")),
             Path::new("/proc/1/ns/mnt").to_owned(),
             false,
         ),
         (
-            Path::new("/proc/thread-self/root"),
+            Some(Path::new("/proc/thread-self/root")),
             Path::new(HOST_ROOT).to_owned(),
             false,
         ),
-        (parent, host.clone(), false),
-        (dir, host.join(name), true),
+        (Some(parent), host.clone(), false),
+        (anchored.as_deref(), host.join(name), true),
     ];
     let standing = |path: &Path, absent: bool| match viewed(path) {
         Ok(view) => Ok(Some(view)),
         Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.kind()),
     };
-    let mut stands = false;
     for (caller, host, absent) in &pairs {
-        let seen = standing(caller, *absent).map_err(view)?;
+        let seen = match caller {
+            Some(caller) => standing(caller, false).map_err(view)?,
+            None => None,
+        };
         let hosted = standing(host, *absent);
         let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
         if seen != hosted {
             return Err(refused("mount view".to_owned()));
         }
-        stands = seen.is_some();
     }
-    if stands {
-        for entry in std::fs::read_dir(dir).map_err(|error| view(error.kind()))? {
+    if let Some(anchored) = &anchored {
+        for entry in std::fs::read_dir(anchored).map_err(|error| view(error.kind()))? {
             let kind = entry.and_then(|entry| entry.file_type());
             if kind.map_err(|error| view(error.kind()))?.is_dir() {
                 return Err(refused("entry directory".to_owned()));
             }
         }
     }
-    Ok(dir)
+    Ok((dir, held))
 }
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
@@ -1019,8 +1022,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         }
     }
 
-    /// During and between device tenures, including across reboots, the operator must keep `DEVICE_DIR` and its parent visible at their original paths and ensure each path continues to resolve to its original directory.
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<AdmittedDevice<'_>, Refused> {
         admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)
     }
 

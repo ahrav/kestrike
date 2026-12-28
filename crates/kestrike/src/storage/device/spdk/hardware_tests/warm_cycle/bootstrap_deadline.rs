@@ -626,7 +626,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         }
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 

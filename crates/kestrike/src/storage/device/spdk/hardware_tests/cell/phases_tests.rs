@@ -309,7 +309,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Watched<'a, '_, POLLS> {
         Ok(volume)
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 
