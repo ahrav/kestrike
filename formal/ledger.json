@@ -20,68 +20,18 @@
       "bounds": "class bounded check; suffixClosed binds BOUND = 12 and UNCERTIFIED = 4 over two keys, two payload units and a delta region of four blocks, within 12 steps",
       "hypotheses": [],
       "rationale": "The outcome needs a release, a claim, a crash and a recovery across two tenures, and the suffix model holds the release rule and the recovery."
-    },
-    {
-      "id": "d-stale-payload-attempt-model",
-      "title": "The join of the suffix model with the preservation model at a released payload unit",
-      "paths": [
-        "quint/joins.qnt",
-        "quint/preserve.qnt",
-        "quint/suffix.qnt"
-      ],
-      "backend": "quint",
-      "kind": "model",
-      "artifact": "quint",
-      "selector": {
-        "file": "joins.qnt",
-        "main": "suffixPreserve",
-        "max-steps": "12",
-        "witness": "neverStaleLandingOnReusedUnit"
-      },
-      "bounds": "class bounded check; suffixPreserve binds BOUND = 18 and UNCERTIFIED = 4 over two keys and two payload units of one filling tenure, within 12 joint steps",
-      "hypotheses": [],
-      "rationale": "The suffix model leaves the stale payload attempt to the preservation model's barrier, and a join composes the two at one interleaving abstraction."
     }
   ],
   "hypotheses": [],
-  "properties": [
-    {
-      "id": "d-closed-release-takes-no-claim",
-      "target": "d-closed-release-model",
-      "name": "ClosedReleaseUnclaimed",
-      "text": "A unit released after admission closed, while the block that records its entry's removal is not persisted, is written by no later fill of the tenure.",
-      "intent": {
-        "kind": "owner",
-        "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariants 2 and 5"
-      },
-      "status": "unchecked",
-      "bounds": null,
-      "check": null,
-      "statement": null
-    },
-    {
-      "id": "d-stale-payload-attempt-serves-no-hit",
-      "target": "d-stale-payload-attempt-model",
-      "name": "StaleAttemptServesNoHit",
-      "text": "After an earlier payload attempt lands on a unit that the same tenure released and reused, no hit and no recovery returns that attempt's bytes for the unit's later entry.",
-      "intent": {
-        "kind": "owner",
-        "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariants 1 and 5"
-      },
-      "status": "unchecked",
-      "bounds": null,
-      "check": null,
-      "statement": null
-    }
-  ],
+  "properties": [],
   "uncovered": [
     {
       "item": "d-answered-closed-release-then-claim-then-crash",
-      "why": "The question of the hypothesis d-closed-release-then-claim-then-crash is answered, and the hypothesis left this file: the history is not reachable. It ends at its fourth step, the reservation that commits on the returned extent. Service returns a slot whose removal is not durable only when it reads admission closed under the pool gate (reusable in crates/kestrike/src/storage/recovery/durable.rs, called by Walk::visit in crates/kestrike/src/storage/release.rs). A one-extent claim reads that cutoff again under the same gate, and nothing reopens it. A placement of a promised object reads no cutoff and can take the extent, but its fill is refused at the shard hold ahead of every device write. Held by the repository's workspace lane, class simulation result over the simulated device and the store double, crash and warm load included: records return-under-closed-admission-recovers-intact, placement-behind-a-close-writes-no-returned-unit and fill-cutoff-refusal-takes-no-credit-and-names-no-place, and beside them the test storage::volume::warm::suffix_sim_tests::a_reservation_paused_ahead_of_its_gate_try_takes_no_extent_that_a_closed_service_returned, which rejects a claim that judges a cutoff sample taken ahead of the gate. No loom kernel holds the closed return. The property d-closed-release-takes-no-claim is checked outside the formal binary: ClosedReleaseUnclaimed holds in the module suffixClosed of quint/suffix.qnt, class bounded check, for every schedule of 12 steps at UNCERTIFIED = 4, by the repository's quint lane with TLC, and a claim that samples the close ahead of the gate and does not read it again breaks it. Record suffix-closed-admission-model. The property reads unchecked in this file, since the binary alone sets its status and the pinned build gives no verdict on the target: it runs Apalache's symbolic checker, which refuses the ranges over state values in the suffix model's recovery."
+      "why": "The question of the hypothesis d-closed-release-then-claim-then-crash is answered, and the hypothesis left this file: the history is not reachable. It ends at its fourth step, the reservation that commits on the returned extent. Service returns a slot whose removal is not durable only when it reads admission closed under the pool gate (reusable in crates/kestrike/src/storage/recovery/durable.rs, called by Walk::visit in crates/kestrike/src/storage/release.rs). A one-extent claim reads that cutoff again under the same gate, and nothing reopens it. A placement of a promised object reads no cutoff and can take the extent, but its fill is refused at the shard hold ahead of every device write. Held by the repository's workspace lane, class simulation result over the simulated device and the store double, crash and warm load included: records return-under-closed-admission-recovers-intact, placement-behind-a-close-writes-no-returned-unit and fill-cutoff-refusal-takes-no-credit-and-names-no-place, and beside them the test storage::volume::warm::suffix_sim_tests::a_reservation_paused_ahead_of_its_gate_try_takes_no_extent_that_a_closed_service_returned, which rejects a claim that judges a cutoff sample taken ahead of the gate. The entry d-standing-suffix-closed-admission-model names the model that holds the closed return and the claim. No loom kernel holds the closed return."
     },
     {
       "item": "d-answered-stale-payload-attempt-lands-on-reused-unit",
-      "why": "The question of the hypothesis d-stale-payload-attempt-lands-on-reused-unit is answered, and the hypothesis left this file: the history is not reachable as written. A write right in the slot's count keeps the unit from returning until the command's terminal, and a landing behind that terminal is outside the device's contract, the premise d-premise-end. If the device breaks that contract, the read refuses: a landed header by the identity check, and a landed payload by the chunk's crc32c, apart from a collision of that checksum. The later fill is then lost, and no byte of the earlier attempt is returned as its content. Held by the repository's workspace lane, class simulation result over the simulated device: records held-write-extent-refuses-reservation and stale-attempt-on-a-reused-extent-serves-no-byte, and beside them the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it. The property d-stale-payload-attempt-serves-no-hit is checked outside the formal binary: StaleAttemptServesNoHit holds in the module suffixPreserve of quint/joins.qnt, class bounded check, for every schedule of 18 joint steps, by the repository's quint lane with TLC. A return of the unit with a command outstanding breaks it, and so does a read that asks neither the header's identity nor the payload's checksum. Record join-stale-attempt-reused-unit-model. The property reads unchecked in this file, since the binary alone sets its status and the pinned build gives no verdict on the target: it runs Apalache's symbolic checker, which refuses the same ranges, and quint/joins.qnt is larger than Quint can hand to it."
+      "why": "The question of the hypothesis d-stale-payload-attempt-lands-on-reused-unit is answered, and the hypothesis left this file: the history is not reachable as written. A write right in the slot's count keeps the unit from returning until the command's terminal, and a landing behind that terminal is outside the device's contract, the premise d-premise-end. If the device breaks that contract, the read refuses: a landed header by the identity check, and a landed payload by the chunk's crc32c, apart from a collision of that checksum. The later fill is then lost, and no byte of the earlier attempt is returned as its content. Held by the repository's workspace lane, class simulation result over the simulated device: records held-write-extent-refuses-reservation and stale-attempt-on-a-reused-extent-serves-no-byte, and beside them the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it. The entry d-standing-join-stale-attempt-reused-unit-model names the model that joins the two protocols at a reused unit."
     },
     {
       "item": "d-premise-end",
@@ -116,6 +66,10 @@
       "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the reused-registration, collector and terminal-band kernels, over the module's own substitutions: loom atomics for the index entry, the slot's record and the claimed bound, the kernels' service, the collectors' gate as a loom mutex, the terminal band's words, service and allocation, and the strength Model for the production Sequential. loom is no backend of the formal binary. Record grace-sc-points-protect-pinned-reader, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
+      "item": "d-standing-join-stale-attempt-reused-unit-model",
+      "why": "Held by the repository's quint lane, class bounded check, the module suffixPreserve of quint/joins.qnt at BOUND = 18 joint steps from the initial state: two keys, two payload units, one filling tenure and one recovery, over the suffix model at UNCERTIFIED = 4 and the preservation model. The property is StaleAttemptServesNoHit: after an earlier write attempt lands on a unit that the same tenure released and reused, no hit and no recovery returns that attempt's bytes for the unit's later entry. Two controls break it: slot service that returns the unit with a command outstanding, in the runs where the device keeps its contract, and a read that asks neither the header's identity nor the payload's checksum, in the runs where the device lands an ended command again; the check holds for the projection alone: the model is written by hand, and no trace links it to the code; that a completed write never lands again stays the premise d-premise-end, the checksum is taken to tell every stale payload from the later one, and the entry that a stale landing hits is lost; the model lets a removal come ahead of the write's terminal, which the code allows for an ended fill alone, and it leaves out replacements, split records, capture passes, certification and block damage. A second check by the formal binary is out of scope. Record join-stale-attempt-reused-unit-model of verification/obligations.json."
+    },
+    {
       "item": "d-standing-mc-cas-result-reclamation",
       "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the handoff kernel, over the module's own substitutions: loom atomics for the index entry, the slot's record and the claimed bound, the kernels' service and reclaimers, and the strength Model for the production Sequential. loom is no backend of the formal binary. Record mc-cas-result-reclamation, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
@@ -138,6 +92,10 @@
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
       "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. `reusable` admits a retired slot only at zero rights. With admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the loaded prefix. With admission closed it admits any position at zero rights. Admission by this predicate does not itself return the slot. The case of the entry d-answered-closed-release-then-claim-then-crash starts from a return under closed admission. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-suffix-closed-admission-model",
+      "why": "Held by the repository's quint lane, class bounded check, the module suffixClosed of quint/suffix.qnt at BOUND = 12 steps from the initial state and UNCERTIFIED = 4: two keys, two payload units, a delta region of four blocks and every action of the suffix model's free scheduler. The property is ClosedReleaseUnclaimed: a unit released after admission closed, while the block that records its entry's removal is not persisted, is written by no later fill of the tenure. Two controls break it: a claim that samples the close ahead of the pool's gate and does not read it again, and a placement whose shard hold reads no close; the check holds for the model alone: the model is written by hand, and no trace links it to the code; the close, each reading of it and the return are single steps, so the memory orderings are outside it; one claim runs at a time and publishes no entry, slot rights, leases, grace and the planned exit's actions are absent, and the later reading of the close at a one-extent fill's shard hold is left out. A second check by the formal binary is out of scope. Record suffix-closed-admission-model of verification/obligations.json."
     }
   ]
 }
