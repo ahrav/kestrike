@@ -2361,6 +2361,7 @@
             "failover::zone_loop::tests::actuate::one_tick_makes_at_most_its_write_and_call_budgets_of_effects",
             "failover::zone_loop::tests::actuate::owner_and_standby_loss_designates_a_fresh_host_on_the_retained_volume",
             "failover::zone_loop::tests::actuate::recorded_enrollments_finish_under_the_zone_host_hold_and_none_starts",
+            "failover::zone_loop::tests::survey::a_served_shard_whose_standby_is_gone_names_no_eligible_host_under_the_zone_host_hold",
             "failover::zone_loop::tests::actuate::request_times_end_with_the_shards_volume_and_outlast_a_failed_read",
             "failover::zone_loop::tests::actuate::the_backoff_doubles_the_settle_time_per_refusal_up_to_the_stuck_time",
             "failover::zone_loop::tests::actuate::the_fresh_needs_attach_takes_the_ticks_one_call_and_spends_none_while_it_settles",
