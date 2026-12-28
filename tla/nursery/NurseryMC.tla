@@ -27,6 +27,11 @@ NoRevokedCopy == ~(\E j \in 1..Copies : att.o = j /\ att.rev)
 NoRefusedBegin == ~(\E j \in 1..Copies : cp[j].st = "staged" /\ ~cp[j].granted /\ att.o # 0)
 NoTwoCopies == Cardinality({j \in 1..Copies : InFlight(j)}) < 2
 NoCopyBesideGoneResident == ~(\E j \in 1..Copies : InFlight(j) /\ cp[j].seen /\ idx = 0)
+\* In a run with no fill of K, a record of K behind the first that inserts
+\* and removes nothing is a copy's, published with the index entry gone.
+NoCopyAsInsert ==
+    \A i \in 2..Len(journal) :
+        ~(journal[i].old = 0 /\ journal[i].new # 0 /\ al[journal[i].new].k = "K")
 NoReadOfRetired == \A i \in 1..Reads : rd[i] = 0 \/ al[rd[i]].st = "visible"
 NoOldExtentGivenOut ==
     ~(\E i \in 1..Len(journal) : CopyRecord(i) /\ \E b \in Allocs :
