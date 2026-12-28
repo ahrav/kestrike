@@ -544,12 +544,30 @@ Pull requests and pushes to `main` run, in dependency order:
    no limit of the lane, and a build that fails there fails that step
    with the launcher's 127. Three cold builds of the tools from an empty
    build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
-   outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
+   outside a runner service's cgroup, took 51, 52 and 54 seconds. Those
+   three builds were taken ahead of `opt-level = 2` for the tools crate
+   in the dev profile, which lengthens the build; no cold build with it
+   was taken at two Cargo jobs on that host. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
    ahead of that step's 1 minute; in a hand run at two Cargo jobs in a
    runner service's cgroup on an aarch64 host of 16 CPUs `fmt` itself
-   took 25 seconds. The step `tool`'s 1 minute holds the
+   took 25 seconds. The table `[profile.dev.package.kestrike-tools]` of
+   the workspace's `Cargo.toml`, which sets that level, also outranks the
+   `workspace` lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1`, so the lane's steps
+   `build-tools-library` and `build` compile the tools crate's library
+   test target and its `tools` test target at level 2; their record of
+   2026-12-26 above, 638 s and 630 s with largest processes of 11,814
+   and 4,922 MiB, and the deadlines of 20 minutes that rest on it were
+   taken at level 1, and no run of the lane with the table was taken.
+   One reading outside the lane's frame, on an aarch64 host of 96 CPUs,
+   pinned to four of them at two Cargo jobs under the lane's profile
+   values, with every other target built ahead, one run each: the tools
+   library's test target compiled in 688 s without the table and 763 s
+   with it, with largest processes of 12,260 and 12,254 MiB, and the
+   crate's `tools` test target with the library and the binary it links
+   in 450 s and 533 s, with largest processes of 5,273 and 5,227 MiB.
+   The step `tool`'s 1 minute holds the
    launcher's check of the built tools and the tool's start, which took
    under a second in that hand run; the lane's
    `tool took` line on the runner class that runs the job is the figure
