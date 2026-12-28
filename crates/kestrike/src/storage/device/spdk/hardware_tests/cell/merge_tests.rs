@@ -6976,7 +6976,8 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
     let refusal = refused(&short, None);
     assert!(refusal.ends_with(five), "a short run's record: {refusal}");
     drop(short);
-    for (key, value) in [("compare", json!("edges")), ("journal", json!("open"))] {
+    {
+        let (key, value) = ("compare", json!("edges"));
         let mut pair = Pair::golden();
         for at in 0..2 {
             set(&mut pair, at, "class", json!("characterization"));
@@ -7024,6 +7025,123 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
         (&json!("scripted"), &json!("whole"), &json!("closed"))
     );
     assert_eq!(record["phases"].as_array().unwrap().len(), 5);
+}
+
+fn journal_opening(region_blocks: u64) -> Value {
+    json!({"region_blocks": region_blocks, "share_bytes": 67_108_864, "share_interval_us": 1_000_000})
+}
+
+fn journal_phases(phases: &[&str]) -> Value {
+    let refusals =
+        json!({"queue": 0, "certificate": 1, "capacity": 0, "full": 0, "closed": 0, "unread": 0});
+    let phase = json!({
+        "blocks": 3,
+        "records": 5,
+        "fill_bytes_staged": 640,
+        "fill_bytes_acknowledged": 640,
+        "publications": 0,
+        "passes": 0,
+        "quarantined": 0,
+        "store_steps": 2,
+        "store_step_ns": null,
+        "refusals": refusals,
+    });
+    let phases = phases
+        .iter()
+        .map(|name| ((*name).to_owned(), phase.clone()));
+    Value::Object(phases.collect())
+}
+
+fn open_pair() -> Pair {
+    let mut pair = Pair::golden();
+    for at in 0..2 {
+        set(&mut pair, at, "journal", json!("open"));
+        set(&mut pair, at, "store", json!("memory"));
+        set(&mut pair, at, "journal_opening", journal_opening(256));
+        set(&mut pair, at, "journal_phases", journal_phases(&PHASES));
+    }
+    pair
+}
+
+#[test]
+fn a_unit_s_journal_members_are_held_to_its_journal_word_and_the_units_to_one_opening() {
+    let other = "cell-record is not of the form the measure command writes";
+    for (key, value) in [
+        ("store", json!("memory")),
+        ("journal_opening", json!(null)),
+        ("journal_opening", journal_opening(256)),
+        ("journal_phases", journal_phases(&PHASES)),
+    ] {
+        let refusal = form_refused(key, value.clone());
+        assert!(
+            refusal.ends_with(other),
+            "closed beside {key} {value}: {refusal}"
+        );
+    }
+
+    let (exit, record) = open_pair().merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["journal"], "open");
+
+    let mut short = journal_opening(256);
+    short.as_object_mut().unwrap().remove("share_bytes");
+    let mut worded = journal_phases(&PHASES);
+    worded["load"]["records"] = json!("5");
+    let mut unkeyed = journal_phases(&PHASES);
+    unkeyed["load"]["refusals"] = json!([0, 1, 0, 0, 0, 0]);
+    let mut sixth = journal_phases(&PHASES);
+    sixth["open"] = sixth["load"].clone();
+    for (key, value) in [
+        ("store", json!("file")),
+        ("store", json!(null)),
+        ("journal_opening", short),
+        ("journal_opening", json!(null)),
+        ("journal_phases", json!(null)),
+        ("journal_phases", journal_phases(&PHASES[..4])),
+        (
+            "journal_phases",
+            journal_phases(&["load", "steady", "saturation", "refill", "restart", "open"]),
+        ),
+        ("journal_phases", worded),
+        ("journal_phases", unkeyed),
+        ("journal_phases", sixth),
+    ] {
+        let mut pair = open_pair();
+        for at in 0..2 {
+            set(&mut pair, at, key, value.clone());
+        }
+        let refusal = refused(&pair, None);
+        assert!(
+            refusal.ends_with(other),
+            "open beside {key} {value}: {refusal}"
+        );
+    }
+    for key in ["store", "journal_opening", "journal_phases"] {
+        let mut pair = open_pair();
+        for at in 0..2 {
+            let (dir, record) = pair.unit(at);
+            record.as_object_mut().unwrap().remove(key);
+            rewritten(dir, record);
+        }
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(other), "open beside no {key}: {refusal}");
+    }
+
+    let mut pair = open_pair();
+    set(&mut pair, 1, "journal_opening", journal_opening(512));
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.contains("differs from unit 1 in journal_opening"),
+        "{refusal}"
+    );
+    drop(pair);
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "journal", json!("open"));
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.ends_with(other),
+        "open beside none of its members: {refusal}"
+    );
 }
 
 #[test]
