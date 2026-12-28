@@ -2137,10 +2137,16 @@ pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), Str
 pub(crate) fn warm_clock<D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> Option<String> {
+    let (cause, reason) = {
+        let warm = &volume.recovery_report().warm;
+        (warm.cause, warm.reason)
+    };
+    if cause != Some(crate::storage::LoadCause::Clock) {
+        return None;
+    }
     if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
         return Some(format!("{cause:?}"));
     }
-    let reason = volume.recovery_report().warm.reason;
     reason.map(|reason| format!("warm load {reason:?}"))
 }
 

@@ -450,6 +450,40 @@ fn a_warm_load_refused_for_its_clock_reads_segment_untrusted_behind_a_trusted_fa
 }
 
 #[test]
+fn a_warm_load_refused_for_its_saved_state_under_an_untrusted_reading_marks_no_clock_failure() {
+    use super::clocked::Clocked;
+    use super::owner::{Storages, clean_stop, open, stop};
+    let shape = planned(200_000).shape;
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let scripts = Rc::new(RefCell::new(Vec::new()));
+    let clocks = Clocks::over(scripted_openers(&scripts), stepping_ticks());
+    clocks.draw(1).unwrap();
+    let file = {
+        let mut rig = Clocked::over(&mut sim, &clocks);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap()
+    };
+    let layout = shape.layout().unwrap();
+    let unit = layout.prefix_unit(file.captured.named.slot, 0).unwrap() as usize;
+    sim.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
+    clocks.draw(1).unwrap();
+    let warm = scripts.borrow().len() - 2;
+    scripts.borrow()[warm].queue(&[Reading::untrusted(Untrusted::Disrupted)]);
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let stated = (record.open, record.fallback, record.reason_code.as_str());
+    assert_eq!(stated, (Opened::Cold, true, "Damage"), "{record:?}");
+    let cause = clocks.cause();
+    assert_eq!(cause.as_deref(), Some("unread"), "the load was refused for its saved state");
+    stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
+#[test]
 fn a_draw_opens_no_reader_behind_the_command_s_limit_and_hands_each_opener_the_limit() {
     let opened = Rc::new(Cell::new(0_u32));
     let asked = Rc::new(Cell::new(0_u32));
