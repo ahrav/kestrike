@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::path::Path;
 
 use super::binding;
 use super::inputs::Reader;
@@ -319,7 +318,7 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
         Ok(volume)
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 

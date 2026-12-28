@@ -3,8 +3,9 @@
 //! reader of the samples file the driver wrote.
 //!
 //! A case takes a request's key and its sizes from the tape's rows, read through the repository's
-//! JSON reader, a steady request's tape time from its place among the steady requests and
-//! [`RATE`], and a key's content from a second copy of the rule, so those expected values come
+//! JSON reader, a steady request's tape time from its place among the steady requests and the
+//! rate of its case's workload, and a key's content from a second copy of the rule, so those
+//! expected values come
 //! from code apart from the driver's own files. The rows a stopped run leaves and some stamps of
 //! the schedule cases are compared with a run of the driver on a rig without the fault under
 //! test. The busy cases of the read-back and of the saturation place their busy spans by such a
@@ -28,11 +29,15 @@ use crate::measure::tape;
 use crate::measure::workload::Workload;
 
 pub(super) const SEED: u64 = 1;
+/// The steady requests a second of [`WORKLOAD`], which the checks of a case at the fixture's
+/// rate read. A case of another rate reads its own through [`Case::due_us`], and [`at_rate`]
+/// replaces this rate in the fixture's text.
 pub(super) const RATE: u64 = 30;
 pub(super) const CONCURRENCY: usize = 3;
 pub(super) const POPULATION: u64 = 12;
 
-/// The tape time of steady request `at` of a phase that begins at `begin_us`.
+/// The tape time of steady request `at` of a phase that begins at `begin_us`. It reads the
+/// fixture's rate: a check that may run a case of another rate calls [`Case::due_us`].
 pub(super) fn due_us(begin_us: u64, at: usize) -> u64 {
     begin_us + at as u64 * 1_000_000 / RATE
 }
@@ -100,6 +105,8 @@ impl Asked {
 
 pub(super) struct Case {
     pub(super) tape: Tape,
+    /// The steady requests a second, as the workload's `requests_per_second` gives them.
+    rate: u64,
     /// The span in which the saturation phase sends, as the workload's `saturation_s` gives it.
     pub(super) saturation_us: u64,
     pub(super) load: Vec<Asked>,
@@ -180,11 +187,18 @@ impl Case {
         );
         Case {
             tape,
+            rate: workload.requests_per_second(),
             saturation_us: workload.saturation_s() * 1_000_000,
             load,
             steady,
             saturation,
         }
+    }
+
+    /// The tape time of steady request `at` of a phase that begins at `begin_us`, by the rate
+    /// of this case's workload: `begin_us` plus `floor(at * 1,000,000 / rate)`.
+    pub(super) fn due_us(&self, begin_us: u64, at: usize) -> u64 {
+        begin_us + at as u64 * 1_000_000 / self.rate
     }
 
     /// Runs `drive` on `rig` and returns the file it wrote with how it ended. A rig's clock, its
@@ -339,7 +353,11 @@ pub(super) const CALLS: usize = 100_000;
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is a run's sample clock where the driver takes its zero from the client
 /// and neither a [`Slow`] writer, nor a read of the rig's counters, nor an offer moves the rig's
-/// clock.
+/// clock. A case reads the calls answered `busy`, the admitted GETs and the turns through
+/// [`Rig::busy`], [`Rig::gets`] and [`Rig::turns`], which refuse a rig whose clock moved, and
+/// the turns' ends, which the rig stamps on the sample clock itself, through
+/// [`Rig::turn_ends`]. A case that reads the stand-in's clock on purpose, on a rig whose clock
+/// moved, reads the three records through [`Rig::on_the_stand_in_clock`].
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
@@ -357,9 +375,9 @@ pub(super) struct Rig {
     /// decision the rig changed, a decision it held back apart.
     pub(super) changed_at: Option<usize>,
     /// Each call answered `busy`: the clock at the call, its operation and its key.
-    pub(super) busy: Vec<(u64, Call, u64)>,
+    busy: Vec<(u64, Call, u64)>,
     /// Each admitted GET: the clock at its call and its key.
-    pub(super) gets: Vec<(u64, u64)>,
+    gets: Vec<(u64, u64)>,
     /// Each admitted PUT: its key, its metadata and its body.
     pub(super) puts: Vec<(u64, Vec<u8>, Vec<u8>)>,
     /// Each admitted call in the order of admission: its operation, its key and the count of
@@ -383,9 +401,9 @@ pub(super) struct Rig {
     /// The name of a second member, at 7, that the rig's header states where this holds one.
     pub(super) member: Option<String>,
     /// The clock at each turn's start and the count of requests in flight there.
-    pub(super) turns: Vec<(u64, usize)>,
+    turns: Vec<(u64, usize)>,
     /// The sample clock at each turn's end.
-    pub(super) turn_ends: Vec<u64>,
+    turn_ends: Vec<u64>,
     /// The microseconds a [`Slow`] writer of this rig has added to the rig's clock.
     written_us: Rc<Cell<u64>>,
     /// The requests the stand-in has yet to decide, by their tokens, each with the rig's clock
@@ -437,6 +455,47 @@ impl Rig {
             moved_us, 0,
             "the rig's records stand on the stand-in's clock, which a writer, a read of the counters or an offer left {moved_us} us behind the sample clock"
         );
+    }
+
+    /// Each call the rig answered `busy`, in the order of the calls: the stand-in's clock at
+    /// the call, its operation and its key.
+    pub(super) fn busy(&self) -> &[(u64, Call, u64)] {
+        self.on_the_sample_clock();
+        &self.busy
+    }
+
+    /// Each GET the rig admitted, in the order of admission: the stand-in's clock at its call
+    /// and its key.
+    pub(super) fn gets(&self) -> &[(u64, u64)] {
+        self.on_the_sample_clock();
+        &self.gets
+    }
+
+    /// Each turn of the rig: the stand-in's clock at its start and the count of requests in
+    /// flight there.
+    pub(super) fn turns(&self) -> &[(u64, usize)] {
+        self.on_the_sample_clock();
+        &self.turns
+    }
+
+    /// The sample clock at the end of each turn of the rig. The rig stamps an end with its own
+    /// clock, the stand-in's and what a writer, a read of the counters and an offer added to
+    /// it, so the ends stand on the sample clock on every rig and no rig is refused.
+    pub(super) fn turn_ends(&self) -> &[u64] {
+        &self.turn_ends
+    }
+
+    /// The calls answered `busy`, the admitted GETs and the turns as they stand on the
+    /// stand-in's clock, on a rig whose clock moved as on any other. It is the one read for a
+    /// case that reads that clock on purpose and holds it to no stamp of a file but through
+    /// the time that moved the rig's clock; every other case reads through [`Rig::busy`],
+    /// [`Rig::gets`] and [`Rig::turns`], which refuse such a rig.
+    pub(super) fn on_the_stand_in_clock(&self) -> OnTheStandInClock<'_> {
+        OnTheStandInClock {
+            busy: &self.busy,
+            gets: &self.gets,
+            turns: &self.turns,
+        }
     }
 
     /// The count of requests in flight at the start of each turn that starts inside `span_us`,
@@ -959,4 +1018,21 @@ pub(super) fn differences(asked: &Asked) -> Vec<(Change, usize)> {
         (Change::NoBody, split),
     ];
     own.into_iter().chain(shared).collect()
+}
+
+/// [`WORKLOAD`] at `rate` requests a second in the place of its [`RATE`].
+pub(super) fn at_rate(rate: u64) -> String {
+    let stated = format!("\"requests_per_second\": {RATE},");
+    let found = WORKLOAD.split_once(&stated);
+    let (ahead, behind) = found.expect("the workload states its requests a second");
+    format!("{ahead}\"requests_per_second\": {rate},{behind}")
+}
+
+/// The rig's three records on the stand-in's clock, as [`Rig::on_the_stand_in_clock`] hands
+/// them out: each call answered `busy`, each admitted GET and each turn, with the stand-in's
+/// clock at it.
+pub(super) struct OnTheStandInClock<'r> {
+    pub(super) busy: &'r [(u64, Call, u64)],
+    pub(super) gets: &'r [(u64, u64)],
+    pub(super) turns: &'r [(u64, usize)],
 }

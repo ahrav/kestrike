@@ -486,6 +486,7 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
             host: host(earlier),
             attach: paired,
             pair,
+            limits: None,
         });
         held.push(EventKind::Detach, host(earlier), ERA);
         held.push(EventKind::Attach, host(earlier), ERA);

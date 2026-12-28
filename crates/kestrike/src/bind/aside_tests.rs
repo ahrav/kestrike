@@ -222,7 +222,8 @@ fn an_empty_entry_reads_as_a_regular_file_with_the_digest_of_no_bytes_and_moves(
 }
 
 #[test]
-fn each_line_of_a_run_shows_its_directory_with_the_bytes_outside_printable_ascii_escaped() {
+fn a_moved_line_and_five_refusals_show_their_directory_with_the_bytes_outside_printable_ascii_escaped()
+ {
     let root = root("escaped");
     let state = root.join("k\u{e9}b\u{a0}");
     directory(&state);
@@ -232,12 +233,32 @@ fn each_line_of_a_run_shows_its_directory_with_the_bytes_outside_printable_ascii
     let unlocked = root.join("j\u{430}");
     directory(&unlocked);
     let (refused, _) = run(&unlocked);
+    let refusal = |ended: Result<usize, Unmoved>| match ended {
+        Err(Unmoved::Refused(causes)) => causes,
+        other => panic!("a run that a refusal ends: {other:?}"),
+    };
+    file(&state.join("authority.tmp"), b"abc");
+    super::held_directory::UNREAD.set(Some(libc::EIO));
+    let unread = refusal(run(&state).0);
+    super::held_directory::UNREAD.take();
+    let store = store_in(&state);
+    file(&store.join("shard-1.tmp"), b"abc");
+    symlink(format!("{STORE_DIR}/shard-1.tmp"), state.join("host.key")).unwrap();
+    let led = refusal(run(&state).0);
+    fs::remove_file(state.join("host.key")).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o750)).unwrap();
+    let reached = refusal(run(&state).0);
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let holder = OwnerLock::acquire(&state).unwrap();
+    let held = refusal(run(&state).0);
+    drop(holder);
     let shown = |escaped: &str| format!("\"{}/{escaped}\"", root.display());
     fs::remove_dir_all(&root).unwrap();
     let Err(Unmoved::Refused(causes)) = refused else {
         panic!("a run in a directory whose lock no process took: {refused:?}");
     };
-    let raw: Vec<&String> = (lines.iter().chain(&causes))
+    let refusals = [&causes, &unread, &led, &reached, &held];
+    let raw: Vec<&String> = (lines.iter().chain(refusals.into_iter().flatten()))
         .filter(|line| !line.bytes().all(|byte| (b' '..=b'~').contains(&byte)))
         .collect();
     assert_eq!(
@@ -246,12 +267,26 @@ fn each_line_of_a_run_shows_its_directory_with_the_bytes_outside_printable_ascii
         "the lines that hold a byte outside printable ASCII"
     );
     assert_eq!(moved, Ok(1));
-    let moved_in = format!(" in {}: regular file, ", shown(r"k\xc3\xa9b\xc2\xa0"));
+    let dir = shown(r"k\xc3\xa9b\xc2\xa0");
+    let store_dir = shown(&format!(r"k\xc3\xa9b\xc2\xa0/{STORE_DIR}"));
+    let moved_in = format!(" in {dir}: regular file, ");
     let untaken = format!("the lock of {} was not taken; ", shown(r"j\xd0\xb0"));
     assert!(
         lines.len() == 1 && lines[0].contains(&moved_in) && causes[1].starts_with(&untaken),
         "{lines:?} {causes:?}"
     );
+    let expected = [
+        format!("left the staging entry \"authority.tmp\" in {dir}: "),
+        format!(
+            "the symbolic link \"host.key\" in {dir} leads to the staging entry \"shard-1.tmp\" in {store_dir}, "
+        ),
+        format!("the store directory {store_dir}: its mode "),
+        format!("a bind, a release, a client, a soak or an owner holds the lock of {dir}; "),
+    ];
+    let printed = [&unread[0], &led[0], &reached[0], &held[1]];
+    for (line, opening) in printed.into_iter().zip(&expected) {
+        assert!(line.starts_with(opening), "{line:?} opens with {opening:?}");
+    }
 }
 
 #[test]

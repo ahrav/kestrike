@@ -1045,10 +1045,10 @@ where the shell holds one of their names, `LC_ALL` among them, read-only, the
 shell's message on
 standard error names it, and the read is made again in a new shell.
 `read failed` also covers a fault of the operator's side, a profile that does
-not resolve or credentials that have expired among them, which the AWS CLI's
-message on standard error names: correct it and read again, and take a step's
+not resolve, credentials that have expired or a role that may not read the
+table among them, which the AWS CLI's message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
-deadline. A step that names no path for a record it cannot read or decode
+deadline and refuses no right. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
 escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
@@ -1357,6 +1357,7 @@ step that needs one stops.
 | `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
+| `{soak_executable}` | The absolute path of the `kestrike-soak` executable of the build whose declared format set step 11 of [RB-activation](RB-activation.md) reads. | run |
 | `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
