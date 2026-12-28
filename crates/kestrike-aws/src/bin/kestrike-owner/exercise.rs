@@ -257,10 +257,7 @@ fn restart(
         return (!later.is_empty()).then_some(Err(unended));
     };
     if end.waited != Waited::Signal(SIGKILL) {
-        let waited = match end.waited {
-            Waited::Exit(code) => format!("exit={code}"),
-            Waited::Signal(signal) => format!("signal={signal}"),
-        };
+        let waited = end.waited;
         return Some(Err(format!(
             "the record shows the end of incarnation {killed} as {waited}, and no end by signal 9"
         )));
