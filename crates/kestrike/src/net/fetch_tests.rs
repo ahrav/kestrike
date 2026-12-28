@@ -1637,6 +1637,142 @@ fn an_empty_object_s_data_frame_binds_its_manifest_and_completes_the_request() {
     client.check_timers();
 }
 
+/// When the application retires requests at their outcomes, the client sends final ACKs after the last round. With either later retirement schedule, the client sends the previous round's final ACKs before the next round's GETs.
+#[test]
+fn gets_at_the_owner_s_share_meet_no_refusal_over_a_hundred_rounds_retired_at_once_or_late() {
+    const SHARE: usize = 2;
+    const ROUNDS: usize = 100;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Retire {
+        AtOutcome,
+        AfterIssue,
+        AfterPoll,
+    }
+    let crc = Crc32c::detect();
+    let session = Admitted {
+        caps: Caps {
+            slots: 2 * SHARE as u32,
+            window: 8,
+        },
+        ..SESSION
+    };
+    let manifest = Manifest {
+        allocation: 9,
+        metadata_len: 0,
+        body_len: 1000,
+    };
+    for retire in [Retire::AtOutcome, Retire::AfterIssue, Retire::AfterPoll] {
+        let mut budget = EngineBudget::new(1 << 26);
+        let table = RequestTable::new(4 * SHARE as u32, 1, SHARE as u32);
+        let mut owner = Core::<Chunk>::new(SERVE, table, 1, 32, 0, 4, &mut budget).unwrap();
+        let pool = super::packet::test_pool(16, 2).unwrap();
+        let releases = Releases::new(2 * SHARE as u32, &mut budget).unwrap();
+        let table = RequestTable::new(2 * SHARE as u32, 1, 2 * SHARE as u32);
+        let mut client = Fetcher::new(FETCH, table, &releases, &mut budget).unwrap();
+        let mut unretired: Vec<RequestId> = Vec::new();
+        let (mut acks, mut sequence) = (0, 0);
+        let deliver = |owner: &mut Core<Chunk>, asks: &[Header], now: u64, at: &str| {
+            for ask in asks {
+                match ask.kind {
+                    Kind::Ack => owner.ack(session, ask, now),
+                    Kind::Get => {
+                        let GetOutcome::Read { id, .. } = owner.take_get(session, ask, now) else {
+                            panic!("{retire:?} {at}: the owner refused a GET");
+                        };
+                        owner.read_started(id);
+                        owner.chunk(id, manifest, 0..1000, vec![7u8; 1000].into(), &[], now);
+                    }
+                    other => panic!("{retire:?} {at}: the client sent {other:?}"),
+                }
+            }
+        };
+        for round in 0..ROUNDS {
+            let now = round as u64 * 100;
+            let ids: Vec<RequestId> = (0..SHARE)
+                .map(|n| {
+                    client
+                        .fetch(session, [n as u8 + 1; 32], 1 << 10, 1 << 20, now, 1_000_000)
+                        .expect("a wire slot")
+                })
+                .collect();
+            if retire == Retire::AfterIssue {
+                unretired.drain(..).for_each(|id| assert!(client.close(id)));
+            }
+            let mut asks = Vec::new();
+            client.tick(now);
+            client.poll(now, 32, |ask| {
+                asks.push(ask.header);
+                true
+            });
+            unretired.drain(..).for_each(|id| assert!(client.close(id)));
+            let kinds: Vec<Kind> = asks.iter().map(|ask| ask.kind).collect();
+            let ahead = if retire == Retire::AtOutcome || round == 0 {
+                0
+            } else {
+                SHARE
+            };
+            let expected = [vec![Kind::Ack; ahead], vec![Kind::Get; SHARE]].concat();
+            assert_eq!(kinds, expected, "{retire:?} round {round}");
+            acks += ahead;
+            deliver(&mut owner, &asks, now, &format!("round {round}"));
+            let mut frames = Vec::new();
+            owner.tick(now);
+            owner.poll(now, 32, |sent| {
+                sent.map(|frame| {
+                    let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()].concat();
+                    frames.push((frame.header, payload));
+                })
+                .count()
+            });
+            assert_eq!(frames.len(), SHARE, "{retire:?} round {round}");
+            for (header, payload) in frames {
+                sequence += 1;
+                let bytes = datagram(crc, header, session.epoch, sequence, [&payload, &[]]);
+                let header = parse(crc, &bytes, false).unwrap().header();
+                client.data(session, &header, lease_of(&pool, &bytes), now);
+            }
+            for id in &ids {
+                assert_eq!(
+                    client.outcome(*id),
+                    Some(Outcome::Complete),
+                    "{retire:?} round {round}"
+                );
+                drop(client.take(*id).expect("the fragment"));
+            }
+            if retire == Retire::AtOutcome {
+                ids.into_iter().for_each(|id| assert!(client.close(id)));
+            } else {
+                unretired = ids;
+            }
+        }
+        unretired.drain(..).for_each(|id| assert!(client.close(id)));
+        let end = ROUNDS as u64 * 100 + GAP_WAIT_US;
+        let mut last = Vec::new();
+        client.tick(end);
+        client.poll(end, 32, |ask| {
+            last.push(ask.header);
+            true
+        });
+        let kinds: Vec<Kind> = last.iter().map(|ask| ask.kind).collect();
+        assert_eq!(kinds, [Kind::Ack; SHARE], "{retire:?}: the last round");
+        deliver(&mut owner, &last, end, "the end");
+        let report = owner.report();
+        let hits = (SHARE * ROUNDS) as u64;
+        let (lone, ridden) = match retire {
+            Retire::AtOutcome => (0, hits - SHARE as u64),
+            Retire::AfterIssue | Retire::AfterPoll => (SHARE * (ROUNDS - 1), 0),
+        };
+        assert_eq!(acks, lone, "{retire:?}: final ACKs ahead of the last round");
+        assert_eq!(
+            (report.completed, report.superseded_whole),
+            (hits - ridden, ridden),
+            "{retire:?}"
+        );
+        assert_eq!(report.refused_of(Status::RequestPressure), 0, "{retire:?}");
+        client.check_timers();
+    }
+}
+
 /// Only an application release grows the client's grant: received and duplicate fragments add nothing, each dropped lease adds one, and the lease stays readable after its request closed.
 #[test]
 fn grants_grow_only_on_release_and_leases_outlive_their_request() {
