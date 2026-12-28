@@ -253,7 +253,7 @@ fn each_command_reads_each_row_in_its_directions_to_the_ends_of_its_ranges() {
 fn a_target_that_differs_in_a_stored_format_outside_the_table_is_admitted() {
     let current = FormatSet::current();
     let mut target = current;
-    for family in [Family::Census, Family::Receipt] {
+    for family in [Family::Census, Family::Receipt, Family::Assignment] {
         let own = current.versions(family);
         let versions = Versions {
             reads: (own.reads.0, own.reads.1 + 1),
