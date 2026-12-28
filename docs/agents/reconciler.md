@@ -1297,11 +1297,10 @@ finds the sum at half of `tick_us` or more fails at its first send
 `ZoneLoop::resending` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`). The run's clock is
 read at each send's start and at its end, so a standstill of the loop
-ahead of a send adds nothing to the sum. On a tick whose own time stands
-below `tick_us` at the end of a lost first send, the second send is made
-only where a send as long as that first one would end before `tick_us`; a
-tick that has passed `tick_us` makes its second sends by the count and the
-sum alone. Where each lost read
+ahead of a send adds nothing to the sum. The count and the sum are a
+second send's two bounds at every time of its tick: a read lost in the
+last second ahead of `tick_us`, or past it, is sent again as any other.
+Where each lost read
 runs to its deadline of 1 s at both sends, a tick of 10 s makes three
 second sends, since the third such read brings the sum to 6 s, where the
 count alone allowed 16 s. Where six reads lose their first send at that
@@ -1480,6 +1479,15 @@ three in 1,000 that leave a shard unread lose a read at both sends. With
 each read sent once, the same zone read every shard on one tick in twenty.
 A zone of 4,096 shards loses 12.3 reads a tick in the mean and more than
 16 on 12 ticks in 100, so it reads every shard on 87 ticks in 100.
+The share holds for a lost send that runs to its deadline of 1 s and for
+one that is closed at once. In runs of this service against a stand-in
+table that lost one request in 1,000,
+the zone of 4,096 shards read every shard on 266 ticks of 305 where each
+such send ran to its deadline, and on 128 ticks of 150 where each was
+closed at once. The two kinds differ in the tick's length: a send that
+runs to its deadline adds 1 s to its tick, and the mean tick of that zone
+took 14.5 to 15.0 s in those runs, past the default `tick_us`
+([A tick that runs over](#a-tick-that-runs-over)).
 Failures with one cause cluster, so the same rate can give another share,
 and a second send that follows its first within a read's time meets the
 same cause more often than an independent chance gives.
