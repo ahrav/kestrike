@@ -364,7 +364,7 @@ fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refu
     let mut seen = Vec::new();
     for first in [
         "format=3\n",
-        "format=5\n",
+        "format=6\n",
         "",
         "format=0\n",
         "format=03\n",
@@ -378,7 +378,7 @@ fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refu
         seen,
         [
             vec!["record: unread: OtherVersion { record: 3, build: 4 }".to_owned()],
-            vec!["record: unread: OtherVersion { record: 5, build: 4 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 6, build: 4 }".to_owned()],
             plain.to_vec(),
             plain.to_vec(),
             plain.to_vec(),
@@ -440,6 +440,42 @@ fn name(path: &Path) -> String {
         .expect("the path names an entry")
         .to_string_lossy()
         .into_owned()
+}
+
+#[test]
+fn a_function_s_inode_is_its_own_directory_s_behind_the_link_and_none_where_covered_or_no_directory()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = planted(&sample(None));
+    fixture.mounts(STOCK);
+    let host = &fixture.host;
+    let own = fs::symlink_metadata(host.pci(BDF)).expect("the function's directory");
+    assert!(
+        own.is_dir(),
+        "premise: the fixture's entry is the directory"
+    );
+    assert_eq!(host.function_inode(BDF), Some(own.ino()));
+    let linked = "0000:00:1d.0";
+    symlink(BDF, host.pci(linked)).expect("an entry that links the function's directory");
+    let link = fs::symlink_metadata(host.pci(linked)).expect("the link");
+    assert_ne!(
+        link.ino(),
+        own.ino(),
+        "premise: the link has an inode of its own"
+    );
+    assert_eq!(host.function_inode(linked), Some(own.ino()));
+    assert_ne!(
+        host.function_inode(ENI_BDF),
+        Some(own.ino()),
+        "two functions"
+    );
+    assert_eq!(host.function_inode("0000:00:1c.0"), None, "no entry");
+    fs::write(host.pci("0000:00:1b.0"), "").expect("a file at an address");
+    assert_eq!(host.function_inode("0000:00:1b.0"), None, "no directory");
+    fixture.mounts(&format!(
+        "{STOCK}tmpfs /sys/bus/pci/devices/{BDF} tmpfs rw 0 0\n"
+    ));
+    assert_eq!(host.function_inode(BDF), None, "a covered entry");
 }
 
 #[test]

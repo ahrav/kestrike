@@ -60,9 +60,18 @@ fn turned_under(keys: u64, changes: u64, stepping: Stepping) -> Turned {
 }
 
 fn turned_over(
-    (config, plan, volume): (&Config, &Plan, &Volume),
+    held: (&Config, &Plan, &Volume),
     role: Role,
     changes: u64,
+    stepping: Stepping,
+) -> Turned {
+    turned_each(held, role, (changes, 50), stepping)
+}
+
+fn turned_each(
+    (config, plan, volume): (&Config, &Plan, &Volume),
+    role: Role,
+    (changes, rounds_a_change): (u64, u64),
     stepping: Stepping,
 ) -> Turned {
     roll_tests::reset();
@@ -70,7 +79,7 @@ fn turned_over(
     let (mut rounds, mut open) = (0_u64, false);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
-        if !rounds.is_multiple_of(50) {
+        if !rounds.is_multiple_of(rounds_a_change) {
             return;
         }
         open = open || opened(volume);
@@ -179,6 +188,22 @@ fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capaci
         (10..=11).contains(&left.capture),
         "nine or ten passes behind the open's: {left:?}"
     );
+}
+
+#[test]
+fn a_turning_tenure_of_64_keys_refuses_no_change_at_1_000_to_2_000_a_second_under_a_store_of_3_and_5_ms()
+ {
+    for (store_us, rounds_a_change) in [(3_000, 5), (5_000, 10), (5_000, 8)] {
+        let slow = Stepping { store_us, ..LAB };
+        let (config, plan, volume) = single_reach(64);
+        let held = (&config, &plan, &volume);
+        let left = turned_each(held, Role::Fresh, (3 * 259, rounds_a_change), slow);
+        assert_eq!(
+            (left.taken, &left.refused, &left.exit),
+            (3 * 259, &None, &Exit::Stopped),
+            "a store of {store_us} microseconds and a change each {rounds_a_change} rounds: {left:?}"
+        );
+    }
 }
 
 #[derive(Debug)]
@@ -292,7 +317,7 @@ fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_p
             && kept
                 .refused
                 .keys()
-                .all(|kind| kind == "Failed(ObjectPressure)" || kind == "Failed(Contended)"),
+                .all(|kind| kind == "Failed(ObjectPressure)"),
         "a pass starts ahead of the capacity by the blocks it lets in, so the log refuses fewer than one PUT \
          in a thousand: {kept:?}"
     );

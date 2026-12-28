@@ -150,9 +150,13 @@ pub(super) struct Capture {
     spanned: Option<(u64, u64)>,
     pub(super) rates: [(u64, u64); 2],
     pub(super) lets: u64,
+    /// `asked` records the inputs of the projection's last run. `due_ahead` records whether that run found a
+    /// publication due ahead of the log, and `lets` holds the same run's count.
+    asked: Option<Asked>,
+    due_ahead: bool,
     turns: u64,
     turn_us: u64,
-    cut_from: Option<Option<u64>>,
+    capacity_from: Option<Option<u64>>,
     ended: u64,
     /// The thread that ran the last encode.
     #[cfg(test)]
@@ -230,6 +234,13 @@ thread_local! {
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Setting `ADMIT_SIDE_LIST` to `true` bypasses the `SideList` refusal in tests.
     pub(super) static ADMIT_SIDE_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `UNSEEN` makes [`Asked::moved_from`] treat selected inputs as unchanged. Bit 0 selects `log.head`; subsequent
+    /// bits follow field order.
+    pub(super) static UNSEEN: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+    /// `AHEAD_TURNS` counts the thread's turns that read the kept projection, the turns that ran it, and the
+    /// turns whose kept answer differed from a run on the turn's inputs.
+    pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
+        const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -410,9 +421,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             spanned: None,
             rates: [(0, 0); 2],
             lets: 0,
+            asked: None,
+            due_ahead: false,
             turns: 0,
             turn_us: 0,
-            cut_from: None,
+            capacity_from: None,
             ended: 0,
             #[cfg(test)]
             encoded_on: None,
@@ -637,9 +650,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
-                (capture.spanned, capture.cut_from) = (capture.paced.take(), None);
+                (capture.spanned, capture.capacity_from) = (capture.paced.take(), None);
                 capture.turns = 0;
-                let cut = std::mem::take(&mut capture.spare);
+                let mut cut = std::mem::take(&mut capture.spare);
+                let marked = crate::storage::CHECKPOINT_MARKED_VERSION;
+                if crate::storage::CHECKPOINT_WRITTEN_VERSION >= marked {
+                    cut.hand_at(started.hand);
+                }
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
                     counter: started.counter,
@@ -700,7 +717,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(cut.is_some_and(|cut| head.saturating_sub(cut) <= reach));
         }
         let record = (self.read.is_some(), cut);
-        let spare = matches!(&self.possible, Set::Here(set) if set.spare_slot());
         let margin = self.bounds.margin;
         let capture = self.counts();
         // The first read after a pass measures block growth from the start of the pacing window that the pass closed.
@@ -709,8 +725,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             capture.rates = [(head.saturating_sub(since_head), span_us); 2];
         }
         let (mut from_us, from_head) = *capture.paced.get_or_insert((now, head));
-        let seen = capture.cut_from.replace(cut).unwrap_or(cut);
-        if cut > seen {
+        let capacity = log.room.map(|(left, _)| head.saturating_add(left));
+        let seen = capture.capacity_from.replace(capacity).unwrap_or(capacity);
+        if capacity > seen {
             let waited = now.saturating_sub(capture.ended);
             capture.measured = (capture.measured)
                 .map(|(run_us, beside_us)| (run_us, beside_us.saturating_add(waited)));
@@ -735,40 +752,51 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             capture.turns = 0;
             capture.paced = Some((now, head));
         }
-        let units = (storage.members() as u64)
-            .div_ceil(UNIT_ENTRIES)
-            .saturating_add(1);
-        let run = u64::from(capture.policy.run_units().min(owner.pass_run()).max(1));
-        let runs = units.div_ceil(run);
-        let seen = [running_window, capture.rates[0], capture.rates[1]];
-        let fastest = seen.iter().fold((0, 1), |fastest: (u64, u64), window| {
-            let faster = u128::from(window.0) * u128::from(fastest.1)
-                > u128::from(fastest.0) * u128::from(window.1);
-            if faster { *window } else { fastest }
-        });
-        // The policy holds each run but the last for its units' intervals. The recovery I/O share budgets two
-        // unit transfers per checkpoint unit at the fastest sampled journal block rate.
-        let unit_us = capture.policy.paced_unit_ns().div_ceil(1_000);
-        let paced_us = (runs - 1).saturating_mul(run).saturating_mul(unit_us);
-        let shared_us = owner.unit_share_span(units.saturating_mul(2), fastest);
-        let asked_us = u128::from(paced_us.max(shared_us));
-        let pass_us = match capture.measured {
-            Some((run_us, beside_us)) => {
-                let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
-                u128::from(beside_us).saturating_add(measured_us.max(asked_us))
-            }
-            None => {
-                let walk_slots = u64::from(capture.policy.walk_slots());
-                let walks = (capture.policy.n_max() as u64).div_ceil(walk_slots);
-                let walked_us = walks.saturating_mul(turn_us);
-                u128::from(trips_us)
-                    .saturating_add(u128::from(walked_us))
-                    .saturating_add(asked_us)
-            }
+        let asked = Asked {
+            log,
+            record,
+            margin,
+            seen: [running_window, capture.rates[0], capture.rates[1]],
+            members: storage.members() as u64,
+            run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
+            unit_ns: capture.policy.paced_unit_ns(),
+            pass: match capture.measured {
+                Some((run_us, beside_us)) => PassTime::Measured { run_us, beside_us },
+                None => PassTime::Walked {
+                    trips_us,
+                    n_max: capture.policy.n_max() as u64,
+                    walk_slots: u64::from(capture.policy.walk_slots()),
+                    turn_us,
+                },
+            },
         };
-        capture.lets = blocks_let_in(pass_us, seen).saturating_add(margin);
-        if spare && publish_ahead_due(&log, record, margin, pass_us, seen) {
-            capture.publish_due = true;
+        let share = |units, journal| owner.unit_share_span(units, journal);
+        #[cfg(test)]
+        let kept = capture.asked.is_some_and(|last| !asked.moved_from(&last));
+        if capture.asked.is_none_or(|last| asked.moved_from(&last)) {
+            (capture.lets, capture.due_ahead) = asked.projected(share);
+            capture.asked = Some(asked);
+        }
+        #[cfg(test)]
+        {
+            let ran = asked.projected(share);
+            let differs = kept && (capture.lets, capture.due_ahead) != ran;
+            assert!(
+                !differs || UNSEEN.with(std::cell::Cell::get).is_some(),
+                "the kept projection differs from a run on the turn's inputs: {asked:?}"
+            );
+            ((capture.lets, capture.due_ahead), capture.asked) = (ran, Some(asked));
+            let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
+            let turns = (
+                kepts + u64::from(kept),
+                runs + u64::from(!kept),
+                differed + u64::from(differs),
+            );
+            AHEAD_TURNS.with(|counts| counts.set(turns));
+        }
+        let due = capture.due_ahead;
+        if due && matches!(&self.possible, Set::Here(set) if set.spare_slot()) {
+            self.counts().publish_due = true;
         }
         Ok(false)
     }
@@ -799,10 +827,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &Owner<'_, 'a, '_, P, D, T>,
         planned: bool,
     ) -> Result<Pass, Exit> {
-        match owner.replacing() && !planned && !closed_to_writes(owner) {
+        let ends = owner.replacing() || self.first_unplaced();
+        match ends && !planned && !closed_to_writes(owner) {
             true => Err(Exit::Rerun(Rerun::Withdrawn)),
             false => Ok(Pass::Idle),
         }
+    }
+
+    fn first_unplaced(&self) -> bool {
+        let unnamed = (self.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_none());
+        let spent = matches!(&self.possible, Set::Here(set) if set.free_slot().is_none());
+        unnamed && self.unsettled.is_none() && spent
     }
 
     /// `checkpoint_current` returns the checkpoint the duties' read names when it is a checkpoint of the owner's
@@ -1067,8 +1102,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 owner.price_units(self.counts().policy.unit_price());
                 if due && owner.unit_share_holds(count) {
                     let possible = self.here();
-                    let staging = storage.submit_capture_unit(counter, || {
-                        owner.stage_unit_run(possible, &mut staged, (at, count))
+                    let staging = storage.hold_capture(counter).and_then(|()| {
+                        storage.submit_capture_unit(counter, || {
+                            owner.stage_unit_run(possible, &mut staged, (at, count))
+                        })
                     });
                     match staging {
                         Ok(Ok(())) => {
@@ -1478,11 +1515,11 @@ pub(super) fn walk_turn<P: Platform>(
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit_marked(counter, slots, |entry| {
-        copied = copied && cut.push(entry, &budget).is_ok();
+    let visited = storage.capture_walk(counter, slots, |entry, visited| {
+        copied = copied && cut.push_marked(entry, visited, &budget).is_ok();
     });
     match visited {
-        // `copied` turns false only inside the sink, which `capture_visit_marked` runs for an unabandoned pass.
+        // `copied` turns false only inside the sink, which `capture_walk` runs for an unabandoned pass.
         _ if !copied => Walked::Abandoned {
             cut,
             side_list: false,
@@ -1537,6 +1574,134 @@ impl Ahead {
             turning: log.turning().map(|floor| (floor, under(floor))),
             reach: log.exit_reach(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PassTime {
+    Measured {
+        run_us: u64,
+        beside_us: u64,
+    },
+    Walked {
+        trips_us: u64,
+        n_max: u64,
+        walk_slots: u64,
+        turn_us: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    log: Ahead,
+    record: (bool, Option<u64>),
+    margin: u64,
+    seen: [(u64, u64); 3],
+    members: u64,
+    run: u64,
+    unit_ns: u64,
+    pass: PassTime,
+}
+
+impl Asked {
+    fn moved_from(&self, last: &Self) -> bool {
+        #[cfg(test)]
+        let last = &self.unseen_in(*last);
+        self != last
+    }
+
+    #[cfg(test)]
+    fn unseen_in(&self, mut last: Self) -> Self {
+        let Self {
+            log,
+            record,
+            margin,
+            seen,
+            members,
+            run,
+            unit_ns,
+            pass,
+        } = *self;
+        let Ahead {
+            head,
+            room,
+            turning,
+            reach,
+        } = log;
+        let unseen = UNSEEN.with(std::cell::Cell::get).unwrap_or(0);
+        let mut bit = 0;
+        let mut named = || {
+            bit += 1;
+            unseen & (1 << (bit - 1)) != 0
+        };
+        if named() {
+            last.log.head = head;
+        }
+        if named() {
+            last.log.room = room;
+        }
+        if named() {
+            last.log.turning = turning;
+        }
+        if named() {
+            last.log.reach = reach;
+        }
+        if named() {
+            last.record = record;
+        }
+        if named() {
+            last.margin = margin;
+        }
+        if named() {
+            last.seen = seen;
+        }
+        if named() {
+            last.members = members;
+        }
+        if named() {
+            last.run = run;
+        }
+        if named() {
+            last.unit_ns = unit_ns;
+        }
+        if named() {
+            last.pass = pass;
+        }
+        last
+    }
+
+    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool) {
+        let units = self.members.div_ceil(UNIT_ENTRIES).saturating_add(1);
+        let runs = units.div_ceil(self.run);
+        let fastest = (self.seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
+            let faster = u128::from(window.0) * u128::from(fastest.1)
+                > u128::from(fastest.0) * u128::from(window.1);
+            if faster { *window } else { fastest }
+        });
+        let unit_us = self.unit_ns.div_ceil(1_000);
+        let paced_us = (runs - 1).saturating_mul(self.run).saturating_mul(unit_us);
+        let shared_us = share(units.saturating_mul(2), fastest);
+        let asked_us = u128::from(paced_us.max(shared_us));
+        let pass_us = match self.pass {
+            PassTime::Measured { run_us, beside_us } => {
+                let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
+                u128::from(beside_us).saturating_add(measured_us.max(asked_us))
+            }
+            PassTime::Walked {
+                trips_us,
+                n_max,
+                walk_slots,
+                turn_us,
+            } => {
+                let walked_us = n_max.div_ceil(walk_slots).saturating_mul(turn_us);
+                u128::from(trips_us)
+                    .saturating_add(u128::from(walked_us))
+                    .saturating_add(asked_us)
+            }
+        };
+        let lets = blocks_let_in(pass_us, self.seen).saturating_add(self.margin);
+        let due = publish_ahead_due(&self.log, self.record, self.margin, pass_us, self.seen);
+        (lets, due)
     }
 }
 
