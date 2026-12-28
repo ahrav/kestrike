@@ -895,7 +895,12 @@ native_identity() {
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
   nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
   [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
+  # The output's name without the carriage return that ends its line in a record whose lines a carriage return
+  # and a line feed end: the crate's build and the word `target-line` above read such a record, so the name is
+  # the one the build takes. A carriage return at the end of a record that ends short of a line feed is dropped
+  # as well, where the build refuses the record.
   output=$(sed -n 's/^Output: //p' "${records[0]}")
+  output=${output%$'\r'}
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
   measured=$(crates/spdk-sys/native/install.sh measure "$libdir" "$includedir" "$EVIDENCE" 2> "$EVIDENCE/measure.txt") \

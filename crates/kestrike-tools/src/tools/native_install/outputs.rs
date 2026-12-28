@@ -28,6 +28,13 @@
 //! line. The word holds each record's stored bytes to the same form and refuses a record outside
 //! it by its path, so `crates/spdk-sys/native/install.sh record` and `scripts/rust-lane.sh`,
 //! which take a target line from this word, read none that the build refuses.
+//!
+//! `header-digest RECORD` prints the header digest of the install record at RECORD: the value
+//! of its first line that opens with `Header digest: `, as the build of `spdk-sys` takes it,
+//! held to 64 lowercase hexadecimal digits, the form of the digest the build compares it with.
+//! It reads the record's stored bytes and refuses a record with no such line and a value of
+//! another form by the record's path, so `crates/spdk-sys/native/install.sh record`, which
+//! compares the value with its install's digest, compares the bytes the build reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -44,6 +51,8 @@ use crate::verify_receipts::{Link, open_nowait};
 const OUTPUT: &[u8] = b"Output: ";
 
 const TARGET: &[u8] = b"Target: ";
+
+const DIGEST: &[u8] = b"Header digest: ";
 
 const FILES: [&str; 3] = ["bindings.rs", "layout.inc", "layout_table.rs"];
 
@@ -62,8 +71,11 @@ pub(super) enum Refused {
 }
 
 fn digits(name: &[u8]) -> bool {
-    let digit = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
     name.len() == 16 && name.iter().all(digit)
+}
+
+fn digit(byte: &u8) -> bool {
+    byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)
 }
 
 /// The lines of a record: the bytes between its line feeds, each without the carriage return
@@ -290,6 +302,33 @@ pub fn target_lines(records: &[OsString]) -> Result<String, Stop> {
         printed.push('\n');
     }
     Ok(printed)
+}
+
+/// `header_digest` returns the line of the word `header-digest`: the header digest of the
+/// install record at `record`, ended by a line feed.
+///
+/// # Errors
+///
+/// The refusal of a record that [`read`] does not read, of one that holds no line that opens
+/// with `Header digest: `, and of one whose first such line holds another value than 64
+/// lowercase hexadecimal digits, by the record's path and the value, its bytes escaped.
+pub fn header_digest(record: &OsStr) -> Result<String, Stop> {
+    let record = Path::new(record);
+    let shown = record.display();
+    let bytes = stored(record)?;
+    let Some(value) = lines(&bytes).find_map(|line| line.strip_prefix(DIGEST)) else {
+        return Err(Stop::refused(format!(
+            "{shown} holds no `Header digest: ` line"
+        )));
+    };
+    if value.len() != 64 || !value.iter().all(digit) {
+        return Err(Stop::refused(format!(
+            "{shown} holds the header digest `{}`, which is other than 64 lowercase hexadecimal \
+             digits",
+            value.escape_ascii()
+        )));
+    }
+    Ok(format!("{}\n", String::from_utf8_lossy(value)))
 }
 
 #[cfg(test)]

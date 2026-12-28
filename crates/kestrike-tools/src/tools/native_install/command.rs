@@ -9,7 +9,7 @@ use super::answer::words;
 use super::apply::applied;
 use super::cleared::cleared;
 use super::digest::answered;
-use super::outputs::{named_output, target_lines, unnamed_outputs};
+use super::outputs::{header_digest, named_output, target_lines, unnamed_outputs};
 use super::prefix::{identity, judged};
 use super::register::arm_part;
 use super::scratch::scratch;
@@ -23,6 +23,7 @@ usage: native-install answer METADATA ARGUMENT [ARGUMENT ...]
        native-install arm-part FILE
        native-install cleared -- COMMAND [ARGUMENT ...]
        native-install digest-prefixes INCLUDEDIR PREFIX LINE
+       native-install header-digest RECORD
        native-install identity PATH
        native-install named-output RECORD
        native-install patches ROOT
@@ -52,6 +53,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
             cleared(command, arguments)
         }
         ("digest-prefixes", [includedir, prefix, line]) => answered(includedir, prefix, line),
+        ("header-digest", [record]) => header_digest(record),
         ("identity", [path]) => identity(path),
         ("named-output", [record]) => named_output(record),
         ("patches", [root]) => patches(root),

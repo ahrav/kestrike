@@ -774,6 +774,31 @@ fn preflight_ends_at_a_record_whose_target_line_is_outside_the_form_the_build_re
     }
 }
 
+/// The lane reads the record its install selects as the crate's build reads it where a carriage
+/// return and a line feed end each of the record's lines: the word `target-line` gives the
+/// target line without the carriage return, and the lane takes the output's name without it as
+/// well. A lane that kept the byte looked for an output directory whose name ends in it and
+/// ended there, for a record the build reads. The lane names the record's lineage.
+#[test]
+fn preflight_reads_a_record_whose_lines_a_carriage_return_and_a_line_feed_end() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let (root, record, evidence) = preflight_tree(lane, machine, lineage, None);
+    let returned = String::from_utf8(bytes(&record)).expect("the record is text");
+    written(&record, returned.replace('\n', "\r\n"));
+    let step = preflight_run(lane, &root, &[]);
+    let row = "a record of CRLF line ends";
+    let failure = kept(&evidence.join("failure.txt"), &step, row);
+    assert!(
+        !failure.contains("names the output"),
+        "{failure}{}",
+        step.stderr
+    );
+    let native = kept(&evidence.join("native.txt"), &step, row);
+    let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+    assert!(native.contains(&line), "{native}");
+}
+
 #[test]
 fn preflight_ends_at_a_count_of_the_record_s_nul_bytes_that_fails() {
     let set = measured_install(&ARCHIVES);
@@ -3086,6 +3111,33 @@ fn record_refuses_a_record_whose_target_line_is_outside_the_form_the_build_reads
         recorder.refused_keeping(" holds a target line that the crate's build does not read");
     }
     written(&recorder.record, format!("{}{behind}", recorder.head));
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
+}
+
+/// `record` takes its record's header digest from the tool's word `header-digest`, which reads
+/// the stored bytes of `record`'s copy as the crate's build reads them. A record whose digest
+/// holds a NUL byte among its digits is refused with the word's line and the script's, and
+/// stays as it stood: a command substitution over the line drops the byte, so a script that read
+/// the line itself compared the digits alone, found the install's digest and wrote the lineage
+/// into a record that the build refuses. A record whose every line a carriage return and a line
+/// feed end is the install's, as it is to the build, and `record` writes its lineage, where
+/// that script kept the carriage return in the digest and refused the record.
+#[test]
+fn record_reads_a_record_s_header_digest_as_the_build_reads_it() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let behind = format!("{OLD}{}", Recorder::gone());
+    let (ahead, rest) = HEADER_DIGEST.split_at(32);
+    let holed = format!("{ahead}\0{rest}");
+    let head = recorder.head.replacen(HEADER_DIGEST, &holed, 1);
+    assert_ne!(head, recorder.head);
+    written(&recorder.record, format!("{head}{behind}"));
+    recorder.refused_keeping(" holds the header digest `");
+    recorder.refused_keeping(" holds no header digest that the crate's build reads");
+    let returned = format!("{}{behind}", recorder.head).replace('\n', "\r\n");
+    written(&recorder.record, returned);
     let step = recorder.run(None);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");

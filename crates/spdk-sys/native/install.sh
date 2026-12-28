@@ -454,9 +454,15 @@ record() (
   headers=$("${TOOL[@]}" cleared -- "${digest[@]}" "$includedir" "${cflags[@]}")
   [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
     || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
-  recorded=$(sed -n 's/^Header digest: //p' "$scratch/read" | head -n 1)
+  # The record's header digest, as the word `header-digest` of the tool reads it from the copy's stored bytes:
+  # the value of the first line that opens with `Header digest: `, as the crate's build takes it (select.rs,
+  # recorded), held to 64 lowercase hexadecimal digits. A command substitution over the line's own text drops a
+  # NUL byte among the digits and keeps the carriage return of a line that a carriage return and a line feed
+  # end, so it compares other bytes than the build reads.
+  recorded=$("${TOOL[@]}" header-digest "$scratch/read") \
+    || die "$install holds no header digest that the crate's build reads, so it stays as it is"
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
+    || die "$install records headers with digest $recorded, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}

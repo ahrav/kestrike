@@ -155,6 +155,8 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         ],
         &["identity"],
         &["identity", "/a", "/b"],
+        &["header-digest"],
+        &["header-digest", "/a", "/b"],
         &["cleared"],
         &["cleared", "--"],
         &["cleared", "true"],
@@ -562,6 +564,103 @@ fn target_line_prints_each_record_s_target_line_and_refuses_one_outside_the_buil
     }
     let absent = case.0.join("absent");
     let (code, printed, said) = ran(&[OsStr::new("target-line"), absent.as_os_str()]);
+    let unread = format!("native-install: reading {} failed: ", absent.display());
+    assert_eq!((code, printed.as_str()), (Some(1), ""), "{said}");
+    assert!(said.starts_with(&unread), "{said}");
+}
+
+/// `header-digest RECORD` prints the header digest of a record: the value of its first line
+/// that opens with `Header digest: `, as the build of `spdk-sys` takes it, without the carriage
+/// return that ends the line ahead of its line feed, also where the record ends short of a line
+/// feed. The build compares that value with a digest of 64 lowercase hexadecimal digits, so the
+/// word refuses every other value by the record's path and the value's bytes, with nothing
+/// printed: a NUL byte among the digits or in the place of one, which a shell's reading of the
+/// line would drop, a digit short, a capital, and a carriage return at the end of a record that
+/// ends short of a line feed. A record with no such line, a link and an absent file are refused
+/// by their paths.
+#[test]
+fn header_digest_prints_a_record_s_header_digest_and_refuses_a_value_of_another_form() {
+    let case = Case::new();
+    let record = |name: &str, bytes: &[u8]| {
+        let path = case.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let digest = "0123456789abcdef".repeat(4);
+    let head = "Target: x. Flags: -Inative";
+    let read = [
+        (
+            "plain",
+            format!("{head}\nHeader digest: {digest}\nOutput: 0123456789abcdef\n"),
+        ),
+        (
+            "returned",
+            format!("{head}\r\nHeader digest: {digest}\r\nOutput: 0123456789abcdef\r\n"),
+        ),
+        (
+            "second",
+            format!(
+                "Header digest: {digest}\nHeader digest: {}\n",
+                "1".repeat(64)
+            ),
+        ),
+        ("unended", format!("{head}\nHeader digest: {digest}")),
+    ];
+    for (name, bytes) in &read {
+        let path = record(name, bytes.as_bytes());
+        let words = [OsStr::new("header-digest"), path.as_os_str()];
+        let printed = (Some(0), format!("{digest}\n"), String::new());
+        assert_eq!(ran(&words), printed, "{name}");
+    }
+    let (ahead, behind) = digest.split_at(32);
+    let rows = [
+        (
+            "nul",
+            format!("{ahead}\0{behind}"),
+            format!("{ahead}\\x00{behind}"),
+        ),
+        (
+            "replaced",
+            format!("{ahead}\0{}", &behind[1..]),
+            format!("{ahead}\\x00{}", &behind[1..]),
+        ),
+        ("short", digest[1..].to_owned(), digest[1..].to_owned()),
+        ("capital", digest.to_uppercase(), digest.to_uppercase()),
+        ("empty", String::new(), String::new()),
+    ];
+    let refused = |path: &Path, value: &str| {
+        let reason = format!(
+            "native-install: {} holds the header digest `{value}`, which is other than 64 \
+             lowercase hexadecimal digits\n",
+            path.display()
+        );
+        (Some(1), String::new(), reason)
+    };
+    for (name, value, shown) in &rows {
+        let path = record(name, format!("{head}\nHeader digest: {value}\n").as_bytes());
+        let words = [OsStr::new("header-digest"), path.as_os_str()];
+        assert_eq!(ran(&words), refused(&path, shown), "{name}");
+    }
+    let short = record("cut", format!("Header digest: {digest}\r").as_bytes());
+    let words = [OsStr::new("header-digest"), short.as_os_str()];
+    assert_eq!(ran(&words), refused(&short, &format!("{digest}\\r")));
+    let none = record(
+        "none",
+        format!("{head}\nOutput: 0123456789abcdef\n").as_bytes(),
+    );
+    let reason = format!(
+        "native-install: {} holds no `Header digest: ` line\n",
+        none.display()
+    );
+    let words = [OsStr::new("header-digest"), none.as_os_str()];
+    assert_eq!(ran(&words), (Some(1), String::new(), reason));
+    let link = case.0.join("linked");
+    std::os::unix::fs::symlink("plain", &link).unwrap();
+    let reason = format!("native-install: {} is no regular file\n", link.display());
+    let words = [OsStr::new("header-digest"), link.as_os_str()];
+    assert_eq!(ran(&words), (Some(1), String::new(), reason));
+    let absent = case.0.join("absent");
+    let (code, printed, said) = ran(&[OsStr::new("header-digest"), absent.as_os_str()]);
     let unread = format!("native-install: reading {} failed: ", absent.display());
     assert_eq!((code, printed.as_str()), (Some(1), ""), "{said}");
     assert!(said.starts_with(&unread), "{said}");
