@@ -207,6 +207,8 @@ pub(super) enum Relabel {
 }
 
 thread_local! {
+    pub(crate) static TURNLAB_TX_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static TURNLAB_EXCEEDED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Datagrams of the next [`Mux`] receive on this thread to report
     /// differently, by position in the batch.
     pub(super) static RELABEL: std::cell::RefCell<Vec<(usize, Relabel)>> =
@@ -396,7 +398,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
 
     fn egress_exceeded(&mut self) -> Option<u64> {
         self.egress_reads += 1;
-        None
+        TURNLAB_EXCEEDED.with(std::cell::Cell::get)
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -453,6 +455,11 @@ impl<'a> Mux<'a> {
                 break;
             }
             sent += 1;
+            TURNLAB_TX_BYTES.with(|bytes| {
+                bytes.set(
+                    bytes.get() + datagram.len() as u64 + super::datagram::FRAME_OVERHEAD as u64,
+                )
+            });
         }
         Ok(sent)
     }

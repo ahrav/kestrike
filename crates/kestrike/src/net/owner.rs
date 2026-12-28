@@ -539,6 +539,11 @@ const CARRIED: usize = 64;
 /// A held INVALIDATE stores its entry, the wire asker that receives INVALIDATED, if any, and the entry's coverage page.
 type Held = (CoverageEntry, Option<Asker>, u16, bool);
 
+#[cfg(test)]
+pub(super) fn held_row_bytes() -> usize {
+    size_of::<Held>()
+}
+
 /// The owner keeps `(asker, entry)` when the asker's full reply ring refuses an INVALIDATED that follows a page write's acknowledged commit or a repeat of an acknowledged entry.
 type Kept = (Asker, CoverageEntry);
 
@@ -2258,6 +2263,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.sessions.report()
     }
 
+    /// The request table's high-water mark, which the timer and retire scans walk to.
+    #[cfg(test)]
+    pub(crate) fn lab_shaper_rate(&self) -> u64 {
+        self.serve.lab_shaper_rate()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lab_shape(&mut self, rate: u64, now_us: u64) {
+        self.serve.lab_shape(rate, now_us);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lab_high_water(&self) -> u32 {
+        self.requests.table().high_water()
+    }
+
     /// The epoch of `peer`'s active session at this owner, if any.
     #[cfg(test)]
     pub(crate) fn session_epoch(&self, peer: PeerId) -> Option<u64> {
@@ -2375,6 +2396,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// recovered at every reclaim does not keep the owner from its storage tick, its observations of the
     /// authority, its receive and sends, or the close of a closed owner's volume.
     pub fn poll(&mut self, now_us: u64) {
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::BEGIN);
+        #[cfg(test)]
+        crate::turnclock::poll_begin();
         self.observe_unwind();
         self.armed = true;
         self.observe_gap(now_us);
@@ -2383,7 +2408,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume
             .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
         // Device returns arrive through the transport even while the owner is closed, so draining requests release; taking them first lets this turn's ACKs and reap drop the chunks they free.
+        #[cfg(test)]
+        crate::turnclock::link_in();
         self.transport.reclaim();
+        #[cfg(test)]
+        crate::turnclock::link_out();
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::TERMINALS);
         #[cfg(test)]
         {
             self.turn_stages = (0, 0);
@@ -2399,6 +2430,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.put.begin_turn();
         self.volume.poll_terminals(now_us, &self.events);
         self.observe_authority(now_us);
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::RECEIVE);
         if self.admission != Admission::Closed {
             #[cfg(test)]
             {
@@ -2406,8 +2439,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             self.receive_batch(now_us);
         }
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::DEADLINES);
         self.serve.tick(&mut self.requests, now_us);
         self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::PASSES);
         self.cancel_ended();
         self.wake(now_us);
         // Chunks whose last device reference returned drop before drain and grants read the retained counts; a holder's chunk becomes droppable only after such a return, which the pool's count records.
@@ -2422,6 +2459,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.regrant = true;
         }
         self.grant();
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::TICK);
         #[cfg(test)]
         {
             self.turn_stages.1 += 1;
@@ -2453,7 +2492,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             volume.poll_storage_folding(now_us, events, &mut lent);
         }
         self.observe_authority(now_us);
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::DELIVER);
         self.deliver(now_us);
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::PUT_PROGRESS);
         self.put.progress(
             &mut self.requests,
             &mut self.serve,
@@ -2462,6 +2505,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             now_us,
         );
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::FLUSH);
         self.volume.flush_writes();
         // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
         if self.volume.refusal_saved() {
@@ -2470,6 +2515,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let _ = self.volume.take_refusal_saved();
         }
         self.put.flush_acks(&mut self.requests, &mut self.serve);
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::SEND);
         if self.admission == Admission::Closed {
             if !self.quiesced() {
                 self.quiesce = Some(self.volume.close());
@@ -2478,6 +2525,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.send_batch(now_us);
             self.offer_kept();
         }
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::RELEASE);
         self.release();
         if now_us >= self.serve.control_due_us() {
             let exceeded = self.transport.egress_exceeded();
@@ -2495,9 +2544,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.put.take_lost() {
             self.admission.lose();
         }
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::MAINTAIN);
         self.maintain(now_us);
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::END);
+        #[cfg(test)]
+        crate::turnclock::probe(0);
+        #[cfg(test)]
+        crate::turnclock::poll_end();
+        #[cfg(test)]
+        crate::turnclock::probe(1);
         self.end_turn_sources();
         self.armed = false;
+        #[cfg(test)]
+        crate::turnclock::probe(2);
     }
 
     /// State or token changes retire buffered work before a new incarnation can send it, but for one reply. On the step from `Recovering` to `Serving` under one token, equal in every field, a peer's waiting CHALLENGE that still names its pending handshake's epoch, nonces and caps stays queued with the bootstrap sequence it echoes: the owner took its HELLO in the custody of the token that now serves and sent no bootstrap reply under it, and the send admits the reply under that serving token alone. The first observation of a withdrawal cause ends every session and starts the readiness withdrawal, whatever state the machine reached since; each call makes one nonblocking pool gate attempt until the withdrawal completes, so the owner's turn never waits on another thread's hold.
@@ -3120,6 +3181,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn receive_batch(&mut self, now_us: u64) {
+        #[cfg(test)]
+        crate::turnclock::link_in();
         let received = self
             .transport
             .receive(self.receive, &mut self.scratch, &mut self.meta);
@@ -3132,7 +3195,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             Err(DatagramError::Failed { .. } | DatagramError::RecoveryDue) => 0,
         };
+        #[cfg(test)]
+        crate::turnclock::link_out();
         self.report.received += got as u64;
+        #[cfg(test)]
+        {
+            crate::turnclock::flow_add(crate::turnclock::F_RX, got as u64);
+            crate::turnclock::flow_add(
+                crate::turnclock::F_RX_FULL,
+                u64::from(got >= self.scratch.len()),
+            );
+        }
         let end = got.min(self.scratch.len());
         self.drop_as(DropReason::Vacant, (got - end) as u64);
         if end == 0 {
@@ -4346,7 +4419,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         }
         #[cfg(test)]
-        if !self.poisoned {
+        if !self.poisoned && !crate::turnclock::knob(6) {
             for (slot, read) in self.bound.iter().enumerate() {
                 let wants = read.is_some_and(|read| {
                     !read.done
@@ -4433,6 +4506,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let endpoint = config.endpoint;
         let ring: &KeyRing = ring;
         for event in events.drain(..) {
+            #[cfg(test)]
+            crate::turnclock::walk_count(7);
             match event {
                 ReadEvent::Chunk {
                     op,
@@ -4807,7 +4882,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         #[cfg(test)]
         let staged = &mut self.staged_digests;
-        self.serve
+        let taken = self
+            .serve
             .poll(&mut self.requests, now_us, budget, |frames| {
                 #[cfg(test)]
                 let frames = &mut frames.inspect(|frame| {
@@ -4821,6 +4897,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 });
                 sender.send(frames)
             });
+        #[cfg(test)]
+        {
+            crate::turnclock::flow_add(crate::turnclock::F_TX, taken as u64);
+            crate::turnclock::flow_add(crate::turnclock::F_TX_BUDGET, budget as u64);
+            crate::turnclock::flow_add(crate::turnclock::F_TX_FULL, u64::from(taken >= budget));
+        }
+        #[cfg(not(test))]
+        let _ = taken;
         // A session a frame's sequence spent is gone; nothing it carried can complete, so its peer's requests retire with it.
         for at in 0..self.exhausted.len() {
             self.retire_spent(self.exhausted[at], now_us);
@@ -5240,17 +5324,37 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Held| asker.is_some() && joins(held) && held.1.is_some();
-        let at = (self.invalidations.iter().position(own))
-            .or_else(|| self.invalidations.iter().position(joins));
+        #[cfg(test)]
+        crate::turnclock::inv_mark();
+        #[cfg(test)]
+        let covered = crate::turnclock::inv_mode() & 1 == 0
+            || (self.coverage.as_ref().and_then(Fencing::coverage))
+                .is_some_and(|coverage| coverage.covers(&entry.0, entry.1.low()));
+        #[cfg(not(test))]
+        let covered = true;
+        let at = (covered
+            .then(|| self.invalidations.iter().position(own))
+            .flatten())
+        .or_else(|| {
+            covered
+                .then(|| self.invalidations.iter().position(joins))
+                .flatten()
+        });
+        #[cfg(test)]
+        crate::turnclock::inv_lap(5);
         if let Some(held) = at.map(|at| &mut self.invalidations[at]) {
             // Datagrams reorder, so the owner answers the same-session INVALIDATE for an entry with the highest session sequence; a wire asker also takes a local row's slot.
             if asker.map(|asker| asker.sequence) > held.1.map(|held| held.sequence) {
                 held.1 = asker;
             }
+            #[cfg(test)]
+            crate::turnclock::inv_add(9, 1);
             return Ok(None);
         }
         // COMMITTED-REPEAT: An acknowledged page write in this tenure satisfies an unmatched wire INVALIDATE when `acknowledged_blocks(entry)` returns true.
-        let pending = self.invalidations.iter().any(|held| held.0 == entry);
+        let pending = covered && self.invalidations.iter().any(|held| held.0 == entry);
+        #[cfg(test)]
+        crate::turnclock::inv_lap(5);
         let repeat = asker.filter(|_| !pending).filter(|_| {
             let blocked =
                 (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));
@@ -5265,6 +5369,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         });
         // A pair keeps its slot in the shared `INVALIDATIONS` limit when it moves from `invalidations` to `kept`. A repeat needs a slot only if the asker's reply ring is full.
         let full = self.invalidations.len() + self.kept.len() >= INVALIDATIONS;
+        #[cfg(test)]
+        crate::turnclock::inv_lap(6);
         if full && repeat.is_none_or(|asker| self.serve.replies_full(asker.peer)) {
             self.report.invalidations_full += 1;
             return Err(InvalidateError::Contended);
@@ -5278,10 +5384,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             Some(removed?)
         };
+        #[cfg(test)]
+        crate::turnclock::inv_lap(7);
         if let Some(asker) = repeat {
             if !self.serve.queue_invalidated(asker, entry) {
                 self.kept.push((asker, entry));
             }
+            #[cfg(test)]
+            crate::turnclock::inv_add(13, 1);
             return Ok(removal);
         }
         let fencing = (self.coverage.as_mut())
@@ -5289,6 +5399,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let page = page_of(&entry.0, fencing.pages());
         fencing.hold(entry);
         self.invalidations.push((entry, asker, page, pending));
+        #[cfg(test)]
+        {
+            crate::turnclock::inv_lap(8);
+            crate::turnclock::inv_add(12, 1);
+        }
         Ok(removal)
     }
 
@@ -5308,7 +5423,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             request: header.request,
             sequence: header.sequence,
         });
-        (self.hold_invalidation(asker, (header.key, interval), tries, &mut budget)).is_ok()
+        #[cfg(test)]
+        let (outer, rows, began) = {
+            let outer = crate::turnclock::current();
+            crate::turnclock::enter(crate::turnclock::R_INV);
+            (
+                outer,
+                self.invalidations.len() as u64,
+                crate::turnclock::ticks(),
+            )
+        };
+        let taken =
+            (self.hold_invalidation(asker, (header.key, interval), tries, &mut budget)).is_ok();
+        #[cfg(test)]
+        {
+            crate::turnclock::inv_call(crate::turnclock::ticks().wrapping_sub(began), rows, taken);
+            crate::turnclock::enter(outer);
+        }
+        taken
     }
 
     /// `cover_pending` runs [`Owner::cover_begin`] and [`Owner::cover_end`] synchronously for each held page while borrowing the owner. It appends entries covered by acknowledged page writes to `acknowledged`, queues INVALIDATED for each covered wire INVALIDATE, or keeps it where the asker's reply ring is full and the asker's session is active, and retains for the next call the unresolved entries and, behind an unsaturated commit, each held entry beyond the [`CARRIED`] entries of its page's write. Before any store call, it retains all held entries and returns when `mutation_open` succeeds and authority is `PreBoundary` or `Recovering`; it discards all held entries when `mutation_open` fails or authority is `Withdrawn` or `Closed`. An observed newer fence or store regression withdraws the owner's serving authority at `now_us` before return. A page write still in flight from [`Owner::cover_begin`] is abandoned first: its entries stay held for this call's writes, and its reply, should one reach [`Owner::cover_end`], acknowledges nothing.
@@ -5414,10 +5546,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Ok(None);
         };
         let page = |held: &Held| held.2;
+        #[cfg(test)]
+        crate::turnclock::inv_mark();
         // A stable order: a page's entries reach its write in the order they were held, so the write merges them as the holds did and blocks what the coverage already blocks, no further hull.
-        self.invalidations.sort_by_key(page);
+        #[cfg(test)]
+        let sorted =
+            crate::turnclock::inv_mode() & 2 != 0 && self.invalidations.is_sorted_by_key(page);
+        #[cfg(not(test))]
+        let sorted = false;
+        if !sorted {
+            self.invalidations.sort_by_key(page);
+        }
         #[cfg(test)]
         super::owner_drain_tests::COVER_SORTS.with(|sorts| sorts.set(sorts.get() + 1));
+        #[cfg(test)]
+        crate::turnclock::inv_lap(19);
         let flights = &self.flights;
         let next = (self.invalidations.iter()).position(|held| {
             let on = page(held);
@@ -5425,6 +5568,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 && !flights.iter().any(|&(flying, _)| flying == on)
                 && !waiting.contains(&on)
         });
+        #[cfg(test)]
+        crate::turnclock::inv_lap(20);
         let Some(from) = next else {
             return Ok(None);
         };
@@ -5433,7 +5578,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let end = from + run.min(CARRIED);
         let start = self.page_entries.len();
         (self.page_entries).extend(self.invalidations[from..end].iter().map(|held| held.0));
-        match fencing.cover_begin(&self.page_entries[start..]) {
+        let begun = fencing.cover_begin(&self.page_entries[start..]);
+        #[cfg(test)]
+        {
+            crate::turnclock::inv_lap(21);
+            crate::turnclock::inv_add(18, 1);
+        }
+        match begun {
             Ok(Some(request)) => {
                 self.flights.push((on, end - from));
                 Ok(Some(request))
@@ -5462,6 +5613,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.end_flights();
             return Ok(Cover::Unresolved);
         };
+        #[cfg(test)]
+        crate::turnclock::inv_mark();
         let ended = match fencing.cover_end(reply) {
             Err(Withdraw::Unpaired) => return Err(Withdraw::Unpaired),
             Ok(Cover::Next(next)) if self.cover_continues(&next) => {
@@ -5471,6 +5624,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Ok(Cover::Next(_)) => Ok(Cover::Unresolved),
             ended => ended,
         };
+        #[cfg(test)]
+        {
+            crate::turnclock::inv_lap(15);
+            crate::turnclock::inv_add(14, 1);
+        }
         match ended {
             Ok(Cover::Done) => {}
             Ok(cover) => {
@@ -5502,6 +5660,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let sessions = &self.sessions;
         // The write's entries were a run of the held list in its order, so the next held entry it carried is usually the next carried one, and the search of all of them serves an entry held since.
         let mut next = 0;
+        #[cfg(test)]
+        crate::turnclock::inv_lap(22);
         self.invalidations.retain(|&(entry, asker, on, repeats)| {
             if on != page {
                 return true;
@@ -5532,7 +5692,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             false
         });
+        #[cfg(test)]
+        crate::turnclock::inv_lap(16);
         self.end_flight(flight);
+        #[cfg(test)]
+        crate::turnclock::inv_lap(17);
         Ok(Cover::Done)
     }
 
@@ -6743,7 +6907,12 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                         break;
                     }
                 }
-                match transport.send(&outgoing[accepted..sendable]) {
+                #[cfg(test)]
+                crate::turnclock::link_in();
+                let sent_now = transport.send(&outgoing[accepted..sendable]);
+                #[cfg(test)]
+                crate::turnclock::link_out();
+                match sent_now {
                     Ok(taken) => {
                         report.sent += taken as u64;
                         accepted += taken;
@@ -7116,7 +7285,12 @@ fn transmit<'a, T: Datagrams<'a>>(
         header: &encoded,
         payload: [Payload::Inline(payload[0]), Payload::Inline(payload[1])],
     };
-    match transport.send(&[datagram]) {
+    #[cfg(test)]
+    crate::turnclock::link_in();
+    let sent_now = transport.send(&[datagram]);
+    #[cfg(test)]
+    crate::turnclock::link_out();
+    match sent_now {
         Ok(0) => Sent::Blocked,
         Ok(_) => Sent::Taken,
         // A transport whose recovery is due took no frame and posted none: the frame waits with its caller for a later poll, behind the recovery.

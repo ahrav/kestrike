@@ -652,6 +652,14 @@ mod scope {
             self.registered(Device::shaped(storage, self.arena, shape))
         }
 
+        pub(crate) fn device_sized<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            capacity: u64,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::sized(storage, self.arena, capacity))
+        }
+
         /// [`Device::over`] the arena, its control registered.
         pub(crate) fn device_over<'s>(
             self,
@@ -764,7 +772,12 @@ mod scope {
 
 /// A packet pool over `arena`'s receive buffers.
 fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
-    PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
+    PacketPool::new(
+        arena,
+        crate::storage::PoolKind::PacketReceive,
+        TURNLAB_BATCH.with(std::cell::Cell::get).max(8),
+    )
+    .unwrap()
 }
 
 /// The receive-write buffers a volume's attach requires over `storage`: one more than its fill records.
@@ -777,7 +790,9 @@ pub(super) fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
 
 /// The read-response buffers a scene's owner under `config` takes over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` for each request slot past its PUT cap and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
 fn read_buffers(config: &OwnerConfig) -> u32 {
-    (super::BUFFERS_PER_READ * config.request_slots).max(16)
+    let ahead =
+        u32::from(crate::storage::volume_fixture::TURNLAB_READ_AHEAD.with(std::cell::Cell::get));
+    ((super::BUFFERS_PER_READ + ahead) * config.request_slots).max(16)
 }
 
 /// The arenas one scene takes its memory from.
@@ -816,7 +831,7 @@ impl Arenas {
         );
         Self {
             buffers: match attach {
-                None => crate::storage::volume_fixture::arena_with(read, receive),
+                None => crate::storage::volume_fixture::arena_lab(read, receive),
                 Some(shape) => crate::storage::volume_fixture::pools_on(
                     TestPlatform::heap(4096),
                     (read, shape.buffer_bytes),
@@ -824,7 +839,10 @@ impl Arenas {
                     crate::storage::volume_fixture::maintenance_len(),
                 ),
             },
-            packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
+            packets: [0; 4].map(|_| {
+                let batch = TURNLAB_BATCH.with(std::cell::Cell::get);
+                super::packet::test_arena(32.max(4 * batch), 16384)
+            }),
             // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
@@ -857,7 +875,7 @@ impl<'m> Pools<'m> {
             arenas,
             receive,
             clients,
-            releases: [first.caps.slots, 4, first.caps.slots]
+            releases: [first.caps.slots, first.caps.slots, first.caps.slots]
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap()),
             first,
         }
@@ -905,12 +923,27 @@ fn built<'s, 'm, 'a>(
             super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[0])),
             super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[1])),
         ),
-        None => (network(64, 8384, 102, clean), network(64, 8384, 103, clean)),
+        None => {
+            let cap = match TURNLAB_LINK_CAP.with(std::cell::Cell::get) {
+                0 => 64,
+                cap => cap,
+            };
+            (
+                network(cap, 8384, 102, clean),
+                network(cap, 8384, 103, clean),
+            )
+        }
     };
     let ends = vec![owner0, owner1];
     let buffers = controls.scope(buffers);
     let device = match (formatted, attach) {
-        (true, None) => published(storage, buffers.device(storage)),
+        (true, None) => published(
+            storage,
+            match crate::storage::volume_fixture::TURNLAB_MEDIA.with(std::cell::Cell::get) {
+                0 => buffers.device(storage),
+                bytes => buffers.device_sized(storage, bytes),
+            },
+        ),
         (true, Some(shape)) => published(storage, buffers.device_shaped(storage, *shape)),
         (false, None) => buffers.device_unformatted(storage),
         // `scenes_drawn` alone passes a shape, and it builds formatted scenes.
@@ -939,7 +972,10 @@ fn built<'s, 'm, 'a>(
         ),
         configured_client(
             1,
-            super::owner_tests::client_config(1),
+            ClientConfig {
+                principal: PRINCIPALS[1],
+                ..first
+            },
             &pools[1],
             &releases[1],
             end1,
@@ -16012,4 +16048,14 @@ fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_volume_takes_its_re
         scene.control.release(read);
         scene.turns(20);
     });
+}
+
+thread_local! {
+    /// The owner's batch a scene's packet pools are sized for, zero for the fixture's eight.
+    pub(crate) static TURNLAB_BATCH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
+    /// The datagrams a scene's link holds in each direction, zero for the fixture's 64.
+    pub(crate) static TURNLAB_LINK_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

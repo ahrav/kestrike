@@ -326,6 +326,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         full: bool,
         fold: &mut dyn ChunkFold,
     ) -> TickReport {
+        #[cfg(test)]
+        let outer = crate::turnclock::current();
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::T_APPLY);
         let taken = !self.scratch.is_empty();
         // Deadlines precede collected terminals and a due Report's submission.
         if taken || self.authority_report_due() {
@@ -340,12 +344,19 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             terminals += 1;
             self.apply(terminal, now);
         }
+        #[cfg(test)]
+        {
+            crate::turnclock::flow_add(21, u64::from(terminals >= self.tick.terminal_burst));
+            crate::turnclock::flow_add(22, u64::from(terminals));
+        }
         // After a proven stop every mapped terminal was applied once the scratch vector is empty, so a command whose submit unwound came back unmapped.
         let stopped = self.quiesced && self.scratch.is_empty();
         if stopped {
             self.fail_unwound_writes();
         }
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::T_META);
         let burst = if full { 0 } else { self.tick.submit_burst };
         self.queue_full = false;
         let reports = if full { 0 } else { self.authority_reports() };
@@ -360,6 +371,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         } else {
             burst - metadata - reports
         };
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::T_SERVE);
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))
@@ -371,6 +384,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             (0, 0)
         };
         let followed = self.follow(reads - submitted);
+        #[cfg(test)]
+        crate::turnclock::flow_add(23, u64::from(reads > 0 && submitted >= reads));
+        #[cfg(test)]
+        crate::turnclock::enter(outer);
         TickReport {
             submitted: submitted + metadata + reports + followed,
             terminals,
@@ -400,6 +417,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let count = self.reads.len();
         let closed = self.closed;
         let every = stopped || self.sweeps(now);
+        #[cfg(test)]
+        if every {
+            crate::turnclock::walk_count(4);
+        }
         let mut unvisited = self.reads.live();
         // The lowest deadline of the live records this scan leaves outside the ready set, exact only when the scan visits every live record.
         let mut bound = if every { u64::MAX } else { self.next_deadline };
@@ -725,6 +746,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Applies one terminal: a Report of the serving machine or a gate command first, else the record its token maps to; a read whose deadline is at or below `now` ends `TimedOut` whatever the terminal says.
     pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64) {
+        #[cfg(test)]
+        crate::turnclock::walk_count(6);
         if self.authority_terminal(&terminal) || self.gate_terminal(&terminal) {
             return;
         }

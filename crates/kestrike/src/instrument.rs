@@ -223,6 +223,10 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let block = unsafe { System.alloc(layout) };
         if !block.is_null() {
             live(layout.size(), 0);
+            #[cfg(test)]
+            census::note(block, layout.size(), false);
+            #[cfg(test)]
+            sites::note(layout.size(), 0);
         }
         block
     }
@@ -237,6 +241,10 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let block = unsafe { System.alloc_zeroed(layout) };
         if !block.is_null() {
             live(layout.size(), 0);
+            #[cfg(test)]
+            census::note(block, layout.size(), true);
+            #[cfg(test)]
+            sites::note(layout.size(), 1);
         }
         block
     }
@@ -252,6 +260,12 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let block = unsafe { System.realloc(ptr, layout, new_size) };
         if !block.is_null() {
             live(new_size, layout.size());
+            #[cfg(test)]
+            census::end(ptr, layout.size());
+            #[cfg(test)]
+            census::note(block, new_size, false);
+            #[cfg(test)]
+            sites::note(new_size, 2);
         }
         block
     }
@@ -260,7 +274,261 @@ unsafe impl GlobalAlloc for CountingAlloc {
         DEALLOCATIONS.with(|count| count.set(count.get() + 1));
         DEALLOCATED_BYTES.with(|total| total.set(total.get().wrapping_add(layout.size())));
         live(0, layout.size());
+        #[cfg(test)]
+        census::end(ptr, layout.size());
         unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+/// Bet 24: a census of the blocks of 4,096 bytes and more that a window of a run takes from the allocator, each with the return addresses of its call chain.
+#[cfg(test)]
+pub(crate) mod census {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    pub(crate) const ROOM: usize = 8192;
+    pub(crate) const FRAMES: usize = 16;
+    const LEAST: usize = 4096;
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Block {
+        pub(crate) ptr: usize,
+        pub(crate) size: usize,
+        pub(crate) zeroed: bool,
+        pub(crate) live: bool,
+        pub(crate) frames: [usize; FRAMES],
+    }
+
+    const EMPTY: Block = Block {
+        ptr: 0,
+        size: 0,
+        zeroed: false,
+        live: false,
+        frames: [0; FRAMES],
+    };
+    static ON: AtomicBool = AtomicBool::new(false);
+    static LOCK: AtomicBool = AtomicBool::new(false);
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    static mut BLOCKS: [Block; ROOM] = [EMPTY; ROOM];
+
+    fn lock() {
+        while LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::hint::spin_loop();
+        }
+    }
+
+    fn unlock() {
+        LOCK.store(false, Ordering::Release);
+    }
+
+    /// Sets whether the allocator records the blocks it hands out.
+    pub(crate) fn set(on: bool) {
+        ON.store(on, Ordering::SeqCst);
+    }
+
+    /// Records a block the allocator handed out, with the frame-pointer chain of the call.
+    #[inline(never)]
+    pub(super) fn note(ptr: *mut u8, size: usize, zeroed: bool) {
+        if size < LEAST || ptr.is_null() || !ON.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut frames = [0usize; FRAMES];
+        let mut fp: usize;
+        // SAFETY: the instruction copies the frame pointer register.
+        unsafe {
+            core::arch::asm!("mov {fp}, x29", fp = out(reg) fp, options(nomem, nostack, preserves_flags))
+        };
+        for frame in &mut frames {
+            if fp == 0 || !fp.is_multiple_of(16) {
+                break;
+            }
+            // SAFETY: a frame record holds the caller's frame pointer and the return address, and the walk ends at a record that does not lie above the one before it within a megabyte.
+            let (next, lr) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
+            *frame = lr;
+            if next <= fp || next - fp > (1 << 20) {
+                break;
+            }
+            fp = next;
+        }
+        lock();
+        let at = LEN.load(Ordering::Relaxed);
+        if at < ROOM {
+            // SAFETY: the lock gives this thread the array alone.
+            let all: &mut [Block; ROOM] = unsafe { &mut *std::ptr::addr_of_mut!(BLOCKS) };
+            all[at] = Block {
+                ptr: ptr as usize,
+                size,
+                zeroed,
+                live: true,
+                frames,
+            };
+            LEN.store(at + 1, Ordering::Relaxed);
+        } else {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+        unlock();
+    }
+
+    /// Marks the recorded block at `ptr` as returned.
+    #[inline(never)]
+    pub(super) fn end(ptr: *mut u8, size: usize) {
+        if size < LEAST || LEN.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        lock();
+        let len = LEN.load(Ordering::Relaxed);
+        // SAFETY: the lock gives this thread the array alone.
+        let blocks = unsafe { &mut *std::ptr::addr_of_mut!(BLOCKS) };
+        for block in blocks[..len].iter_mut().rev() {
+            if block.live && block.ptr == ptr as usize {
+                block.live = false;
+                break;
+            }
+        }
+        unlock();
+    }
+
+    /// A copy of the recorded blocks and the count of blocks the array had no room for.
+    pub(crate) fn blocks() -> (Vec<Block>, usize) {
+        let mut copy = Vec::with_capacity(ROOM);
+        lock();
+        let len = LEN.load(Ordering::Relaxed);
+        // SAFETY: the lock gives this thread the array alone, and the copy's capacity holds every block.
+        let all: &[Block; ROOM] = unsafe { &*std::ptr::addr_of!(BLOCKS) };
+        copy.extend_from_slice(&all[..len]);
+        unlock();
+        (copy, DROPPED.load(Ordering::Relaxed))
+    }
+}
+
+/// Bet 25: the call chains of the allocator's calls that a thread makes inside a poll of the owner and outside the link's and the device's stand-ins, one entry a chain, a kind and a stage.
+#[cfg(test)]
+pub(crate) mod sites {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    pub(crate) const ROOM: usize = 512;
+    pub(crate) const FRAMES: usize = 12;
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Site {
+        pub(crate) frames: [usize; FRAMES],
+        pub(crate) stage: usize,
+        /// 0 for `alloc`, 1 for `alloc_zeroed`, 2 for `realloc`.
+        pub(crate) kind: u8,
+        pub(crate) calls: u64,
+        pub(crate) bytes: u64,
+        pub(crate) largest: usize,
+    }
+
+    const EMPTY: Site = Site {
+        frames: [0; FRAMES],
+        stage: 0,
+        kind: 0,
+        calls: 0,
+        bytes: 0,
+        largest: 0,
+    };
+    static ON: AtomicBool = AtomicBool::new(false);
+    static LOCK: AtomicBool = AtomicBool::new(false);
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    static mut SITES: [Site; ROOM] = [EMPTY; ROOM];
+
+    fn lock() {
+        while LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::hint::spin_loop();
+        }
+    }
+
+    fn unlock() {
+        LOCK.store(false, Ordering::Release);
+    }
+
+    /// Sets whether the allocator records the chains of its calls.
+    pub(crate) fn set(on: bool) {
+        ON.store(on, Ordering::SeqCst);
+    }
+
+    /// Records one call of `size` bytes with the frame-pointer chain of the call.
+    #[inline(never)]
+    pub(super) fn note(size: usize, kind: u8) {
+        if !ON.load(Ordering::Relaxed) {
+            return;
+        }
+        let stage = crate::turnclock::current();
+        if crate::turnclock::stand_in()
+            || stage == crate::turnclock::OUTSIDE
+            || stage == crate::turnclock::LOCAL
+        {
+            return;
+        }
+        let mut frames = [0usize; FRAMES];
+        let mut fp: usize;
+        // SAFETY: the instruction copies the frame pointer register.
+        unsafe {
+            core::arch::asm!("mov {fp}, x29", fp = out(reg) fp, options(nomem, nostack, preserves_flags))
+        };
+        for frame in &mut frames {
+            if fp == 0 || !fp.is_multiple_of(16) {
+                break;
+            }
+            // SAFETY: a frame record holds the caller's frame pointer and the return address, and the walk ends at a record that does not lie above the one before it within a megabyte.
+            let (next, lr) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
+            *frame = lr;
+            if next <= fp || next - fp > (1 << 20) {
+                break;
+            }
+            fp = next;
+        }
+        lock();
+        let len = LEN.load(Ordering::Relaxed);
+        // SAFETY: the lock gives this thread the array alone.
+        let all: &mut [Site; ROOM] = unsafe { &mut *std::ptr::addr_of_mut!(SITES) };
+        let found = all[..len]
+            .iter_mut()
+            .find(|site| site.kind == kind && site.stage == stage && site.frames == frames);
+        match found {
+            Some(site) => {
+                site.calls += 1;
+                site.bytes += size as u64;
+                site.largest = site.largest.max(size);
+            }
+            None if len < ROOM => {
+                all[len] = Site {
+                    frames,
+                    stage,
+                    kind,
+                    calls: 1,
+                    bytes: size as u64,
+                    largest: size,
+                };
+                LEN.store(len + 1, Ordering::Relaxed);
+            }
+            None => {
+                DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        unlock();
+    }
+
+    /// Takes the recorded chains and the count of calls the array had no room for, and clears both.
+    pub(crate) fn take() -> (Vec<Site>, usize) {
+        let mut copy = Vec::with_capacity(ROOM);
+        lock();
+        let len = LEN.load(Ordering::Relaxed);
+        // SAFETY: the lock gives this thread the array alone, and the copy's capacity holds every entry.
+        let all: &[Site; ROOM] = unsafe { &*std::ptr::addr_of!(SITES) };
+        copy.extend_from_slice(&all[..len]);
+        LEN.store(0, Ordering::Relaxed);
+        let dropped = DROPPED.swap(0, Ordering::Relaxed);
+        unlock();
+        (copy, dropped)
     }
 }
 

@@ -481,7 +481,20 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.populate_write(base, len) },
-            Backing::Heap { .. } => Ok(()),
+            Backing::Heap { .. } => {
+                if TURNLAB_POPULATE.load(Ordering::Relaxed) {
+                    // SAFETY: the caller guarantees a live writable mapping at `base..base + len`, and the advice keeps its bytes.
+                    let result = unsafe {
+                        libc::madvise(base.as_ptr().cast(), len, libc::MADV_POPULATE_WRITE)
+                    };
+                    if result == 0 {
+                        TURNLAB_POPULATED.fetch_add(len as u64, Ordering::Relaxed);
+                    } else {
+                        TURNLAB_POPULATE_REFUSED.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -775,6 +788,13 @@ unsafe fn unmap_reservation(reservation: *mut u8, reserved: usize) {
     let unmapped = unsafe { libc::munmap(reservation.cast(), reserved) };
     assert_eq!(unmapped, 0, "a heap reservation unmaps");
 }
+
+/// Bet 24: whether the heap backing's `populate_write` advises the kernel to populate its range, the bytes it populated and the calls the kernel refused.
+pub(crate) static TURNLAB_POPULATE: AtomicBool = AtomicBool::new(false);
+pub(crate) static TURNLAB_POPULATED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static TURNLAB_POPULATE_REFUSED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {

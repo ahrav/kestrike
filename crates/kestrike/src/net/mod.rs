@@ -488,6 +488,8 @@ mod timer_last_timestamp_tests;
 #[cfg(test)]
 mod transport_tests;
 #[cfg(test)]
+pub(crate) mod turnlab_tests;
+#[cfg(test)]
 mod unknown_late_reply_tests;
 #[cfg(test)]
 mod unknown_version_tests;

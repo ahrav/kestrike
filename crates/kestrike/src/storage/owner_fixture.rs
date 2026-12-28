@@ -117,7 +117,7 @@ pub(crate) fn sequence_storage_retiring(
 ) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
-    if fills > config.lease_limit / 2 {
+    if fills > config.lease_limit / 2 || read_ops > 8 {
         config.lease_limit = 2 * fills + read_ops as usize;
     }
     config.volume.maintenance = None;
@@ -350,8 +350,13 @@ fn sized_config(
     let mut volume = crate::storage::test_volume(shape.units * super::IO_UNIT, shape.slots);
     volume.read_ops = read_ops;
     // Two queue slots stay with writes, one for each peer's PUT; the one metadata slot comes out of the read share.
-    volume.read_commands = read_ops.min(u32::from(DEPTH) - 2) - 1;
-    volume.read_ahead = read_ahead;
+    volume.read_commands =
+        match super::volume_fixture::TURNLAB_READ_COMMANDS.with(std::cell::Cell::get) {
+            0 => read_ops.min(u32::from(super::volume_fixture::lab_depth()) - 2) - 1,
+            commands => commands,
+        };
+    volume.read_ahead =
+        read_ahead.max(super::volume_fixture::TURNLAB_READ_AHEAD.with(std::cell::Cell::get));
     volume.record = super::record::RecordConfig { chunk_len };
     let mut config = StorageConfig {
         body_cap: BODY_CAP as usize,
@@ -877,7 +882,8 @@ pub(crate) fn sequence_storage_reading(extents: usize, read_ahead: u8) -> Storag
     volume.alloc_search_words = super::extent::work_bound(units as u64, 4, 64);
     volume.block_roots = 1;
     volume.read_ops = 4;
-    volume.read_ahead = read_ahead;
+    volume.read_ahead =
+        read_ahead.max(super::volume_fixture::TURNLAB_READ_AHEAD.with(std::cell::Cell::get));
     volume.read_commands = (4u32.min(u32::from(DEPTH) - 3)).max(u32::from(read_ahead) + 1);
     volume.record = super::record::RecordConfig {
         chunk_len: CHUNK_LEN,

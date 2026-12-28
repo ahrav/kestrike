@@ -631,6 +631,11 @@ pub struct ServeCore {
     ended: Box<[u64]>,
     /// One bit per table slot, set while its request keeps a chunk the receipt passed, or a chunk of an ended request, because a device still reads it.
     holding: Box<[u64]>,
+    /// Scratch, bet 4: one bit per table slot, set while its ended request has an ERROR still to send.
+    #[cfg(test)]
+    err_pending: Box<[u64]>,
+    #[cfg(test)]
+    short: Box<[u64]>,
     /// Set bits in `holding`, which bound a reap's scan: a reap stops after visiting this many, and returns at once at zero.
     holders: u32,
     /// One bit per table slot, set exactly while the slot's request has a manifest of two fragments or more and its receipt base stands below the manifest's fragment count. The short-request pass takes the ready requests whose bit is clear: reads of at most one fragment, misses, and longer reads whose client holds every fragment and awaits its terminal.
@@ -807,6 +812,10 @@ impl ServeCore {
             due,
             ended: vec![0; words].into_boxed_slice(),
             holding: vec![0; words].into_boxed_slice(),
+            #[cfg(test)]
+            err_pending: vec![0; words].into_boxed_slice(),
+            #[cfg(test)]
+            short: vec![0; words].into_boxed_slice(),
             holders: 0,
             long: vec![0; words].into_boxed_slice(),
             ahead: (0, 0),
@@ -855,6 +864,16 @@ impl ServeCore {
     }
 
     /// `exceeded` is the transport's cumulative count of datagrams the host's bandwidth allowance queued or dropped; `None` means the count is unavailable.
+    #[cfg(test)]
+    pub(crate) fn lab_shaper_rate(&self) -> u64 {
+        self.shaper.rate()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lab_shape(&mut self, rate: u64, now_us: u64) {
+        self.shaper.lab_force(rate, now_us);
+    }
+
     pub fn control(&mut self, now_us: u64, exceeded: Option<u64>) {
         self.shaper.control(now_us, exceeded);
     }
@@ -1125,6 +1144,8 @@ impl ServeCore {
                     }
                     Err(_) => self.report.refused_pressure.table += 1,
                 }
+                #[cfg(test)]
+                crate::turnclock::age(5, wait_us);
                 // The refusal settles the identity, so no retransmission starts
                 // a read the refused client never drives. On a free slot a
                 // retransmission replays the refusal. On a slot a request
@@ -1536,6 +1557,17 @@ impl ServeCore {
                     return false;
                 }
                 serve.manifest = Some(manifest);
+                #[cfg(test)]
+                {
+                    let at = usize::from(id.slot());
+                    if manifest.count() <= 1 {
+                        self.short[at / 64] |= 1 << (at % 64);
+                    } else {
+                        self.short[at / 64] &= !(1 << (at % 64));
+                    }
+                }
+                #[cfg(test)]
+                crate::turnclock::age(1, serve.deadline_us.saturating_sub(now_us));
                 serve.start_due = true;
                 if manifest.count() > 1 {
                     let slot = usize::from(id.slot());
@@ -1614,6 +1646,8 @@ impl ServeCore {
         header: &Header,
         now_us: u64,
     ) -> Option<RequestId> {
+        #[cfg(test)]
+        crate::turnclock::flow_add(17, 1);
         let id = RequestId::from_wire(header.request);
         let Route::Same { active, cached } = requests.route(session.peer, id, Operation::Get)
         else {
@@ -1835,6 +1869,8 @@ impl ServeCore {
         header: &Header,
         now_us: u64,
     ) {
+        #[cfg(test)]
+        crate::turnclock::flow_add(18, 1);
         let id = RequestId::from_wire(header.request);
         let active = match requests.route(session.peer, id, Operation::Get) {
             Route::Same { active, .. } => active,
@@ -1889,6 +1925,11 @@ impl ServeCore {
             return;
         }
         serve.error_due = status;
+        #[cfg(test)]
+        if status.is_some() {
+            let at = usize::from(id.slot());
+            self.err_pending[at / 64] |= 1 << (at % 64);
+        }
         let (peer, epoch) = (serve.peer, serve.epoch);
         let (request, key) = (serve.request, serve.fingerprint.key);
         self.clear_parked(peer, epoch, request, &key);
@@ -1909,6 +1950,11 @@ impl ServeCore {
             return;
         };
         serve.error_due = None;
+        #[cfg(test)]
+        {
+            let at = usize::from(id.slot());
+            self.err_pending[at / 64] &= !(1 << (at % 64));
+        }
         if !serve.ended {
             self.finish(requests, id, terminal, now_us);
         }
@@ -1982,19 +2028,41 @@ impl ServeCore {
         let (retry_us, attempts) = (self.config.retry_us, self.config.attempts);
         let end = requests.table().high_water() as usize;
         let mut from = 0;
+        #[cfg(test)]
+        crate::turnclock::flow_add(6, 1);
         // A request whose due time is later than `now_us` has neither its deadline nor its retry due.
         while let Some(slot) = next_due(&self.due[..end], from, now_us) {
             from = slot + 1;
             let Some((id, serve)) = requests.live_serve(slot as u32) else {
                 continue;
             };
+            #[cfg(test)]
+            crate::turnclock::flow_add(7, 1);
             if now_us >= serve.deadline_us {
+                #[cfg(test)]
+                {
+                    let at = match serve.manifest {
+                        None => 0,
+                        Some(_) if serve.next == 0 && serve.start_due => 1,
+                        Some(_) if serve.next == 0 => 2,
+                        Some(manifest) if serve.base < manifest.count() => 3,
+                        Some(_) => 4,
+                    };
+                    crate::turnclock::flow_add(at, 1);
+                }
+                #[cfg(test)]
+                if crate::turnclock::knob(0) {
+                    self.end_silently(requests, id, Terminal::Error(Status::TimedOut), now_us);
+                    continue;
+                }
                 self.end(requests, id, Some(Status::TimedOut), now_us);
                 continue;
             }
             let retried = serve.retry_at(retry_us).is_some_and(|at| now_us >= at);
             if retried {
                 if serve.attempts >= attempts {
+                    #[cfg(test)]
+                    crate::turnclock::flow_add(5, 1);
                     self.end(requests, id, Some(Status::TimedOut), now_us);
                     continue;
                 }
@@ -2039,8 +2107,23 @@ impl ServeCore {
         }
         let mut released = 0;
         let mut from = 0;
-        while let Some(slot) = next_clear_of(&self.ended, &self.holding, from) {
+        #[cfg(test)]
+        let masked = crate::turnclock::knob(1);
+        loop {
+            #[cfg(test)]
+            let found = if masked {
+                next_clear_of2(&self.ended, &self.holding, &self.err_pending, from)
+            } else {
+                next_clear_of(&self.ended, &self.holding, from)
+            };
+            #[cfg(not(test))]
+            let found = next_clear_of(&self.ended, &self.holding, from);
+            let Some(slot) = found else {
+                break;
+            };
             from = slot + 1;
+            #[cfg(test)]
+            crate::turnclock::flow_add(19, 1);
             let Some(id) = requests.table().live_id(slot) else {
                 continue;
             };
@@ -2055,6 +2138,8 @@ impl ServeCore {
                 continue;
             }
             if requests.release(id, peer, wire.slot()) {
+                #[cfg(test)]
+                crate::turnclock::flow_add(20, 1);
                 self.gets -= 1;
                 self.peer_gets[usize::from(peer.0)] -= 1;
                 self.unmark(slot);
@@ -2283,6 +2368,49 @@ impl ServeCore {
         let mut throttled = false;
         let slots = requests.table().slots();
         let mut open = self.open_burst.take();
+        #[cfg(test)]
+        let mut first_paced: Option<u32> = None;
+        #[cfg(test)]
+        if crate::turnclock::knob(2)
+            && !(crate::turnclock::knob(4) && crate::turnclock::short_last_take())
+            && !(crate::turnclock::knob(5)
+                && crate::turnclock::short_run() >= crate::turnclock::short_bound())
+        {
+            let short_before = self.staged.len();
+            let mut word = 0;
+            let mut seen = 0u64;
+            'short: while word < self.ready.len() && self.staged.len() < budget {
+                let bits = self.ready[word] & self.short[word] & !seen;
+                if bits == 0 {
+                    word += 1;
+                    seen = 0;
+                    continue;
+                }
+                let at = bits.trailing_zeros();
+                seen |= 1 << at;
+                let slot = (word * 64) as u32 + at;
+                let mut burst = 0;
+                while usize::from(burst) < DATA_BURST
+                    && self.staged.len() < budget
+                    && !(crate::turnclock::knob(5)
+                        && crate::turnclock::short_run() >= crate::turnclock::short_bound())
+                {
+                    match self.stage_one(requests, slot, burst, false, now_us) {
+                        Step::Sent => {
+                            burst += 1;
+                            crate::turnclock::short_run_add();
+                        }
+                        Step::Idle | Step::Passed => {
+                            self.unmark(slot);
+                            break;
+                        }
+                        Step::Paced | Step::Held => break,
+                        Step::Throttled => break 'short,
+                    }
+                }
+            }
+            crate::turnclock::short_last_set(self.staged.len() > short_before);
+        }
         'round: while self.staged.len() < budget && self.ready_count > 0 {
             let Some(slot) = self.next_ready(self.cursor) else {
                 break;
@@ -2324,6 +2452,10 @@ impl ServeCore {
                         if burst == resumed {
                             // A visit that staged nothing leaves the cursor where it found it, so the request keeps its turn.
                             self.cursor = found;
+                            #[cfg(test)]
+                            {
+                                first_paced = first_paced.or(Some(slot));
+                            }
                             if resumed > 0 {
                                 self.open_burst = Some((slot, resumed));
                             }
@@ -2337,6 +2469,12 @@ impl ServeCore {
                     }
                 }
             }
+        }
+        #[cfg(test)]
+        if crate::turnclock::knob(3)
+            && let Some(slot) = first_paced
+        {
+            self.cursor = slot;
         }
         if let Some((low, high)) = moved {
             self.restore(low..=high);
@@ -2358,12 +2496,18 @@ impl ServeCore {
             match frame.source {
                 Source::Complete(id) => {
                     self.report.completed += 1;
+                    #[cfg(test)]
+                    if let Some(serve) = requests.serve(id) {
+                        crate::turnclock::age(3, serve.deadline_us.saturating_sub(now_us));
+                    }
                     if let Some(manifest) = requests.serve(id).and_then(|serve| serve.manifest) {
                         self.end_silently(requests, id, Terminal::Complete(manifest), now_us);
                     }
                     unbind_sent(requests, id);
                 }
                 Source::Reply(at) => {
+                    #[cfg(test)]
+                    crate::turnclock::flow_add(16, 1);
                     if let Some(reply) = self.replies[at as usize].take() {
                         self.put_results -= u32::from(reply.first);
                         // A reply names a record only as the terminal of an
@@ -2383,7 +2527,18 @@ impl ServeCore {
                     self.report.errors += 1;
                     self.report.errors_by_status[status as usize - 1] += 1;
                 }
-                Source::Data { hole: true, .. } => self.report.hole_resends += 1,
+                Source::Data { hole: true, .. } => {
+                    #[cfg(test)]
+                    crate::turnclock::flow_add(15, 1);
+                    self.report.hole_resends += 1;
+                }
+                #[cfg(test)]
+                Source::Start(_) => crate::turnclock::flow_add(13, 1),
+                #[cfg(test)]
+                Source::Data {
+                    index, prior_next, ..
+                } => crate::turnclock::flow_add(if index == prior_next { 14 } else { 15 }, 1),
+                #[cfg(not(test))]
                 _ => {}
             }
         }
@@ -2424,6 +2579,11 @@ impl ServeCore {
                 Source::Error(id, status) => {
                     if let Some(serve) = requests.serve_mut(id) {
                         serve.error_due = Some(status);
+                        #[cfg(test)]
+                        {
+                            let at = usize::from(id.slot());
+                            self.err_pending[at / 64] |= 1 << (at % 64);
+                        }
                     }
                 }
                 Source::Data {
@@ -2572,6 +2732,10 @@ impl ServeCore {
         let source = match next {
             Next::Error(status) => {
                 serve.error_due = None;
+                #[cfg(test)]
+                {
+                    self.err_pending[slot as usize / 64] &= !(1 << (slot % 64));
+                }
                 Source::Error(id, status)
             }
             Next::Start => {
@@ -2607,6 +2771,10 @@ impl ServeCore {
                 if hole {
                     serve.holes &= !(1 << (index - serve.base));
                 } else if index == serve.next {
+                    #[cfg(test)]
+                    if index == 0 {
+                        crate::turnclock::age(2, serve.deadline_us.saturating_sub(now_us));
+                    }
                     // A first send after every earlier fragment was acknowledged starts a wait on its receipt, which arms a disarmed retry.
                     let arms = serve.disarmed && serve.start_acked && serve.base == serve.next;
                     serve.next += 1;
@@ -2717,6 +2885,8 @@ impl Clone for ServeCore {
             due,
             ended,
             holding,
+            err_pending,
+            short,
             holders,
             staged,
             report,
@@ -2763,6 +2933,8 @@ impl Clone for ServeCore {
             due: due.clone(),
             ended: ended.clone(),
             holding: holding.clone(),
+            err_pending: err_pending.clone(),
+            short: short.clone(),
             holders: *holders,
             long: long.clone(),
             ahead: *ahead,
@@ -2813,6 +2985,8 @@ impl std::fmt::Debug for ServeCore {
             due,
             ended,
             holding,
+            err_pending: _,
+            short: _,
             holders,
             staged,
             report,
@@ -3457,6 +3631,24 @@ pub(super) fn next_set_wrapping(words: &[u64], from: u32) -> Option<u32> {
 }
 
 /// The first bit at or above bit `from` that is set in `words` and clear in `mask`; `mask` holds at least as many words as `words`.
+/// Scratch, bet 4: [`next_clear_of`] with a second mask.
+#[cfg(test)]
+fn next_clear_of2(words: &[u64], mask: &[u64], extra: &[u64], from: u32) -> Option<u32> {
+    let start = from as usize / 64;
+    let first = words.get(start)? & !mask[start] & !extra[start] & (u64::MAX << (from % 64));
+    if first != 0 {
+        return Some((start * 64) as u32 + first.trailing_zeros());
+    }
+    let (n, word) = words[start + 1..]
+        .iter()
+        .zip(&mask[start + 1..])
+        .zip(&extra[start + 1..])
+        .map(|((word, mask), extra)| word & !mask & !extra)
+        .enumerate()
+        .find(|(_, word)| *word != 0)?;
+    Some(((start + 1 + n) * 64) as u32 + word.trailing_zeros())
+}
+
 fn next_clear_of(words: &[u64], mask: &[u64], from: u32) -> Option<u32> {
     let start = from as usize / 64;
     let first = words.get(start)? & !mask[start] & (u64::MAX << (from % 64));

@@ -145,6 +145,15 @@ impl Shaper {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn lab_force(&mut self, rate: u64, now_us: u64) {
+        if self.rate == Self::UNSHAPED {
+            self.tokens = Self::BURST;
+            self.last_us = now_us;
+        }
+        self.rate = rate;
+    }
+
     pub fn rate(&self) -> u64 {
         self.rate
     }

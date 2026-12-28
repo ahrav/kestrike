@@ -719,6 +719,8 @@ impl<P: Platform> Storage<P> {
                 report.more_work = true;
                 break;
             }
+            #[cfg(test)]
+            crate::turnclock::enter(crate::turnclock::M_FILLS + stage as usize);
             match stage {
                 MaintainStage::Reclaim | MaintainStage::Expiry | MaintainStage::Headroom
                     if self.readiness.attach_unfinished() => {}
@@ -741,6 +743,8 @@ impl<P: Platform> Storage<P> {
             stage = stage.next();
             cursor.stage.store(stage as usize, Ordering::Relaxed);
         }
+        #[cfg(test)]
+        crate::turnclock::enter(crate::turnclock::MAINTAIN);
         // A clean call adds the tables its Fills run covered, one for a
         // storage without an index, and done needs the run to cover every
         // shard; each done starts a new run.

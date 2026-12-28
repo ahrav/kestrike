@@ -1072,15 +1072,18 @@ fn attach_clocked<'s, 'a>(
     (clock, authority): (Box<dyn PhysicalClock>, crate::storage::ServingAuthority),
     depth: u16,
 ) -> TestVolume<'s, 'a> {
-    let mut budget = EngineBudget::new(1 << 25);
+    let mut budget = EngineBudget::new(1 << 40);
     let mut volume = Volume::attach(
         storage,
         arena,
         disk,
         clock,
         authority,
-        depth,
-        TICK,
+        match TURNLAB_DEPTH.with(std::cell::Cell::get) {
+            0 => depth,
+            lab => lab,
+        },
+        lab_tick(),
         &mut budget,
     )
     .map_err(|(error, _)| error)
@@ -1664,4 +1667,89 @@ mod probe_tests {
         }
         assert_eq!(root_generations(&media(0), BUFFER), [None, None]);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes of media a scene's device takes in place of [`MEDIA`], zero for the fixture's own.
+    pub(crate) static TURNLAB_MEDIA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl<'s, 'a> Device<'s, 'a> {
+    /// [`Device::new`] over fresh media of `capacity` bytes.
+    pub(crate) fn sized(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        capacity: u64,
+    ) -> Self {
+        let config = SimConfig {
+            capacity,
+            queue_depth: u32::from(lab_depth()),
+            ..config(7, lab_buffer())
+        };
+        let facts = facts_for(config.capacity, config.max_transfer);
+        let (disk, control) = sim_attached(config, media(config.capacity), facts);
+        let clocked = (ScriptedClock::trusted(), record_backed(storage));
+        let volume = attach_clocked(storage, arena, disk, &control, clocked, lab_depth());
+        Self { volume, control }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The command table depth a scene's device and volume take in place of [`DEPTH`], zero for the fixture's own.
+    pub(crate) static TURNLAB_DEPTH: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+    /// The submit and terminal bursts a scene's volume takes in place of [`TICK`]'s, zero for the fixture's own.
+    pub(crate) static TURNLAB_BURST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static TURNLAB_READ_AHEAD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub(crate) static TURNLAB_READ_COMMANDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The command table depth of the scene under construction.
+#[cfg(test)]
+pub(crate) fn lab_depth() -> u16 {
+    match TURNLAB_DEPTH.with(std::cell::Cell::get) {
+        0 => DEPTH,
+        depth => depth,
+    }
+}
+
+/// The tick configuration of the scene under construction.
+#[cfg(test)]
+fn lab_tick() -> TickConfig {
+    match TURNLAB_BURST.with(std::cell::Cell::get) {
+        0 => TICK,
+        burst => TickConfig {
+            submit_burst: burst,
+            terminal_burst: burst,
+            ..TICK
+        },
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TURNLAB_BUFFER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The read-response and receive-write buffer length of the scene under construction.
+#[cfg(test)]
+pub(crate) fn lab_buffer() -> u32 {
+    match TURNLAB_BUFFER.with(std::cell::Cell::get) {
+        0 => BUFFER,
+        len => len,
+    }
+}
+
+/// [`arena_with`] with both pools' buffers of [`lab_buffer`] bytes.
+#[cfg(test)]
+pub(crate) fn arena_lab(read: u32, receive: u32) -> BufferArena<TestPlatform> {
+    let len = lab_buffer();
+    pools_on(
+        TestPlatform::heap(4096),
+        (read, len),
+        (receive, len),
+        maintenance_len(),
+    )
 }

@@ -168,3 +168,6 @@ pub mod instrument;
 
 #[cfg(test)]
 mod isa_witness;
+
+#[cfg(test)]
+pub(crate) mod turnclock;
