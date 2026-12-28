@@ -12986,7 +12986,20 @@ host alone (`no-end-foreign-place-behind-a-restart`).
 
 The REMOVE that the silent loss of the second row takes is an eviction's, an
 expiry's or the old half of a REPLACE, since an acknowledged INVALIDATE stands
-on its page. So what comes back is a whole object under its own key.
+on its page. So what comes back is a whole object under its own key, evicted
+or replaced since.
+
+Two runs of the code stand beside those rows. Both planted late blocks over
+the simulated device, outside the repository, and no case here repeats them:
+
+- **Damage.** Where the late block took a unit that the next load needs, that
+  start ended held, under `Caused(StaleWrite, Saved)`. The start behind it
+  opened cold and held no more, in 6 chains of 6, and served nothing old.
+- **Silent loss.** Where the late block took the unit of the later tenure's
+  last durable block above its certified end, the load was warm and no field
+  of its report differed. One acknowledged change was gone in 8 volumes of 14:
+  a key was missing or, behind a PUT over a standing generation, the older
+  generation was served. An INVALIDATE held by its page.
 
 A block that lands behind the load which took it for the tail can come back at
 the next load. That ends at the first of two writes of the tenure between: the
@@ -13000,8 +13013,8 @@ took ends nothing.
 ### Cases of the displaced writer model
 
 A load that finds damage opens cold in the step that finds it. In the code two
-starts stand for that step: the first ends held and drops the checkpoint where
-the cold fallback's conditions hold, and the next opens cold.
+starts stand for that step, as the first run above shows: one ends held, and
+the one behind it opens cold.
 
 The searches bind two tenures, three blocks, two entries and one stage, or
 three tenures, two blocks and one entry. The first pair of bounds holds a
