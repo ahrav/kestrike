@@ -384,9 +384,9 @@ completes at its stated rates: a Report that returns late renews no serving
 window, so an owner whose Reports stay late serves to its window's end and
 nothing behind it until a Report certifies, and keeps its state.
 
-A rated plan keeps more of the volume free for its 32 puts: its low-unit mark
-is 6,050 units, 24,780,800 bytes, where the plan of no stated rate keeps 758
-units. A volume too small to hold an object of the largest size beside that
+A rated plan keeps more of the volume free for its 32 puts than the plan of
+no stated rate keeps for its 4: its low-unit mark is 6,050 units, 24,780,800
+bytes. A volume too small to hold an object of the largest size beside that
 mark therefore plans with no rate and is refused with one, by the sizing
 keys. With 1,024 keys and objects of 253,888 bytes that is a volume under
 42,323,968 bytes.
