@@ -13,10 +13,10 @@ use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, Slot, Standing,
-    key_number, routes_needed, slots_stand,
+    folded, key_number, routes_needed, slots_stand,
 };
 use crate::net::fetch::{FetchConfig, Releases};
-use crate::net::frame::{Header, Kind, Status};
+use crate::net::frame::{Header, Kind, OtherVersion, Status, VERSION};
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::memory::sources;
 use crate::net::owner_tests::{
@@ -3079,6 +3079,45 @@ fn the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_tran
                 "row {row}: the failed calls of the returned transport"
             );
         });
+    }
+}
+
+/// The fold of two clients' close reports, read over reports that no close of a case returns. A report is written as its six counts in the report's order of fields, its `blocked`, its `failed` and its `other_version`; each row is the earlier report and the later, and `folds` holds their fold. Every count holds a value of its own in each report, so a count left out of the sum or summed into another field shows, and a sum that would pass a count's last value is held there. `blocked` holds where either report's send was refused, beside the other report's failure in either order. `failed` and `other_version` are the later report's where it names one, a failure with no error number among them, and the earlier's where it names none.
+///
+/// The case rejects a fold that keeps the earlier client's `failed` where both name one, one that leaves a count out of the sum, and one that adds without holding at the count's last value.
+#[test]
+fn the_fold_of_two_close_reports_sums_each_count_and_keeps_the_later_client_s_word() {
+    let report = |(counts, blocked, failed, other_version): ([u32; 6], _, _, _)| PollReport {
+        received: counts[0],
+        accepted: counts[1],
+        sent: counts[2],
+        dropped: counts[3],
+        unrouted: counts[4],
+        blocked,
+        failed,
+        other_version,
+        decided: counts[5],
+    };
+    let spoken = VERSION;
+    let found = |found| Some(OtherVersion { found, spoken });
+    let (few, more) = ([1, 2, 3, 4, 5, 6], [10, 20, 30, 40, 50, 60]);
+    let (sum, last) = ([11, 22, 33, 44, 55, 66], [u32::MAX; 6]);
+    let (eio, bare) = (Some(Some(libc::EIO)), Some(None));
+    let rows = [
+        ((few, false, eio, found(7)), (more, false, bare, None)),
+        ((more, false, bare, found(7)), (few, false, eio, found(8))),
+        ((last, true, None, None), (few, false, eio, None)),
+        ((few, false, eio, None), (more, true, None, None)),
+    ];
+    let folds = [
+        (sum, false, bare, found(7)),
+        (sum, false, eio, found(8)),
+        (last, true, eio, None),
+        (sum, true, eio, None),
+    ];
+    for (row, ((earlier, later), fold)) in rows.into_iter().zip(folds).enumerate() {
+        let (earlier, later) = (report(earlier), report(later));
+        assert_eq!(folded(earlier, later), report(fold), "row {row}");
     }
 }
 

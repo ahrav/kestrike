@@ -751,8 +751,8 @@ fn joined(invalidates: &mut Invalidates, at: u32, operation: &Operation) {
     }
 }
 
-/// Two reports of the engine's clients folded into one by the rule [`Driver::close`] states, `later` the report of the later client in endpoint order. Every field is named, so a field the report gains is folded here or fails to build.
-fn folded(earlier: PollReport, later: PollReport) -> PollReport {
+/// Two reports of the engine's clients folded into one by the rule [`Driver::close`] states, `later` the report of the later client in endpoint order. Every field is named, so a field the report gains is folded here or fails to build. Visible in `net` for the case that reads the fold over reports no close of a case returns.
+pub(super) fn folded(earlier: PollReport, later: PollReport) -> PollReport {
     PollReport {
         received: earlier.received.saturating_add(later.received),
         accepted: earlier.accepted.saturating_add(later.accepted),
