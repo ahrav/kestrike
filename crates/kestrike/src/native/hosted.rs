@@ -611,6 +611,21 @@ pub(crate) const START_WORDS: [&str; 21] = [
     "--no-iommu",
 ];
 
+/// The word that gives each field of the hosted configuration whose refusal a start's words can reach, by the field's name as [`ConfigError::field`] spells it. [`Start::hosted`] fills the fields; one it fills from the program's own values, and one whose refused values the words' reader refuses first, has no row.
+const FIELD_WORDS: [(&str, &str); 11] = [
+    ("mappings", "--mappings"),
+    ("slots", "--shard"),
+    ("clients.caps", "--slots"),
+    ("clients.batch", "--batch, held under --reserve,"),
+    ("dataplane.pools", "--pool"),
+    ("dataplane.reserve", "--reserve"),
+    ("dataplane.batch", "--batch"),
+    ("dataplane.port", "--port"),
+    ("dataplane.hugepage_dir", "--hugepage-dir"),
+    ("dataplane.engine_bytes", "--engine-bytes"),
+    ("dataplane.peers", "--peer"),
+];
+
 /// The pool kinds by the names `--pool` takes, one for each kind.
 const KINDS: [(&str, PoolKind); PoolKind::ALL.len()] = [
     ("read-response", PoolKind::ReadResponse),
@@ -2433,6 +2448,18 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
     }
 }
 
+/// The word of the command line behind a configuration the hosted checks refused, ahead of the refusal as it reads: the word that gives the field the refusal names, by [`FIELD_WORDS`]. A refusal of a value the program sets itself names no word.
+fn worded(refused: &StartError) -> Option<String> {
+    let StartError::Config(refused) = refused else {
+        return None;
+    };
+    let field = refused.field();
+    let (_, word) = FIELD_WORDS.iter().find(|(named, _)| *named == field)?;
+    Some(format!(
+        "{word} gives the configuration's `{field}`, which its checks refuse: "
+    ))
+}
+
 fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
@@ -2644,7 +2671,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
+            let stale = stale(words, error).or_else(|| worded(error));
+            let stale = stale.unwrap_or_default();
             unsaid.push(format!("the start failed: {stale}{error:?}"));
         }
         None => {}

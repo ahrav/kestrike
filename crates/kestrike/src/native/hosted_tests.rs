@@ -6441,7 +6441,9 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// that give the arena no valid configuration read the arena's stage, as
 /// the bring-up names an invalid arena, with no stage called either. A
 /// deadline word of zero is no row here: the words' reader refuses it, so
-/// it reaches no check of the configuration.
+/// it reaches no check of the configuration. Each refusal's line names,
+/// ahead of the refusal as it reads, the word of the command line the row
+/// changed.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -6457,19 +6459,27 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 10] = [
-        ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+    let rows: [(&str, Words, &str, &str, &str); 10] = [
+        (
+            "two peers",
+            Box::new(peers),
+            "unstarted",
+            "Config(Peers)",
+            "--peer",
+        ),
         (
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
             "Config(Slots)",
+            "--shard",
         ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
             "unstarted",
             "Config(Port)",
+            "--port",
         ),
         (
             "a relative hugepage directory",
@@ -6483,18 +6493,21 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(HugepageDir)",
+            "--hugepage-dir",
         ),
         (
             "a budget of one byte, which the entries' debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
             "unstarted",
             "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
+            "--engine-bytes",
         ),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
             "unstarted",
             "Config(Sources)",
+            "--pool",
         ),
         (
             "read-response buffers shorter than one fragment",
@@ -6504,6 +6517,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(Sources)",
+            "--pool",
         ),
         (
             "receive buffers whose room passes an mbuf's",
@@ -6513,21 +6527,24 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(PacketRoom(PacketReceive))",
+            "--pool",
         ),
         (
             "a reserve at the receive pool's count",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "18")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
+            "--reserve",
         ),
         (
             "no valid arena",
             Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
             "Arena",
             "Config(Arena(",
+            "--pool",
         ),
     ];
-    for (bound, words, failed, refusal) in rows {
+    for (bound, words, failed, refusal, word) in rows {
         let state = scratch("refused");
         let (kind, start) = words(&state);
         let two = [free(10), free(10)];
@@ -6541,8 +6558,10 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             ["false", failed, "none", "unasked", "false"],
             "{bound}"
         );
-        let said = shown.said.iter().any(|line| line.contains(refusal));
-        assert!(said, "{bound}: {:?}", shown.said);
+        // The refusal's line names the word the row changed ahead of the refusal as it reads, so a shard of zero is not read as `--slots`.
+        let named = format!("the start failed: {word} gives the configuration's `");
+        let said = |line: &String| line.starts_with(&named) && line.contains(refusal);
+        assert!(shown.said.iter().any(said), "{bound}: {:?}", shown.said);
         let _ = std::fs::remove_dir_all(&state);
     }
 }
