@@ -1168,7 +1168,8 @@ impl FileLog {
         };
         drop(staged);
         let (live, held, beside, capacity) = self.beside(directory, write)?;
-        match converted.is_some_and(|(marks, slots)| beside != marks || capacity != slots) {
+        let accounted = |marks: &Watermark| beside.covers(marks) && marks.covers(&beside);
+        match converted.is_some_and(|(marks, slots)| !accounted(&marks) || capacity != slots) {
             true => Ok(None),
             false => Ok(Some(Some((live, held)))),
         }

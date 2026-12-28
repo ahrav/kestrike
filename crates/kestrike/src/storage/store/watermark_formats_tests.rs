@@ -3562,6 +3562,63 @@ fn the_sweep_keeps_a_stage_in_a_converted_table_s_layout_beside_a_log_of_other_m
     }
 }
 
+#[test]
+fn the_open_takes_a_stage_that_a_writer_of_format_2_left_and_keeps_every_observation() {
+    use std::os::fd::AsFd;
+
+    let marks: Vec<_> = (1..=40).map(numbered).collect();
+    let earlier = &marks[..38];
+    let rows = [
+        (
+            "an interrupted conversion",
+            encoded3(&marks, 70),
+            encoded2(&marks, 70),
+            watermark(&marks),
+        ),
+        (
+            "an interrupted record",
+            encoded2(earlier, 76),
+            encoded2(&marks, 80),
+            unobserved(earlier),
+        ),
+    ];
+    let observed = |mark: &Watermark| {
+        let marks = mark.marks.values();
+        marks.filter(|mark| mark.seen.0.is_some()).count()
+    };
+    assert_eq!(
+        (observed(&rows[0].3), observed(&rows[1].3)),
+        (27, 0),
+        "premise: the observations the two logs hold"
+    );
+    for (case, beside, stage, expected) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-bridge-stage", 0o700);
+        let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+        put(&path, &beside);
+        put(&staged, &stage);
+        let held = std::fs::File::open(&directory).unwrap();
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .1
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let swept = (kept, staged.exists());
+        let reloaded = log.reload().map_err(|error| error.kind());
+        let left = std::fs::read(&path).unwrap();
+        let entries = std::fs::read_dir(&directory).unwrap().count();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(swept, (Vec::new(), false), "{case}: the sweep");
+        assert_eq!(reloaded.as_ref(), Ok(&expected), "{case}: the reload");
+        assert_eq!(
+            (Watermark::decode(&left).as_ref(), &left[4..6], entries),
+            (Ok(&expected), &[0, 3][..], 1),
+            "{case}: the log's marks, its format version, the directory's entries"
+        );
+    }
+}
+
 /// The removal cases model `mark.tmp` left by an interrupted format 3 record or conversion.
 #[test]
 fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_any_other() {
