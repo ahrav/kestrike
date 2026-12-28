@@ -114,6 +114,7 @@ use super::probe::{self, Primitive};
 use super::publish::{Refusal, Tables, take_gate};
 use super::record::{
     Crc32c, ExtentPosition, RecordIdentity, RecordLayout, RunningCrc, put_chunk_crc, seal_header,
+    stored_chunk_crc,
 };
 use super::reserve::ReserveError;
 use super::row::FillFailure;
@@ -223,6 +224,8 @@ pub enum ReceiveError {
     Budget(BudgetShort),
     /// [`WritableFill::refuted`] marked a CRC32C mismatch for a lent piece; the fill rejects further input.
     Refuted,
+    /// While a lent piece awaits [`WritableFill::verified`], the fill accepts further payload only through [`WritableFill::lend`].
+    Owed,
 }
 
 impl ReceiveError {
@@ -260,7 +263,14 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     staging: Option<Staging<'a>>,
     /// Whether the last `receive` returned `Ok` after a submit it made was refused, for the call's budget or by the volume.
     submit_refused: bool,
-    owed: u32,
+    /// Payload bytes [`lend`](Self::lend) took with a stated checksum.
+    stated: u64,
+    /// The bytes of `stated` that [`verified`](Self::verified) counted.
+    checked: u64,
+    /// The chunk of the oldest piece owed, while `stated` exceeds `checked`.
+    check: u32,
+    /// [`lend`](Self::lend) caches [`Volume::lends_ahead`] on the first call that passes the refutation and fragment-length checks.
+    ahead: Option<bool>,
     refuted: bool,
 }
 
@@ -578,7 +588,10 @@ fn revalidated<'s, 'a, P: Platform>(
                 extent,
                 staging: None,
                 submit_refused: false,
-                owed: 0,
+                stated: 0,
+                checked: 0,
+                check: 0,
+                ahead: None,
                 refuted: false,
             })
         }
@@ -864,7 +877,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// Submitting a staged segment issues its write; the recovery owner decides whether completion establishes persistence.
     /// [`completion_is_durable`](super::device::completion_is_durable) decides from Identify evidence only whether a device is eligible for a profile in which completion may stand for persistence.
     pub fn is_ready<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
-        self.owed == 0 && !self.refuted && self.progress(volume).is_ready()
+        self.stated == self.checked && !self.refuted && self.progress(volume).is_ready()
     }
 
     /// Copies the next `input` bytes of the payload into staged buffers and submits every segment that became full, each extent's header segment last, once that extent's payload arrived; returns the bytes taken.
@@ -923,7 +936,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
     /// `piece` is a device reference to the payload's next lending fragment; `checksum` is the caller-supplied crc32c for that fragment.
     /// When `checksum` is the crc32c of the bytes, the record stores the checksums that [`receive`](Self::receive) stores for the same bytes.
-    /// Each accepted piece increments `self.owed`. Call [`verified`](Self::verified) after confirming that the pieces match their supplied CRC32C checksums.
+    /// Each accepted piece stays owed until [`verified`](Self::verified) accepts its starting offset and checksum.
     ///
     /// # Errors
     ///
@@ -946,6 +959,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.next_fragment(volume) != Some(len) {
             return Err((piece, ReceiveError::LengthExceeded));
         }
+        let ahead = *self.ahead.get_or_insert_with(|| volume.lends_ahead());
         let unit = IO_UNIT as u32;
         let (offset, span) = piece.span();
         let whole = offset.is_multiple_of(unit) && span.is_multiple_of(unit);
@@ -996,6 +1010,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let First::Filling(first) = &mut staging.first else {
             unreachable!("the first segment is staged until the whole payload arrived");
         };
+        if self.stated == self.checked {
+            self.check = staging.chunk;
+        }
         put_chunk_crc(first.bytes_mut(), staging.chunk, checksum);
         staging.chunk += 1;
         if let Some(range) = layout.chunk(staging.chunk) {
@@ -1007,7 +1024,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         run.len += span;
         self.received += len as u64;
-        self.owed += 1;
+        self.stated += len as u64;
         let received = self.received - extent.offset;
         if at + len as u64 == cut.end(layout, index)
             && flush(
@@ -1016,7 +1033,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 &self.record,
                 volume,
                 &extent,
-                (received, self.owed),
+                (received, true, ahead),
                 budget,
             )
             .is_err()
@@ -1026,12 +1043,32 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(())
     }
 
-    /// Call `verified(pieces)` after confirming that each of `pieces` pieces accepted by [`lend`](Self::lend) matches its supplied CRC32C checksum. If `pieces` exceeds `self.owed`, `verified` returns `false` and leaves `self.owed` unchanged.
+    /// `verified` returns `false` without changing the fill if the fill is refuted, all lent pieces are checked, or `place` differs from the oldest owed piece's starting payload offset. At that offset, a `checksum` matching the piece's stored CRC32C makes `verified` count the piece and return `true`. A mismatch marks the fill as refuted and returns `false`.
     #[must_use]
-    pub fn verified(&mut self, pieces: u32) -> bool {
-        let left = self.owed.checked_sub(pieces).filter(|_| !self.refuted);
-        self.owed = left.unwrap_or(self.owed);
-        left.is_some()
+    pub fn verified(&mut self, place: u64, checksum: u32) -> bool {
+        if self.refuted || self.stated == self.checked {
+            return false;
+        }
+        let Some(range) = self.extent.layout.chunk(self.check) else {
+            unreachable!("a piece owed is a chunk of the record")
+        };
+        let Some(Staging {
+            first: First::Filling(first),
+            ..
+        }) = self.staging.as_ref()
+        else {
+            unreachable!("the header's segment is staged while a piece is owed")
+        };
+        if range.start != place {
+            return false;
+        }
+        if stored_chunk_crc(first.bytes(), self.check) != checksum {
+            self.refuted = true;
+            return false;
+        }
+        self.checked += range.end - range.start;
+        self.check += 1;
+        true
     }
 
     /// Call `refuted` when a lent piece fails its CRC32C check. Subsequent [`lend`](Self::lend) calls return `Refuted` with the original piece. The receive path returns `Revoked` if the record is revoked and `Refuted` otherwise, before consuming input. [`verified`](Self::verified) and [`is_ready`](Self::is_ready) return `false`.
@@ -1047,16 +1084,17 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         budget: &mut WorkBudget,
     ) -> Result<(), (NicHold<'a>, ReceiveError)> {
         let len = piece.bytes().len();
-        self.owed += 1;
+        let chunk = self.staging.as_ref().map_or(0, |staging| staging.chunk);
         match self.receive_piece(volume, piece.bytes(), Some(Given::Stated(checksum)), budget) {
             Ok(taken) => {
                 assert_eq!(taken, len, "a fragment of the cut lies in one segment");
+                if self.stated == self.checked {
+                    self.check = chunk;
+                }
+                self.stated += len as u64;
                 Ok(())
             }
-            Err(refusal) => {
-                self.owed -= 1;
-                Err((piece, refusal))
-            }
+            Err(refusal) => Err((piece, refusal)),
         }
     }
 
@@ -1087,7 +1125,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             crc.from_zero(checksum, &crc.zero_run(input.len() as u64))
         });
         let checked = matches!(checksum, Some(Given::Verified(_)));
-        let owed = self.owed;
+        let owed = self.stated != self.checked;
+        let stated = matches!(checksum, Some(Given::Stated(_)));
+        let ahead = self.ahead == Some(true);
         self.submit_refused = false;
         if !volume.serves(self.storage) {
             return Err(ReceiveError::ForeignVolume);
@@ -1121,6 +1161,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         if self.refuted {
             return Err(ReceiveError::Refuted);
+        }
+        if owed && !input.is_empty() && !stated {
+            return Err(ReceiveError::Owed);
         }
         if self.received + input.len() as u64 > self.object.payload_len() {
             return Err(ReceiveError::LengthExceeded);
@@ -1160,7 +1203,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     &self.record,
                     volume,
                     &extent,
-                    (received, owed),
+                    (received, owed, ahead),
                     budget,
                 )?;
             }
@@ -1233,7 +1276,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     &self.record,
                     volume,
                     &extent,
-                    (received + count as u64, owed),
+                    (received + count as u64, owed || stated, ahead),
                     budget,
                 )
                 .is_err()
@@ -1565,13 +1608,17 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     record: &AttemptRecord<'s>,
     volume: &mut Volume<'s, 'a, P, D>,
     extent: &Extent,
-    (received, owed): (u64, u32),
+    (received, owed, ahead): (u64, bool, bool),
     budget: &mut WorkBudget,
 ) -> Result<(), ReceiveError> {
     let layout = &extent.layout;
     let cut = Cut::of(layout, volume);
     let at = layout.header_bytes() as u64 + received;
-    let complete = received == layout.payload_len() && owed == 0;
+    let complete = received == layout.payload_len() && !owed;
+    let full = at == cut.end(layout, staging.index) && staging.current.is_some();
+    if full && owed && !ahead {
+        return Err(ReceiveError::Owed);
+    }
     if at == cut.end(layout, staging.index)
         && let Some(current) = staging.current.take()
         && let Err((current, refusal)) = submit_segment(

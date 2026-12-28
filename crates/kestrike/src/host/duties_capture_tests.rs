@@ -1545,6 +1545,10 @@ fn stopped_ahead_of_its_reservation(
                     !log_open(storage),
                     "the log is closed while the open confirms"
                 );
+                assert!(
+                    !owner.lends_ahead(),
+                    "a tenure that published nothing sends no command ahead of its body's check"
+                );
                 if fill && published.is_none() {
                     if holding.is_none() {
                         let body = content(13, 13).len() - 4;
@@ -2444,6 +2448,11 @@ fn the_encode_runs_on_a_helper_and_the_publish_on_the_lane_thread() {
                     // counts the steps of the open and the capture.
                     landed(&duties.lane);
                     let capture = duties.capture.as_ref().unwrap();
+                    assert_eq!(
+                        owner.lends_ahead(),
+                        capture.published >= 1,
+                        "a fill lends ahead from the commit of the tenure's Publish, and checks first before it"
+                    );
                     done.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
                     exit
                 },

@@ -2862,9 +2862,10 @@ fn receive_status(error: ReceiveError) -> Status {
         ReceiveError::Closed => Status::Closed,
         ReceiveError::Revoked | ReceiveError::Bootstrapping => Status::Contended,
         ReceiveError::Refused(_) | ReceiveError::Refuted => Status::DeviceError,
-        ReceiveError::Budget(_) | ReceiveError::PoolExhausted | ReceiveError::TableFull => {
-            Status::StoragePressure
-        }
+        ReceiveError::Budget(_)
+        | ReceiveError::PoolExhausted
+        | ReceiveError::TableFull
+        | ReceiveError::Owed => Status::StoragePressure,
         ReceiveError::LengthExceeded | ReceiveError::Lost | ReceiveError::ForeignVolume => {
             Status::OwnerUnavailable
         }
