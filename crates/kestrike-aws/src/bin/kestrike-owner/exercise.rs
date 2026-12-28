@@ -32,7 +32,9 @@
 //!   bind. `kill` and `supervised-restart` act on the state directory of any configuration that loads,
 //!   so `kill` sends its signal for a file outside the unit's directory too.
 //! - UNIT-BY-ITS-FILE: `start` and `stop` act on the unit `kestrike-owner@<i>.service` whose `ExecStart`
-//!   reads `FILE`: `FILE` is `<i>.conf` in the unit's configuration directory, and `<i>` is its stem.
+//!   reads `FILE`: `FILE` is `<i>.conf` in the unit's configuration directory, and `<i>` is its stem. The
+//!   unit is the one the file names, and the child is the one of the state directory's record, whichever
+//!   unit's supervisor holds that directory.
 //! - BIND-AHEAD-OF-THE-UNIT: the unit is asked for only behind a bind command that ended at status 0. The
 //!   bind command takes this command's environment, working directory and standard error, as the bind
 //!   runbook runs the bind from its operator's shell, and it is the caller's whole command: the word adds
