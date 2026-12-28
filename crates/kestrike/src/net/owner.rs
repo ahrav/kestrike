@@ -255,6 +255,11 @@ pub enum OwnerError {
     Batch,
     /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
+    /// `caps.slots`, the session slot cap, is above `peer_requests`, the share of records one peer holds: a session could then hold more requests on the wire than the owner admits for its peer, and the owner would refuse the excess `RequestPressure` while the session is healthy.
+    SlotCap {
+        slots: u32,
+        peer_requests: u32,
+    },
     /// `config.serve.replies` specifies fewer than the required `floor` reply-ring entries.
     ReplyRing {
         replies: u32,

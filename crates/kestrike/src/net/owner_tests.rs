@@ -4462,7 +4462,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off; 260 with no PUT is refused as well. That refusal stands behind the follower caps' and the `ParkedAnswers` refusal and ahead of the reply ring's floor; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off; 260 with no PUT is refused as well. That refusal stands behind the follower caps' and the `ParkedAnswers` refusal and ahead of the reply ring's floor; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. A session slot cap one above the share one peer holds is refused by a refusal that carries both values, alone and beside a PUT shape that `Puts` refuses, so that refusal stands ahead of the PUT shape's; a share of zero under a cap above it reads `Requests`, so the refusal stands behind that one; and the standard owner, whose cap stands at its share, starts.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4761,6 +4761,49 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         start_over_table(putless),
         refused,
         "a lookup work of 260 over {table} fill records with no PUT"
+    );
+    // The session slot cap against the share one peer holds, each row a start over a stack of its own: a cap of three over the standard share of two; a share of zero under the standard cap of two, which `Requests` refuses first; that cap of three beside a `publish_tries` of zero, a PUT shape that `Puts` refuses behind it; and the standard owner, whose cap of two stands at its share.
+    let above = Caps {
+        slots: OWNER.peer_requests + 1,
+        ..OWNER.caps
+    };
+    let capped = Some(OwnerError::SlotCap {
+        slots: 3,
+        peer_requests: 2,
+    });
+    let rows = [
+        (
+            OwnerConfig {
+                caps: above,
+                ..OWNER
+            },
+            capped,
+        ),
+        (
+            OwnerConfig {
+                peer_requests: 0,
+                ..OWNER
+            },
+            Some(OwnerError::Requests),
+        ),
+        (
+            OwnerConfig {
+                caps: above,
+                put: PutConfig {
+                    publish_tries: 0,
+                    ..OWNER.put
+                },
+                ..OWNER
+            },
+            capped,
+        ),
+        (OWNER, None),
+    ];
+    let read = rows.map(|(config, _)| charged(config, 8, 1 << 26).err().map(|(error, _)| error));
+    assert_eq!(
+        read,
+        rows.map(|(_, refusal)| refusal),
+        "a slot cap of three over a share of two, a share of zero under a cap of two, that cap of three beside a PUT shape `Puts` refuses, and the standard owner"
     );
 }
 
