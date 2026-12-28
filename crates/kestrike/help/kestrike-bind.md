@@ -1625,7 +1625,7 @@ empty staging file of the directory's records as for every bind and
 every release that takes the lock, and the lock of each recorded
 device, and holds each to the record of each `--other-state-dir` as
 the item on `OtherOwner` states: on a host with other owners, give it
-their directories as the bind gives them. A release decides by the record it
+each of their directories that stands on the host now. A release decides by the record it
 reads under the state directory's lock: where a bind of this boot has put
 its record there since the read that showed the record of the earlier
 boot, the same command restores that record's devices and prints

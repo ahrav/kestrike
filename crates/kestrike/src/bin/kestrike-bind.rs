@@ -1366,8 +1366,8 @@ fn other_owner_slip(
                 ),
                 format!(
                     "where the binding meant belongs to another directory, give that one as \
-                     --state-dir; otherwise that owner's release, with the directories as its \
-                     bind named them, ends that binding and removes that record, and its \
+                     --state-dir; otherwise that owner's release, with each other owner's \
+                     directory that stands on the host now, ends that binding and removes that record, and its \
                      operator rules on it; {kept}"
                 ),
             )
@@ -6581,8 +6581,8 @@ mod tests {
             ],
             &[
                 "where the binding meant belongs to another directory, give that one as \
-                 --state-dir; otherwise that owner's release, with the directories as its bind \
-                 named them, ends that binding and removes that record",
+                 --state-dir; otherwise that owner's release, with each other owner's directory \
+                 that stands on the host now, ends that binding and removes that record",
                 kept,
             ],
         );

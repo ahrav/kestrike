@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 99 |
+| Revision | 100 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1114,14 +1114,16 @@ later record that closed either. With no such record, or where one of the reads 
 - **Action:** detach the attachment: `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`;
   `VolumeActions` in `crates/kestrike-aws/src/ec2/actions.rs` has no production caller). That order, the
   detach and the release behind it, is the one of a stray attachment. A leaving that is planned, as of a
-  volume that goes to another host, takes another on its instance: read first whether a hosted client ran
-  on this boot of the instance, by the Entry conditions of [RB-bind-volume](RB-bind-volume.md); where none
-  ran, make the release of RB-bind-volume step 3's Rollback while the volume, and the ENI where the record
-  names one, are attached, which prints `released` and leaves no record; then detach. Where a hosted client
-  did run, that boot takes no release: the release comes behind the next reboot of the instance and ahead
-  of the first hosted client's start, and the detach behind it. Behind either order, where
-  `/etc/kestrike/bind.env` of the instance names the state directory of the owner who left, the unit
-  `kestrike-bind.service` is taken off, or passed to an owner who stays, ahead of the next reboot, as
+  volume that goes to another host, takes another on its instance: its owner's shards are moved by
+  [RB-handoff](RB-handoff.md) and no owner process of his runs; read then whether a hosted client ran on
+  this boot of the instance, by the Entry conditions of [RB-bind-volume](RB-bind-volume.md); where none ran,
+  make the release of RB-bind-volume step 3's Rollback while the volume, and the ENI where the record names
+  one, are attached, which prints `released` and leaves no record; then detach. Where a hosted client did
+  run, that boot takes no release: the release comes behind the next reboot of the instance and ahead of the
+  first hosted client's start, and the detach behind it. Where `/etc/kestrike/bind.env` of the instance
+  names the state directory of the owner who leaves, the unit `kestrike-bind.service` is taken off, or
+  passed to an owner who stays, ahead of that reboot, since the unit would bind his volume again and start
+  his owner; where no client ran, that act comes behind the detach and ahead of the next reboot, as
   [The bind at boot](RB-bind-volume.md#the-bind-at-boot) of RB-bind-volume states. Behind a detach that
   the listing confirms, a mappings record that a bind of the volume left on the instance names an address
   whose PCI function has left, and a bind in that record's state directory refuses with `AlreadyBound` until a
@@ -1271,7 +1273,8 @@ later record that closed either. With no such record, or where one of the reads 
   Deviation.
 - **Deviation:** the listing keeps the attachment: escalate to `{escalation_provider}`. A read of the record
   that the record condition names as a stop, or a record that names an ENI: run no release and hand the
-  escalation the read. `released` with exit status 0 is no end of this step's command: it shows a release
+  escalation the read. The release of a planned leaving (the Action) ends at `released`. For this step's
+  command, `released` with exit status 0 is no end: it shows a release
   that was run without `--detached`, which restored a controller at the
   recorded address as the record's own and
   removed the record: start no bind in `{stray_state_dir}`, write nothing at that address, and escalate to
