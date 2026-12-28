@@ -404,6 +404,11 @@ fn a_loss_s_watch_leaves_out_the_shards_of_a_host_that_pauses_behind_it() {
         let left = left_out.drawn + left_out.taken;
         assert_eq!(left > 0, leaves, "a drawn GET: {left_out:?}");
     }
+
+    let resumed = hit(33, 0, Action::Pause, Some(20));
+    let report = impaired(vec![resumed, hit(53, 3, Action::Crash, None)], |_| {});
+    assert_eq!(report.verdicts.untouched, Verdict::Pass);
+    assert_eq!(report.failures().next(), None, "{}", report.summary());
 }
 
 #[test]

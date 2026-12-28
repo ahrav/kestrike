@@ -5681,7 +5681,8 @@ impl<'c> Fleet<'c> {
                 let holding = self.holding(live, at);
                 let rising = self.rising_at(at);
                 let up = self.hosts[holder].up == Up::Running;
-                serving && !rising && up && !lost.contains(&at) && !holding
+                let ended = self.cells[at].paused.is_some_and(|paused| paused.ended);
+                serving && !rising && up && !lost.contains(&at) && !holding && !ended
             })
             .map(|at| self.sample(at))
             .collect();
