@@ -1045,10 +1045,10 @@ where the shell holds one of their names, `LC_ALL` among them, read-only, the
 shell's message on
 standard error names it, and the read is made again in a new shell.
 `read failed` also covers a fault of the operator's side, a profile that does
-not resolve or credentials that have expired among them, which the AWS CLI's
-message on standard error names: correct it and read again, and take a step's
+not resolve, credentials that have expired or a role that may not read the
+table among them, which the AWS CLI's message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
-deadline. A step that names no path for a record it cannot read or decode
+deadline and refuses no right. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
 escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
@@ -1249,7 +1249,8 @@ Every name in braces is a parameter, resolved from the operator file outside
 this repository: people and roles (`{oncall}`, `{approver}`, a person other than
 the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
 (`{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
-`{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`), access
+`{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`,
+`{host_change_record}`), access
 (`{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI profiles
 `{store_read_profile}` and `{ec2_read_profile}`, `{directory_lock}`, a
 lock file the operator file names for one zone's directory file, which an
@@ -1343,6 +1344,7 @@ step that needs one stops.
 | `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the name of the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
 | `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
 | `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
+| `{host_change_record}` | The site's record of the changes made on `{reconciler_host}`: each mount and each unmount there, and each first start of the unit `kestrike-reconciler` for a zone, with its time. A step that reads it names a span of time and what that span must not hold. The reading meets the step's condition only where the record covers the whole span and no entry of the span names what the step rules out. A record that does not cover the span, and a site that keeps no such record, leave the condition open, and the step takes its stop. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
 | `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
@@ -1355,6 +1357,7 @@ step that needs one stops.
 | `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
+| `{soak_executable}` | The absolute path of the `kestrike-soak` executable of the build whose declared format set step 11 of [RB-activation](RB-activation.md) reads. | run |
 | `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
@@ -1426,8 +1429,9 @@ two cases apart ahead of part 1:
 
 - **An edit under a running unit** goes by the six parts below, one proof ahead of the change and one end behind it.
 - **The zone's first file** goes by [its own rule](#the-zones-first-file), and only where both of its conditions are
-  shown: the unit has never started on this host for this zone, by the host's change record, and `{state_dir}` holds
-  no `status.json`. A file that is missing under a running unit reads `unread` with `kind` `NotFound` and is never a
+  shown: the unit has never started on this host for this zone, by a `{host_change_record}` that covers the host's
+  whole time since its provisioning and names no start of the unit, and `{state_dir}` holds no `status.json`. A
+  record that is missing or covers less leaves the first condition open: change nothing and escalate. A file that is missing under a running unit reads `unread` with `kind` `NotFound` and is never a
   first file: change nothing and escalate.
 
 A unit that stopped on exit 2 over this file takes neither: [its repair](#a-unit-stopped-over-this-file) changes the
@@ -1699,6 +1703,10 @@ The parts change so:
 - The repair ends at the `installed` line, exit 0 and the digest on disk, as a first file does.
 
 ### The zone's first file
+
+Take this rule only where both of its conditions are shown: `{host_change_record}` covers the host's whole time since
+its provisioning and names no start of the unit for this zone, and `{state_dir}` holds no `status.json`. Where the
+record is missing or covers less, or a `status.json` stands, change nothing and escalate.
 
 Run part 1, and leave out part 2 and the reading of part 5. Part 3 writes the approved file whole into `$new`, in the
 place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: `,

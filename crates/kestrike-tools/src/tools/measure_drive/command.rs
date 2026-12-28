@@ -101,8 +101,10 @@ progress to standard error. In the steady phase each turn offers every call that
 admission again, so under a backlog the driver's own turn grows with the queue; lag_us, which
 measure-pair states in its record, is the largest lateness of a steady GET's first offer behind
 its intended send, and no measure of a turn's time, of the offers a call took or of a call's
-wait for a slot. The samples file is created with the
-mode 0644 at most, so that no group and no other account can write it.
+wait for a slot. The open that creates the samples file asks for the
+mode 0644: the file holds the bits of 0644 that the process's file mode mask leaves, so that no
+group and no other account can write it, and dry reads no mode back from a file system that
+makes up its own.
 Behind a run that closed, dry syncs the data of the samples file it created, reads that file
 from its start through the handle it holds, whatever entry the path of --samples names by then,
 closes it and then
