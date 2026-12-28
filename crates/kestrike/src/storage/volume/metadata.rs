@@ -196,6 +196,8 @@ pub(super) struct Metadata<'a> {
     /// block. The `Target::Delta(lsn)` refusal branch records `Some((lsn, false))` and leaves the block queued for
     /// retry.
     pub(super) delta: Option<(u64, bool)>,
+    /// Delta completions preserve `delta_shut` once set.
+    pub(super) delta_shut: bool,
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
     /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
@@ -204,6 +206,15 @@ pub(super) struct Metadata<'a> {
     /// journal cell.
     pub(super) turn: Turn,
     pub(super) unit_price: Option<(u64, u64)>,
+}
+
+/// `Again` classifies the outcome of a suffix-block write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    Persisted,
+    Queued,
+    Shut,
+    Lost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -648,6 +659,7 @@ impl<'a> Metadata<'a> {
             }),
             unit_unwound: false,
             delta: None,
+            delta_shut: false,
             delta_retry: (0, 0),
             turn: Turn::Journal,
             unit_price: None,
@@ -1514,11 +1526,30 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match (terminal, target) {
             (ended, Target::Delta(lsn)) => {
                 // Under the persistence profile a `Written` terminal of the qualified range is the block's
-                // persistence; every other ending leaves the block queued for another attempt.
-                let written = matches!(ended, Terminal::Written { .. });
+                // persistence.
+                let again = match &ended {
+                    Terminal::Written { .. } => Again::Persisted,
+                    Terminal::Failed {
+                        failure: Failure::Device | Failure::Short { .. },
+                        ..
+                    } => Again::Queued,
+                    Terminal::Failed {
+                        failure: Failure::Deposed,
+                        ..
+                    }
+                    | Terminal::Quiesced { .. } => Again::Shut,
+                    Terminal::Abandoned { .. }
+                    | Terminal::Read { .. }
+                    | Terminal::Reservation { .. } => Again::Lost,
+                };
                 metadata.commands[cell] = None;
                 drop(ended);
-                metadata.delta = Some((lsn, written));
+                metadata.delta = Some((lsn, again == Again::Persisted));
+                metadata.delta_shut |= matches!(again, Again::Shut | Again::Lost);
+                if again == Again::Lost {
+                    self.lost = true;
+                    self.halt_metadata();
+                }
             }
             (Terminal::Read { done, .. }, Target::Probe { slot, .. })
                 if unmoved(

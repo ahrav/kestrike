@@ -573,8 +573,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
         let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
         let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
-        let staging =
-            now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
+        let shut = self.metadata.delta_shut;
+        if shut {
+            retry = u64::MAX;
+        }
+        let staging = now.filter(|_| {
+            !fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.pending()
+        });
         let staging = match self.metadata.turn {
             Turn::Owed if staging.is_some() => {
                 self.metadata.turn = Turn::Left;
