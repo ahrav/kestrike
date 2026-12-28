@@ -1982,13 +1982,23 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
-/// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole. `answered`, which answers the nine lab words (`init`, `reset`, `run`, `supervise`,
-/// `status` and the exercise's `start`, `kill`, `supervised-restart` and `stop`), opens with the setting of
-/// the write signals and, behind it, the one write of the lab line whole,
-/// its words, the pair the lab module renders from the kernel crate's item and the line feed in one buffer, by
-/// its text: an `answered` that hands the line to standard error in pieces, as a formatting write does on that
-/// unbuffered stream, fails here, and so does one that writes the line ahead of the signals' setting.
+/// `answered` with the process's words, ahead of the default build's statements, and the literal below
+/// holds `main` whole, so a default build's `main` reads no argument, calls no `answered` and names no item of
+/// the kernel crate: under the negation of the lab cfg it sets the three signals a write can be answered with
+/// ignored through the C library and returns status 2 where one cannot be set, and it then writes the refusal
+/// and returns status 2. `answered`, which
+/// answers the ten lab words (`init`, `reset`, `format-set`, `run`, `supervise`, `status` and the exercise's
+/// `start`, `kill`, `supervised-restart` and `stop`), opens with the
+/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
+/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
+/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
+/// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
+/// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
+/// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
+/// whose other arm calls the lab module's `invoked`, which answers `init` and `reset`, and behind it the
+/// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
+/// behind the match the lab build's own
+/// refusal line with the lab module's status for a refused command line, where no arm answers.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -2042,6 +2052,25 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    let _ = std::io::stderr()\n",
         "        .lock()\n",
         "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
+        "    if let Err(error) = signals {\n",
+        "        let line = format!(\"kestrike-owner: the write signals: {error}\");\n",
+        "        let _ = writeln!(std::io::stderr().lock(), \"{line}\");\n",
+        "        return Some(lab::FAILED);\n",
+        "    }\n",
+        "    let answer = match words.first().and_then(|word| word.to_str()) {\n",
+        "        Some(\"format-set\") => lab::format_set(words.iter().skip(1).cloned(), || {\n",
+        "            kestrike::failover::rollout::print::word(\"kestrike-owner\")\n",
+        "        }),\n",
+        "        _ => lab::invoked(words)\n",
+        "            .or_else(|| run::invoked(words))\n",
+        "            .or_else(|| supervise::invoked(words))\n",
+        "            .or_else(|| exercise::invoked(words)),\n",
+        "    };\n",
+        "    Some(answer.unwrap_or_else(|| {\n",
+        "        let _ = writeln!(std::io::stderr().lock(), \"{UNANSWERED}\");\n",
+        "        lab::REFUSED\n",
+        "    }))\n",
+        "}\n",
     );
     assert!(main.contains(first), "{main}");
     let whole = concat!(
@@ -2049,6 +2078,14 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    #[cfg(kestrike_lab)]\n",
         "    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {\n",
         "        return ExitCode::from(status);\n",
+        "    }\n",
+        "    #[cfg(not(kestrike_lab))]\n",
+        "    for signal in [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU] {\n",
+        "        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of\n",
+        "        // `signal` alone.\n",
+        "        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {\n",
+        "            return ExitCode::from(2);\n",
+        "        }\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",

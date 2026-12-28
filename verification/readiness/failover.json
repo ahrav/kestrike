@@ -3,10 +3,10 @@
  "version": 1,
  "pins": {
   "acceptance_sha256": "b926d171393ea94416f1a2e86b1fcea449bf225db6b584d3b0d9be205bb44c15",
-  "hardware_profiles_sha256": "987a1af969b92f6c71c4a0495413a692bcaa9e1d799a5e75dc360786943264f5",
+  "hardware_profiles_sha256": "39a266bf7877bdc5155f179761bd0021c927624908bfabdf82cb430e2f5b754e",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "41c480ade43910d6860af12fa1988dd1583a7ab16ee9ef8c35eaab6297ea6c94",
-  "runbooks_sha256": "c29695c1052b8b1bc461a04e96e81472357cfbb12c91aece507bef6af95dfeb4",
+  "gamedays_sha256": "ae37fe8db124ba31c9d4cc9051f903e41cf454592d17df5370048c680b89b732",
+  "runbooks_sha256": "9f2cfccded5e881006b1fad0f2e44737c32a20e6612af6a1810f955ee103e834",
   "alarms_sha256": null
  },
  "kinds": [

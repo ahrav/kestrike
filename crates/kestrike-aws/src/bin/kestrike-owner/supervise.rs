@@ -14,7 +14,7 @@
 //!   each end against the table of the statuses of `run` (`run::exited`). The volume's status cell is this
 //!   process's own: the shell publishes each status of the running child to it and hands a final status
 //!   over to it, and no host agent of this tree takes from it. Every end is followed by the next start,
-//!   behind the policy's backoff, but two: a
+//!   behind the policy's backoff, or with no wait behind a planned end of a run of 50 s or longer, but two: a
 //!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
 //!   operator's. A child runs the executable that stands at this executable's path at that start. The shell

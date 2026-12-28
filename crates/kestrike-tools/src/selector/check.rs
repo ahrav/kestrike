@@ -2667,7 +2667,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 38] = [
+const STORAGE_LIBRARY: [(&str, &str); 39] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2713,6 +2713,7 @@ const STORAGE_LIBRARY: [(&str, &str); 38] = [
         "portable/segment_v2_tests.rs",
         "storage::portable::segment_v2_tests::",
     ),
+    ("prefix_replay_tests.rs", "storage::prefix_replay_tests::"),
     ("publication_model.rs", "storage::publication_model::"),
     ("publication_tests.rs", "storage::publication_tests::"),
     ("readiness.rs", "storage::readiness::authority_model::"),
@@ -3305,12 +3306,20 @@ fn may_keep(path: &Path) -> bool {
 #[derive(Default)]
 struct Loads {
     files: BTreeMap<String, (String, &'static str)>,
+    renamed: BTreeMap<String, String>,
     unread: Option<String>,
     calls: BTreeSet<(String, String, String, bool)>,
 }
 
 impl Loads {
     fn load(&mut self, target: String, file: &str, words: &'static str) {
+        if words == RENAMED {
+            let held = self.renamed.entry(target.clone());
+            let held = held.or_insert_with(|| file.to_owned());
+            if file < held.as_str() {
+                file.clone_into(held);
+            }
+        }
         let first = self
             .files
             .get(&target)
@@ -3464,12 +3473,8 @@ fn path_mounted(
     exempt: &Exempt,
     directory: &Path,
     unreached: Vec<(String, Text)>,
-    parents: &mut Parents,
+    loads: &Loads,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
-    if unreached.is_empty() {
-        return Ok(Vec::new());
-    }
-    let loads = loads(directory, parents)?;
     let source = directory.parent().unwrap_or(directory);
     let mut found = Vec::new();
     for (file, link) in unreached {
@@ -4004,6 +4009,13 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     }
     let (mut parents, mut chains) = (Parents::new(), BTreeMap::new());
     let mut unreached = Vec::new();
+    let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+    let named = |text: &str| -> Vec<String> {
+        let values = text.split("path").skip(1);
+        let values = values.filter_map(|rest| rest.split('"').nth(1));
+        values.map(last).collect()
+    };
+    let mut paths = named(&text);
     let tree = Tree {
         directory: &directory,
         shown: NET,
@@ -4012,6 +4024,9 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
         beside: &net_line,
     };
     let Census { mut own, unread } = own_unit_tests(&directory, |file| {
+        if let Ok(text) = read(&directory.join(file)) {
+            paths.extend(named(&text));
+        }
         if !may_keep(&directory.join(file)) {
             return Ok(false);
         }
@@ -4026,7 +4041,20 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
             }
         })
     })?;
-    let mounted = path_mounted(&loaded.exempt, &directory, unreached, &mut parents)?;
+    let again = own.iter().any(|(file, _)| paths.contains(&last(file)));
+    let loads = if again || !unreached.is_empty() {
+        loads(&directory, &mut parents)?
+    } else {
+        Loads::default()
+    };
+    for (file, _) in &own {
+        if let Some(parent) = loads.renamed.get(file) {
+            let parent = format!("{NET}{parent}");
+            let again = declares_keeper(&parent, &last(stem(file)), RENAMED);
+            chains.entry(file.clone()).or_insert(again);
+        }
+    }
+    let mounted = path_mounted(&loaded.exempt, &directory, unreached, &loads)?;
     for (file, items, problem) in mounted {
         chains.insert(file.clone(), problem);
         own.push((file, items));

@@ -88,30 +88,39 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 ///
 /// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
 /// strict JSON parsing error of the file `relative` under `top`, and for a parse that finds no
-/// room, whose reason is the refused reservation.
+/// room, whose reason is the refused reservation. A parse that finds no room, and a fault of
+/// `reader` that is one of [`Fault::found_no_room`], is a crash of [`Crash::no_room`].
 fn read_strict(
     top: &Path,
     relative: &str,
-    reader: impl FnOnce(&Path) -> Result<String, String>,
+    reader: impl FnOnce(&Path) -> Result<String, Fault>,
 ) -> Result<Value, Fault> {
     let file = top.join(relative);
-    let unreadable =
-        |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
-    let text = reader(&spelled(&file)).map_err(unreadable)?;
+    let sentence = |reason: String| text!("unreadable ", file, ": ", reason);
+    let unreadable = |reason: String| Fault::from(Crash::new(sentence(reason)));
+    let unroomed = |room: String| Fault::from(Crash::no_room(sentence(room)));
+    let text = reader(&spelled(&file)).map_err(|fault| {
+        let reason = fault.reason().to_string();
+        match fault.found_no_room() {
+            true => unroomed(reason),
+            false => unreadable(reason),
+        }
+    })?;
     match try_strict_json(&text) {
         Ok(read) => read.map_err(unreadable),
-        Err(unfit) => Err(unreadable(unfit.to_string())),
+        Err(unfit) => Err(unroomed(unfit.to_string())),
     }
 }
 
-fn limited(file: &Path) -> Result<String, String> {
-    read_text(file).map_err(|fault| fault.reason().to_string())
+fn limited(file: &Path) -> Result<String, Fault> {
+    read_text(file)
 }
 
-fn bounded(file: &Path, bound: u64) -> Result<String, String> {
-    let text = read_within(file, bound).map_err(|error| error.to_string())?;
+fn bounded(file: &Path, bound: u64) -> Result<String, Fault> {
+    let refused = |reason: String| Fault::new("ValueError", reason);
+    let text = read_within(file, bound).map_err(|error| refused(error.to_string()))?;
     let decoded = text.to_str().map(str::to_owned);
-    decoded.ok_or_else(|| "it holds a lone surrogate".to_owned())
+    decoded.ok_or_else(|| refused("it holds a lone surrogate".to_owned()))
 }
 
 /// `admitted` is the catalog the declaration reads. For a catalog object whose `records` is a

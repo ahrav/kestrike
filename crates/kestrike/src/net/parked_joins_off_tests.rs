@@ -55,8 +55,12 @@ fn get(scene: &mut Scene<'_, '_>, name: u8) -> Get {
             bytes.extend_from_slice(fragment.bytes());
         }
     }
+    let outcome = scene.clients[1].outcome(id);
+    if outcome.is_some() {
+        assert!(scene.clients[1].retire(id), "a decided GET retires");
+    }
     Get {
-        outcome: scene.clients[1].outcome(id),
+        outcome,
         bytes,
         turns,
     }
