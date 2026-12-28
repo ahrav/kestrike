@@ -252,7 +252,17 @@ before them printed. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
 `network` step with the mappings file kept. A route that leaves a table
 while the read runs is a line the later runs lack, so it fails that
-read; the next reads a table without it. A release reads the host's links as the JSON
+read; the next reads a table without it. On a host with IPv6 a capture
+also reads the kernel's counts of the IPv6 route tables,
+`/proc/net/rt6_stats`, ahead of the first run of its IPv6 program and
+behind each run, and takes a run of that program only where the counts
+stood still across it: a run they moved across is made again, inside
+the six, and a capture that cannot read the counts refuses with `ip` as
+well. A bind reads the proxy neighbor entries of the host the same way,
+as runs of `ip` that must print the same listing twice in a row, and
+the other neighbor entries of the ENI in one run: a proxy entry that is
+added or removed between two runs of that read refuses the bind with
+`neighbors`. A release reads the host's links as the JSON
 `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an

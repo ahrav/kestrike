@@ -137,7 +137,17 @@
 //! reads it. No one change of a table hides a route from both of those
 //! runs, and two listings that agree are no snapshot of a table
 //! (`HostRoutes` states what they can still leave
-//! out). The third program, the address listing, lists no route and no
+//! out). On a host with IPv6 the capture also holds the runs of its IPv6
+//! program to the census of the IPv6 route tables (`route_census`), which
+//! it reads ahead of the first run and behind each run: the kernel begins
+//! a listing of those tables again at the root once the tree changed
+//! between two of its replies and passes over the routes it had counted,
+//! so two runs can each lose a route that stood throughout and agree, and
+//! each such loss has a deletion ahead of it, which the census counts. A
+//! run the census moved across does not count toward the agreement, its
+//! lines still bind the answer, and it costs one further run of the six;
+//! a census that cannot be read refuses with `"ip"`. The third program,
+//! the address listing, lists no route and no
 //! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
@@ -239,13 +249,15 @@ const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 /// standard input, each on a line of its own, which a neighbor read takes
 /// in the closed form of [`listing`]. `-4` holds each listing to the IPv4
 /// entries, and under `-N` the tool prints an entry's protocol as its
-/// number and reads no names file of the host. The two arrays of a read
-/// share the 1 MiB a tool's run may print, entries of addresses no peer
-/// routes through and proxy entries of other devices among them. A
-/// reachable entry with its hardware address takes 69 to 77 bytes of it
-/// by the length of its address, so a table of about 13,600 to 15,000
-/// such entries fits one read and a larger one refuses each bind with
-/// `neighbors`.
+/// number and reads no names file of the host. A neighbor read starts
+/// the program once for each of its two listings, with that listing's
+/// one command, so each array has to itself the 1 MiB a tool's run may
+/// print: the proxy listing with the proxy entries of other devices among
+/// them, and the ordinary listing with the entries of addresses no peer
+/// routes through. A reachable entry with its hardware address takes 69
+/// to 77 bytes by the length of its address, so a table of about 13,600
+/// to 15,000 such entries fits the ordinary listing and a larger one
+/// refuses each bind with `neighbors`.
 const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses, and
@@ -353,9 +365,11 @@ const REQUESTS_AT_ONCE: usize = 1 + 32 + 5;
 /// included.
 pub(crate) const DISCOVERY_LIMIT: Duration = Duration::from_secs(15);
 /// When each round reads the neighbor table again, by time since its
-/// solicitations went out. A round that leaves a hop unresolved ends at the
-/// last offset. A hop that answers before the first offset resolves at
-/// that read.
+/// solicitations went out: the earliest instant of a read's listing of
+/// the ordinary entries. The read's proxy listing runs ahead of that
+/// instant, from the read's start. A round that leaves a hop unresolved
+/// ends at the last offset. A hop that answers before the first offset
+/// resolves at that read.
 /// A hop that never answers is refused after at least 5 s.
 const READS: [Duration; 4] = [
     Duration::from_millis(1),
@@ -377,11 +391,16 @@ const READS: [Duration; 4] = [
 /// is run again until two runs in a row agree and hold each line of the
 /// runs before them: a route that leaves a table while its program runs
 /// is a line the later runs lack, and the read refuses with `"ip"` for
-/// it. The IPv6 listings are settled by
-/// that agreement alone: no count of the IPv6 tables' changes
-/// (`route_census`) is read around the runs, as one is around each
-/// listing of the address table, so two runs that each lost the same
-/// IPv6 route to a change of the tree between two replies agree and pass.
+/// it. A run of the IPv6 program counts toward that agreement only under
+/// a still census of the IPv6 route tables (`route_census`), which the
+/// read takes ahead of the first run and behind each run, as it takes
+/// one around each listing of the address table: two runs that each lost
+/// the same IPv6 route to a change of the tree between two replies
+/// agree, and each stands across a deletion the census counts. The lines
+/// of a run that does not count still bind the answer, and a census that
+/// cannot be read fails the run. The census counts no rule and no IPv4
+/// route: the IPv4 listings and the rule listings of both families are
+/// settled by the agreement alone.
 /// The third program, the address listing, lists no route and no rule: it
 /// is a plain listing run ([`Kernel::start_listing`]), read once, and a
 /// listing beside which `ip` wrote to its standard error fails its run.
@@ -1579,6 +1598,9 @@ impl Host {
         // the end of the one before, until two runs in a row agree and hold
         // each line of the runs before them; the runs of one program share
         // the first run's deadline for their input, output and exit waits.
+        // The IPv6 program's settled run also takes the route census at
+        // its feed, where it is fed a command, and behind each of its
+        // runs, and counts a run only under a still one (`shown_census`).
         // The address listing is a plain listing run, read once.
         // The three finishes follow one another, so the three
         // end within the latest program's deadline, one cleanup bound for
@@ -1878,7 +1900,10 @@ impl Host {
     /// every unresolved hop once and reads the table at `READS` offsets after
     /// its solicitations, stopping once every hop resolves. One read serves
     /// every hop: hops all resolved at the first read take one read, and hops
-    /// resolved at the first read after the solicitations take two.
+    /// resolved at the first read after the solicitations take two. A read
+    /// is two listings (`read_neighbors`): the proxy entries, a settled
+    /// listing run of two runs of `ip` at the least, and the ordinary
+    /// entries, one run.
     ///
     /// Flushing an entry and soliciting change the ENI's neighbor state. A
     /// bind refused before its record writes no driver attribute but can
@@ -1893,7 +1918,8 @@ impl Host {
     /// `Unverifiable("neighbors")` when the calling thread's network
     /// namespace is not the process's or cannot be shown to be, which is
     /// checked once ahead of the first listing, when a listing cannot be
-    /// read, when its
+    /// read, as a proxy listing of which no two runs in a row print the
+    /// same array cannot, when its
     /// output or one entry of either listing, of any address, stands
     /// outside the closed form that `bind/listing.rs` states, as an entry
     /// whose `dst` is no IPv4 address does, or
@@ -1967,17 +1993,32 @@ impl Host {
 }
 
 /// Reads every proxy entry of the network namespace, then every neighbor
-/// entry on `netdev` in
-/// any state (`nud all`), no earlier than `at`, and updates each unresolved
-/// hop of `hops` from its ordinary entries. Both listings come from one
-/// `ip IP_NEIGHBORS` as JSON and are read as members, in the closed form
-/// of [`listing`]: a name that holds a space or spells a word of the tool
-/// is one string of one member. `ip` lists proxy entries only for
-/// `neigh show proxy`, so that listing
-/// runs first in the same batch: a hop with a proxy entry refuses before an
+/// entry on `netdev` in any state (`nud all`), and updates each unresolved
+/// hop of `hops` from its ordinary entries. Each listing comes from an
+/// `ip IP_NEIGHBORS` of its own as JSON and is read as members, in the
+/// closed form of [`listing`]: a name that holds a space or spells a word
+/// of the tool is one string of one member. `ip` lists proxy entries only
+/// for `neigh show proxy`, and that listing is read first, from the
+/// read's start, as a settled listing run
+/// ([`Kernel::start_settled_listing`]): the kernel answers a proxy
+/// listing in several replies once it passes one reply's size, resumes
+/// within a bucket by a count of the entries it has passed and flags no
+/// such listing as interrupted, so an entry that leaves a bucket between
+/// two replies keeps a later one, which stood throughout, out of the
+/// listing. The listing is one array on one line, so the read takes it
+/// only where two runs in a row print the same array and no run before
+/// them printed another: a proxy entry of the namespace, of whatever
+/// device, that one run of the read prints and another lacks refuses the
+/// read, and two runs that each lost the same entry agree. The ordinary
+/// listing is
+/// a plain listing run, fed no earlier than `at` ([`Kernel::list_at`]):
+/// an ordinary entry changes its state while its hop resolves, so two
+/// runs of that listing need not agree, and an entry it leaves out leaves
+/// its hop unresolved. A hop with a proxy entry refuses before an
 /// ordinary entry could resolve it, and a proxy entry that a later read of
 /// the same resolution lists refuses a hop an earlier read resolved. A
-/// proxy entry added behind the resolution's last read is not seen. The
+/// proxy entry added behind a read's proxy listing is not seen by that
+/// read, and one added behind the resolution's last read by none. The
 /// proxy listing is asked by no device: the kernel holds a proxy entry of
 /// no device for every device, and a listing asked by a device leaves it
 /// out. A proxy entry refuses its hop where it names `netdev` or no
@@ -1995,9 +2036,10 @@ impl Host {
 /// two that resolve and the five that do not, with a `lladdr` that is no
 /// MAC, `REACHABLE` or `PERMANENT` with no `lladdr`, or resolved to a MAC
 /// that names no one station. The
-/// whole output is held to the form ahead of any entry's judgment: an
-/// unreadable listing, one `ip` flags as
-/// interrupted among them (the read is a listing run, [`Kernel::list_at`]),
+/// output of both listings is held to the form ahead of any entry's
+/// judgment: an unreadable listing, as one that `ip` flags as interrupted
+/// is, since each is a listing run, and as a proxy listing is whose runs
+/// settled on no array,
 /// an output outside the form, an entry outside its row, an entry of the
 /// proxy listing without the member `proxy`, an address that two entries
 /// of one listing hold, or a `netdev`

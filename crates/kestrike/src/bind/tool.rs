@@ -27,8 +27,8 @@
 //! prints on its standard error, ahead of an exit with status 0, that the
 //! kernel flagged a listing as interrupted, that a dump ended early and
 //! that a reply reached it cut short, and a listing beside any text there
-//! may lack an entry. The kernel flags no listing of routes or of rules,
-//! so a read of one is a settled listing run
+//! may lack an entry. The kernel flags no listing of routes, of rules or
+//! of proxy neighbor entries, so a read of one is a settled listing run
 //! ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)),
 //! which runs the program again until two runs in a row agree and hold
 //! each line of the runs before them. A tool past either bound is killed, then awaited for
