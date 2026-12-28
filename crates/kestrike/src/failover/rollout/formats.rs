@@ -29,6 +29,8 @@
 //! declared ceiling takes a new version, and a lower window ceiling keeps its version. A generation wait that no
 //! longer outlasts a version's ceiling leaves that version out of the reads, and for the build's own version that
 //! takes a new version at a lower ceiling.
+//!
+//! [`Family::SuffixBound`] identifies the build-specific limit on the suffix a tenure records above a settled cut.
 
 use crate::failover::rollout::grade;
 use crate::failover::{
@@ -90,6 +92,9 @@ pub enum Family {
     GenerationWait,
     /// The run form of a suffix log, which bounds the blocks one write command of the log carries.
     SuffixRun,
+    /// The limit on the suffix a tenure records above a settled cut. A warm start charges replay of that suffix
+    /// (HOST-RULES).
+    SuffixBound,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
@@ -111,7 +116,7 @@ const _: () = assert!(
 );
 
 impl Family {
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 26;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -140,6 +145,7 @@ impl Family {
         Self::WaveGrade,
         Self::GenerationWait,
         Self::SuffixRun,
+        Self::SuffixBound,
     ];
 
     /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
@@ -178,6 +184,7 @@ impl Family {
             wave_grade,
             generation_wait,
             suffix_run,
+            suffix_bound,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -205,6 +212,7 @@ impl Family {
             Self::WaveGrade => wave_grade,
             Self::GenerationWait => generation_wait,
             Self::SuffixRun => suffix_run,
+            Self::SuffixBound => suffix_bound,
         }
     }
 }
@@ -385,6 +393,13 @@ impl FormatSet {
             Family::SuffixRun => Versions {
                 reads: AttachShape::RUN_FORMS_READ,
                 writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_WRITTEN),
+            },
+            Family::SuffixBound => Versions {
+                reads: crate::storage::SUFFIX_BOUNDS_CHARGED,
+                writes: (
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                ),
             },
         }))
     }
