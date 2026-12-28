@@ -193,10 +193,7 @@ fn a_bounded_owner_on_the_boot_clock_has_a_further_report_certified_and_serves()
     assert_eq!(volume.authority_state(), State::Serving);
     let stated = serving_member().expect("the looks judged a Report window");
     assert_eq!(stated["clock"], "boottime");
-    assert!(
-        stated["reports"]["ended"].as_u64() >= Some(1),
-        "{stated}"
-    );
+    assert!(stated["reports"]["ended"].as_u64() >= Some(1), "{stated}");
     assert_eq!(stated["reports"]["given_up"], 0, "{stated}");
 }
 
