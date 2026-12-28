@@ -42,6 +42,8 @@ A refusal prints one word, the unit's serial and the reason:
   unlike         a form other than 1; another kind, workload digest or drive span than FILE's; phases other
                  than the five or the first three; units that differ in phases, class, seed, tools digest,
                  shape, clock, compare or journal
+  serving        for the kind ebs alone, a record whose serving is absent or null: that owner's serving clock
+                 stood still, and it sent no Report behind its attach gate
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one
                  of fewer compared than hit bytes without edges or of another saturation than the samples'
   judge          a samples file of another digest, run or seed than its record's; one of five phases that

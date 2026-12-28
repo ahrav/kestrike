@@ -28,6 +28,7 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GENERATOR: &str = "{\"pattern_bytes\":67108864,\"pattern_us\":2660739,\"hit_bytes\":6303744,\"compared_bytes\":6305472,\"span_us\":1000000,\"share_ppm\":249999}";
 const FIVE: &str = "[\"load\",\"steady\",\"saturation\",\"restart\",\"refill\"]";
 const DRAINED: &str = "{\"load\":{\"hit\":0,\"other\":0},\"steady\":{\"hit\":0,\"other\":7},\"saturation\":{\"hit\":0,\"other\":0},\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}}";
+const SERVING: &str = "{\"clock\":\"boottime\",\"period_us\":100000,\"deadline_us\":1000000,\"reports\":{\"sent\":12,\"ended\":11,\"given_up\":1},\"answer_us\":{\"p99\":930,\"max\":null},\"start_gap_us_max\":100400}";
 const FIRST: &str = "vol0a1";
 const SECOND: &str = "vol0b2";
 const THIRD: &str = "vol0c3";
@@ -149,6 +150,7 @@ impl Unit {
             ("journal", quoted("closed")),
             ("phases", FIVE.to_owned()),
         ];
+        let serving = (kind == "ebs").then(|| ("serving", SERVING.to_owned()));
         let identity = [
             ("bytes", "1073741824".to_owned()),
             ("serial", quoted(serial)),
@@ -157,7 +159,12 @@ impl Unit {
         Unit {
             dir: root.join(serial),
             named: serial.to_owned(),
-            record: run.clone().into_iter().chain(record).collect(),
+            record: run
+                .clone()
+                .into_iter()
+                .chain(record)
+                .chain(serving)
+                .collect(),
             identity: run.into_iter().chain(identity).collect(),
             samples,
         }
@@ -633,6 +640,12 @@ missing | cell-record | seed | 7 | no seed of the workload file as the member se
 missing | cell-record | cpus | null | no object as the member cpus
 missing | cell-record | cpus | {"owner":"2","recovery":3} | no whole number as the member owner
 missing | cell-record | cpus | {"owner":4294967296,"recovery":3} | no owner of 32 bits as the member cpus
+missing | cell-record | serving | true | no object as the member serving
+missing | cell-record | serving | {} | serving lacks the member clock
+missing | cell-record | serving | "clock":"scripted" for "clock":"boottime" | serving reads clock "scripted" and not "boottime"
+missing | cell-record | serving | "period_us":null for "period_us":100000 | as the member period_us
+missing | cell-record | serving | "sent":"12" for "sent":12 | serving reports holds no whole number as the member sent
+missing | cell-record | serving | "late":1 for "given_up":1 | serving reports lacks the member given_up
 unlike | cell-record | form | 2 | cell-record reads form 2
 unlike | cell-record | kind | "nvme" | cell-record reads kind "nvme"
 unlike | cell-record | workload_sha256 | "55" | cell-record reads workload_sha256 "55"
@@ -689,6 +702,7 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
             ("shape", Some((to, from))) => changed(SHAPE, from, to),
             ("generator", Some((to, from))) => changed(GENERATOR, from, to),
             ("gets_reported_from_draining", Some((to, from))) => changed(DRAINED, from, to),
+            ("serving", Some((to, from))) => changed(SERVING, from, to),
             _ => value.to_owned(),
         };
         refused(word, FIRST, reason, |case| {
@@ -1252,6 +1266,31 @@ fn a_volume_id_reads_alike_with_and_without_its_hyphen_for_a_volume_kind_alone()
     assert_eq!((code, err.as_str()), (Some(0), ""));
     for (path, serial) in [("owners.0.serial", FIRST), ("owners.1.serial", "vol-0a1")] {
         assert_eq!(*at(&record, path), Value::Text(serial.to_owned()));
+    }
+}
+
+#[test]
+fn a_record_of_the_kind_ebs_without_its_serving_clock_is_refused_and_one_of_nvme_or_hdd_is_not() {
+    let still = "cell-record states no serving, so its owner served under a clock that stood still";
+    refused("serving", SECOND, still, |case| {
+        case.units[1].record.retain(|(key, _)| *key != "serving");
+    });
+    refused("serving", FIRST, still, |case| {
+        set(&mut case.units[0].record, "serving", "null");
+    });
+    refused("serving", SECOND, still, |case| {
+        case.units.iter_mut().for_each(short);
+        case.units[1].record.retain(|(key, _)| *key != "serving");
+    });
+    for kind in ["nvme", "hdd"] {
+        let mut case = Case::of(kind);
+        for unit in &case.units {
+            assert!(unit.record.iter().all(|(key, _)| *key != "serving"));
+        }
+        case.write();
+        let (code, lines, err, _) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{kind}");
+        assert_eq!(lines.lines().count(), 20, "{kind}");
     }
 }
 
