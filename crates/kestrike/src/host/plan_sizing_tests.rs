@@ -204,7 +204,8 @@ impl Page {
             let row = line.trim().trim_matches('|');
             row.split('|').map(|cell| cell.trim().to_owned()).collect()
         };
-        let mut rows = (self.raw.lines()).filter(|line| line.starts_with("| "));
+        let first = (self.raw.lines()).skip_while(|line| !line.starts_with("| Volume "));
+        let mut rows = first.take_while(|line| line.starts_with("| "));
         let header = cells(rows.next().expect("the table's header"));
         assert_eq!(header[..2], ["Volume", "Most `keys_max`"]);
         let objects: Vec<u64> = header[2..].iter().flat_map(|cell| numbers(cell)).collect();
@@ -1234,6 +1235,192 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(journal)
     ));
     page.states("up to 4 in a load on either device");
+
+    page.states("So set `host_roles_max` no higher than each of the five allows on the host:");
+    page.states(
+        "In commands a second an owner asks its hits, at most twice its changes, and a pass's own commands in the \
+         seconds of a checkpoint pass.",
+    );
+    page.states(&format!(
+        "a pass's unit writes and read-backs, which the recovery share admits at {} MiB a second together",
+        share.bytes >> 20
+    ));
+    page.states("An owner asks its volume its hits a second, at most twice its changes and a pass's commands");
+
+    let ends = delta - margin;
+    let pass_s = plan.capture.time_ceiling_ns / 1_000_000_000;
+    let checkpoints = u64::from(example.layout.slots);
+    let (spent, unspent) = (checkpoints * pass_s, (checkpoints + 1) * pass_s);
+    page.states(&format!(
+        "**The changes that end a tenure:** {}, one for each delta block ahead of the roll's {margin}, where each \
+         change takes a block of its own.",
+        grouped(ends)
+    ));
+    page.states(&format!(
+        "**The slots' end:** {spent} s behind the open of a tenure that spends a slot on a pass at its open, and \
+         {unspent} s behind a warm start that spends none."
+    ));
+    page.states(&format!(
+        "**The read of a warm start:** one command for each {} units of the checkpoint slot, at {UNIT_ENTRIES} \
+         residents a unit, and up to {commands} commands more for the delta blocks, two outstanding",
+        long / unit
+    ));
+    page.states(&format!(
+        "**The supervisor's wait:** none behind a tenure of {least_s} seconds or longer, and {wait_s} second behind \
+         a shorter one, which an owner of more than {} changes a second has.",
+        ends / least_s
+    ));
+    page.states(&format!(
+        "or the slots' end where that comes first: under {} changes a second behind a pass at the open.",
+        tenths(ends, spent)
+    ));
+    page.states(
+        "3. So the share of the time with no answer is the wait and the read over the tenure, the wait and the \
+         read together.",
+    );
+    page.states("4. It refuses no change while two checkpoint passes fit in its tenure");
+
+    let (session, feature) = ((50_000_000_u64, 5_000_u64), (400_000_000_u64, 2_000_u64));
+    let small = most_keys(16 * GIB, 4096);
+    let rests = [2_048, 200].map(|object| sized(16 * GIB, small, object).rest);
+    assert_eq!(rests, [small; 2], "the keys bind for both object sizes");
+    let by_keys = |(objects, _): (u64, u64)| objects.div_ceil(small);
+    page.states(&format!(
+        "A session store of {} objects of {} bytes takes {} changes a second, and a feature store of {} objects of \
+         200 bytes takes {}. By their keys they take {} and {} owners on volumes of 16 GiB.",
+        grouped(session.0),
+        grouped(2_048),
+        grouped(session.1),
+        grouped(feature.0),
+        grouped(feature.1),
+        by_keys(session),
+        by_keys(feature)
+    ));
+    let us = 1_000_000_u64;
+    let owner = |(objects, changes): (u64, u64), owners: u64| {
+        let tenure = (ends * owners * us / changes).min(spent * us);
+        assert!(pass_s * changes > margin * owners, "a pass at the open");
+        assert!(tenure >= least_s * us, "no wait of the supervisor's");
+        let residents = objects.div_ceil(owners);
+        (residents, tenure, read(residents).1)
+    };
+    let dark = |tenure: u64, commands: u64, answer_us: u64| {
+        let read = commands * answer_us / 2;
+        (read * 100, tenure + read)
+    };
+    let line = |workload: (u64, u64), owners: u64| {
+        let (residents, tenure, commands) = owner(workload, owners);
+        let (fast, slow) = (
+            dark(tenure, commands, 1_000),
+            dark(tenure, commands, 10_000),
+        );
+        format!(
+            "| {owners} | {} | {} | {} | {} | {commands} | {} | {} |",
+            grouped(residents),
+            tenths(workload.1, owners),
+            tenths(tenure, us),
+            tenths(3_600 * us, tenure + commands * 1_000 / 2),
+            hundredths(fast.0, fast.1),
+            hundredths(slow.0, slow.1)
+        )
+    };
+    for owners in [by_keys(session), 44, 56, 70, 100] {
+        page.states(&line(session, owners));
+    }
+    for owners in [by_keys(feature), 300, 438] {
+        page.states(&line(feature, owners));
+    }
+    let least = |workload: (u64, u64), answer_us: u64| {
+        let under = |owners: &u64| {
+            let (_, tenure, commands) = owner(workload, *owners);
+            let (read, whole) = dark(tenure, commands, answer_us);
+            read <= whole
+        };
+        (by_keys(workload)..)
+            .find(under)
+            .expect("a count of owners")
+    };
+    assert_eq!(
+        (least(session, 1_000), least(feature, 1_000)),
+        (by_keys(session), by_keys(feature))
+    );
+    page.states(&format!(
+        "Where the device answers in 1 ms the count by keys answers nothing for under 1 in 100 of the time on both \
+         workloads. Where it takes 10 ms a share under 1 in 100 takes {} owners for the session store and {} for \
+         the feature store.",
+        least(session, 10_000),
+        least(feature, 10_000)
+    ));
+    let (ran, slot) = (773_u64, owner(session, by_keys(session)).2);
+    assert!(
+        slot < ran && ran <= slot + commands,
+        "the slot's commands and the delta blocks'"
+    );
+    assert!(
+        (94_000..=97_000).contains(&(ran * 250 / 2))
+            && (380_000..=390_000).contains(&(ran * 1_000 / 2))
+    );
+    assert!(357 > ends / least_s && 45_790 < least_s * 1_000);
+    page.states(
+        "On a device that holds each command 0.25 ms the session store's owner of 28 ended each tenure at 91.58 s \
+         and read 0.094 to 0.097 s at its restart, in 773 commands with the delta blocks' among them, and 0.388 s \
+         at 1 ms a command. Its owner of 44 read 0.060 s and its owner of 70 0.039 to 0.042 s. The feature store's \
+         owner of 219 ended each tenure at 240.06 s behind 2,193 changes and read 0.089 s, and 0.357 s at 1 ms a \
+         command. No row refused a change. At 357 changes a second the owner of 28 refused none in six tenures of \
+         45.79 s, each of which has the supervisor's second behind it by the rule above. In one tenure at 1,667 \
+         changes a second it refused 4,297 of 20,684.",
+    );
+    page.states(&format!(
+        "needs room for the new keys of one tenure beside the objects that live at once: {} keys, or its new keys \
+         of the slots' end.",
+        grouped(ends)
+    ));
+    page.states(
+        "in the runs a tenure of a full owner evicted 4,565 residents while 8,832 stood expired.",
+    );
+
+    let (whole, quarters) = (units(430, full as usize, 1024), units(430, 6_401, 1024));
+    let (count, bytes, writes, _) = row(430, full as usize);
+    assert!(count <= coverage_ceiling() && writes == whole);
+    page.states(&format!(
+        "A shard whose 430 pages are full, {} entries each and {} in all, takes {} MB and {} write units a start.",
+        grouped(full),
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes)
+    ));
+    let rent = |start: u64| (owners * start + spent / 2) / spent;
+    let quota = 40_000_u64;
+    page.states(&format!(
+        "so `N` owners whose tenures last `T` seconds ask the table `N x U / T` write units a second for their \
+         starts, where `U` is the write units of one start: {} on 430 full pages and {} at three quarters. For the \
+         {owners} owners at the slots' end of {spent} s that is {} write units a second on full pages and {} at \
+         three quarters, beside the writes of their changes. The provider's default quota for one table is {} \
+         write units a second, by its quotas page as read on 28 December 2026, and it is adjustable: it carries \
+         the starts of {} such owners on full pages and of {} at three quarters.",
+        grouped(whole),
+        grouped(quarters),
+        grouped(rent(whole)),
+        grouped(rent(quarters)),
+        grouped(quota),
+        quota * spent / whole,
+        quota * spent / quarters
+    ));
+    let sparse = (3 * (coverage_ceiling() / 2_400) / 4) as usize;
+    let prices = [6_401, 2_688, sparse].map(|entries| units(1, entries, 1024));
+    let deletes = session.1 / 2;
+    page.states(&format!(
+        "at three quarters of its entries a page write costs {} write units on 430 pages, {} on 1,024 pages and {} \
+         on 2,400 pages. Where each delete takes a page write of its own, the {} deletes a second of the first \
+         projection cost {}, {} and {} write units a second on those shapes.",
+        prices[0],
+        prices[1],
+        prices[2],
+        grouped(deletes),
+        grouped(deletes * prices[0]),
+        grouped(deletes * prices[1]),
+        grouped(deletes * prices[2])
+    ));
 
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
