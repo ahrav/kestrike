@@ -25,7 +25,7 @@ use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
 use super::block::{Block, Tag};
 use super::commands::pending;
-use super::desk::{Armed, Shared};
+use super::desk::{Armed, Shared, TURNS};
 use super::disk::{Kept, Recorder};
 use super::form::{EXTENTS, Form, UNIT};
 use super::form_tests::accepted;
@@ -1380,13 +1380,22 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
         let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
         let (dir, exercise) = (cycle.dir(), &cycle.exercise);
         let record = dir.join("cell-pending.1");
+        let failed = &*Box::leak(Box::new(AtomicBool::new(false)));
+        let device: Device = Box::new(|_| {
+            let unconfirmed = TURNS
+                .with_borrow(|desk| desk.as_ref().is_some_and(|desk| desk.borrow().unconfirmed));
+            failed.fetch_or(unconfirmed, Ordering::AcqRel);
+        });
         let commands = |_: &AtomicBool| {
             assert_eq!(fill(exercise, &OWN), (0, String::new()));
             if first {
                 std::fs::create_dir(&record).unwrap();
                 let (open, _) = opening(dir, 1, &exercise.base).unwrap().unwrap();
                 asks_as(dir, 1, open.session.unwrap());
-                std::thread::sleep(Duration::from_millis(200));
+                let begun = std::time::Instant::now();
+                while !failed.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 std::fs::remove_dir(&record).unwrap();
                 return 1;
             }
@@ -1397,7 +1406,7 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             exit
         };
         let rigs = (&mut rig, &mut doubled);
-        let (tenured, _, _) = tenure_over(&cycle, rigs, (1, &OWN), untouched(), commands);
+        let (tenured, _, _) = tenure_over(&cycle, rigs, (1, &OWN), device, commands);
         assert_eq!(
             (&tenured.stopped, tenured.ended.as_deref()),
             (&Stopped::Clean, Some("takeover-record")),

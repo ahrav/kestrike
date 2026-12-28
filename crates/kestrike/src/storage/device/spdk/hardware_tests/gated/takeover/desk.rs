@@ -35,7 +35,7 @@ pub(super) type Shared = Rc<RefCell<Desk>>;
 
 thread_local! {
     /// The desk of the armed tenure that runs on this thread. It holds nothing unless [`turning`] installed one.
-    static TURNS: RefCell<Option<Shared>> = const { RefCell::new(None) };
+    pub(super) static TURNS: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
 /// `Turning` removes its thread's desk at its drop, on return and on unwind.
