@@ -1,16 +1,22 @@
 //! These tests check what the successor serves after a partial overwrite of [`OLD`]'s extent by a fill for the same key.
 
+use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of, with_c,
 };
+use crate::storage::device::sim::{Captured, SimControl};
+use crate::storage::device::{DeviceRange, Operation, PoolKind};
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
-use crate::storage::record::{Crc32c, RecordIdentity, RecordLayout};
+use crate::storage::record::{
+    Crc32c, ExpectedHeader, ExtentPosition, RecordIdentity, RecordLayout, verify_header,
+};
 use crate::storage::store_tests::client;
 use crate::storage::volume_fixture::{BUFFER, identity_bytes, read_back};
 use crate::storage::warm_sim::{
-    CAPS, append_suffix, attach_successor, block_unit, object_key, prefix, removal_of, shard_store,
-    storage, tenure_a_with, tick,
+    CAPS, append_suffix, attach_successor, block_unit, layout as records_layout, object_key,
+    prefix, removal_of, shard_store, storage, tenure_a_with, tick,
 };
 use crate::storage::{
     ExtentLocator, IO_UNIT, MetadataOutcome, ReadStatus, Readiness, ServingAuthority,
@@ -37,6 +43,7 @@ enum Part {
     HeaderUnit,
     Payload,
     FirstPayload,
+    Published,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +69,32 @@ struct Seen {
     stranger_missing: bool,
     later: Vec<u8>,
     layout: RecordLayout,
+    open_reads: Vec<std::ops::Range<u64>>,
+    served_reads: Vec<std::ops::Range<u64>>,
+    planted_unit: std::ops::Range<u64>,
+    strayed: bool,
+    planted_unit_verifies: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    Warm,
+    WarmWithAStrayRead,
+    Cold,
+}
+
+fn store_naming_no_checkpoint() -> crate::storage::store::sim::Shared {
+    restart_tests::store(
+        ShardRecord {
+            standby: Some(c_host()),
+            checkpoint: None,
+            ..restart_tests::shard_record(4)
+        },
+        VolumeRecord {
+            layout: records_layout(),
+            ..with_c()
+        },
+    )
 }
 
 struct Capped;
@@ -142,9 +175,16 @@ fn later_payload(layout: &RecordLayout, old: &[u8], body: Body, page: &[u8]) -> 
 }
 
 fn recovered(removal: bool, part: Part, body: Body) -> Seen {
+    opened(Road::Warm, removal, part, body)
+}
+
+fn opened(road: Road, removal: bool, part: Part, body: Body) -> Seen {
     let _capped = Capped::hold();
     let a = tenure_a_with(COUNT, content);
-    let records = shard_store(a.named, false);
+    let records = match road {
+        Road::Warm | Road::WarmWithAStrayRead => shard_store(a.named, false),
+        Road::Cold => store_naming_no_checkpoint(),
+    };
     let entry = (a.entries.iter())
         .find(|entry| entry.key == object_key(OLD))
         .expect("the capture holds the old entry")
@@ -165,6 +205,34 @@ fn recovered(removal: bool, part: Part, body: Body) -> Seen {
         &[STRANGER; 40],
     );
     let later = later_payload(&layout, &old, body, &page[..IO_UNIT]);
+    let (a, records, entry) = match part {
+        Part::Published => {
+            let carried = later.clone();
+            let carrying = tenure_a_with(COUNT, move |n| match n {
+                OLD => carried.clone(),
+                _ => content(n),
+            });
+            let published = (carrying.entries.iter())
+                .find(|entry| entry.key == object_key(OLD))
+                .expect("the capture holds the carrying entry")
+                .clone();
+            assert_eq!(
+                (
+                    published.allocation,
+                    published.session,
+                    published.extents[0]
+                ),
+                (entry.allocation, entry.session, entry.extents[0]),
+                "premise: the tenure that publishes the carrying object gives it the allocation, the session and the extent the planted page was built under"
+            );
+            let records = match road {
+                Road::Warm | Road::WarmWithAStrayRead => shard_store(carrying.named, false),
+                Road::Cold => records,
+            };
+            (carrying, records, published)
+        }
+        _ => (a, records, entry),
+    };
     let identity = RecordIdentity {
         key: entry.key,
         allocation: entry.allocation + 1,
@@ -174,7 +242,7 @@ fn recovered(removal: bool, part: Part, body: Body) -> Seen {
     let record = identity_bytes(&storage, &identity, &later[..4], &later[4..]);
     let unit = layout.header_bytes().next_multiple_of(IO_UNIT);
     let landed = match part {
-        Part::Nothing => 0..0,
+        Part::Nothing | Part::Published => 0..0,
         Part::HeaderUnit => 0..unit,
         Part::Payload => unit..record.len(),
         Part::FirstPayload => unit..COMMAND,
@@ -205,9 +273,18 @@ fn recovered(removal: bool, part: Part, body: Body) -> Seen {
     let buffers = arena_with(4, 9);
     let (mut volume, control, _) = attach_successor(&storage, &buffers, &a.media, authority, own);
     PARK.with(|park| park.set(true));
+    let planted = DeviceRange::new((at + unit) as u64, IO_UNIT as u32)
+        .expect("the planted unit is one unit of the device");
+    let mut strayed = false;
     for _ in 0..128 {
         if !volume.readiness().initializing() {
             break;
+        }
+        if road == Road::WarmWithAStrayRead && !strayed {
+            let buffer = buffers
+                .acquire(PoolKind::ReadResponse)
+                .expect("a free read buffer");
+            strayed = volume.table.submit_read(buffer, planted).is_ok();
         }
         tick(&mut volume, &control);
     }
@@ -217,6 +294,29 @@ fn recovered(removal: bool, part: Part, body: Body) -> Seen {
             began => began == Ok(Readiness::Live),
         };
     let installed = volume.recovery_report().warm.installed;
+    let open_reads = reads_of(&control);
+    let planted_unit_verifies = {
+        let media = a.media.borrow();
+        let bytes = &media[at + unit..at + unit + IO_UNIT];
+        let expected = ExpectedHeader {
+            identity: stranger,
+            reader: entry.session,
+            position: ExtentPosition::FIRST,
+            len_units: 1,
+            lengths: None,
+        };
+        let crc = Crc32c::detect();
+        let strange = storage.record.layout(4, 40);
+        let header = strange.header_bytes();
+        verify_header(crc, &storage.record, bytes, &expected).is_ok_and(|verified| {
+            (0..strange.chunk_count()).all(|index| {
+                strange.chunk(index).is_some_and(|chunk| {
+                    let chunk = header + chunk.start as usize..header + chunk.end as usize;
+                    verified.verify_chunk(crc, index, &bytes[chunk]) == Ok(())
+                })
+            })
+        })
+    };
     let (mut seen, mut exact, mut stranger_missing) = (Old::Missing, Vec::new(), false);
     if live {
         let mut reader = storage.register().expect("a registration");
@@ -240,6 +340,7 @@ fn recovered(removal: bool, part: Part, body: Body) -> Seen {
         stranger_missing = stranger == Err(LookupError::Missing);
     }
     PARK.with(|park| park.set(false));
+    let served_reads = reads_of(&control).split_off(open_reads.len());
     Seen {
         live,
         installed,
@@ -248,7 +349,30 @@ fn recovered(removal: bool, part: Part, body: Body) -> Seen {
         stranger_missing,
         later,
         layout,
+        open_reads,
+        served_reads,
+        planted_unit: planted.start()..planted.end(),
+        strayed,
+        planted_unit_verifies,
     }
+}
+
+fn reads_of(control: &SimControl) -> Vec<std::ops::Range<u64>> {
+    let capture = control.capture();
+    assert!(
+        !capture.overflow,
+        "premise: the device captured every command it accepted"
+    );
+    (capture.events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some(device.start()..device.end()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn others() -> Vec<u8> {
@@ -357,4 +481,144 @@ fn a_payload_unit_that_holds_a_record_s_first_page_gives_the_recovery_no_entry()
             (_, other) => panic!("removal {removal}: {other:?}"),
         }
     }
+}
+
+fn reads_past_the_metadata_prefix(reads: &[std::ops::Range<u64>]) -> Vec<std::ops::Range<u64>> {
+    let payload_area = prefix() * IO_UNIT as u64;
+    (reads.iter())
+        .filter(|read| read.end > payload_area)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_warm_takeover_over_a_payload_unit_that_verifies_as_a_record_s_first_page_sends_no_read_into_the_payload_area()
+ {
+    for removal in [true, false] {
+        let seen = opened(Road::Warm, removal, Part::FirstPayload, Body::FirstPage);
+        assert!(
+            seen.planted_unit_verifies,
+            "premise: removal {removal}: the planted unit, read off the media, verifies as a whole record of the stranger's key, header and every chunk"
+        );
+        assert_eq!(
+            (seen.live, seen.installed, seen.stranger_missing),
+            (true, u64::from(COUNT) - u64::from(removal), true),
+            "removal {removal}: the residents are the checkpoint's entries less the suffix's removal, and the stranger's key is none of them"
+        );
+        assert!(
+            !seen.open_reads.is_empty(),
+            "premise: removal {removal}: the load read its checkpoint from the device"
+        );
+        assert_eq!(
+            reads_past_the_metadata_prefix(&seen.open_reads),
+            Vec::new(),
+            "removal {removal}: each of the open's {} read commands ends inside the metadata prefix",
+            seen.open_reads.len()
+        );
+    }
+}
+
+#[test]
+fn a_cold_open_over_a_payload_unit_that_verifies_as_a_record_s_first_page_starts_empty_and_sends_no_read_into_the_payload_area()
+ {
+    let seen = opened(Road::Cold, false, Part::FirstPayload, Body::FirstPage);
+    assert!(
+        seen.planted_unit_verifies,
+        "premise: the planted unit, read off the media behind the open, verifies as a whole record of the stranger's key"
+    );
+    assert_eq!(
+        (
+            seen.live,
+            seen.installed,
+            &seen.old,
+            &seen.exact,
+            seen.stranger_missing
+        ),
+        (true, 0, &Old::Missing, &Vec::new(), true),
+        "a cold open installs no entry: the old key, every other key of the earlier tenure and the stranger's key are missing"
+    );
+    assert!(
+        !seen.open_reads.is_empty(),
+        "premise: the cold open read its root slots from the device"
+    );
+    assert_eq!(
+        reads_past_the_metadata_prefix(&seen.open_reads),
+        Vec::new(),
+        "each of the cold open's {} read commands ends inside the metadata prefix",
+        seen.open_reads.len()
+    );
+}
+
+#[test]
+fn one_read_of_the_planted_unit_sent_during_the_open_is_the_one_read_the_range_judge_reports() {
+    let quiet = opened(Road::Warm, false, Part::FirstPayload, Body::FirstPage);
+    let seen = opened(
+        Road::WarmWithAStrayRead,
+        false,
+        Part::FirstPayload,
+        Body::FirstPage,
+    );
+    assert!(
+        seen.strayed && seen.live,
+        "premise: the device accepted the case's own read while the volume was still opening"
+    );
+    let reported = reads_past_the_metadata_prefix(&seen.open_reads);
+    assert_eq!(
+        (reported.len(), seen.open_reads.len()),
+        (1, quiet.open_reads.len() + 1),
+        "the judge reports the one read above the prefix among the open's own: {reported:?}"
+    );
+    assert_eq!(
+        (reported[0].end - reported[0].start) as usize,
+        IO_UNIT,
+        "the reported read is the one unit the case read"
+    );
+    assert_eq!(
+        (seen.installed, seen.stranger_missing),
+        (u64::from(COUNT), true),
+        "the read gives the recovery no entry for the stranger's key"
+    );
+}
+
+#[test]
+fn a_published_object_whose_payload_unit_verifies_as_a_record_s_first_page_is_restored_alone_and_read_whole()
+ {
+    let old = content(OLD);
+    let seen = opened(Road::Warm, false, Part::Published, Body::FirstPage);
+    assert!(
+        seen.planted_unit_verifies && seen.later != old,
+        "premise: the published object's second unit, read off the media, verifies as a whole record of the stranger's key"
+    );
+    assert_eq!(
+        (
+            seen.live,
+            seen.installed,
+            &seen.exact,
+            seen.stranger_missing
+        ),
+        (true, u64::from(COUNT), &others(), true),
+        "the residents are the checkpoint's entries, and the stranger's key is none of them"
+    );
+    assert!(
+        !seen.open_reads.is_empty(),
+        "premise: the load read its checkpoint from the device"
+    );
+    assert_eq!(
+        reads_past_the_metadata_prefix(&seen.open_reads),
+        Vec::new(),
+        "each of the open's {} read commands ends inside the metadata prefix",
+        seen.open_reads.len()
+    );
+    assert_eq!(
+        seen.old,
+        Old::Read(ReadStatus::Complete, seen.later.clone()),
+        "a GET of the carrying object returns its own bytes, the planted page among them"
+    );
+    let planted = &seen.planted_unit;
+    assert!(
+        (seen.served_reads.iter())
+            .any(|read| read.start <= planted.start && planted.end <= read.end),
+        "a read that covers the planted unit comes behind the open, with the GET: {:?}",
+        seen.served_reads
+    );
 }
