@@ -184,7 +184,8 @@ fn answered(query: &Query, child: io::Result<Child>) -> Result<Vec<String>, Stri
 /// output, where the answer stands inside the table's form, and otherwise a refusal that names the query
 /// and the first row the answer does not meet. `code` is the process's exit status, `None` where a signal
 /// ended it, and `said` what it wrote to standard error, which stands behind the refusal of a status
-/// other than 0, on the refusal's one line. The bound is judged first, on the answer and, for a process
+/// other than 0, on the refusal's one line. The bound is judged first, on the answer of a query whose
+/// answer is read and, for a process
 /// that did not exit 0, on what it wrote to standard error: a process that a closed pipe ended wrote
 /// more than the bound to that stream, and its refusal names the stream in the place of the signal.
 pub fn checked(
@@ -194,7 +195,7 @@ pub fn checked(
     printed: &[u8],
 ) -> Result<Vec<String>, String> {
     let refused = |row: &str, what: &str| Err(refusal(query.words, row, what));
-    if printed.len() > ANSWER_BYTES_MAX {
+    if query.holds != Holds::Status && printed.len() > ANSWER_BYTES_MAX {
         let what = std::format!("answered more than {ANSWER_BYTES_MAX} bytes");
         return refused("A2", &what);
     }

@@ -153,7 +153,8 @@ fn an_answer_gives_its_words_inside_the_table_s_form_and_is_refused_outside_it_b
 /// 0 is refused by that status whatever it answered, with what it wrote to standard error on the
 /// refusal's one line, and with nothing behind the row where it wrote nothing; one that a signal
 /// ended is refused as such. The lane's `--exists` query answers by its status alone: at status 0
-/// it gives no word whatever the process printed, and at another status its refusal. An answer
+/// it gives no word whatever the process printed, a text above the bound among it, and at another
+/// status its refusal by that status. An answer
 /// of the bound's bytes gives its word, and one of a byte more is refused by the bound, also
 /// where the process did not exit 0, as a process ends that the closed pipe stopped. Standard
 /// error has the same bound: a process that wrote a byte more to it and did not exit 0 is refused
@@ -195,6 +196,11 @@ fn a_failed_query_and_an_answer_above_the_bound_are_refused_ahead_of_the_answer_
     let above = refusal(FLAGS, "answered more than 65536 bytes", "A2");
     assert_eq!(checked(FLAGS, Some(0), b"", &long), Err(above.clone()));
     assert_eq!(checked(FLAGS, None, b"", &long), Err(above));
+    assert_eq!(checked(exists, Some(0), b"", &long), Ok(words(&[])));
+    assert_eq!(
+        checked(exists, Some(1), b"gone\n", &long),
+        Err(refusal(exists, "ended with status 1", "A1") + ": gone")
+    );
     let loud = std::vec![b'e'; ANSWER_BYTES_MAX + 1];
     let closed = refusal(
         PREFIX,
