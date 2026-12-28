@@ -2929,8 +2929,10 @@ impl<N: Native> SpdkDisk<'_, N> {
 /// makes no poll, and `$answer` its result behind each poll, an expression over the result ahead of that poll,
 /// bound to `$taken`, and the poll's own result, bound to `$rc`.
 ///
-/// The body is a macro and no function generic over the poll: the ordinary pick then compiles to the
-/// instructions it had before the second pick existed.
+/// The body is a macro and no function generic over the poll. In a release build that holds the ordinary pick
+/// alone, it compiles to the instructions it had before the second pick existed. In one that holds both picks
+/// the compiler keeps `submit_held`, which both call, as a function of its own, and the ordinary pick calls it
+/// where it held that function's body inline.
 macro_rules! pick_through {
     ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$taken:ident, $rc:ident| $answer:expr) => {{
         $disk.drained = false;
