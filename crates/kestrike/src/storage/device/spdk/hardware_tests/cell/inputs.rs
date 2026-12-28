@@ -393,7 +393,7 @@ The compare of a get reads, for every get, the first 64 bytes and the last 64 by
 against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
 and for about one get in 64, each drawn from the seed and the get's number in its phase's loop, every byte. The key, the
 split and the length that the read completes with are held to the asked ones, and the version to the one of
-the read's first chunk, under either word,
+the read's first chunk and to the get's own, under either word,
 and the product verifies each byte it hands off against its own checksums under either word. The edges
 compare does not read the bytes between a get's first and last 64 on the other gets: a read that hands off
 other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
@@ -414,7 +414,7 @@ the variable is unset. Another word, an empty one included, is refused at the in
 the run is load, steady and saturation: it stops its tenure behind the saturation's closing line with the
 clean stop, releases the volume, and runs no second zeroing, no restart and no refill; the step gate asks
 three words and ends behind the third; and no judge starts, which takes a file of five phases: beside no end
-of exit 1 the command ends with exit 0, no MEASURE line, its BUSY line and a RECORD whose measures is 0 and
+of exit 1 the command ends with exit 0, no MEASURE line, its BUSY and FILL-BUSY lines and a RECORD whose measures is 0 and
 whose verdict is none. A run of three phases in which a get ended mismatched ends with exit 1, and RECORD
 states under judge the count of those gets. Such a run leaves the owner file of its clean stop in the state
 directory, where a full run's second zeroing removes it. No figure of such a run shows anything of a
@@ -538,7 +538,10 @@ generator is null or of any other form ends with exit 1 and the cut generator, w
 line, so a record of exit 0 holds a generator of the probe's form.
 The timed loop of each phase counts its turns. A turn runs from the loop's clock reading ahead of one poll of
 the rig to its reading ahead of the next, or to the loop's last reading. A turn is busy where its poll hands
-the loop a read event, a verified chunk or a read's end, and idle otherwise. A busy turn holds that poll, the
+the loop a read event, a verified chunk or a read's end, and idle otherwise. A turn of the load is also busy
+where, between its poll and the end of its settle, a payload write or a metadata command was submitted or
+ended, by the volume's own counters, a fill took bytes, or an operation ended; a turn that only retries a
+submit the volume refused is idle. A busy turn holds that poll, the
 settle behind it with the compare of each chunk, and the starts that follow; the last busy turn of a phase
 ends at the loop's last reading, which can stand ahead of that turn's settle. The count takes the loop's own
 readings, the one ahead of each poll and the loop's last, and makes no reading of its own. Beside exit 0 the
@@ -547,9 +550,15 @@ the MEASURE lines and ahead of RECORD, with a JSON object of the saturation's lo
 length of the busy turns, whole microseconds stated in nanoseconds), busy_turns, idle_turns, hits (the gets
 that read hit), span_us (the saturation's end_us less its begin_us), and cpu_ns and owner_cpu_ns, the
 processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thread (CLOCK_THREAD_CPUTIME_ID)
-from the loop's entry to its return. busy_ns is null where the count in nanoseconds passes the largest 64-bit
+from the loop's entry to its return. Behind BUSY it prints one line FILL-BUSY with the same members of the
+load's loop, with fills (the fills that ended acknowledged) in the place of hits, and with made_ns: the part of
+busy_ns between the loop's two readings around the preparation of each fill, in which the harness makes the
+fill's pattern bytes under the whole compare and none under edges. The load's first fills are prepared ahead of
+its first turn, and their preparation is in neither figure. busy_ns less made_ns, over fills, is the owner
+thread's busy time an acknowledged fill.
+busy_ns or made_ns is null where the count in nanoseconds passes the largest 64-bit
 count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
-member of the line.
+member of either line.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. There a run starts its environment only
 where every hugepage of the host stands in a reserved pool: it refuses, with a reason that starts with
 hugepages, an overcommit setting (/proc/sys/vm/nr_overcommit_hugepages), or a size's nr_overcommit_hugepages
@@ -618,10 +627,10 @@ with a phase left open or absent, for one in which a get ended mismatched and fo
 counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its
 phase, and its counts are held to no limit of rows.
 A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
-or more bytes than its class holds, whether the read then completed or failed; its read completed under another
-key than the one asked; it completed under another version than its first chunk's; it completed with another
+a chunk of another version than its first chunk's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another
+key than the one asked; it completed under another version than its first chunk's or its get's; it completed with another
 split of metadata and body than its class's; it completed with another count of bytes than its class's. A read
-that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends
+that did not complete and handed off the pattern's bytes alone, each chunk under its first chunk's version, no more than its class holds, or none, ends
 error. A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends
 with exit 1 and no MEASURE line.
 Exit 1: the identity record stood linked and unsynced, or
