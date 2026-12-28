@@ -39,7 +39,7 @@ use super::super::descriptor::{poll, signal};
 use super::super::held_directory::HeldDirectory;
 use super::super::host::Host;
 use super::super::walk::leader_start_tick;
-use super::reader::{Run, recorded};
+use super::reader::{Run, newest_run};
 use super::record::replaced;
 use super::shell::reading;
 use crate::failover::records::VolumeId;
@@ -117,7 +117,7 @@ impl fmt::Display for Killed {
 /// Why a kill sent no signal.
 #[derive(Debug)]
 pub enum Unkilled {
-    /// The supervisor's record does not read.
+    /// The state directory does not open, or the supervisor's record in it does not read.
     Record(io::Error),
     /// The record holds no child, or its newest child has ended.
     NoChild,
@@ -155,7 +155,10 @@ impl std::error::Error for Unkilled {}
 /// Sends `SIGKILL` to the newest child of the supervisor's record in the state directory `state`, through a
 /// descriptor held to that child's recorded identity, and writes the kill file (HELD-TO-THE-RECORD,
 /// ONE-SIGNAL, NOTE-NAMES-ITS-CHILD, ONE-KILL-AT-A-TIME). It takes no lock and reads beside the running
-/// supervisor, which reads the child's end and starts the next child as it does behind every end.
+/// supervisor, which reads the child's end and starts the next child as it does behind every end. It
+/// holds the state directory once: the record is read and the kill file replaced through that one hold,
+/// so the note lands beside the record that was read, whatever the directory's path names by then. The
+/// hold freezes no record: the supervisor appends to the record beside the read.
 ///
 /// Behind a signal that was sent it returns the note with the result of the kill file's write: a caller
 /// that reads `Ok` has ended the child, whatever the second value holds, and a second kill would reach
@@ -165,11 +168,12 @@ impl std::error::Error for Unkilled {}
 ///
 /// Each [`Unkilled`], with no signal sent.
 pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
-    let runs = recorded(state).map_err(Unkilled::Record)?;
-    let Some(run) = runs.last().filter(|run| run.end.is_none()) else {
+    let state = HeldDirectory::open(state).map_err(Unkilled::Record)?;
+    let newest = newest_run(&state).map_err(Unkilled::Record)?;
+    let Some(run) = newest.filter(|run| run.end.is_none()) else {
         return Err(Unkilled::NoChild);
     };
-    let held = held(run)?;
+    let held = held(&run)?;
     let mut clock = BootClock::default();
     let before_us = reading(&mut clock, 0);
     signal(&held, libc::SIGKILL).map_err(Unkilled::Signal)?;
@@ -182,8 +186,7 @@ pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
         after_us: reading(&mut clock, before_us),
     };
     let note = format!("{killed}\n");
-    let noted = HeldDirectory::open(state)
-        .and_then(|state| replaced(&state, OsStr::new(KILL_NAME), note.as_bytes()));
+    let noted = replaced(&state, OsStr::new(KILL_NAME), note.as_bytes());
     Ok((killed, noted))
 }
 

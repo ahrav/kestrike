@@ -36,7 +36,9 @@
 //!   behind another in the list is the one the shell started next, whatever boot wrote either line.
 
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fmt;
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -469,10 +471,30 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
     tail(state, bound).map(|tail| read(&tail))
 }
 
+/// The newest child of the record in `state`, a hold of the state directory, and `None` for a record with
+/// no child ([`runs`]). The record is the directory's entry of the record's name, whatever the directory's
+/// path names by then, opened and read as [`recorded`] opens and reads it: with no lock, no link followed
+/// at the name, and the record's last [`TAIL_BYTES`] at the most.
+///
+/// # Errors
+///
+/// As [`newest`].
+pub(super) fn newest_run(state: &HeldDirectory) -> io::Result<Option<Run>> {
+    let record = state.regular(OsStr::new(RECORD_NAME), false)?;
+    last(record, TAIL_BYTES).map(|tail| runs(&tail).pop())
+}
+
 /// The record's last `bound` bytes at the most, from the first line that begins inside them: a tail that
 /// begins inside the record begins inside a line, which is left out.
 fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
-    let mut record = HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?;
+    last(
+        HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
+        bound,
+    )
+}
+
+/// [`tail`] over the opened `record`.
+fn last(mut record: File, bound: u64) -> io::Result<Vec<u8>> {
     let from = record.metadata()?.len().saturating_sub(bound);
     record.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();
