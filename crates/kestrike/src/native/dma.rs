@@ -1017,7 +1017,9 @@ mod tests {
     #[test]
     fn the_production_port_reads_the_host_s_contiguous_memory_and_its_soft_offline_switch() {
         let meminfo = fs::read_to_string("/proc/meminfo").unwrap();
-        let line = meminfo.lines().find_map(|line| line.strip_prefix("CmaTotal:"));
+        let line = meminfo
+            .lines()
+            .find_map(|line| line.strip_prefix("CmaTotal:"));
         let kib = line.map_or(0, |line| {
             line.trim().trim_end_matches(" kB").parse::<u64>().unwrap()
         });

@@ -70,7 +70,8 @@ fn a_host_whose_posture_the_policy_forbids_is_told_of_no_setting() {
     process.script.physical.set(true);
     process.script.movable.set(true);
     let (ended, log) = served(&mut process, &config());
-    let line = "Dma(DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None })";
+    let line =
+        "Dma(DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None })";
     assert_eq!(words(&ended), line);
     assert_eq!(log, [], "no stage ran");
 }
