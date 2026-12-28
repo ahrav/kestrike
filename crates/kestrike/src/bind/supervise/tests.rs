@@ -2867,3 +2867,6 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
         rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
     );
 }
+
+#[path = "state_week_tests.rs"]
+mod week;

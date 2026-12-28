@@ -540,3 +540,31 @@ fn a_start_over_a_full_file_system_names_the_cause_at_each_of_its_writes() {
     }
     assert!(silent.is_empty(), "{silent:#?}");
 }
+
+/// The owner of the directory, of the store directory and of each file, changed to another user and set back. It runs
+/// as root of a user namespace that maps the other user, where the run names that user.
+#[test]
+fn week_owners() {
+    let Some(other) = std::env::var("STATE_WEEK_OTHER").ok() else {
+        return;
+    };
+    let other: u32 = other.parse().unwrap();
+    let names = ["", "soak-store"].into_iter().chain(FILES);
+    for name in names {
+        let host = Host::new();
+        let (device, table) = healthy(&host, 1);
+        let path = match name {
+            "" => host.state().to_owned(),
+            name => host.state().join(name),
+        };
+        let what = format!("shared, owner of {name:?} to another user");
+        std::os::unix::fs::chown(&path, Some(other), Some(other)).unwrap();
+        for at in 1..=2 {
+            let ended = start(&host, host.state(), &device, &table);
+            row(&what, &format!("start {at}"), &ended);
+        }
+        std::os::unix::fs::chown(&path, Some(0), Some(0)).unwrap();
+        let ended = start(&host, host.state(), &device, &table);
+        row(&what, "the owner as it stood", &ended);
+    }
+}

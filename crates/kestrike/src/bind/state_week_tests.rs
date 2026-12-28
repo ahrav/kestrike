@@ -458,3 +458,54 @@ fn week_authority_full() {
         }
     }
 }
+
+/// The binder's directory under another name, and its modes changed and set back.
+#[test]
+fn week_binder_moved_and_modes() {
+    let what = "binder, the directory renamed";
+    let fixture = Fixture::new(4096);
+    let mut binder = new_binder(&fixture);
+    say(what, "bind", bind(&fixture, &binder, false));
+    note(&binder);
+    let old = binder.state_dir.clone();
+    let new = old.with_file_name("moved");
+    fs::rename(&old, &new).unwrap();
+    say(what, "release at the old path", release(&fixture, &binder));
+    binder.state_dir = new.clone();
+    say(what, "bind at the new path", bind(&fixture, &binder, false));
+    reboot(&fixture, &binder, LATER_BOOT);
+    say(
+        what,
+        "bind --earlier-boot at the new path behind a reboot",
+        bind(&fixture, &binder, true),
+    );
+    say(what, "release at the new path", release(&fixture, &binder));
+
+    for (name, mode) in [
+        ("", 0o755),
+        ("", 0o777),
+        ("mappings", 0o600),
+        ("mappings", 0o666),
+        ("mappings", 0),
+        ("bind.lock", 0o644),
+        ("bind.lock", 0),
+    ] {
+        let what = format!("binder, mode of {name:?} to {mode:04o}");
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind(&fixture, &binder, false);
+        note(&binder);
+        reboot(&fixture, &binder, LATER_BOOT);
+        let path = if name.is_empty() {
+            binder.state_dir.clone()
+        } else {
+            binder.state_dir.join(name)
+        };
+        let before = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        say(&what, "bind --earlier-boot", bind(&fixture, &binder, true));
+        fs::set_permissions(&path, before).unwrap();
+        say(&what, "the mode as it stood", bind(&fixture, &binder, true));
+        say(&what, "release", release(&fixture, &binder));
+    }
+}
