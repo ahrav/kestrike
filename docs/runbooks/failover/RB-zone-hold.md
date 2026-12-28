@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -375,7 +375,13 @@ escalate to `{escalation_owner}` with the rows.
   from that runbook: its restore is step 1's, by that step's Deviation and Rollback. After the repair, take this
   review again on a fresh document whose `directory_version` is not null before relying on the hold.
   A row prints `need` only in state `Enrolling`, and
-  the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
+  the operator hold adds no blocker to a row it stops. The zone host hold adds one to one row: while
+  `holds.zone_host` reads true and `holds.operator` false, an `Enrolling` row in phase `Unreserved` with the need
+  `Standby` whose candidate needs a new attach prints `NoEligibleHost` where it would print no blocker. The same
+  row prints no blocker for either hold while `holds.operator` reads true, so a set of the operator hold takes
+  `NoEligibleHost` off that row, and a clear beside `holds.zone_host` true puts it there. Past the in-flight limit
+  the row prints the host its assessment chose, which an earlier reservation of the same tick can have filled.
+  `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
   - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose
     candidate needs a new attach, a row in phase `Reserved` at its `RecordAttach` and a row in phase `Recorded` at
