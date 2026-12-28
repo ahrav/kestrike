@@ -56,14 +56,13 @@
   answers misses until that peer's last read is 10 s old and answers hits from then on, with the outage still
   standing. The owner's entry reads `entries.withheld` true while it withholds.
 - A serving owner of single reach answers nothing in a store outage. It holds its serving window by its own
-  shard-record reads, one in each view (RECORD-WINDOW in `failover/serving.rs`), and the first view whose
+  shard-record reads, one in each view (the rule RECORD-WINDOW of the serving table), and the first view whose
   shard-record read fails closes the window. From then until a read that names its tenure answers, the owner
   refuses each GET `OwnerUnavailable`, answers no PUT, which the client ends `Unknown`, answers no INVALIDATE
-  and writes nothing to its metadata area (`Volume::metadata_step` in `storage/volume/metadata.rs`): the
-  sealed blocks of its journal wait in memory and its checkpoint pass waits. It keeps its tenure, its session
-  and its volume. Nothing the owner acknowledged is lost while its process lives. The owner answers again
-  behind the first view whose shard-record read names its tenure, and the waiting blocks are then written,
-  one in each tick.
+  and writes nothing to its metadata area: the sealed blocks of its journal wait in memory and its checkpoint
+  pass waits. It keeps its tenure, its session and its volume. Nothing the owner acknowledged is lost while
+  its process lives. The owner answers again behind the first view whose shard-record read names its tenure,
+  and the waiting blocks are then written, one in each tick.
 - An INVALIDATE stays held until a coverage page write that carries its entry is acknowledged. Behind the
   acknowledged write the owner queues the INVALIDATED of an asker whose session is still its peer's active one in
   that peer's reply ring, whose capacity the owner's configuration sets. A wire INVALIDATE whose entry an acknowledged page write of the tenure already blocks, and
