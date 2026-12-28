@@ -114,7 +114,11 @@ fn stream_over(
         ..LAB
     };
     let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
-        tenure_under(plan, bytes, at, (1, Some(stepping)), script).0
+        let once = &mut |round: &mut Round<'_, '_>| {
+            round.write_journal_once();
+            script(round);
+        };
+        tenure_under(plan, bytes, at, (1, Some(stepping)), once).0
     };
     let held = (cut, device_rounds_to_first_publication);
     stream_of(KEYS, at.1, paced, held, offer, run)
@@ -183,7 +187,9 @@ fn stream_of(
         let Ok(Some((left, short))) = round.storage.with_suffix(|log| log.headroom()) else {
             return;
         };
-        under.get_or_insert(short);
+        if round.storage.strayed() {
+            under.get_or_insert(short);
+        }
         let (n, version) = (sent % keys, first_version + sent / keys);
         let named = (key(n), version);
         let client = &mut round.clients[0];
@@ -713,6 +719,7 @@ fn a_tenure_whose_blocks_hold_sixteen_records_each_rolls_at_its_journal_s_end_an
     designate(&volume.store, Some(d_host()));
     let (mut taken, mut rounds, mut open) = (0_u64, 0_u64, false);
     let script = &mut |round: &mut Round<'_, '_>| {
+        round.write_journal_once();
         rounds += 1;
         if !open {
             open = rounds % 50 == 0 && super::opened(&volume);
