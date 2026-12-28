@@ -5401,9 +5401,11 @@ fn ceiling_start(plan: &Plan) -> (usize, usize) {
 /// A plan funds sixteen reads for a small sizing and two for the largest, at the allowance of the plan of two,
 /// and the start of the largest sizing that funds each count above two holds those reads beside a coverage at
 /// the ceiling: its attach's charge over a full journal and the charges beside it stay inside the four fifths
-/// of the budget that the coverage share leaves. A plan that funded sixteen reads wherever its warm start's
-/// charges stay under the budget's floor would fund them for 1,700,000 keys, where the attach's charge of
-/// sixteen windows passes those four fifths; this plan funds two there, and that start holds.
+/// of the budget that the coverage share leaves, and on the kind `nvme` its attach's charge over four suffixes
+/// behind that coverage stays inside the budget with the charges beside it. A plan that funded sixteen reads
+/// wherever its warm start's charges stay under the budget's floor would fund them for 1,700,000 keys, where
+/// the attach's charge of sixteen windows passes those four fifths; this plan funds two there, and that start
+/// holds.
 #[test]
 fn a_plan_s_start_holds_the_reads_it_funds_beside_a_coverage_at_the_ceiling() {
     let config = |keys_max| Config {
@@ -5414,19 +5416,30 @@ fn a_plan_s_start_holds_the_reads_it_funds_beside_a_coverage_at_the_ceiling() {
     let room = BUDGET - BUDGET / COVERAGE_SHARE;
     let funded = (warm_reads(&plan_of(1_024)), warm_reads(&plan_of(1_834_944)));
     assert_eq!(funded, (16, 2));
-    let mut largest = vec![1_700_000];
-    for reads in [16, 8, 4] {
+    // The largest sizing whose plan, as `reads_of` reads it, funds `reads` reads or more.
+    let most = |reads_of: &dyn Fn(u64) -> usize, reads: usize| {
         let (mut low, mut high) = (1_024_u64, 1_834_944_u64);
         while low < high {
             let middle = (low + high).div_ceil(2);
-            if warm_reads(&plan_of(middle)) >= reads {
+            if reads_of(middle) >= reads {
                 low = middle;
             } else {
                 high = middle - 1;
             }
         }
+        low
+    };
+    let mut largest = vec![1_700_000];
+    for reads in [16, 8, 4] {
+        let low = most(&|keys_max| warm_reads(&plan_of(keys_max)), reads);
         assert_eq!(warm_reads(&plan_of(low)), reads, "{low} keys");
         largest.push(low);
+        let nvme = |keys_max| {
+            let plan = planned_on(&config(keys_max), DeviceKind::Nvme);
+            warm_reads(&plan.expect("the sizing plans on nvme"))
+        };
+        let low = most(&nvme, reads);
+        assert_eq!(nvme_ceiling_start(&config(low)), reads, "nvme: {low} keys");
     }
     assert!(
         largest[1] < largest[2] && largest[2] < largest[3],
@@ -5455,11 +5468,18 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     };
     let over = planned_on(&sized(1_834_945), DeviceKind::Nvme).expect_err("one key more");
     assert!(over.refusal.contains("EngineBudgetExceeded"), "{over}");
+    assert_eq!(nvme_ceiling_start(&sized(1_834_944)), 2);
+}
+
+/// Starts the plan of `config` on the kind `nvme` warm over a journal of four suffixes behind a coverage at the
+/// ceiling, holds the attach's charge and the charges beside it inside the start's budget, and returns the
+/// reads that the plan funds.
+fn nvme_ceiling_start(config: &Config) -> usize {
     let Composed {
         plan,
         storage,
         arena,
-    } = Composed::over(&sized(1_834_944), &mapped(DeviceKind::Nvme));
+    } = Composed::over(config, &mapped(DeviceKind::Nvme));
     let bytes = configured().volume_bytes;
     let config = SimConfig {
         seed: 7,
@@ -5559,6 +5579,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     let (warm, more) = (started(held), started(over));
     assert!(warm > cold, "the warm plan: {warm} over {cold}");
     assert_eq!(more, warm, "the warm plan with one entry more");
+    warm_reads(&plan)
 }
 
 #[test]
