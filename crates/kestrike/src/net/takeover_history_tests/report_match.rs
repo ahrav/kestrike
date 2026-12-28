@@ -454,11 +454,12 @@ impl Load {
     /// it stands: the rows then do not tell which one the noted load wrote.
     fn judged(&self, events: &[Event]) -> Option<(CutId, usize)> {
         let cut = self.cut?;
-        let own = |event: &Event| {
-            matches!(
-                event,
-                Event::Activate { tenure, cut: named } if *tenure == self.tenure && *named == Some(cut)
-            )
+        let own = |event: &Event| match event {
+            Event::Activate { tenure, cut: of } => (*tenure, *of) == (self.tenure, Some(cut)),
+            Event::Unread {
+                tenure, cut: of, ..
+            } => (*tenure, *of) == (self.tenure, cut),
+            _ => false,
         };
         let rows = events.iter().enumerate().filter(|(_, event)| own(event));
         let rows: Vec<usize> = rows.map(|(at, _)| at).collect();
@@ -1160,33 +1161,39 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
     let error = DeviceStatus::Kernel(-5);
     let again = DeviceStatus::Nvme((2 << 9) | (0x81 << 1));
     let removal = block_unit(2 * region() - 1);
-    let loaded = |suffix: Suffix, block: Option<u32>, status: DeviceStatus| {
+    let loaded = |suffix: Suffix, blocks: &[u32], status: DeviceStatus| {
         let (mut world, _) = suffixed(1, suffix, Chain::Short);
-        let victim = block.unwrap_or_else(|| row_unit(world.a.named, 0));
+        let victims = match blocks {
+            [] => vec![row_unit(world.a.named, 0)],
+            blocks => blocks.to_vec(),
+        };
         let (taken, _) = world.takeover(c_host());
-        let mut waiting = true;
+        let mut waiting = victims.clone();
         let round = |_: &mut World, serving: &mut Serving<'_>| {
-            let first = u64::from(victim) * IO_UNIT as u64;
-            let events = serving.control.capture().events.into_iter();
-            let mut reads = events.filter_map(|event| match event {
-                Captured::Submitted {
-                    token,
-                    operation: Operation::Read,
-                    device,
-                    ..
-                } => (device.start() <= first && first < device.end()).then_some(token),
-                _ => None,
+            waiting.retain(|victim| {
+                let first = u64::from(*victim) * IO_UNIT as u64;
+                let events = serving.control.capture().events.into_iter();
+                let mut reads = events.filter_map(|event| match event {
+                    Captured::Submitted {
+                        token,
+                        operation: Operation::Read,
+                        device,
+                        ..
+                    } => (device.start() <= first && first < device.end()).then_some(token),
+                    _ => None,
+                });
+                let read = reads.next();
+                if let Some(token) = read {
+                    serving.control.fault(token, Fault::Status(status));
+                }
+                read.is_none()
             });
-            if let Some(token) = reads.next().filter(|_| waiting) {
-                serving.control.fault(token, Fault::Status(status));
-                waiting = false;
-            }
             serving.step();
         };
         let noted = |_: &mut World, serving: &mut Serving<'_>, outcome| {
             let note = |serving: &Serving<'_>| Load::noted(serving, Some(CUT), (0, &[]), 0, true);
             let load = note(serving);
-            if block.is_some() {
+            if !blocks.is_empty() {
                 serving.journal.0 = 2 * region();
                 assert_eq!(note(serving).unread_on(unreadable), None, "below the cut");
             }
@@ -1194,24 +1201,32 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
         };
         let taken = taken.expect("the takeover");
         let (load, outcome) = serve_rounds(&mut world, taken, Source::Named, round, noted);
-        assert!(!waiting, "the device failed one read of the unit");
-        (load, outcome, world, victim)
+        assert!(
+            waiting.is_empty(),
+            "the device failed one read of each unit"
+        );
+        (load, outcome, world, victims)
     };
 
-    let arms = [
-        (Suffix::Certified, None),
-        (Suffix::Certified, Some(removal)),
-        (Suffix::Landed, Some(removal)),
+    let both = [block_unit(region()), removal];
+    let arms: [(Suffix, &[u32]); 4] = [
+        (Suffix::Certified, &[]),
+        (Suffix::Certified, &[removal]),
+        (Suffix::Landed, &[removal]),
+        (Suffix::Certified, &both),
     ];
-    for (suffix, block) in arms {
-        let (load, outcome, world, victim) = loaded(suffix, block, error);
+    for (suffix, blocks) in arms {
+        let (load, outcome, mut world, victims) = loaded(suffix, blocks, error);
         assert_eq!(outcome, unreadable);
         let entered = world.events.iter().find_map(|event| match event {
             Event::Unread { units, .. } => Some(units.clone()),
             _ => None,
         });
-        assert_eq!(entered, Some(vec![victim]));
+        assert_eq!(entered, Some(victims));
         assert_eq!(load.unread_on(unreadable), entered);
+        assert_eq!(broken(&world), [""; 0]);
+        world.loads[0].report.warm.failed_units = 1;
+        assert_eq!(broken(&world), [FAILED_UNITS]);
         type Edit = fn(&mut Load);
         let edits: [(&str, Edit); 8] = [
             ("another first LSN", |load| {
@@ -1241,7 +1256,13 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
         assert_eq!(load.unread_on(MetadataOutcome::Open), None);
     }
 
-    let (load, outcome, world, _) = loaded(Suffix::Certified, None, again);
+    let (mut load, ..) = loaded(Suffix::Certified, &both, error);
+    let warm = &mut load.report.warm;
+    assert_eq!(warm.first_unread_lsn, Some(region()));
+    warm.first_unread_lsn = Some(2 * region() - 1);
+    assert_eq!(load.unread_on(unreadable), None, "the larger failed LSN");
+
+    let (load, outcome, world, _) = loaded(Suffix::Certified, &[], again);
     assert_eq!(outcome, unreadable);
     assert_eq!(
         load.unread_on(unreadable),

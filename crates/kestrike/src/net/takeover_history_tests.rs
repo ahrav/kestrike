@@ -109,6 +109,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{Ancestry, ENTRY_BYTES, Host, NamedCheckpoint, Record, ShardRecord};
 use crate::failover::restart::Restarted;
 use crate::failover::restart::tests as restart_tests;
+use crate::failover::retire::Target;
 use crate::failover::takeover::Refused;
 use crate::failover::takeover::tests::{
     CONDITION, Card, Reservation, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host,
@@ -2737,7 +2738,7 @@ struct Serving<'w> {
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
     exit_seen: Option<ExitSeen>,
-    flip_seen: Option<(u64, u64)>,
+    flips: Vec<(Target, (u64, u64))>,
     /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
     /// store error that withdraws the client.
     duties_named: bool,
@@ -2777,7 +2778,7 @@ struct Serving<'w> {
     now: Rc<Cell<u64>>,
     /// While the production bring-up (`host::serve::turn_up`) drives the owner, the tenure's `(g, owner, E)`; each
     /// owner turn is one `turn_up`, and the first turn that ends the bring-up sets `risen` and clears this.
-    rising: Option<crate::failover::retire::Target>,
+    rising: Option<Target>,
     /// How the production bring-up ended: `Live` or its exit short of `Live`.
     risen: Option<crate::host::serve::Rising>,
     /// The checkpoint of the warm source the tenure's authority carried into its attach
@@ -2813,7 +2814,7 @@ struct Serving<'w> {
     renewal: Option<crate::host::Renewal<'static>>,
 }
 
-fn format_fill(target: crate::failover::retire::Target) -> [u8; 16] {
+fn format_fill(target: Target) -> [u8; 16] {
     let mut fill = [0; 16];
     fill[..8].copy_from_slice(&target.owner.get().to_le_bytes());
     fill[8..12].copy_from_slice(&(target.generation.get() as u32).to_le_bytes());
@@ -2952,12 +2953,13 @@ impl<'w> Serving<'w> {
         self.fell |= accepted < self.accepted;
         self.accepted = self.accepted.max(accepted);
         self.note_withdrawal();
-        self.note_flip();
+        self.note_flip(self.owner.authority_report().flip);
     }
 
-    fn note_flip(&mut self) {
-        if self.flip_seen.is_none() && self.owner.authority_report().flip.is_some() {
-            self.flip_seen = Some(self.records_seen().0);
+    fn note_flip(&mut self, flip: Option<Target>) {
+        let named = self.flips.last().map(|(target, _)| *target);
+        if let Some(target) = flip.filter(|of| named != Some(*of)) {
+            self.flips.push((target, self.records_seen().0));
         }
     }
 
@@ -3056,7 +3058,7 @@ impl<'w> Serving<'w> {
             line.pop();
             self.recovery_line = Some(line);
         }
-        self.note_flip();
+        self.note_flip(self.owner.authority_report().flip);
         exit
     }
 
@@ -4028,7 +4030,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
-            flip_seen: None,
+            flips: Vec::new(),
             duties_named: false,
             records: world.records.clone(),
             client,
@@ -4184,6 +4186,7 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
             cut: Some(cut),
         };
         world.steps.borrow_mut().list.push(recovered);
+        world.loads.push(note);
         return outcome;
     }
     if !inactive {

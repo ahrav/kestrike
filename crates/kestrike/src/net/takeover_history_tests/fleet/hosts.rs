@@ -1516,11 +1516,9 @@ impl HostActor {
 /// `LeftOut` counts the GETs that the watches exclude because a pause of the shard's host permits a refusal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct LeftOut {
-    /// GETs drawn for a shard of the host and still unsent when it paused.
     pub(crate) drawn: u32,
     /// GETs in flight at the pause whose owner was deposed or lost its Report window before their outcome.
     pub(crate) taken: u32,
-    /// GETs a loading host withheld from a shard whose owner has yet to serve since the resume.
     pub(crate) beside: u32,
 }
 
@@ -5435,7 +5433,7 @@ impl<'c> Fleet<'c> {
                     self.resumed.push((member, self.round));
                     let cells = self.cells.iter_mut().filter(|cell| cell.holder == member);
                     for paused in cells.filter_map(|cell| cell.paused.as_mut()) {
-                        paused.resumed.get_or_insert(self.round);
+                        paused.resume(self.round);
                     }
                     self.close_losses(live, false);
                     self.read_records(member);
@@ -5621,35 +5619,35 @@ impl<'c> Fleet<'c> {
         Ok(lost)
     }
 
-    /// `pause_watches` takes the GETs of `member`'s shards out of the open watches as the host pauses, and records
-    /// each tenure that serves there. A crash in the same round then waits only for GETs that a running host can
-    /// answer.
-    pub(super) fn pause_watches(&mut self, live: &Live<'_>, member: usize) {
+    pub(super) fn pause_watches(&mut self, live: &mut Live<'_>, member: usize) {
         for at in 0..self.cells.len() {
             if self.cells[at].holder != member {
                 continue;
             }
-            for open in &mut self.losses {
-                let drawn = open.episode.due.len();
-                open.episode.due.retain(|due| due.at != at);
-                self.log.left_out.drawn += (drawn - open.episode.due.len()) as u32;
+            let held = self.flights.iter().any(|flight| flight.at == at);
+            if let Some(serving) = live[at].as_mut().filter(|_| held) {
+                serving.net.borrow_mut().advance(serving.turn);
+                serving.poll_client();
+            }
+            for flight in std::mem::take(&mut self.flights) {
+                let open = self.land_ended(live, flight);
+                self.flights.extend(open);
             }
             for flight in self.flights.iter_mut().filter(|flight| flight.at == at) {
                 flight.taken |= matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside);
             }
             let tenure = live[at].as_ref().map(|serving| serving.tenure);
             let earlier = self.cells[at].paused.filter(|of| Some(of.tenure) == tenure);
-            let lapsed = earlier.is_some_and(|paused| paused.lapsed);
-            let resumed = earlier.filter(|_| lapsed).and_then(|paused| paused.resumed);
-            let spent = resumed.filter(|round| self.round - round > super::RENEW_ROUNDS);
-            let served = earlier.is_some() || self.renewed(live, at);
-            let paused = tenure.filter(|_| served).map(|tenure| super::PausedTenure {
-                tenure,
-                resumed: spent,
-                lapsed_before: lapsed,
-                lapsed,
-            });
-            self.cells[at].paused = paused;
+            let stopped = self.round;
+            self.cells[at].paused = match self.renewed(live, at) {
+                true => tenure.map(|tenure| super::PausedTenure {
+                    tenure,
+                    stopped,
+                    ran: None,
+                    lapsed: false,
+                }),
+                false => earlier.map(|earlier| super::PausedTenure { stopped, ..earlier }),
+            };
         }
     }
 
@@ -5733,12 +5731,18 @@ impl<'c> Fleet<'c> {
             for due in std::mem::take(&mut self.losses[loss].episode.due) {
                 let rising = self.rises.iter().any(|rise| rise.at == due.at);
                 let in_flight = (self.flights.iter()).filter(|flight| flight.at == due.at);
-                if due.round > since || rising || in_flight.count() >= allowance {
+                let paused = self.hosts[self.cells[due.at].holder].up == Up::Paused;
+                let waits = !paused && (rising || in_flight.count() >= allowance);
+                if due.round > since || waits {
                     later.push(due);
                     continue;
                 }
                 let super::Due { at: other, n, .. } = due;
                 if live[other].is_none() {
+                    continue;
+                }
+                if paused || self.lapsed(live, other) {
+                    self.log.left_out.drawn += 1;
                     continue;
                 }
                 if std::mem::take(&mut self.losses[loss].refusing) {
