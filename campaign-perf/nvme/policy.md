@@ -9,7 +9,7 @@ Neither unit is enrolled. No ledger, control, calibration or audit of either sta
 every number marked **working** waits for the enrollment's measured runs on the units'
 host. The tables `[budgets]` and `[measure]` of `project.toml` are working too: they hold
 the values of `campaign-perf/project.toml`, which were sized for a run of about 74
-seconds, and a run of this contract took 114 to 117 seconds in the plants' trial.
+seconds, and a run of this contract took 117 to 119 seconds in the plants' series.
 
 The contract stands in a directory of its own because a contract pins one host, and the
 host of `campaign-perf/project.toml` attaches an EBS volume. The units pin an
@@ -84,8 +84,8 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   record, it prints no figure and names the generator. The share is of the span and not of
   `busy_ns`, so the compare's part of a hit's number is larger by the thread's idle part.
   No bound qualifies the load: the harness's preparation is taken out of its number. The
-  plain trial run under `edges` read 10,202, and the runs under `whole` read 237,000 to
-  240,000.
+  fifteen runs of the plants' series read 15,645 to 16,380 under `edges`, and earlier runs
+  under `whole` read 237,000 to 240,000.
 - **Correctness.** The correctness command names `--compare whole`, so it holds every byte
   of every hit to its key's pattern at the version the read reports. It also holds that
   version to the get's own, which is 1 in this workload. The check fails a run by an
@@ -124,8 +124,8 @@ measure's line `BUSY`, the saturation phase's count.
 - `min_effect`, `design_effect`, `max_block_regression` and the share of attributed cost
   are set at the enrollment, from the noise of runs on the units' host and from the shift
   of both units' numbers between two builds that behave alike and differ in their bytes.
-  Two builds of one tree can be the same bytes and do not show it. In the plants' series
-  under `whole`, `made_ns`, which is time of source that no patch touched, read 2 to 2.5
+  Two builds of one tree can be the same bytes and do not show it. In an earlier series
+  of the plants under `whole`, `made_ns`, which is time of source that no patch touched, read 2 to 2.5
   percent lower in each planted build than in the plain one.
 - A saving is time of the owner's thread that a hit no longer costs, by the rule of
   `campaign-perf/policy.md` under "What must stay": work that a change moves out of the
@@ -147,14 +147,13 @@ difference as `fill_ns`.
 - `made_ns` is the harness's own work inside those turns: the time between the loop's two
   readings around the preparation of each fill, in which the harness makes the fill's
   pattern bytes under the compare `whole`. Under `edges` no byte is made there, and
-  `made_ns` read 54 ns a fill in the plain trial run. The load's first fills are prepared
+  `made_ns` read 56 to 60 ns a fill in the plants' series. The load's first fills are prepared
   ahead of its first turn, so their preparation is in neither `busy_ns` nor `made_ns`.
 - Under `edges` a fill's bytes come from a pool of 64 MiB. The load fills its keys in their
   order, and each key's slice starts 32,768 bytes behind the last one's, so a fill reads
   again a part of what the fills ahead of it read. What the number holds of a read from
   memory therefore depends on the host's caches. It compares two builds on one host and is
-  no price of a fill from memory. In the trial runs the pool held 1.2 MiB and stood in the
-  core's own cache.
+  no price of a fill from memory.
 - The measured owner acknowledges a fill with its journal closed, so the number holds none
   of the journal's writes that a shipped owner makes.
 - What else the harness does in a busy turn stays inside the number: the loop's own clock
