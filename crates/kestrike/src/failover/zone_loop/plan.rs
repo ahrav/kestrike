@@ -5382,8 +5382,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Survey {
         self.returned(now_us);
         let mut observation = self.observe(directory, sources, now_us);
+        let listed = observation.complete.instances;
         if let Ok(view) = &mut observation.zone {
-            self.prove(view, now_us, sources);
+            self.prove(view, listed, now_us, sources);
         }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.recall(&observation, (started_us, now_us), sources);

@@ -1345,6 +1345,15 @@ read at each send's start and at its end, so a standstill of the loop
 ahead of a send adds nothing to the sum. The count and the sum are a
 second send's two bounds at every time of its tick: a read lost in the
 last second ahead of `tick_us`, or past it, is sent again as any other.
+One record takes a third bound. A record whose read ended lost in the tick
+before, at a second send or behind a second send that this bound held
+back, is sent again only where a second send as long as its first ends
+ahead of `tick_us`, counted from the tick's start, or where its first send
+ended past `tick_us` already. A record that stays unreadable so carries
+one tick past its period by its second send and no later one: each later
+tick ends without that send, the record's shard unread, and the record
+takes both sends again once a read of it is answered (`Relost` in
+`crates/kestrike/src/storage/store/client.rs`).
 Where each lost read
 runs to its deadline of 1 s at both sends, a tick of 10 s makes three
 second sends, since the third such read brings the sum to 6 s, where the
@@ -1575,20 +1584,44 @@ In the example the row reads `Replacing` on 994 documents in 1,000 at 1,000
 shards and on three in four at 4,096. `volume-lost` and `shard-blocked`
 keep one firing each through those changes. At the last generation a
 replacement can activate the decided row reads `ReplacementExhausted`, and
-`replacement-exhausted` keeps one firing as well: the status counts the
+`replacement-exhausted` keeps one firing as well, on both roads into that
+state (EXHAUSTED-CARRIED in
+`crates/kestrike/src/failover/report/status/build.rs`). On the road of a
+lost volume the status counts the
 shard under `zones.blockers.replacement-exhausted` on each later tick that
 counts its volume lost and whose row reads none of `Replacing`,
-`ReplacementHeld` and `RetirementRequested`, so on a tick that decides no
-loss the count stands beside a row with another blocker and
+`ReplacementHeld` and `RetirementRequested`. On a tick that decides no
+loss the row reads there as it does below the last generation:
+`LossUnconfirmed` on each tick that reads the shard and is not the second
+or a later one of a run of ticks that read every shard, every lookup and a
+complete volume listing, the shard's state without the volume on a tick
+whose volume listing failed, and `VolumeImpaired` on the first tick whose
+complete listing follows that one. On such a tick the count stands beside a row with another blocker and
 `.shards[] | select(.blocker == "ReplacementExhausted")` does not name
-that shard (EXHAUSTED-CARRIED in
-`crates/kestrike/src/failover/report/status/build.rs`): take the shard
+that shard: take the shard
 from an earlier or later document whose row reads the blocker. A tick
 whose own judgement reads the volume lost, whose row reads `Protected` and
 on which the owner's fresh report holds a serving entry for the shard at
 the record's tenure, as for a shard of single reach whose owner serves
 again, ends that count, and a later loss of the same tenure fires the row
-again.
+again. On the second road no volume is lost: a shard of single reach at
+that generation reads `ReplacementExhausted` where the instance listing
+shows its tenure's bound instance terminated, and `volume-lost` does not
+fire beside the page. A tick whose instance listing fails or comes late
+judges no instance. Such a shard keeps its row through that tick, the
+state and the blocker, and with the row its count (`ZoneLoop::prove` in
+`crates/kestrike/src/failover/zone_loop/succession.rs`), so the path names
+the shard in that document as well. A shard of single reach whose volume
+counts lost beside that evidence is counted on the road of the lost
+volume: on a tick with no instance listing its row reads `Protected` or
+`LossUnconfirmed` beside the kept count. A tick that leaves the
+shard's record unread prints its row `Unobserved` and keeps the shard for
+the tick behind it, on the road of a lost volume while LOST-CARRIED keeps
+the volume counted lost; a status of such a tick prints no `store` in
+`complete`, and the alarm row passes it by. On the second road the first
+tick that reads the record and a whole instance listing in time, and whose
+row reads another state, ends the count, and a later reading of the state
+fires the row again.
 
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
@@ -4101,7 +4134,7 @@ columns read this way:
 | `.part.blockers["attach-closed"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `attach-closed` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "AttachClosed") \| {shard, closed}` | RB-attach-slots step 1: name the bound |
 | `.part.blockers["census-full"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `census-refused-full` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "CensusFull") \| .shard` | RB-census step 1: read the census |
 | `.part.blockers["quorum-unreachable"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `quorum-unreachable` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "QuorumUnreachable") \| .shard` | RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise |
-| `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard`; where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
+| `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard`; where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does: the tick decided no loss of the shard's lost volume, or left the shard's record unread | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
 | `.part.blockers["standby-silent"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `standby-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "StandbySilent") \| .shard` | decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation |
 | `.part.blockers["store-unavailable"]` | > 0 | 6; again after 30 clear | - | - | - | `store-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `blockers=StoreUnavailable:<n>` | `.shards[] \| select(.blocker == "StoreUnavailable") \| {shard, source, error, ticks}` | decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold |
 | `.part.budgets.attempts` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-attempts` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
