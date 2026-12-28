@@ -4,7 +4,7 @@
 
 use std::sync::atomic::Ordering;
 
-use super::AllocationId;
+use super::attempt_tests::service;
 use super::budget::WorkBudget;
 use super::config::{ConfigError, StorageConfig};
 use super::evict_tests::generous;
@@ -12,12 +12,15 @@ use super::layout::{IO_UNIT, record_len};
 use super::owner::Storage;
 use super::owner_fixture::{held_units, largest_charge};
 use super::portable::PortableExpiry;
+use super::publication_tests::reserved;
+use super::publish::PublishError;
 use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, TRIES, index_config, storage_config, storage_from};
 use super::reserve::Restored;
 use super::tables::SlotIndex;
 use super::test_platform::TestPlatform;
 use super::word;
+use super::{AllocationId, FillFailure, ReturnOutcome};
 use crate::index::{IndexConfig, Key};
 
 const UNITS: usize = 12_582_912;
@@ -193,6 +196,114 @@ fn warm_load(
         })
         .collect();
     publish_restored(into, &pairs, &mut WorkBudget::new(1 << 24)).expect("premise: the pairs");
+}
+
+/// Each part's count of records out, part 0 first, read under the pool gate.
+fn out(storage: &Storage<TestPlatform>) -> [u8; 8] {
+    let live = storage.live_pool().expect("a live storage");
+    let mut access = live.lock().expect("the pool gate");
+    let out = access.tables().extents().records_out();
+    access.release();
+    out
+}
+
+/// A record is out from the placement of its units until its set ends, and each end lowers its part's count
+/// once. One reservation stays open in each part, so a second lowering would show. A record is counted in at its
+/// completion, where its writes have ended, and neither its publication, nor a publication refused for a key
+/// that is present, nor the return behind that refusal lowers the count again. A fill that fails and a
+/// reservation cancelled unwritten are counted in at their return, and so is each reservation that its owner
+/// drops behind the storage's close.
+#[test]
+fn every_end_of_a_record_s_set_lowers_its_part_s_count_once() {
+    let storage = storage(UNITS, 8);
+    let reserve = || {
+        let reserved = storage.reserve(Some(4), Some(BODY), &mut generous());
+        reserved.expect("premise: the reservation")
+    };
+    let sum = || {
+        out(&storage)
+            .iter()
+            .map(|&count| u32::from(count))
+            .sum::<u32>()
+    };
+    let open: Vec<_> = (0..8).map(|_| reserve()).collect();
+    assert_eq!(out(&storage), [1; 8], "one open record in each part");
+
+    let mut published = reserve();
+    assert_eq!(sum(), 9);
+    published.mark_written();
+    let completed = published.complete(key(0), u64::MAX, &mut generous());
+    let Ok(completed) = completed else {
+        panic!("premise: the completion");
+    };
+    assert_eq!(
+        out(&storage),
+        [1; 8],
+        "the completion ends the record's set"
+    );
+    completed
+        .publish(TRIES, &mut generous())
+        .expect("premise: the publication");
+    assert_eq!(out(&storage), [1; 8]);
+
+    let mut refused = reserve();
+    assert_eq!(sum(), 9);
+    refused.mark_written();
+    let completed = refused.complete(key(0), u64::MAX, &mut generous());
+    let Ok(completed) = completed else {
+        panic!("premise: the completion");
+    };
+    let (owner, error) = completed.publish(TRIES, &mut generous()).err().unwrap();
+    assert_eq!(error, PublishError::Present);
+    let returned = storage.return_allocation(owner.release(), &mut generous());
+    assert_eq!(returned, Ok(ReturnOutcome::Returned));
+    assert_eq!(
+        out(&storage),
+        [1; 8],
+        "the refusal and its return lower nothing"
+    );
+
+    let failed = reserved(&storage, &key(1), &[7; BODY]).expect("premise: the fill");
+    assert_eq!(sum(), 9);
+    failed.fail(FillFailure::DeviceError);
+    service(&storage);
+    assert_eq!(out(&storage), [1; 8]);
+
+    let cancelled = reserve();
+    assert_eq!(sum(), 9);
+    cancelled
+        .cancel()
+        .expect("premise: an unwritten reservation");
+    assert_eq!(out(&storage), [1; 8]);
+
+    storage.close();
+    drop(open);
+    assert_eq!(out(&storage), [0; 8]);
+}
+
+/// Seven open records stand in parts 6 down to 0, the longest runs first. The eighth goes to part 7, the
+/// shortest part and the one with no record out, where the longest run is part 6's. With one record out in every
+/// part the ninth goes to part 6 again.
+#[test]
+fn an_open_record_sends_the_next_one_to_another_part() {
+    let storage = storage(UNITS, 8);
+    let mut open = Vec::new();
+    let mut parts = Vec::new();
+    for _ in 0..9 {
+        let reservation = storage.reserve(Some(4), Some(BODY), &mut generous());
+        let reservation = reservation.expect("premise: the reservation");
+        let start = held_units(&storage, reservation.id()).0;
+        parts.push(begins().iter().rposition(|&begin| begin <= start).unwrap());
+        open.push(reservation);
+    }
+    assert_eq!(parts, [6, 5, 4, 3, 2, 1, 0, 7, 6]);
+    assert_eq!(out(&storage), [1, 1, 1, 1, 1, 1, 2, 1]);
+    open.into_iter().for_each(|reservation| {
+        reservation
+            .cancel()
+            .expect("premise: unwritten reservations");
+    });
+    assert_eq!(out(&storage), [0; 8]);
 }
 
 /// The first three records take parts 6, 5 and 4, the longest runs at the highest starts. The stop leaves the

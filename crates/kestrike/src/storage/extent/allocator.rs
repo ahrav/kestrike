@@ -46,7 +46,7 @@ pub(crate) struct ExtentRoot {
     /// The first `hold_count` entries identify the held runs.
     pub(super) holds: [HeldRun; HOLD_LIMIT],
     pub(super) places: u64,
-    /// On an address-ordered volume, the unit where [`ExtentAllocator::next_fit`] starts its search. On a volume of several parts, the unit from which the lookup of the long-run tree takes runs of at least `2^24 - 1` units, as [`ExtentAllocator::index_turned`] moves it. Zero on a best-fit volume of one part.
+    /// On an address-ordered volume, the unit where [`ExtentAllocator::next_fit`] starts its search. On a volume of several parts, the word's eight bytes, the lowest for part 0, hold each part's count of records out, which [`ExtentAllocator::record_out`] raises and [`ExtentAllocator::record_in`] lowers. Zero on a best-fit volume of one part.
     pub(super) cursor: u64,
 }
 
@@ -574,6 +574,51 @@ impl<'t> ExtentAllocator<'t> {
         parts::part_begin(units, self.offset_units(), count, part)
     }
 
+    /// The number of the part that holds `unit` and that part's end, on a volume of several parts.
+    #[inline(always)]
+    pub(super) fn part_at(&self, unit: u64) -> (usize, u64) {
+        let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
+        let part = parts::part_index(units, self.offset_units(), count, unit);
+        (part as usize, self.part_of(unit).1)
+    }
+
+    /// The records out in part `part`, as the root's word counts them.
+    #[inline(always)]
+    pub(super) fn out_of(&self, part: usize) -> u8 {
+        self.root.cursor.to_le_bytes()[part]
+    }
+
+    /// Counts one record more out in the part that holds `unit`: a record whose units are placed there and whose writes have not all ended. The count stops at 255. It orders the parts for a new record and decides nothing else, and a volume of one part counts nothing.
+    pub(crate) fn record_out(&mut self, unit: u64) {
+        self.count_out(unit, u8::saturating_add);
+    }
+
+    /// Counts one record fewer out in the part that holds `unit`, down to zero: the record's writes ended, or its units returned unwritten.
+    pub(crate) fn record_in(&mut self, unit: u64) {
+        self.count_out(unit, u8::saturating_sub);
+    }
+
+    fn count_out(&mut self, unit: u64, step: fn(u8, u8) -> u8) {
+        // One byte of the root's word for each part.
+        const _: () = assert!(parts::PARTS as usize == size_of::<u64>());
+        if self.root.parts == 1 {
+            return;
+        }
+        let mut out = self.root.cursor.to_le_bytes();
+        let part = self.part_at(unit).0;
+        out[part] = step(out[part], 1);
+        self.root.cursor = u64::from_le_bytes(out);
+    }
+
+    /// Each part's count of records out, part 0 first; zeros on a volume of one part.
+    #[cfg(test)]
+    pub(crate) fn records_out(&self) -> [u8; parts::PARTS as usize] {
+        match self.root.parts {
+            1 => [0; parts::PARTS as usize],
+            _ => self.root.cursor.to_le_bytes(),
+        }
+    }
+
     /// The half-open unit range of the part that holds `unit`.
     #[inline(always)]
     pub(crate) fn part_of(&self, unit: u64) -> (u64, u64) {
@@ -752,9 +797,6 @@ impl<'t> ExtentAllocator<'t> {
                 top,
             } => {
                 self.index_remove(found);
-                if self.root.parts > 1 {
-                    self.index_turned(found, start + span + 1);
-                }
                 self.mark(start, span, false);
                 self.update(
                     start,
