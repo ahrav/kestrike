@@ -229,7 +229,9 @@ the population's keys alone, the phase fills-back stands behind fills-load: one 
 closed, into what the evictions of fills-load freed, a refused fill asked again to the run's limit. The policy
 evicts first in, first out where nothing was hit, so behind it the volume holds the population, laid by
 evictions, and the gets of steady and saturation find each key. cell-composed holds its line as a phase of
-fills' under the name fills-back, and RECORD states its commands under full.commands.
+fills' under the name fills-back, and RECORD states its commands under full.commands. A run whose steady rows
+hold a fill, a replace or an invalidation, a mix, runs no fills-back: behind fills-load its gets of the
+population's keys find only what the fills of new keys left on the volume.
 Where a phase of fills is asked, each tenure's plan holds rates.concurrency plus retired_units object slots
 above the tape's keys, one for each fill in flight and one for each unit that a retired object can hold, and
 the free-slot mark of its watermarks is one more than that count. With none asked the plan holds the tape's
