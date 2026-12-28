@@ -107,7 +107,7 @@ use kestrike::host::incarnation::{
 use kestrike::host::lab::{LabHanded, lab_clock};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
-use kestrike::host::plan::{self, Plan};
+use kestrike::host::plan::Plan;
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
