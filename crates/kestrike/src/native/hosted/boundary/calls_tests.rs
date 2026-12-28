@@ -1863,6 +1863,27 @@ fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
     assert_eq!((count, rows[0]), (1, calls::row(&row)), "behind the stop");
 }
 
+/// Ahead of the first finished turn the rows' call answers a runtime that holds no row: over a polling side that reports nothing, with room for two rows and with none, it returns `OK`, writes a count of 0 and leaves each row of the array as it stood.
+///
+/// The case rejects a call that refuses a handle whose runtime has finished no turn, and one that writes an empty row into the room it was given where it holds none.
+#[test]
+fn the_rows_call_ahead_of_the_first_finished_turn_writes_a_count_of_zero_and_no_row() {
+    let runtime = started(proven());
+    let handle = handle_of(runtime);
+    let stood = sentinel::<abi::PeerRow>();
+    for capacity in [2, 0] {
+        let mut rows = [stood; 2];
+        let mut count = u32::MAX;
+        let code = peers(handle, ROW, rows.as_mut_ptr(), capacity, &mut count);
+        assert_eq!(
+            (code, count, rows),
+            (OK, 0, [stood; 2]),
+            "a capacity of {capacity}"
+        );
+    }
+    assert_eq!(stop(runtime, &mut sentinel::<StopReport>()), OK);
+}
+
 /// A caller that names two endpoints in one slot starts, and its rows show both. The record states a slot of an owner and its standby as a C caller writes it: two peers, two clients and one slot whose list holds both endpoints. Through the boundary the hosted client's start takes it over the bring-up's scripted stages and writes its runtime's token, and the rows' call then writes the count of two and a row for each endpoint, each under slot 0, not admitted and with no active session, since no owner answers there, with the place behind them as it stood. A boundary that reads one endpoint of the slot's list, or a start that refuses the record, fails here. No C program reads these rows: the case holds the calls the header's functions wrap.
 #[cfg_attr(
     miri,
