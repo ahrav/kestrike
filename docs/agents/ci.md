@@ -764,17 +764,27 @@ Pull requests and pushes to `main` run, in dependency order:
    and `cargo test --locked --manifest-path <manifest>`: four commands in
    one shell under the step's one deadline, started as the step `measure`
    starts its two. The two packages are the driver and the check of the
-   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   performance contracts `campaign-perf/` and `campaign-perf/nvme/`. Each is a Cargo workspace of its
    own, so `clippy --workspace` and `test --workspace` build neither. A
    case of the check holds `campaign-perf/bench/workload.json` to the
    sealed `verification/measurement/targets/workload-ebs.json` but for
    five values, so a change to that file's `inputs` fails the step until
-   the copy follows. The step's `env` unsets
+   the copy follows. A second case holds
+   `campaign-perf/nvme/bench/workload.json` to the sealed
+   `verification/measurement/targets/workload-nvme.json` but for three
+   values in the same way. A third case holds
+   `campaign-perf/nvme/bench/shape.json` to the line that
+   `verification/measurement/targets/shape-records.md` states for the
+   `nvme` cells. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
    lane exports. No case needs that: the check's build refuses an
-   environment that sets one of the three, and its cases either run it in
-   a child with a cleared environment or take that refusal. Neither
+   environment that sets one of the three, and a case that calls it does
+   one of three things. It runs the build in a child with a cleared
+   environment, or it takes that refusal, or its call in the test process
+   ends ahead of the environment check: at a `target` that is no
+   directory, at a turn that another holder keeps, or at a sync that the
+   case makes fail. Neither
    package holds a build script or a procedural macro, so the first
    variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
@@ -787,7 +797,11 @@ Pull requests and pushes to `main` run, in dependency order:
    so the step adds nothing to the sum of the lane's deadlines. No
    pre-push row starts the four commands. The step is their one automatic
    run, and no runner runs the lane today: run them before pushing a
-   change under `campaign-perf/` or to that sealed file.
+   change under `campaign-perf/`, to either sealed file, to
+   `shape-records.md`, to `merge.rs`, `subcommands.rs`,
+   `start-commit-recipe.md` or the merged samples fixture
+   `fixtures/merged.jsonl` of the cell, or to the tools `measure-symbols`
+   and `cargo-config`, whose words the cases read.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`

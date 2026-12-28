@@ -34,6 +34,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! [`bounded`] runs `body` within one unwind boundary. The panic hook records the calling thread's first panic
+//! in its innermost `bounded` call.
 //! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
 //! reaches beside the gates' lab constructors.
 //!
@@ -134,6 +136,7 @@ pub mod lab;
 pub mod lane;
 pub mod link;
 pub mod owners;
+pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
@@ -148,6 +151,7 @@ mod supervise_kani;
 mod supervise_rules;
 pub mod time_namespace;
 
+pub use crate::net::serving::StopWord;
 pub use agent::Agent;
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
@@ -158,6 +162,7 @@ pub use incarnation::incarnate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
+pub use panic_note::{PanicNote, bounded};
 pub use recover::{
     Acquired, Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, hand_over,
     held_load_status, held_status, recover, role, stand_by, survey,

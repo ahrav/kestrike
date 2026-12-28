@@ -6,7 +6,7 @@ use core::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 
 use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
-use super::store::sim::{Arm, MemLog, Point, Shared, hooked};
+use super::store::sim::{Arm, Journal, MemLog, Point, Shared, hooked};
 use super::store::{
     AT_ONCE, Bumped, Client, Item, Key, Outcome, ReadFailure, Refusal, Regression, Store,
     StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
@@ -3679,6 +3679,81 @@ fn batched_calls_make_their_raised_marks_durable_with_one_log_write() {
     assert!(written.iter().all(Result::is_ok));
     assert_eq!(log.writes.get(), opened + 2, "four raised marks, one write");
     assert_eq!(&log.log.held(), owner.watermark());
+}
+
+/// Each 16-key `read_all_resent` call persists its raised marks in one journal write before returning. A refused
+/// key fails alone. Each key after a regressed key returns `Withdrawn` and raises no mark.
+#[test]
+fn a_call_of_sixteen_shard_records_logs_its_raised_marks_beside_a_refused_key_and_ahead_of_a_regression()
+ {
+    fn call(
+        survey: &mut Client<Shared, Journal>,
+        keys: &[Key],
+    ) -> Vec<Result<Version, StoreError>> {
+        let mut clock = || None;
+        let mut resends = Resends::timed(16, (0, 10_000_000), &mut clock);
+        let bytes = crate::failover::records::SINGLE_REACH_LEN;
+        let read = survey.read_all_resent::<ShardRecord>(keys, bytes, &mut resends);
+        read.into_iter()
+            .map(|read| read.map(|read| read.version()))
+            .collect()
+    }
+    let store = Shared::new();
+    let shards: Vec<Shard> = (1..=16).map(|number| Shard::new(number).unwrap()).collect();
+    for &shard in &shards {
+        seed_shard(&store, ShardRecord { shard, ..record() });
+    }
+    let keys: Vec<Key> = shards.iter().map(|&shard| Key::Shard(shard)).collect();
+    let bump = |at: usize| {
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(keys[at]).unwrap();
+        owner.bump(&read).unwrap();
+    };
+    let journal = Journal::default();
+    let mut survey = Client::open(store.clone(), journal.clone()).unwrap();
+    let first = Version::FIRST;
+    let second = first.next().unwrap();
+    assert_eq!(call(&mut survey, &keys), vec![Ok(first); 16]);
+    journal.take();
+
+    bump(2);
+    bump(9);
+    (0..5).for_each(|_| store.schedule(Arm::Pass));
+    store.schedule(Arm::Unavailable);
+    let mut expected = vec![Ok(first); 16];
+    (expected[2], expected[9]) = (Ok(second), Ok(second));
+    expected[5] = Err(StoreError::Unavailable);
+    assert_eq!(call(&mut survey, &keys), expected, "the refused key alone");
+    let writes = journal.take();
+    assert_eq!(writes.len(), 1, "one log write at the call's return");
+    let (raised, mark) = &writes[0];
+    assert_eq!(raised.as_deref(), Some(&[keys[2], keys[9]][..]));
+    let version = |mark: &Watermark, at: usize| mark.shard_mark(shards[at]).map(|held| held.0);
+    assert_eq!([version(mark, 2), version(mark, 9)], [Some(second); 2]);
+    assert_eq!(&journal.log.held(), survey.watermark());
+
+    [1, 4, 12].into_iter().for_each(bump);
+    (0..9).for_each(|_| store.schedule(Arm::Pass));
+    store.schedule(Arm::StaleCurrentRead);
+    let mut expected = vec![Ok(first); 9];
+    [1, 2, 4]
+        .into_iter()
+        .for_each(|at| expected[at] = Ok(second));
+    expected.push(Err(StoreError::Regression(Regression::Value(keys[9]))));
+    expected.resize(16, Err(StoreError::Withdrawn));
+    assert_eq!(call(&mut survey, &keys), expected, "a regression at key 9");
+    assert_eq!(survey.alarm(), super::store::Alarm::Regression);
+    let writes = journal.take();
+    assert_eq!(writes.len(), 1, "one log write behind the regression");
+    let (raised, mark) = &writes[0];
+    assert_eq!(raised.as_deref(), Some(&[keys[1], keys[4]][..]));
+    let held = journal.log.held();
+    assert_eq!([version(&held, 1), version(&held, 4)], [Some(second); 2]);
+    assert_eq!(
+        version(mark, 12),
+        Some(first),
+        "a key behind the regression"
+    );
 }
 
 /// `Grouped` records each `read_all` and `write_all` call's keys and the value of `taken` at entry.
