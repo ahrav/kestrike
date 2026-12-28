@@ -49,8 +49,7 @@ mod takeover_set;
 mod tick;
 mod turns;
 mod unfenced;
-#[cfg(test)]
-test_module! { mod unfenced_exit; }
+mod unfenced_exit;
 mod unhealthy;
 mod units;
 mod units_held;
