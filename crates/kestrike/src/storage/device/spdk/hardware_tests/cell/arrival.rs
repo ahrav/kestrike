@@ -376,6 +376,8 @@ pub(crate) struct Counts {
     pub(crate) by_owner: u64,
     pub(crate) waited: u64,
     pub(crate) edges: [[u64; 2]; 2],
+    pub(crate) turns: u64,
+    pub(crate) out_turns: u64,
 }
 
 struct State {
@@ -715,6 +717,8 @@ impl Arrival {
             return;
         }
         let state = &mut *self.state.borrow_mut();
+        state.counts.turns += 1;
+        state.counts.out_turns += u64::from(buffers.cpu.is_some() && buffers.checks.out() > 0);
         while let Some(verdict) = buffers.checks.take() {
             match buffers.cpu {
                 Some(_) => state.counts.by_checker += 1,
@@ -1022,6 +1026,8 @@ impl Arrival {
                 "first_copied": counts.edges[0][1],
                 "last_lent": counts.edges[1][0],
                 "last_copied": counts.edges[1][1],
+                "turns": counts.turns,
+                "checker_turns": counts.out_turns,
             });
             (phase.to_owned(), counts)
         };

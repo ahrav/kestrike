@@ -837,7 +837,6 @@ fn the_restart_span_of_an_open_journal_is_twice_the_checkpoint_over_the_share() 
     assert_eq!(restart_floor_s(600_000, (1 << 20, 1_000_000)), Some(115));
     assert_eq!(restart_floor_s(600_000, (0, 1_000_000)), None);
 }
-}
 
 #[test]
 fn a_step_s_answer_hands_the_volume_its_certified_end_and_a_fill_behind_removals_sends_ahead() {
@@ -879,4 +878,5 @@ fn a_step_s_answer_hands_the_volume_its_certified_end_and_a_fill_behind_removals
     assert!(volume.sends_ahead());
     assert_eq!(volume.report().lends_checked, 0);
     stop(&mut rig, tenure).unwrap();
+}
 }

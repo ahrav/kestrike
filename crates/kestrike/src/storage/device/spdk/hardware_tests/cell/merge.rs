@@ -792,6 +792,8 @@ struct Checked {
     first_copied: u64,
     last_lent: u64,
     last_copied: u64,
+    turns: u64,
+    checker_turns: u64,
 }
 
 pub(crate) const ONE_COUNT: &str = "one count";
