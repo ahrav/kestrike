@@ -237,6 +237,10 @@ const SPARE: u32 = 64;
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
 /// low-unit mark on small volumes.
 const ALLOWANCE_SHARE: u64 = 128;
+/// Maintenance targets the greater of `slots - keys` and one free slot per `SLOT_SHARE` total slots, with the
+/// proportional target capped at `FREE_SLOTS_MOST`.
+const SLOT_SHARE: usize = 1024;
+const FREE_SLOTS_MOST: usize = 1024;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
@@ -540,10 +544,6 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
-/// - The free-slot floor is the slots the keys do not take, so maintenance looks for a victim
-///   while occupied object slots exceed `keys`, counting `Filling` slots and slots with in-flight
-///   evictions as free.
-///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
@@ -562,7 +562,9 @@ fn watermarked(
         .zip(charges(removes_a_block()))
         .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
-    let free = config.volume.slot_count.checked_sub(keys);
+    let slots = config.volume.slot_count;
+    let free =
+        (slots.checked_sub(keys)).map(|spare| spare.max((slots / SLOT_SHARE).min(FREE_SLOTS_MOST)));
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());

@@ -274,20 +274,37 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "The plan admits a `keys_max` under two million, and a lower one on a larger volume.",
     );
     let column = objects.iter().position(|object| *object == 20_000).unwrap() + 1;
+    let (share, most) = (
+        super::super::SLOT_SHARE as u64,
+        super::super::FREE_SLOTS_MOST as u64,
+    );
+    let spared = u64::from(super::super::SPARE);
+    let floor = |keys: u64| spared.max(((keys + spared) / share).min(most));
+    let slots_leave = |keys: u64| keys + spared - floor(keys);
     let binding = |units: bool| {
         let rows = volumes
             .iter()
-            .filter(move |(_, counts)| (counts[column] < counts[0]) == units);
+            .filter(move |(_, counts)| (counts[column] < slots_leave(counts[0])) == units);
         rows.map(|(volume, _)| volume / GIB).collect::<Vec<_>>()
     };
     assert_eq!(
         (binding(true), binding(false)),
         (vec![4, 16, 20], vec![64, 256, 1024])
     );
-    page.states(
+    let fewer = most - spared;
+    assert!((volumes.iter()).all(|(_, counts)| slots_leave(counts[0]) == counts[0] - fewer));
+    page.states(&format!(
         "In the column of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From 64 GiB \
-         on the count is `keys_max`",
-    );
+         on the count is `keys_max` less {fewer}"
+    ));
+    page.states(&format!(
+        "On a full cache the floor's slots stay free: those {spared}, or one slot in {} of the entries where \
+         that is more, up to {}, so an owner of {} entries or more rests at most `keys_max` less {fewer} \
+         objects.",
+        grouped(share),
+        grouped(most),
+        grouped(share * most)
+    ));
     let allowance = |volume: u64| {
         let plan = planned(&configured(volume, 1024, EXTENT_PAYLOAD - 64).unwrap());
         let marks = plan.storage.volume().maintenance.expect("watermarks");
@@ -702,10 +719,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let spare = u64::from(example.layout.entries) - most_keys(64 * GIB, 20_000);
     page.states(&format!(
-        "The layout's `entries` are `keys_max` and {spare} more: on a full cache those slots stay free"
+        "The layout's `entries` are `keys_max` and {spare} more. On a full cache the floor's slots stay free"
     ));
     assert_eq!(spare, 64);
-    page.states("so more of them rest, up to `keys_max`. Each count is the rule's upper bound");
+    page.states(
+        "so more of them rest, up to the slots the floor leaves. Each count is the rule's upper bound",
+    );
 
     let (wanted, owners) = (200_000_000_u64, 200_000_000_u64.div_ceil(example.rest));
     page.states(&format!(

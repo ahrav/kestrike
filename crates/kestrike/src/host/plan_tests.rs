@@ -6116,3 +6116,81 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
     );
     assert_eq!(allowance(1 << 40).0, by_blocks, "1 TiB");
 }
+
+#[test]
+fn the_free_slot_floor_is_the_spare_slots_or_one_slot_in_1_024_up_to_1_024() {
+    let floor = |keys_max: u64| {
+        let config = Config {
+            volume_bytes: 1 << 34,
+            keys_max,
+            object_bytes: 3_000,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the configuration plans");
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        (
+            u64::from(plan.layout().entries) - keys_max,
+            marks.min_free_slots,
+        )
+    };
+    assert_eq!(floor(1_024), (64, 64));
+    assert_eq!(floor(66_495), (64, 64), "66,559 slots");
+    assert_eq!(floor(66_496), (64, 65), "66,560 slots");
+    assert_eq!(floor(1_048_511), (64, 1_023), "1,048,575 slots");
+    assert_eq!(floor(1_048_512), (64, 1_024), "1,048,576 slots");
+    assert_eq!(floor(1_500_000), (64, 1_024));
+}
+
+#[test]
+fn a_full_owner_of_66_560_slots_evicts_until_65_slots_are_free() {
+    use crate::storage::{Maintained, WorkBudget};
+    let keys = 66_496;
+    let config = Config {
+        keys_max: keys,
+        object_bytes: 3_000,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let work = || WorkBudget::new(1 << 16);
+    for n in 0..keys {
+        let reserved = storage.reserve(Some(4), Some(3_000), &mut work());
+        let completed = (reserved.expect("a claim on a volume with room")).complete(
+            numbered(n),
+            u64::MAX,
+            &mut work(),
+        );
+        let Ok(completed) = completed else {
+            panic!("object {n} binds");
+        };
+        assert!(
+            completed.publish(4, &mut work()).is_ok(),
+            "object {n} publishes"
+        );
+    }
+    let before = storage.domain_report().expect("a watermarked volume");
+    assert_eq!(
+        (
+            before.members as u64,
+            before.free_slots,
+            before.min_free_slots
+        ),
+        (keys, 64, 65),
+        "premise: every key's object rests and the spare slots are free"
+    );
+    let mut evicted = 0;
+    for _ in 0..64 {
+        match storage.maintain(&mut work()) {
+            Ok(Maintained::Open(report)) => evicted += report.evicted,
+            other => panic!("an open report: {other:?}"),
+        }
+    }
+    let after = storage.domain_report().expect("a watermarked volume");
+    assert_eq!(
+        (evicted, after.members as u64, after.free_slots),
+        (1, keys - 1, 65),
+        "one victim leaves and its slot returns"
+    );
+}

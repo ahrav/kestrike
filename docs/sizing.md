@@ -36,11 +36,13 @@ a lost host's, is a sum of the zone loop's constants
 An owner's start is planned from three keys of its configuration:
 `volume_bytes`, `keys_max` and `object_bytes`. `keys_max` is the key count
 the owner is sized for: the layout's entries, its delta blocks and the floor
-of free slots follow from it. Maintenance evicts down to the lesser of
-`keys_max` and the objects that the volume's units hold. The layout's
-`entries` are `keys_max` and 64 more: on a full cache those slots stay free,
-and a PUT takes one while the slot of the object it evicts waits for the
-journal's block.
+of free slots follow from it. Maintenance evicts down to the lesser of the
+slots the free-slot floor leaves and the objects that the volume's units
+hold. The layout's `entries` are `keys_max` and 64 more. On a full cache the
+floor's slots stay free: those 64, or one slot in 1,024 of the entries where
+that is more, up to 1,024, so an owner of 1,048,576 entries or more rests at
+most `keys_max` less 960 objects. A PUT takes a free slot while the slot of
+the object it evicts waits for the journal's block.
 
 ```sh
 kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817612 --object-bytes 20000
@@ -66,7 +68,7 @@ holds 4 puts in all.
 bodies. Each count of objects is for objects that are all of that size. An
 object of that size takes 2, 5, 17 and 63 units of 4,096 bytes in the four
 columns. A smaller object takes fewer units, so more of them rest, up to
-`keys_max`. Each count is the rule's upper bound, which a fresh
+the slots the floor leaves. Each count is the rule's upper bound, which a fresh
 volume reaches: free space in separate runs holds fewer, and no volume was
 filled for this page.
 
@@ -80,11 +82,11 @@ percent of the units or more at every publication behind the fill.
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 434,139 | 173,587 | 50,974 | 13,674 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,794 | 236,035 | 63,608 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,532 | 297,723 | 80,254 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,288 | 263,359 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,362 |
-| 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
+| 16 GiB | 1,831,802 | 1,830,842 | 802,794 | 236,035 | 63,608 |
+| 20 GiB | 1,830,628 | 1,829,668 | 1,012,532 | 297,723 | 80,254 |
+| 64 GiB | 1,817,612 | 1,816,652 | 1,816,652 | 976,288 | 263,359 |
+| 256 GiB | 1,760,860 | 1,759,900 | 1,759,900 | 1,759,900 | 1,062,362 |
+| 1 TiB | 1,533,858 | 1,532,898 | 1,532,898 | 1,532,898 | 1,532,898 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
   larger volume.** The storage's memory, with its index, is charged to an
@@ -93,7 +95,8 @@ percent of the units or more at every publication behind the fill.
   for fewer keys.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
-  64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
+  64 GiB on the count is `keys_max` less 960, and the rest of the volume
+  stays empty.
 - **The plan holds units free for the objects an owner removes.** The units
   of an evicted or invalidated object return once the journal block that
   holds its REMOVE record is durable, and until then they count against the
@@ -447,11 +450,11 @@ steps for both.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,612
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,816,652
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,432 objects, under 4 percent of the workload.
+1 TiB rest 6,131,592 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
@@ -470,7 +473,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
   the first standbys of 111 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
+  1,816,652 objects takes at least 1,769 tenures, and 1,826 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each
