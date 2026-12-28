@@ -7,7 +7,6 @@
 //!   with a roll cap and `roll_due` set, once `now >= roll.start_at`. [`Duties::roll_starts`] tests these conditions
 //!   and the following ones over the shard record of the latest view:
 //!   - the view read the volume record, and the shard record names the tenure;
-//!   - the record names a standby or has `Instance` or `Attached` reach (`standby_met`, W5);
 //!   - the record leaves room in `E` and `g` for the restart's bump, and in `E` for one attempt behind it;
 //!   - the record shows the tenure's own suffix, or BOUND-CUT ROLL or CLOSED-LOG ROLL holds;
 //!   - the duties' read names the record's checkpoint and cut, and `settling` is `None`;
@@ -93,7 +92,6 @@ use super::super::lane::Job;
 use super::super::serve;
 use super::capture::{CaptureRefusal, Pass};
 use super::{Duties, Open};
-use crate::failover::planned::machine::standby_met;
 use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
     Published, RequestKey, State as PlannedState, Step, Then, Transferred,
@@ -664,8 +662,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
-    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, W5 of the planned machine
-    /// (`named`), the open's age (`aged`), the composition of the next start (`composed`), the volume record read,
+    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a viewed shard record that names the tenure, the
+    /// open's age (`aged`), the composition of the next start (`composed`), the volume record read,
     /// the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time `now >= roll.start_at`,
     /// the room in `E` and `g`, the attempt left behind the roll (`spared`), the open at `Opened`, the idle pass,
     /// the authority's serving state, and the record's suffixes. A record that names a standby passes `aged` and
@@ -680,7 +678,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {
             return false;
         };
-        let named = standby_met(record);
         let standby = record.standby.is_some();
         let aged = standby
             || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
@@ -690,9 +687,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let session = owner.tenure().get();
             (holds(record, session) || self.cut_at_handoff(record, session)) != self.unopened(owner)
         };
-        named
-            && aged
-            && composed
+        aged && composed
             && roll.volume_read
             && self.reconciled(record)
             && now >= roll.start_at

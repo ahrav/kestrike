@@ -427,6 +427,14 @@ pub struct TransferLimits {
     pub command: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueGrant {
+    pub entries: u32,
+    /// Commands one queue pair holds accepted at once.
+    pub commands: u32,
+    pub pairs: u32,
+}
+
 /// The device a driver attached, as the binding recorded it and attach
 /// verified it against the live controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,6 +497,7 @@ pub struct IdentifySnapshot {
     raw: IdentifyRaw,
     decoded: Result<IdentifyFacts, IdentifyMalformed>,
     transfer: TransferLimits,
+    queue: Option<QueueGrant>,
 }
 
 impl IdentifySnapshot {
@@ -499,7 +508,16 @@ impl IdentifySnapshot {
             raw,
             decoded,
             transfer,
+            queue: None,
         }
+    }
+
+    pub fn grant(&mut self, queue: QueueGrant) {
+        self.queue = Some(queue);
+    }
+
+    pub fn queue(&self) -> Option<QueueGrant> {
+        self.queue
     }
 
     pub fn raw(&self) -> &IdentifyRaw {

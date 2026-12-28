@@ -627,7 +627,14 @@ fn replayed_by_the_takeover(lost: bool) {
             tick(&mut dev.volume, &dev.control);
             dev.volume.take_unit_for(&mut stage)
         });
-        assert_eq!(done, Some(UnitDone::Read { slot, unit }));
+        assert_eq!(
+            done,
+            Some(UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            })
+        );
     }
     let predecessor = Suffix {
         session,
@@ -1040,6 +1047,20 @@ impl RemovalDraw {
         self.before.iter().chain(&self.after).copied()
     }
 
+    /// Step 1 publishes objects in the returned order.
+    fn published(&self, removal: Removal) -> Vec<u8> {
+        let entry = [self.entry];
+        let mut order: Vec<u8> = (self.before.iter().chain(&entry))
+            .chain(&self.after)
+            .copied()
+            .collect();
+        if removal == Removal::EvictedRefilled && self.after.is_empty() && order.len() > 1 {
+            let last = order.len() - 1;
+            order.swap(last - 1, last);
+        }
+        order
+    }
+
     /// What the lookups of the bystanders' keys give where every bystander serves its own published bytes.
     fn bystanders_served(&self) -> Vec<Looked> {
         self.bystanders()
@@ -1161,7 +1182,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     // so the suffix drains before the pass is published.
     let (entry, body) = (key(draw.entry), draw.body(draw.entry));
     let mut id = None;
-    for n in (draw.before.iter().chain([&draw.entry])).chain(&draw.after) {
+    for n in &draw.published(removal) {
         let lease = publish(&storage, &mut dev, &key(*n), &draw.body(*n))
             .expect("premise (step 1): the bystanders and the entry publish");
         id = id.or((*n == draw.entry).then(|| lease.id()));
@@ -2212,6 +2233,9 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
 const ENTRY: u8 = 1;
 /// The object a lease keeps resident through the closed-return history.
 const BYSTANDER: u8 = 2;
+/// The closed-return history publishes `NEWEST` after `ENTRY` and evicts `ENTRY`. The successor of the
+/// late-landing history publishes `NEWEST` after its refill and evicts the refill.
+const NEWEST: u8 = 6;
 /// The object of the open arm's refill, of the closed arm's refused fill and of the control's planted record.
 const OTHER: u8 = 3;
 
@@ -2363,6 +2387,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     let lease = publish(&storage, &mut dev, &key(ENTRY), &[ENTRY; 40]).unwrap();
     let id = lease.id();
     drop(lease);
+    drop(publish(&storage, &mut dev, &key(NEWEST), &[NEWEST; 40]).unwrap());
     settle(&storage, &mut dev.volume, &dev.control);
     serve(&storage);
     let lsn = log(&storage).1;
@@ -2374,8 +2399,8 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
             })
             .collect()
     };
-    let inserted =
-        inserts(0..cut) == [Some(key(BYSTANDER))] && inserts(cut..lsn) == [Some(key(ENTRY))];
+    let inserted = inserts(0..cut) == [Some(key(BYSTANDER))]
+        && inserts(cut..lsn) == [ENTRY, NEWEST].map(|n| Some(key(n)));
     let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
     let written = extent(&storage, &dev.control, locator);
     let (start, end) = (
@@ -2931,11 +2956,14 @@ fn late_landing(lands: bool) -> LateLanding {
             });
             let late_key = key(LATE);
             let refilled = fill_beside(storage, volume, control, &late_key, (&late_key, &REFILL));
+            let newest = key(NEWEST);
+            let newer = fill_beside(storage, volume, control, &newest, (&newest, &REFILL));
             drop(aside);
             assert_eq!(
-                refilled,
-                (Some(LookupError::Missing), Ok(())),
-                "premise: the late key misses, and the successor's refill of it is acknowledged"
+                (refilled, newer.1),
+                ((Some(LookupError::Missing), Ok(())), Ok(())),
+                "premise: the late key misses, and the successor's refill of it and its fill behind that \
+                 refill are acknowledged"
             );
             let mut reader = storage.register().unwrap();
             let refill =
@@ -2967,10 +2995,10 @@ fn late_landing(lands: bool) -> LateLanding {
             let durable = storage.with_suffix(|log| log.durable()).unwrap();
             let landed = range_records(&media.borrow(), successor, start..durable);
             assert!(
-                matches!(&landed[..], [Record::Insert(entry), Record::Remove { identity, .. }]
-                    if entry.key == late_key && *identity == identity_of(entry)),
-                "premise: the successor's suffix holds, on the media, the INSERT of its refill and the REMOVE \
-                 that names that refill alone: {landed:?}"
+                matches!(&landed[..], [Record::Insert(entry), Record::Insert(newer), Record::Remove { identity, .. }]
+                    if entry.key == late_key && newer.key == newest && *identity == identity_of(entry)),
+                "premise: the successor's suffix holds, on the media, the INSERT of its refill, the INSERT of \
+                 its fill behind that refill and the REMOVE that names that refill alone: {landed:?}"
             );
 
             // Step 6.

@@ -360,7 +360,11 @@ fn accounted(text: &str) -> (usize, usize) {
 /// left a count standing or a line unwritten, and the queue's thread may
 /// still write behind the reader's last read. The cases put the time into
 /// the message of their first assertion, so a failure there shows whether
-/// the wait ran out its bound.
+/// the wait ran out its bound. Behind the sum each case asserts that the
+/// wait returned ahead of its bound, which rejects a wait that never
+/// reads the queue as settled. That assertion has a limit: a host that
+/// starves the queue's thread past the bound fails the case there on
+/// right code.
 fn read_through_the_wait(error: &mut Unread, full: usize, unread: Duration) -> (String, Duration) {
     let wait = std::thread::spawn(|| {
         let began = Instant::now();
@@ -434,7 +438,9 @@ const AT_THE_WAIT: &str = "native::log_tests::a_burst_s_count_goes_out_at_the_ne
 /// that returns on a settled tally ahead of its offer of the count. The
 /// case rejects that one where the queue is drained as the wait begins,
 /// which a pause of the host can prevent, and no other case of this file
-/// rejects it.
+/// rejects it. A third wrong form fails at the last assertion: a wait that
+/// never reads the queue as settled writes every line and the count, and
+/// returns only at its bound.
 #[test]
 fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_it() {
     crate::exact_child::run(AT_THE_WAIT, CHILD, || {
@@ -452,6 +458,10 @@ fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_i
             "every line offered is written or counted; the wait took {took:?}"
         );
         assert!(dropped > 0, "premise: the burst passed the queue's bound");
+        assert!(
+            took < LAST_LINES,
+            "the wait returned at its bound, in {took:?}"
+        );
     });
 }
 
@@ -470,7 +480,9 @@ const FULL_AT_THE_WAIT: &str = "native::log_tests::a_count_the_full_queue_refuse
 /// reader then gets the taken lines and no count, and the first assertion
 /// fails, since the text accounts for the taken lines alone. Such a wait
 /// runs out its bound where it still tests for a standing count, and the
-/// assertion's message shows the time.
+/// assertion's message shows the time. A wait that never reads the queue
+/// as settled fails at the last assertion: it writes every line and the
+/// count, and returns only at its bound.
 #[test]
 fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_frees_a_slot() {
     crate::exact_child::run(FULL_AT_THE_WAIT, CHILD, || {
@@ -487,6 +499,10 @@ fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_fr
             "every line offered is written or counted; the wait took {took:?}"
         );
         assert!(dropped > 0, "premise: the burst passed the queue's bound");
+        assert!(
+            took < LAST_LINES,
+            "the wait returned at its bound, in {took:?}"
+        );
     });
 }
 

@@ -4308,8 +4308,8 @@ fn the_build_stops_before_git_clone_where_a_program_its_build_starts_prints_no_v
 }
 
 #[test]
-fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
-    let tree = Tree::new("install-cleanup-hangup");
+fn a_stop_signal_that_reaches_the_cleanup_leaves_no_scratch_tree() {
+    let tree = Tree::new("install-cleanup-signal");
     let root = &tree.0;
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
@@ -4317,24 +4317,37 @@ fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
     executable(
         &stub,
         "rm",
-        "printf 'rm\\n' >> \"$TMPDIR/words/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n",
+        "printf 'rm\\n' >> \"$TMPDIR/words/removals\"\nkill -s \"$(cat \"$TMPDIR/words/signal\")\" $$\n\
+        PATH=${PATH#*:} exec rm \"$@\"\n",
     );
-    let dir = root.join("case");
-    std::fs::create_dir(&dir).unwrap();
-    let (prefix, start) = (dir.join("prefix"), Start::plain());
-    let built = built_under(root, &dir, &prefix, None, &start, "HUP");
-    if unlisted(root, &built.stderr) {
-        return;
+    for signal in ["HUP", "INT", "TERM"] {
+        let dir = root.join(signal);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("signal"), signal).unwrap();
+        let (prefix, start) = (dir.join("prefix"), Start::plain());
+        let built = built_under(root, &dir, &prefix, None, &start, signal);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.cloned,
+            "{signal}: the build made no tree: {}",
+            built.stderr
+        );
+        assert_eq!(
+            read_if_present(&dir.join("removals")).as_deref(),
+            Some("rm\n"),
+            "{signal}: the build removes its tree with one `rm`: {}",
+            built.stderr
+        );
+        assert!(
+            !built.stderr.contains("its removal failed"),
+            "{signal}: the build names a tree it removed: {}",
+            built.stderr
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{signal}: the scratch root holds {left:?}");
     }
-    assert!(built.cloned, "the build made no tree: {}", built.stderr);
-    assert_eq!(
-        read_if_present(&dir.join("removals")).as_deref(),
-        Some("rm\n"),
-        "the build removes its tree with one `rm`: {}",
-        built.stderr
-    );
-    let left = scratch_left(root);
-    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 #[test]
@@ -4607,8 +4620,8 @@ fn a_signal_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_who
         kill -s \"$(cat \"$TMPDIR/words/signal\")\" -- \"-$group\"\nfi\n\
         PATH=${PATH#*:} exec cp \"$@\"\n";
     executable(&stub, "cp", signalling);
-    let handling = "if [ -e \"$TMPDIR/words/group\" ] && [ ! -e \"$TMPDIR/words/handled\" ]; then\n\
-        echo > \"$TMPDIR/words/handled\"\n\
+    let handling = "if [ -e \"$TMPDIR/words/group\" ]; then\n\
+        echo >> \"$TMPDIR/words/handled\"\n\
         signal=$(cat \"$TMPDIR/words/signal\")\n\
         env \"--default-signal=$signal\" bash -c 'trap \"exit 1\" \"$1\"; kill -s \"$1\" -- \"-$2\"' \\\n\
         handler \"$signal\" \"$(cat \"$TMPDIR/words/group\")\" || exit 1\nfi\n\
@@ -4694,28 +4707,33 @@ fn split_at_a_blank(root: &Path, stderr: &str) -> bool {
 }
 
 #[test]
-fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
-    let tree = Tree::new("record-cleanup-hangup");
-    let root = &tree.0;
-    let (stub, mut record) = recording(root, "HUP");
-    let hangup = "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n";
-    executable(&stub, "rm", hangup);
-    let recorded = record.output().unwrap();
-    let stderr = String::from_utf8_lossy(&recorded.stderr);
-    if split_at_a_blank(root, &stderr) {
-        return;
+fn a_stop_signal_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
+    for signal in ["HUP", "INT", "TERM"] {
+        let tree = Tree::new("record-cleanup-signal");
+        let root = &tree.0;
+        let (stub, mut record) = recording(root, signal);
+        let stopping = std::format!(
+            "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -s {signal} $$\n\
+            PATH=${{PATH#*:}} exec rm \"$@\"\n"
+        );
+        executable(&stub, "rm", &stopping);
+        let recorded = record.output().unwrap();
+        let stderr = String::from_utf8_lossy(&recorded.stderr);
+        if split_at_a_blank(root, &stderr) {
+            return;
+        }
+        assert!(
+            stderr.contains(", not this install's `Target: "),
+            "{signal}: record stops at another line than the record's target line: {stderr}"
+        );
+        assert_eq!(
+            read_if_present(&stub.join("removals")).as_deref(),
+            Some("rm\n"),
+            "{signal}: record removes its scratch directory with one `rm`: {stderr}"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{signal}: the scratch root holds {left:?}");
     }
-    assert!(
-        stderr.contains(", not this install's `Target: "),
-        "record stops at another line than the record's target line: {stderr}"
-    );
-    assert_eq!(
-        read_if_present(&stub.join("removals")).as_deref(),
-        Some("rm\n"),
-        "record removes its scratch directory with one `rm`: {stderr}"
-    );
-    let left = scratch_left(root);
-    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// When `record` invokes `cp` with `--` as its first argument, the stub sends the selected signal to the

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -517,8 +517,9 @@ too, since it needs the entry ended with no pair.
 ## Stall 2: an ended entry waits for its detach
 
 The loop marks an entry gone only after two settled listings omit its instance. While EC2 keeps listing the
-instance attached, or the listings fail, the entry stays `Ended`, that host reads `OwnEntry` for a new attach, and
-the ended entries count toward `MAX_EVENTS` (16).
+instance attached, or the listings fail, or, behind an owner's ended attach, the listing omits the instance of the
+named standby's live entry and that standby's host does not read lost, the entry stays `Ended`, that host reads
+`OwnEntry` for a new attach, and the ended entries count toward `MAX_EVENTS` (16).
 
 ### Step E1: Read EC2's view of the detach
 
@@ -643,11 +644,13 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   shard: the scan's rule stops no host that owns a shard, so both bounds hold at every stop it admits. Each
   record of the scan is current when it is read and no later, so a read of the volume's shard record, by its own
   key, follows the scan right before the stop, and with it a read of the record of every shard that the scan
-  read naming the host its standby or the host of its spare. An existing record comes to name a new owner from
+  read naming the host its standby or the host of its spare. One more read goes with them, of the volume's record by
+  its own key: step K1 read the host's attach entries, and a host that took a new live attach of the volume since
+  then passes every shard-record read, so the stop needs the host's latest entry of the volume to read `Ended` still. An existing record comes to name a new owner from
   those two fields alone: a takeover and a planned transfer name the record's standby (`taken_over` and
   `transferred` in `failover/flip.rs`), and a flip names the spare's host (`flipped`). Abort when the shard
   record names the host owner of the volume, with or without a standby, or names it standby, and when one of the
-  other records read again names the host owner: this step stops no owner process by plan, since with a live
+  other records read again names the host owner, and when the volume record's latest entry of the host reads other than `Ended`: this step stops no owner process by plan, since with a live
   standby the stop turns the health bit false one grace later, which can move the stopped process's shard and
   each other shard the host owns whose record names a standby on another host and whose tenure the host's
   unhealthy heartbeat leaves out, and with none it ends the owner while no host takes the shard over. It stops no named standby either: a standby
@@ -655,9 +658,11 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   the stop does not interrupt once it runs (`stand_by` in `host/recover.rs`), or by the owner's planned transfer while the process is stopped. On
   an abort do not stop; escalate to `{escalation_owner}` with the records. The host agent
   turns the host's health bit false for a process that gives no status, where its last synced record names the host
-  owner of the process's volume and a standby on another host. It does so once the last status that renewed the
-  process's silence clock is older than `RESTART_GRACE_US` (60 s) and a last status that is a parked or closing one
-  is itself older than `STALE_US` (3 s). The bit is host-wide, and a standby's detector that reads the
+  owner of the process's volume and a standby on another host. It does so by the silent state of
+  [the health bit of a host](RB-blocker.md#the-health-bit-of-a-host): once the role's silence clock is more than
+  `RESTART_GRACE_US` (60 s) old, which behind a turned count of starts it is at once, and a last status that is a
+  parked or closing one is itself older than `STALE_US` (3 s). A role that the agent marked as taken over is the
+  exception: it leaves the bit as it is until the volume serves. The bit is host-wide, and a standby's detector that reads the
   host failed by it nominates each shard the host owns whose tenure the host's unhealthy heartbeat leaves out:
   a shard whose tenure that heartbeat lists on an active volume keeps its owner, and every shard whose
   record names a standby on another host is open once the host's heartbeats stop (`healthy` in `host/agent.rs`,
@@ -675,19 +680,22 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   the stop flag and a serving one at the end of its turn (`wait_with` and `serve` in `host/serve.rs`), each
   `Exit::Stopped` with no final status, so the agent keeps the process's last status. While the agent's last
   synced record names the host owner of the volume beside a standby on another host, the health bit reads false
-  once the last status that renewed the agent's silence clock is older than `RESTART_GRACE_US` and a last status that
+  once the role's silence clock is more than `RESTART_GRACE_US` old and a last status that
   is a parked or closing one is itself older than `STALE_US` (`healthy` in
-  `host/agent.rs`), and no later status has renewed the clock, which only a `serving` status does once a third or later start of the volume has come more than that grace behind its first start since it last served, and the standby of each shard
+  `host/agent.rs`; [the health bit of a host](RB-blocker.md#the-health-bit-of-a-host) states what that clock counts from),
+  and the standby of each shard
   the host owns by then can take it over as in
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). While the agent's record names the
-  host standby or in no role for the volume, the stop leaves the health bit as it is.
+  host standby or in no role for the volume, or the agent marked the owner's role as taken over and the volume has
+  not served since, the stop leaves the health bit as it is.
 - **Expected invariant:** the serving owner's reclaim step removes a registration that still stands under the
   ended key, a later Report shows the key absent, and the owner drops the pair (`Volume::owner_reclaim`). On this
   tree: `TBD - BLOCKS EXECUTION`. That step stands behind `StandbyGate`, so no process runs it; do not wait
   `{recovery_wait}` for the drop. The volume stays. A read of the volume's shard record after the stop names the
   host in the role the target proof read, which is none. A `healthy` reading does not show that: a takeover and
   a planned transfer both write the new owner with no standby (`consumed` in `failover/flip.rs`), and the health
-  rule judges only a role whose record names this host owner and a standby on another host (`healthy` in
+  rule judges only a role whose record names this host owner and a standby on another host, and leaves out one
+  that the agent marked as taken over (`healthy` in
   `host/agent.rs`), so `health` reads `healthy` past the grace while the shard's owner process is stopped. Once
   `RESTART_GRACE_US` plus `{takeover_wait}` have passed since the stop, a second scan of every shard record, read
   as the target proof reads the first, names for each shard the owner and the `(g, E)` the first scan named, and
@@ -709,7 +717,9 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   records and the reports, whose owner entries hold each process's phase and exit label; where no takeover
   follows, follow [RB-blocker](RB-blocker.md#step-h1-read-the-holds-cause-and-the-standbys-readiness) step H1's
   deviation. A report that still reads `healthy` after the grace is the other outcome and no deviation: the
-  agent's last sync names the host in no such role for the stopped process's volume. One report shows the
+  agent's last sync names the host in no such role for the stopped process's volume, or the agent marked that role
+  as taken over and the volume has not served since. The bit does not say which, so it shows no role: the record
+  reads below decide. One report shows the
   bit at that report alone. The bit can have read false between the stop and the report and read true again once a later sync dropped the role
   from the agent's view, as after a takeover that committed (`Agent::sync` rebuilds the roles it judges at
   each sync, `host/agent.rs`). Before concluding that no takeover committed, read every shard record again as
@@ -734,8 +744,9 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   `host/lane.rs`). A flip names the spare's host on the spare volume (`flipped`). No process serves the shard.
   With no standby named, no host takes it over, and the bit falls at
   the next designation: the sync that names a standby on another host turns it false in the agent's turn that
-  takes that sync, once the stopped process's last status is older than the grace. With a standby on another
-  host already named, the bit falls as soon as that status is older than the grace, with no further write. In
+  takes that sync, once the silence clock of the stopped process's role is older than the grace. With a standby on another
+  host already named, the bit falls as soon as that clock is older than the grace, with no further write. A role
+  that the agent marked as taken over falls in neither way. In
   both cases the false bit can move the stopped process's shard and each other shard the host owns whose record
   names a standby on another host and whose tenure the host's unhealthy heartbeat leaves out
   (`healthy` in `host/agent.rs`): run the roll-forward below at once; do not wait for the key or for the grace.
