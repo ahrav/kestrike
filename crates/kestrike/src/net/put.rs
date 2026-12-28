@@ -2,6 +2,7 @@
 //!
 //! - Coverage: with a fencing installed, a BEGIN starts an attempt only while [`Fencing::admits`] its key and version, and a ready FILL reaches the index insert only when the same check passes again just before it.
 //! - Conservation: `live` and each peer's count equal the live PUT records in the request table, active and draining, because `release` lowers them only when `requests.release` frees the record.
+//! - Lane packets: each occupied ring slot holds either a fragment awaiting copy or the slot's last copied fragment. `data` compares a resend against the held packet's bytes. After the lane releases the packet, `data` compares fragment digests computed with the owner's resend key.
 //! - GET backlog: the request table counts active and draining GETs. The backlog check rejects a BEGIN with `RequestPressure` when the total reaches [`PutConfig::get_backlog`] and `2 * peers` times the issuing peer's count of them reaches `get_backlog` too. Rejection precedes allocation of a request slot, lane, or fill record. Existing PUTs continue, and a peer whose own count falls short passes this check whatever GETs the other peers hold.
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
 //! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the volume's READ-ORDER holds its write back, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
@@ -22,7 +23,7 @@ use crate::storage::{
 
 use super::data_hash::DataHash;
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
-use super::frame::{DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, raw_body_crc};
+use super::frame::{DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, raw_body_crc, raw_index};
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::packet::PacketLease;
 use super::permit::PutPermits;
@@ -345,9 +346,26 @@ fn replay(
 }
 
 struct Lane<'m> {
+    /// A retained packet with a fragment index below `consumed` has already been copied; one at or above `consumed` awaits copying.
     ring: Box<[Option<PacketLease<'m>>]>,
-    /// The lane records each fragment's digest under the owner's resend key on ring entry and retains it for comparison with resends of consumed indices while it holds the attempt.
+    /// After [`let_go`](Self::let_go) releases fragment `index`, `digests[index]` holds the fragment's payload digest under the supplied `ResendKey`.
     digests: Box<[[u8; DATA_DIGEST_LEN]]>,
+}
+
+impl<'m> Lane<'m> {
+    #[inline]
+    fn waiting(&self, at: usize, consumed: u32) -> Option<&PacketLease<'m>> {
+        self.ring[at]
+            .as_ref()
+            .filter(|held| raw_index(held.bytes()) >= consumed)
+    }
+
+    fn let_go(&mut self, at: usize, consumed: u32, key: &ResendKey) {
+        if let Some(copied) = self.ring[at].take_if(|held| raw_index(held.bytes()) < consumed) {
+            let index = raw_index(copied.bytes()) as usize;
+            self.digests[index] = key.digest(&copied.bytes()[HEADER_LEN..]);
+        }
+    }
 }
 
 /// `ResendKey` holds the owner's 16-byte resend key and the POLYVAL state initialized from that key.
@@ -366,6 +384,8 @@ impl ResendKey {
 
     /// The POLYVAL of `body`, zero-padded to whole 16-byte blocks, under this key.
     fn digest(&self, body: &[u8]) -> [u8; DATA_DIGEST_LEN] {
+        #[cfg(test)]
+        RESEND_DIGESTS.with(|count| count.set(count.get() + 1));
         self.hash.digest([body, &[]])
     }
 }
@@ -373,6 +393,7 @@ impl ResendKey {
 #[cfg(test)]
 thread_local! {
     pub(super) static RESEND_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static RESEND_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn debit_comparison(copy: &mut WorkBudget, header: &Header) -> bool {
@@ -810,11 +831,13 @@ impl<'m> PutCore<'m> {
                 let Some(Request::Put(put)) = table.get(table.live_id(slot)?) else {
                     return None;
                 };
-                let ring = &self.lanes[usize::from(put.lane)].ring;
+                let lane = &self.lanes[usize::from(put.lane)];
                 matches!(put.stage, Some(Stage::Ready(_))).then(|| {
                     (
                         put.held,
-                        ring.iter().filter(|entry| entry.is_some()).count(),
+                        (0..lane.ring.len())
+                            .filter(|at| lane.waiting(*at, put.consumed).is_some())
+                            .count(),
                     )
                 })
             })
@@ -1583,7 +1606,22 @@ impl<'m> PutCore<'m> {
         bool::from(self.key.bytes.ct_eq(drawn))
     }
 
-    /// `data` charges the budget before each resend comparison and drops resends that exceed the remaining budget. For consumed indices, `data` compares the body's digest under the owner's resend key with the stored digest in constant time. For ring-held indices, `data` compares payload bytes. A mismatch ends the attempt with `Status::ConflictingData`.
+    #[cold]
+    fn let_copied_go<C, P: Platform>(&mut self, requests: &Requests<C, Put<'_, '_, P>>) {
+        let table = requests.table();
+        for slot in 0..table.high_water() {
+            if let Some(id) = table.live_id(slot)
+                && let Some(Request::Put(put)) = table.get(id)
+            {
+                let lane = &mut self.lanes[usize::from(put.lane)];
+                for at in 0..lane.ring.len() {
+                    lane.let_go(at, put.consumed, &self.key);
+                }
+            }
+        }
+    }
+
+    /// `data` charges the budget before each resend comparison and drops resends that exceed the remaining budget. For a fragment whose packet the lane holds, copied or not, `data` compares payload bytes. For a copied fragment whose packet the lane released, `data` compares the body's digest under the owner's resend key with the stored digest. A mismatch ends the attempt with `Status::ConflictingData`.
     pub(super) fn data<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
@@ -1607,29 +1645,48 @@ impl<'m> PutCore<'m> {
         if !put.takes(session, header) {
             return false;
         }
+        let consumed = put.consumed;
         let lane = &mut self.lanes[usize::from(put.lane)];
         let at = (header.index % window) as usize;
-        let conflict = if header.index < put.consumed {
+        let conflict = if header.index < consumed {
             if !debit_comparison(&mut self.copy, header) {
                 return false;
             }
             #[cfg(test)]
             RESEND_COMPARISONS.with(|count| count.set(count.get() + 1));
-            let resent = self.key.digest(&lease.bytes()[HEADER_LEN..]);
-            !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
-        } else if let Some(held) = &lane.ring[at] {
+            match &lane.ring[at] {
+                Some(copied) if raw_index(copied.bytes()) == header.index => {
+                    copied.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
+                }
+                _ => {
+                    let resent = self.key.digest(&lease.bytes()[HEADER_LEN..]);
+                    !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
+                }
+            }
+        } else if let Some(held) = lane.waiting(at, consumed) {
             if !debit_comparison(&mut self.copy, header) {
                 return false;
             }
             held.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
         } else {
+            lane.let_go(at, consumed, &self.key);
             if lease.retain_as_data().is_err() {
-                return false;
+                self.let_copied_go(requests);
+                if lease.retain_as_data().is_err() {
+                    return false;
+                }
             }
-            lane.digests[header.index as usize] = self.key.digest(&lease.bytes()[HEADER_LEN..]);
+            let Some(put) = requests.put_mut(table) else {
+                return false;
+            };
+            let lane = &mut self.lanes[usize::from(put.lane)];
             lane.ring[at] = Some(lease);
             put.held += 1;
-            while put.base < put.granted && lane.ring[(put.base % window) as usize].is_some() {
+            while put.base < put.granted
+                && lane
+                    .waiting((put.base % window) as usize, consumed)
+                    .is_some()
+            {
                 put.base += 1;
             }
             #[cfg(test)]
@@ -1660,11 +1717,13 @@ impl<'m> PutCore<'m> {
         let Some(put) = requests.put_mut(table) else {
             return;
         };
-        let ring = &self.lanes[usize::from(put.lane)].ring;
+        let lane = &self.lanes[usize::from(put.lane)];
         let count = put.fingerprint.manifest().count();
         debug_assert_eq!(
             put.held as usize,
-            ring.iter().filter(|entry| entry.is_some()).count()
+            (0..lane.ring.len())
+                .filter(|at| lane.waiting(*at, put.consumed).is_some())
+                .count()
         );
         let grant = (put.base + put.window.saturating_sub(put.held))
             .min(count)
@@ -1675,10 +1734,10 @@ impl<'m> PutCore<'m> {
         if put.held > put.base - put.consumed {
             let mut at = ((put.base + 1) % window) as usize;
             for bit in 0..grant.saturating_sub(put.base + 1).min(64) {
-                if ring[at].is_some() {
+                if lane.waiting(at, put.consumed).is_some() {
                     mask |= 1 << bit;
                 }
-                at = if at + 1 == ring.len() { 0 } else { at + 1 };
+                at = if at + 1 == lane.ring.len() { 0 } else { at + 1 };
             }
         }
         put.reply(serve, None, Kind::PutAck, None, mask);
@@ -1749,12 +1808,7 @@ impl<'m> PutCore<'m> {
             return;
         };
         let ring = &mut self.lanes[usize::from(put.lane)].ring;
-        let (front, back) = ring.split_at_mut((put.consumed % self.config.window) as usize);
-        back.iter_mut()
-            .chain(front)
-            .take((put.granted - put.consumed) as usize)
-            .for_each(|entry| *entry = None);
-        debug_assert!(ring.iter().all(Option::is_none));
+        ring.iter_mut().for_each(|entry| *entry = None);
         put.held = 0;
         match put.stage.take() {
             Some(Stage::Authority(attempt)) => attempt.abort(),
@@ -1828,6 +1882,7 @@ impl<'m> PutCore<'m> {
         }
     }
 
+    #[inline]
     pub(super) fn progress<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'s, 'a, P>>,
@@ -1836,9 +1891,21 @@ impl<'m> PutCore<'m> {
         coverage: Option<&Fencing>,
         now_us: u64,
     ) {
-        if self.pending == 0 {
-            return;
+        if self.pending != 0 {
+            self.progress_pending(requests, serve, volume, coverage, now_us);
         }
+    }
+
+    /// Out-of-line visits keep the hot path in [`progress`](Self::progress) small.
+    #[inline(never)]
+    fn progress_pending<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        coverage: Option<&Fencing>,
+        now_us: u64,
+    ) {
         self.refresh_wait_floor(requests);
         let storage = volume.storage();
         let all_marked = (self.marked_waiters.iter())
@@ -2306,6 +2373,7 @@ impl<'m> PutCore<'m> {
                     put.consumed += 1;
                     put.offset = 0;
                     moved = true;
+                    self.lanes[lane].ring[at] = Some(held);
                     if let Some(wait) = wait {
                         let peer = put.peer;
                         self.wait_for(requests, volume, peer, wait);
