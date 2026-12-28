@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -54,11 +54,16 @@ the device acceptance record, so no hold stands on that record's refusal.
   final status with the entry of that check, where its refusal names a record at `E` above 0 (`held_status` in
   `recover.rs`). The host agent seals that entry from its latch through the next incarnation's `Starting` status,
   for at most the restart grace (the host agent's HELD-RESTART-LATCH), so a fault that stands across reruns inside
-  that grace keeps one entry in every report and fires `hold-device` once. A refused run longer than that grace
-  ends the latch, and the page fires again only where an accepted report of the host seals without the entry
-  between the latch's end and that run's final refusal. Where no report seals in that gap, which a report period
+  that grace keeps one entry in every report and fires `hold-device` once. The grace counts from the first
+  `Starting` status labelled held that the agent takes behind the latched status, until the agent takes the next
+  final status. A refused run longer than that grace
+  ends the latch, and so do reruns that together outlast it where the agent takes no final status of the first
+  of them, because the cell replaced that status untaken or its hand-over was abandoned. The page fires again
+  only where an accepted report of the host seals without the entry
+  between the latch's end and the next final refusal the agent takes. Where no report seals in that gap, which a report period
   longer than the gap allows, every report carries the entry and the page fires once, so a missing repeat page
-  does not show recovery. The entry moves no health bit: where the record names a standby on another host, the bit reads false
+  does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, so a
+  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: where the record names a standby on another host, the bit reads false
   from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
@@ -180,8 +185,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
-- **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the
-  restart holds and the record names a standby on another host, except where the owner's entry matches the
+- **Expected invariant:** the shard record names the same `(g, owner)`; where the record names a standby on
+  another host, `health` reads `unhealthy` from the next incarnation's `Starting` status or once the ended
+  process is silent past the restart grace, as the Precondition states, and can read healthy ahead of both,
+  except where the owner's entry matches the
   final held-load form in the Target proof: in that case `health` reads as the paragraph on the health bit in
   [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states.
 - **Timeout:** none.
@@ -239,7 +246,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   takeover the standby's. A shard record of single reach (`Reach::Instance` or `Reach::Attached`) names no
   standby, so no takeover ends its hold and that section's standby steps do not apply: the hold ends by the
   supervisor's rerun alone. The held entry leaves the reports when the next incarnation ends with no held
-  status or publishes an entry of its own, so an absent entry is no
+  status or publishes an entry of its own, at the restart grace behind that incarnation's `Starting` status
+  while it still runs, on a sync that supports the latch no longer and on an agent restart (step D1's
+  Precondition), so an absent entry is no
   evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
   until the entry reads `serving`, or the timeout passes. A rerun that refuses at `driver` or `ready` before
   its bump leaves `E` unchanged; only a `ready` refusal of the mint behind the bump
