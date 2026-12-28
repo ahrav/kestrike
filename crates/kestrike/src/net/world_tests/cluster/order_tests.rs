@@ -740,7 +740,8 @@ fn ending(ran: &Ran) -> (Option<Failure>, bool, End, Terminal, [u64; 3]) {
 /// The roots the three cases name are witnesses drawn under `GENERATOR` 5:
 /// for each depth the first root from 1 upward, of roots 1 to 300, whose
 /// drawn run forms the premise before its owner's first probe, where the
-/// hook follows it. The premise is asserted first, by name.
+/// hook follows it, and whose diverted run leaves the plant idle. The
+/// premise is asserted first, by name.
 fn caught_as_drawn_and_idle_once_diverted(depth: u8, root: u64) {
     let (drawn, witness) = witnessed(depth, root, None);
     assert!(

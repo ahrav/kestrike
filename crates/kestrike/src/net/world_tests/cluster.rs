@@ -186,6 +186,18 @@ pub(crate) const CLIENTS: usize = 2;
 /// unsuccessful.
 const PROBES: u32 = 3;
 
+/// How long the resource judgment of a probed owner waits, behind the last
+/// device reference its links returned, for a driver to retire a decided
+/// request: sixteen link turns. A driver retires an ended request in the
+/// first of its turns in which the engine lets the request go, a GET once
+/// its CANCEL has left and an upload once the device has returned its
+/// source slots. A driver whose ended request waits names its turn's own
+/// time, so it turns at least once a link turn, and a healthy phase's links
+/// refuse no send, so the CANCEL leaves in the driver's next turn and the
+/// request retires in that turn. Two link turns therefore bound a
+/// retirement, and the wait allows eight times that.
+const RETIRE_WAIT_US: u64 = 16 * LINK_TURN_US;
+
 /// The wait before a failed probe's next attempt: a request's deadline plus
 /// the owner's linger, past which the owner holds no result of a request
 /// the fault phase left, so the retry meets none of them.
@@ -550,10 +562,7 @@ const PRESSURE: Shape = Shape {
 /// sent and 31 read each, and a driver's turn moves as many of them as
 /// its transport takes. Under `GENERATOR` 5 and the supervisor's default
 /// turn limits (`turns` 20,000, `same_time` 400, `no_progress` 5,000),
-/// each of the roots 1 to 500 ends done, and none fails. Under
-/// `GENERATOR` 4, whose harness supplied each fragment at a turn of its
-/// own, 250 of those roots ended inconclusive at `same_time`, and a sweep
-/// of that version set `same_time` to 800 or more.
+/// each of the roots 1 to 500 ends done, and none fails.
 const EXTENT: Shape = Shape {
     name: "cluster-extent",
     sizes: &[EXTENT_PAYLOAD as u32],
@@ -1924,7 +1933,8 @@ struct Part<'s, 'm> {
     /// The number of GETs this partition's sessions accepted, of every
     /// key: the issue number of the latest, 0 before the first.
     accepted_gets: u64,
-    /// The next decided upload's request is never retired.
+    /// At the partition's next collected upload the leak plant plants an
+    /// upload at client 0's engine of this owner that nothing retires.
     leak: bool,
     /// The leaked-unit plant reserved its unit.
     leaked_unit: bool,
@@ -2009,8 +2019,9 @@ trait Cell {
     fn put(&mut self, key: u8, version: u32, object: Vec<u8>, probe: bool, now: u64) -> u64;
     /// Invalidates `key`. Under versioned sessions client 0 sends an
     /// INVALIDATE, `APPLIED` when the client took the frame, and the
-    /// acknowledgment reaches `checker` at the client poll that receives
-    /// it. Otherwise the call invalidates at the owner and reports the
+    /// acknowledgment reaches `checker` behind the event in which client
+    /// 0's driver ends the invalidate. Otherwise the call invalidates at
+    /// the owner and reports the
     /// result to `checker`; `APPLIED` when the owner removed an object. A
     /// failed read of the index before the call, or a binding of bytes no
     /// upload of `key` wrote, refuses the invalidation.
@@ -2077,7 +2088,8 @@ trait Cell {
     /// records one of its link audits held at once before it retired the
     /// passing ones.
     fn peaks(&self) -> (usize, usize);
-    /// Makes the next decided upload's request leak.
+    /// Arms the leak plant: the partition's next collected upload plants an
+    /// upload at client 0's engine of its owner that nothing retires.
     fn leak(&mut self);
     /// Changes a payload byte of a bound uploaded object; whether one was
     /// bound. The stopped boundary that follows detects it.
@@ -3132,12 +3144,14 @@ struct Cluster<'c> {
     /// Each logical client's driver has held an active session with every
     /// owner at once. The drivers open their sessions in the run, and the
     /// first fault phase's operations wait for this, so the workload draws
-    /// from every partition and both clients from its first operation, as
-    /// it does behind a setup that opened every session. Nothing but those
+    /// from every partition and both clients from its first operation.
+    /// Nothing but those
     /// sessions sets it: while an owner never answers, its clients' drivers
     /// go on opening under their session policy, no operation is issued
     /// and no progress is made, so the controller's `no_progress` limit
-    /// ends the run `Inconclusive(NoProgress)`, which counts as no pass.
+    /// ends the run `Inconclusive(NoProgress)`, or its turn limit ends it
+    /// `Inconclusive(Total)` where that limit is the lower; either counts
+    /// as no pass.
     opened: bool,
     /// The time of the latest clock move or turn.
     now: u64,
@@ -3151,6 +3165,10 @@ struct Cluster<'c> {
     rested_us: u64,
     /// Probe steps wait until this turn time.
     resume_at: u64,
+    /// The time at which the resource judgment of the probed owner first
+    /// found its links clear of device references with a decided request
+    /// unretired, while a driver named a turn; `None` outside such a wait.
+    clear_at: Option<u64>,
 }
 
 impl Cluster<'_> {
@@ -3253,8 +3271,9 @@ impl Cluster<'_> {
             .fold(Verdict::Pass, |verdict, cell| verdict.then(cell.verdict()))
     }
 
-    /// Arms the profile's plant once `plant_after` windows closed: the
-    /// leak plant makes owner 0's next decided upload leak.
+    /// Arms the profile's plant once `plant_after` windows closed: under
+    /// the leak plant, owner 0's next collected upload plants an upload at
+    /// client 0's engine that nothing retires.
     fn arm(&mut self) {
         if !self.checker.planted && self.checker.windows >= self.shape.plant_after {
             self.checker.planted = true;
@@ -3510,8 +3529,13 @@ impl Cluster<'_> {
     /// the last owner's passes the world to rest, to the next fault phase
     /// or to its end; a rest whose time came begins the next fault phase. A
     /// probe read whose owner kept work waits while the owner's links hold
-    /// a device reference and ends the run unsuccessful once they hold
-    /// none. A reference the links never return keeps the healthy phase and
+    /// a device reference. Behind the last returned reference it waits,
+    /// while a driver names a turn, at most [`RETIRE_WAIT_US`] of the run's
+    /// clock for that driver to retire the request, and a request that
+    /// stands unretired then ends the run unsuccessful; where no driver
+    /// names a turn nothing can retire the request, and the run ends so at
+    /// once. No turn count and no limit of the run ends that second wait.
+    /// A reference the links never return keeps the healthy phase and
     /// the probe read waiting, and one of the run's limits then ends the
     /// run `inconclusive`.
     fn settle(&mut self, now: u64) {
@@ -3566,13 +3590,23 @@ impl Cluster<'_> {
                     let owned = &mut self.cells[usize::from(owner)];
                     let kept = !owned.retired() || !owned.reclaimed();
                     // A client keeps an upload's source slot while the
-                    // device holds a reference to it, and a driver retires
-                    // an engine request in a turn of its own, so the
-                    // judgment waits for the links to return every
-                    // reference and for every turn a driver has named.
-                    if kept && (owned.returning() || turning) {
+                    // device holds a reference to it, so the judgment
+                    // waits for the links to return every reference.
+                    if kept && owned.returning() {
+                        self.clear_at = None;
                         return;
                     }
+                    // A driver retires an engine request in a turn of its
+                    // own, so behind the last returned reference the
+                    // judgment waits `RETIRE_WAIT_US` for the turns a
+                    // driver names, and no longer.
+                    if kept && turning {
+                        let clear = *self.clear_at.get_or_insert(now);
+                        if now - clear < RETIRE_WAIT_US {
+                            return;
+                        }
+                    }
+                    self.clear_at = None;
                     // The rule forbids a healed owner keeping finished
                     // work's resources, so a leaked request breaks it at
                     // this judgment of its owner, whatever the judgment
@@ -4209,6 +4243,7 @@ pub(crate) fn run(
                 corrupted: false,
                 rested_us: 0,
                 resume_at: 0,
+                clear_at: None,
             };
             world.arm();
             world.enter_faulted();

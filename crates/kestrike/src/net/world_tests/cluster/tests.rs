@@ -87,6 +87,7 @@ fn world<'c>(
         corrupted: false,
         rested_us: 0,
         resume_at: 0,
+        clear_at: None,
     }
 }
 
@@ -355,8 +356,11 @@ fn swarm_roots_run_the_members_they_select_to_a_counted_pass() {
 /// cluster checker's named checks. A wrong-owner control plants through
 /// the key function the drivers are given, which sends key 0's operations
 /// to the next owner, and the first violation among its drawn roots is the
-/// routing rule's: the checker reads the serving owner from the endpoint
-/// whose reply decided the operation, against the contract's owner.
+/// routing rule's. The world holds key 0's operations at the owner that
+/// function names, so the rule fires there on the upload's recorded owner,
+/// which is not the contract's;
+/// `a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint`
+/// holds the rule's other half, the endpoint whose reply decided a read.
 #[test]
 fn wrong_owner_and_stale_read_controls_fail_their_checks() {
     const ROUTING: &str = "a key was served from an owner its routing contract does not name";
@@ -2628,6 +2632,63 @@ fn a_healed_owner_that_keeps_finished_work_ends_the_run_unsuccessful() {
     }
 }
 
+/// Stand-in clients whose driver names a turn at every instant, as a
+/// driver does while an ended request of its engine waits to retire.
+struct Turning;
+
+impl super::Logical for Turning {
+    fn runnable(&self, _: u64, out: &mut Vec<crate::sim::choice::Candidate>) {
+        out.push(super::candidate(super::CLIENT_POLL, 0, 0, 0, 0, 0));
+    }
+
+    fn next_due(&self, now: u64) -> Option<u64> {
+        Some(now + super::super::LINK_TURN_US)
+    }
+
+    fn turn(&mut self, _: usize, _: u64) -> u64 {
+        0
+    }
+}
+
+/// A request that never retires fails the run under the resource rule
+/// while a driver goes on naming turns. The owner keeps a decided request
+/// unretired with its links clear, and the clients name a turn at every
+/// instant: the judgment waits inside [`super::RETIRE_WAIT_US`] of the
+/// run's clock and ends the run unsuccessful at its end. A judgment that
+/// waited for as long as a driver named a turn would leave the world at
+/// its probe read with no failure, for a limit of the run to end
+/// inconclusive.
+#[test]
+fn a_request_that_never_retires_fails_the_resource_rule_while_a_driver_names_turns() {
+    let mut world = held_world(Held {
+        retired: false,
+        reclaimed: true,
+        returning: false,
+        late: false,
+    });
+    world.clients = Box::new(Turning);
+    let reading = world.phase;
+    for now in [0, super::RETIRE_WAIT_US - 1] {
+        world.settle(now);
+        assert_eq!(
+            (world.phase, world.checker.first.get()),
+            (reading, None),
+            "the judgment waits at {now}"
+        );
+    }
+    world.settle(super::RETIRE_WAIT_US);
+    assert_eq!(
+        (world.phase, world.checker.first.get()),
+        (
+            super::Phase::Done,
+            Some(super::Failure::Unsuccessful(
+                "a healed owner kept the resources of finished work"
+            ))
+        ),
+        "the wait's span ends the run under the resource rule"
+    );
+}
+
 /// A client keeps an upload's source slot while a link holds a device
 /// reference to it. A healed owner in that state stays at its probe read
 /// with no failure, so the resource judgment runs once the links hold no
@@ -4486,4 +4547,125 @@ fn a_run_whose_owner_never_answers_issues_nothing_and_ends_at_the_no_progress_li
         "{reached:?}"
     );
     assert!(!ran.judged().counts(), "{:?}", ran.judged());
+}
+
+/// Drives every partition of `cells` and the logical clients from `now`:
+/// applies the runnable events in sorted order by step, the collection of
+/// an upload's outcome left out, and moves the clock when none is
+/// runnable. It stops when `done` holds of the partitions, the checker and
+/// the events runnable then, when nothing is runnable or due, or when the
+/// steps run out, and leaves `now` at the time reached.
+fn driven_together(
+    (cells, clients): (
+        &mut [Box<dyn super::Cell + '_>],
+        &mut (dyn super::Logical + '_),
+    ),
+    checker: &mut Checker,
+    now: &mut u64,
+    done: impl Fn(&[Box<dyn super::Cell + '_>], &Checker, &[super::Candidate]) -> bool,
+) {
+    use crate::sim::choice::Domain;
+    for step in 0..20_000 {
+        let mut out = Vec::new();
+        for cell in cells.iter() {
+            cell.set_clocks(*now);
+            cell.runnable(*now, &mut out);
+        }
+        clients.runnable(*now, &mut out);
+        if done(&*cells, checker, &out) {
+            return;
+        }
+        out.retain(|event| event.0[0] != Domain::Workload as u8 || event.0[1] != super::OUTCOME);
+        out.sort();
+        if out.is_empty() {
+            let due = cells.iter().filter_map(|cell| cell.next_due(*now));
+            let Some(due) = due.chain(clients.next_due(*now)).min() else {
+                return;
+            };
+            *now = due;
+            for cell in cells.iter_mut() {
+                cell.advance(*now, checker);
+            }
+            continue;
+        }
+        let event = &out[step % out.len()];
+        if turns_a_driver(event) {
+            clients.turn(usize::from(event.0[3]), *now);
+        } else {
+            cells[usize::from(event.0[2])].apply(event, *now, checker, Plant::None);
+        }
+        for cell in cells.iter_mut() {
+            cell.acknowledged(checker, Plant::None);
+            cell.absorb();
+        }
+    }
+}
+
+/// The checker takes the owner that served a GET from the endpoint whose
+/// reply decided it, not from the partition that holds the GET. The
+/// drivers route key 0 to the next owner, while the upload and the GET of
+/// key 0 carry the contract's owner, owner 0: the object names owner 0 and
+/// is uploaded through partition 1, whose owner the drivers send it to,
+/// and once that upload has its terminal the GET is issued at partition 0.
+/// Owner 1 serves the read complete with the upload's bytes, and the
+/// routing rule fails it on the serving owner alone, since the upload's
+/// recorded owner is the contract's. A checker handed the owner of the
+/// partition that holds the GET would count the read as a hit.
+#[test]
+fn a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint() {
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let mut judged = false;
+    super::partitioned(
+        (&setups[..2], &draws, false),
+        (4096, crate::net::link::UNBOUNDED),
+        super::next_owner_for_key_zero,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 1);
+            let mut now = 0;
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| cells[1].active(0) && cells[1].active(1),
+            );
+            let put = cells[1].put(0, 0, content(0, 0, 0, 2000), false, now);
+            assert_eq!(put, super::APPLIED);
+            checker.invoked(0, 0, 2000);
+            let decided = |event: &super::Candidate| {
+                event.0[0] == crate::sim::choice::Domain::Workload as u8
+                    && event.0[1] == super::OUTCOME
+                    && event.0[2] == 1
+            };
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |_, _, runnable| runnable.iter().any(decided),
+            );
+            assert_eq!(checker.first.get(), None, "the upload through partition 1");
+            let get = cells[0].get(1, 0, (0, 0), false, now);
+            assert_eq!(get, super::APPLIED);
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+            );
+            assert_eq!(
+                (checker.first.get(), checker.reached.hits),
+                (
+                    Some(super::Failure::Violation(
+                        Obligation::History,
+                        cataloged(
+                            "a key was served from an owner its routing contract does not name"
+                        )
+                    )),
+                    0
+                ),
+                "the read owner 1 served is judged by its deciding endpoint"
+            );
+            judged = true;
+        },
+    );
+    assert!(judged);
 }

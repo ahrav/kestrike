@@ -14590,56 +14590,66 @@ pub(super) const TWO_CELLS: Routing = Routing {
     },
 };
 
-/// Leaves a command pending at the device of the first of `stands`: driver
-/// 0 puts one fragment under a key of slot 0, and the driver and the owner
-/// take turns, the device ticking behind each of the owner's, until a poll
-/// of the owner under the driver's active session leaves a command of its
-/// volume there, unexecuted. Returns the device's control and the count of
-/// events the device has logged by then, as [`pending_at_the_scenes_end`]
-/// does.
+/// Leaves a command pending at the device of stand `cell` of `stands`:
+/// driver 0 puts one fragment under a key of slot `cell`, and the driver
+/// and that stand's owner take turns from `turn` on, the device ticking
+/// behind each of the owner's, until a poll of the owner under the
+/// driver's active session leaves a command of its volume there,
+/// unexecuted. No other stand's owner or device takes a turn, so a command
+/// an earlier call left pending at another stand stays pending. Returns
+/// the device's control and the count of events the device has logged by
+/// then, as [`pending_at_the_scenes_end`] does, and leaves `turn` at the
+/// next turn.
 fn pending_at_the_stands_end<'m>(
     stands: &mut [Stand<'_, 'm>],
     drivers: &mut [Driver<'m, Mux<'m>>; 2],
+    cell: u8,
+    turn: &mut u64,
 ) -> (SimControl, u64) {
     use super::driver::{KEY_NUMBER_BASE, Request, Submit};
     let object = payload(FRAGMENT_LEN as usize, 47);
-    let put = Submit {
-        key: key(KEY_NUMBER_BASE),
+    let put = |now| Submit {
+        key: key(KEY_NUMBER_BASE + cell),
         request: Request::Put {
             version: crate::storage::CacheVersion(0),
             metadata_len: 0,
             body_len: FRAGMENT_LEN,
             ttl_ms: 60_000,
         },
-        intended_us: 0,
-        attempted_us: 0,
-        deadline_us: 10_000_000,
-        buffer: object.into(),
+        intended_us: now,
+        attempted_us: now,
+        deadline_us: now + 10_000_000,
+        buffer: object.clone().into(),
     };
-    let stand = &mut stands[0];
-    let mut put = Some(put);
-    for turn in 0..10_000 {
-        let now = turn * 100;
-        stand.nets[0].borrow_mut().advance(turn);
+    let stand = &mut stands[usize::from(cell)];
+    let mut submitted = false;
+    for _ in 0..10_000 {
+        let now = *turn * 100;
+        stand.nets[0].borrow_mut().advance(*turn);
         drivers[0].turn(now);
         stand.owner.poll(now);
-        let serving = (drivers[0].peers().next()).is_some_and(|row| row.session.active.is_some());
+        *turn += 1;
+        let row = drivers[0].peers().nth(usize::from(cell));
+        let serving = row.is_some_and(|row| row.session.active.is_some());
         // A put ahead of the slot's session ends with no owner to take it.
-        if let Some(put) = put.take_if(|_| serving) {
-            let taken = drivers[0].submit(put, now);
+        if serving && !submitted {
+            let taken = drivers[0].submit(put(now), now);
             assert!(taken.is_ok(), "the table takes the put");
+            submitted = true;
         }
-        if put.is_none() && stand.control.pending() > 0 {
+        if submitted && stand.control.pending() > 0 {
             return (stand.control.clone(), stand.control.logged());
         }
         stand.control.tick(64);
     }
-    panic!("the put left no command pending at the owner's device");
+    panic!("the put left no command pending at the device of stand {cell}");
 }
 
 /// The controls of two stands of one [`stands_drawn`] call, kept past the
 /// call, hold no pending command: the call drops the pending commands of
-/// every stand's device before it unmaps the stands' arenas.
+/// every stand's device before it unmaps the stands' arenas. Each stand's
+/// device holds a pending command as the body ends, so each kept control
+/// has one to lose.
 #[test]
 fn controls_kept_past_stands_drawn_hold_no_pending_command() {
     let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
@@ -14650,8 +14660,18 @@ fn controls_kept_past_stands_drawn_hold_no_pending_command() {
         (OWNER, &PRINCIPALS),
         TWO_CELLS,
         |mut stands, mut drivers| {
-            kept.push(pending_at_the_stands_end(&mut stands, &mut drivers));
-            kept.push((stands[1].control.clone(), stands[1].control.logged()));
+            let mut turn = 0;
+            for cell in [0, 1] {
+                let pending = pending_at_the_stands_end(&mut stands, &mut drivers, cell, &mut turn);
+                kept.push(pending);
+            }
+            assert!(
+                kept.iter().all(|(control, _)| {
+                    let ready = control.ready(crate::storage::device::sim::Stage::Execute);
+                    control.pending() > 0 && !ready.is_empty()
+                }),
+                "the premise: each stand's device holds a pending command, free to run, at the body's end"
+            );
         },
     );
     assert_eq!(kept.len(), 2);
@@ -14672,7 +14692,12 @@ fn a_control_kept_past_an_unwound_stands_drawn_holds_no_pending_command() {
             (OWNER, &PRINCIPALS),
             TWO_CELLS,
             |mut stands, mut drivers| {
-                kept = Some(pending_at_the_stands_end(&mut stands, &mut drivers));
+                kept = Some(pending_at_the_stands_end(
+                    &mut stands,
+                    &mut drivers,
+                    0,
+                    &mut 0,
+                ));
                 panic!("a body that unwinds with a command pending at a stand's device");
             },
         );

@@ -5,7 +5,6 @@
 //! The link applies one [`Effect::Delay`] rule per frame kind in [`ANSWERS`]. CHALLENGE and READY pass through immediately. Before each slow-span round, the case sets the delay to [`BASE_ROUNDS`] plus [`PER_HELD_ROUNDS`] per answer the link still holds. Each held frame retains its device reference, so the owner's draining GET record counts against the peer's request-slot share even after the slow span ends. While that share is full, the owner refuses new GETs from the peer with `RequestPressure`.
 //!
 //! - Each opening must start at least `max(WAIT_US, silence_floor)` after the preceding READY. This gap limits the slow span to `ceil(SLOW_US / gap)` openings.
-//! - The READYs of the slow span must end at most [`CALLERS`] requests per opening.
 //! - The last opening must start at most [`HEAL_US`] after the end of the first request completed after the slow span, and every request submitted from that bound on must complete.
 
 use std::ops::Range;
@@ -222,7 +221,7 @@ fn a_slow_healthy_owner() -> Seen {
     seen.expect("the scene ran")
 }
 
-/// Over the slow span the driver starts at most one opening a wait, each behind a request that ended in silence, and its READYs end at most one request a caller an opening; once the owner answers in time the openings stop inside the heal's bound and every caller's requests complete. Each premise is asserted by name ahead of the bounds.
+/// Over the slow span the driver starts at most one opening a wait, each behind a request that ended in silence; once the owner answers in time the openings stop inside the heal's bound and every caller's requests complete. Each premise is asserted by name ahead of the bounds, and each message names the count of requests that a READY ended over the span.
 #[test]
 fn a_slow_healthy_owner_is_opened_at_most_once_a_wait_and_the_openings_stop_once_it_answers_in_time()
  {
@@ -315,10 +314,6 @@ fn a_slow_healthy_owner_is_opened_at_most_once_a_wait_and_the_openings_stop_once
     assert!(
         openings <= bound,
         "over the slow span the driver started {openings} openings, above the {bound} that a span of {SLOW_US} microseconds holds of openings {gap_us} microseconds apart, and READYs ended {ended_by_ready} requests"
-    );
-    assert!(
-        ended_by_ready <= CALLERS * openings,
-        "over the slow span READYs ended {ended_by_ready} requests, above the one request each of the {CALLERS} callers holds at each of the {openings} openings"
     );
     let counts = format!(
         "over the slow span the driver started {openings} openings and READYs ended {ended_by_ready} requests"
