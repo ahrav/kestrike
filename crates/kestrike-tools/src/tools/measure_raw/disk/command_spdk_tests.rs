@@ -272,8 +272,17 @@ fn an_ebs_volume_is_bound_by_its_id_and_no_serial() {
 #[test]
 fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
     for (said, status, refuses) in [
-        ("Posture", 1, true),
-        ("identity: kind-model", 1, true),
+        (
+            "identity: kind-model kind=nvme model=\"Another model\"",
+            1,
+            true,
+        ),
+        ("identity: kind-pci kind=ebs pci=1d0f:0065", 1, true),
+        ("identity: namespaces count=2", 1, true),
+        ("identity: kind-model kind=nvme model=unreadable", 1, false),
+        ("identity: kind-pci kind=nvme pci=unreadable", 1, false),
+        ("Group", 1, false),
+        ("Posture", 1, false),
         ("identity: unverifiable what=rings-moving", 1, false),
         ("Wc(Kernel)", 1, false),
         ("Lock(Kind(WouldBlock))", 75, false),
@@ -538,6 +547,49 @@ fn a_host_with_hugepages_outside_its_pools_is_refused_ahead_of_any_act() {
 }
 
 #[test]
+fn a_pool_that_opens_while_the_binder_runs_keeps_fio_from_the_drive() {
+    let cell = seated("measure-raw-pool-opens");
+    let opens = format!(
+        "[ $1 = --release ] || echo 1 > \"$dir/{}\"\n",
+        OUTSIDE_POOLS[0]
+    );
+    cell.write("binder-behavior", &opens);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a pool that can grow");
+    let expected = format!("--allow-no-iommu: {} reads 1 and not 0", OUTSIDE_POOLS[0]);
+    assert_eq!(refusal, expected);
+    assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "bind release"]);
+    assert_eq!(state_dirs(&cell), 0);
+}
+
+#[test]
+fn no_bind_is_asked_again_once_the_command_has_to_end() {
+    let cell = seated("measure-raw-asks-end");
+    let in_use = "echo 'kestrike-bind: identity: in-use' >&2; exit 1\n";
+    cell.write("binder-behavior", in_use);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let asked = asked(&cell, Word::Point, "spdk", &line);
+    let end = Instant::now() + Duration::from_secs(60);
+    let drive = cell.at("drive0").display().to_string();
+    let mut drives = [Drive::marked(&cell.host, &drive, "SERIAL0", end).expect("the drive")];
+    let interrupt = Interrupt::new();
+    let spdk = asked.spdk.as_ref().expect("the road through SPDK");
+    let mut seats = Seats::admitted(&cell.host, spdk, &drives, &interrupt).expect("the seat");
+    let half_a_pause = Duration::from_millis(100);
+    let allowed = || {
+        let first = fs::metadata(cell.at("binds")).and_then(|asks| asks.modified());
+        match first.map(|first| first.elapsed().unwrap_or_default() >= half_a_pause) {
+            Ok(true) => Err("the end".to_owned()),
+            _ => Ok((Duration::from_secs(60), "the bound".to_owned())),
+        }
+    };
+    let ended = seats.run(&mut drives, "fio", &[], 0, allowed);
+    let ended = String::from(ended.expect_err("a drive in use"));
+    assert!(ended.contains("identity: in-use"), "{ended}");
+    assert_eq!(lines(&cell, "binds").len(), 1);
+}
+
+#[test]
 fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
     let within = "trap 'kill -KILL $$' INT\nsleep 20 & wait; wait\n";
     for (behavior, cause) in [
@@ -745,8 +797,9 @@ fn a_signal_that_came_ahead_of_fio_s_end_refuses_the_run() {
 fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
     let cell = seated("measure-raw-apart");
     cell.write("proc/self/status", "Cpus_allowed_list:\t0-5\n");
-    cell.fact(0, "mq/0/cpu_list", "0, 2, 4\n");
-    cell.fact(0, "mq/1/cpu_list", "1, 3, 5\n");
+    for cpu in 2..6 {
+        cell.fact(0, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
+    }
     let (drive, workload) = (cell.drive(0), workload());
     let shape = "--load random-read --depth 2 --queues 2 --rate 1000 --limit-s 600";
     let line = |cpus: &str| format!("{drive} --cpus {cpus} --workload {workload} {shape}");
@@ -762,6 +815,18 @@ fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
         .iter()
         .filter_map(|word| word.strip_prefix("--cpus_allowed="));
     assert_eq!(cpus.collect::<Vec<_>>(), ["0,1", "2,3", "4,5"]);
+    let shared = seated("measure-raw-shared-queue");
+    shared.write("queue-ids", "1 2 1 4 5 6\n");
+    shared.write("proc/self/status", "Cpus_allowed_list:\t0-5\n");
+    for cpu in 2..6 {
+        shared.fact(0, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
+    }
+    let line = line("0-5").replace(&drive, &shared.drive(0));
+    let refusal = ran(&shared, Word::Point, "spdk", &line).expect_err("a queue of two jobs");
+    assert!(
+        refusal.contains("names the queues [1, 4] for its 2"),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -838,13 +903,14 @@ fn a_sweep_on_both_roads_binds_once_a_load_and_names_the_better_road() {
 #[test]
 fn a_drive_that_the_binder_refuses_reads_none_and_the_kernel_s_plateau_stands() {
     let cell = seated("measure-raw-none");
-    let refusing = "[ \"$1\" = --release ] || { echo 'kestrike-bind: Posture' >&2; exit 1; }\n";
+    let refusing = "[ \"$1\" = --release ] || \
+                    { echo 'kestrike-bind: identity: namespaces count=2' >&2; exit 1; }\n";
     cell.write("binder-behavior", refusing);
     let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
     ran(&cell, Word::Sweep, "both", &line).expect("the kernel's sweep ends");
     assert_eq!(lines(&cell, "binds").len(), 1);
     let record = cell.record();
-    let reason = "exit status: 1: kestrike-bind: Posture";
+    let reason = "exit status: 1: kestrike-bind: identity: namespaces count=2";
     assert_eq!(*of(&record, "drives.0.spdk.refused"), text(reason));
     let ceilings = items(of(&record, "ceilings"));
     assert_eq!(ceilings.len(), 27);
@@ -866,10 +932,28 @@ fn a_drive_that_the_binder_refuses_reads_none_and_the_kernel_s_plateau_stands() 
 }
 
 #[test]
+fn a_refused_drive_that_the_command_cannot_hold_again_leaves_no_ceiling() {
+    let cell = seated("measure-raw-refused-away");
+    let refusing = "mv \"$dir/sys/block/drive0\" \"$dir/away\"\n\
+                    echo 'kestrike-bind: identity: namespaces count=2' >&2; exit 1\n";
+    cell.write("binder-behavior", refusing);
+    let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+    let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err("a drive that is away");
+    assert!(refusal.contains("cannot hold it again"), "{refusal}");
+    let record = cell.record();
+    assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
+    let ceilings = items(of(&record, "ceilings"));
+    assert_eq!(ceilings.len(), 9);
+    for ceiling in ceilings {
+        assert_eq!(*of(ceiling, "ceiling"), Value::Null);
+    }
+}
+
+#[test]
 fn a_refusal_at_a_later_load_keeps_the_ceilings_that_both_roads_gave() {
     let cell = seated("measure-raw-later");
     let refusing = "[ \"$1\" = --release ] || [ $(grep -c wc-manifest \"$dir/binds\") -lt 2 ] || \
-                    { echo 'kestrike-bind: Group' >&2; exit 1; }\n";
+                    { echo 'kestrike-bind: identity: namespaces count=2' >&2; exit 1; }\n";
     cell.write("binder-behavior", refusing);
     let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
     ran(&cell, Word::Sweep, "both", &line).expect("the sweep ends");
@@ -1020,23 +1104,35 @@ fn a_sweep_on_both_roads_makes_preconditioned_ahead_of_each_road_s_writes() {
 
 #[test]
 fn queues_that_spdk_names_of_one_parity_send_the_climb_to_twice_as_many() {
-    let cell = seated("measure-raw-parity");
-    cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
-    cell.fact(0, "mq/0/cpu_list", "0, 2, 4, 6\n");
-    cell.fact(0, "mq/1/cpu_list", "1, 3, 5, 7\n");
-    cell.write("queue-ids", "1 3 2 4 5 6 7 8\n");
-    let halves = "[[ \"$*\" == *--numjobs=[48]\\ * ]] && cap=16\n\
-                  [[ $file$name == *-8192 ]] && error=5\n";
-    cell.write("spdk-behavior", halves);
-    let line = format!(
-        "{} --condition fresh --cpus 0-7 --limit-s 600",
-        cell.drive(0)
-    );
-    ran(&cell, Word::Sweep, "spdk", &line).expect_err("the second climb's end");
-    let record = cell.record();
-    let climb = of(&record, "climbs.0");
-    assert_eq!(*of(climb, "bound"), text("drive"));
-    assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(16_000));
+    for (ids, wide, bound, ceiling) in [
+        ("1 3 2 4 5 6 7 8", "[48]", "drive", Value::Integer(16_000)),
+        ("1 3 5 7 2 4 6 8", "8", "unsettled", Value::Null),
+    ] {
+        let cell = seated("measure-raw-parity");
+        cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+        for cpu in 4..8 {
+            cell.fact(0, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
+        }
+        cell.write("queue-ids", &format!("{ids}\n"));
+        let halves = format!(
+            "[[ \"$*\" == *--numjobs={wide}\\ * ]] && cap=16\n\
+             [[ $file$name == *-8192 ]] && error=5\n"
+        );
+        cell.write("spdk-behavior", &halves);
+        let line = format!(
+            "{} --condition fresh --cpus 0-7 --limit-s 600",
+            cell.drive(0)
+        );
+        ran(&cell, Word::Sweep, "spdk", &line).expect_err("the second climb's end");
+        let record = cell.record();
+        let climb = of(&record, "climbs.0");
+        assert_eq!(*of(climb, "bound"), text(bound), "{ids}");
+        let read = match ceiling {
+            Value::Null => of(climb, "ceiling"),
+            _ => of(climb, "ceiling.requests_per_s"),
+        };
+        assert_eq!(*read, ceiling, "{ids}");
+    }
 }
 
 #[test]

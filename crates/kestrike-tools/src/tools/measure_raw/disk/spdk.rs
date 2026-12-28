@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
 use super::asked::{MIB, Spdk};
-use super::climb::Limits;
+use super::climb::ClimbLimits;
 use super::command::stated;
 use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
@@ -36,12 +36,10 @@ const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
 const REBOOT: &str = "reboot the host ahead of the next bind";
-const REFUSALS: [&str; 5] = [
+const REFUSALS: [&str; 3] = [
     "kestrike-bind: identity: kind-model",
     "kestrike-bind: identity: kind-pci",
     "kestrike-bind: identity: namespaces",
-    "kestrike-bind: Group",
-    "kestrike-bind: Posture",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -242,11 +240,13 @@ impl Seat {
         loop {
             self.asks += 1;
             let bound = self.bind_once(asked);
-            let in_use = matches!(bound, Err((Answer::InUse, _)));
-            if !in_use || Instant::now() >= cutoff || ended() {
+            if !matches!(bound, Err((Answer::InUse, _))) {
                 return bound;
             }
             thread::sleep(ASK_AGAIN);
+            if Instant::now() >= cutoff || ended() {
+                return bound;
+            }
         }
     }
 
@@ -280,7 +280,7 @@ impl Seat {
                 let says = |codes: &[&str]| codes.iter().any(|code| said.contains(code));
                 let answer = match status.code() {
                     Some(1) if says(&["identity: in-use", "Identity(OpenFile("]) => Answer::InUse,
-                    Some(1) if says(&REFUSALS) => Answer::Refused,
+                    Some(1) if says(&REFUSALS) && !says(&["=unreadable"]) => Answer::Refused,
                     _ => Answer::Silent,
                 };
                 return Err((answer, format!("{status}: {said}")));
@@ -386,7 +386,8 @@ impl<'c> Seats<'c> {
     }
 
     pub(super) fn refused(&self) -> bool {
-        self.seats.iter().any(|seat| seat.refused.is_some())
+        let mut seats = self.seats.iter();
+        seats.any(|seat| seat.refused.is_some() && seat.stands == Stands::Kernel)
     }
 
     pub(super) fn grants(&self, queues: u64) -> Result<(), String> {
@@ -403,17 +404,17 @@ impl<'c> Seats<'c> {
         }
     }
 
-    pub(super) fn limits(&self, processors: u64) -> Limits {
-        let kernel = Limits::from(processors);
+    pub(super) fn limits(&self, processors: u64) -> ClimbLimits {
+        let kernel = ClimbLimits::from(processors);
         self.seats.iter().fold(kernel, |limits, seat| {
             let depth = limits.depth.min(depth_max(seat.entries));
             match seat.controller.io_queues <= limits.queues {
-                true => Limits {
+                true => ClimbLimits {
                     depth,
                     queues: seat.controller.io_queues,
                     ran_out: ["queues", "queues and depth"],
                 },
-                false => Limits { depth, ..limits },
+                false => ClimbLimits { depth, ..limits },
             }
         })
     }
@@ -431,6 +432,13 @@ impl<'c> Seats<'c> {
             true => Err(Stop::Pages { needed, free }),
             false => Ok(memory_mib),
         }
+    }
+
+    fn pages(&self, buffers: u64) -> Result<u64, Stop> {
+        if self.asked.allow_no_iommu {
+            pooled(self.host)?;
+        }
+        self.memory_mib(buffers)
     }
 
     fn bind(
@@ -474,11 +482,9 @@ impl<'c> Seats<'c> {
         buffers: u64,
         allowed: impl Fn() -> Result<(Duration, String), String>,
     ) -> Result<Vec<Group>, Stop> {
-        let memory_mib = self.memory_mib(buffers)?;
-        if self.asked.allow_no_iommu {
-            pooled(self.host)?;
-        }
+        self.pages(buffers)?;
         self.bind(drives, &|| allowed().map(drop))?;
+        let memory_mib = self.pages(buffers)?;
         let engine = Engine::Spdk { memory_mib };
         let mut arguments = vec![
             "--ignore-signal=XFSZ".to_owned(),

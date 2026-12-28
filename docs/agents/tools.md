@@ -4774,17 +4774,24 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
   one namespace. On the kernel's road it needs read and write access to the drive's node and no other
   right.
-- Read a climb's `ceiling` alone. It is the rate that the drive holds: the rung that a climb ended on,
-  run once more behind the doublings that raised nothing. `best_rung` can stand above it, since a
-  drive can serve a burst to the first load that asks for more than it holds. `least_in_flight` is the
-  least depth times queues that holds the ceiling: a rung that read as much ahead of the ceiling's
-  repeat runs once more behind it.
+- Read a climb's `ceiling` alone. It is the rate of the rung that a climb ended on, run once more
+  behind the doublings that raised nothing. `best_rung` can stand above it, since a drive can serve
+  a burst to the first load that asks for more than it holds. A burst that outlasts the repeat still
+  reads as the ceiling: `load_ahead_s` of the held rung says how long the load had run.
+  `least_in_flight` is the least depth times queues that read within 2 percent of the ceiling behind
+  that repeat.
+- A ceiling of a load that writes is read on blocks that its climb wrote in order, whatever the
+  condition, since each rung starts at the head of its queues' parts.
 - `ceiling` is null where `bound` reads `unsettled` or `cut`, and a sweep on one road then exits 1.
-  `ran_out` says what an `unsettled` climb lacked. For `processors` give the sweep more of them, on device queues
-  of both parities.
-- With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws the
-  sizes of that workload. `payload_bytes_per_s` estimates the objects' own bytes in it. A point at `--rate` runs each size as a job of its own, and `parts` holds
-  the rates and the percentiles of each.
+  `ran_out` says what an `unsettled` climb lacked: `processors`, `depth`, `processors and depth` or
+  `repeats`. For the two that name processors give the sweep more of them, on device queues of both
+  parities. `drive` says that more depth and more queues raised nothing; a limit that the host sets
+  on the drive reads the same.
+- With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
+  the sizes of that workload; `split` of the record lists them with their percents.
+  `payload_bytes_per_s` is then an estimate by the mix asked. A point at `--rate` runs each size as
+  a job of its own on the same processors: `parts` holds the rates and the percentiles of each, and
+  the payload follows from what each moved.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
@@ -4800,12 +4807,14 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
   `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
   condition asked. `steps` holds each step of the condition that was taken; one that was refused or
-  cut changed the drive too and is not there. A rung or a point holds its rates, the count of
-  requests and the milliseconds behind them, the p50, p90 and p99 of the reads and of the writes
-  from ahead of the submit, and a queue's share of its processor; `parts` holds the same for each
-  size with fio's own depth levels. A rung of N queues ran on the first N of its drive's
-  `processor_queues`, which pairs each processor with its device queue, each over `region_bytes`.
-  `exit` is 1 and `refusal` holds the cause where the command ended early or a climb is unsettled.
+  cut changed the drive too and is not there, but for a step of overwrites, which holds its finished
+  runs. A rung or a point holds its rates, the count of requests and the milliseconds behind them,
+  the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a queue's share
+  of its processor; `parts` holds the same for each size with fio's own depth levels. A rung of N
+  queues ran on the first N of its drive's `processor_queues`, which pairs each processor with its
+  device queue, each over `region_bytes`. `device_in_flight` is a bound worked out from the queue's
+  entries and no reading. `exit` is 1 and `refusal` holds the cause where the command ended early or
+  a climb is unsettled.
 
 ### The road through SPDK
 
@@ -4850,7 +4859,8 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
 - The command runs as root, as `kestrike-bind` does. The host meets that program's requirements, which
   `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the buffers of the largest
   rung, which are its queues times its depth times its request size. With `--allow-no-iommu` it holds
-  no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0.
+  no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
+  ahead of the bind and again behind it.
 - A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
   them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
 - Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
@@ -4858,13 +4868,15 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   drive. It does so too where another program holds the drive open for 180 s. The command asks the bind
   again for that long: udev keeps an event for each writer that closed the drive under the command's
   lock, and holds the drive for about 90 ms for each once the lock is gone. `bind_asks` in the record
-  counts the asks. A refusal of the drive itself, by its kind, its namespaces, its IOMMU group or the
-  host's IOMMU posture, reads `none` for this road, and the kernel's plateau stands.
+  counts the asks. A refusal of the drive itself, by its kind or its namespaces, reads `none` for this
+  road, and the kernel's plateau stands. `Group` and `Posture` are no such refusal, since
+  `kestrike-bind` also gives them for a read that failed.
 - Read `ceilings`. Each entry holds a load and size, `road`, the `ceiling` of that road, and under
   `roads` the rate and the p99 of each. That rate is a plateau where `bound` reads `drive`, and the best
   rung that ran where it reads `unsettled` or `cut`. `ceiling` is null where the roads give none, and
   the sweep then exits 1. It exits 0 beside an `unsettled` climb where the other road gives the ceiling.
-- `ran_out` can read `queues`, the drive's own count, which more processors do not raise, and `memory`,
+- `ran_out` can also read `queues` and `queues and depth`, for the drive's own count, which more
+  processors do not raise, and `memory`,
   for which `pages` holds the needed and the free 2 MiB pages.
 - A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
   kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse

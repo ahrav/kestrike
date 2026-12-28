@@ -31,6 +31,21 @@ const COMMON: [(&str, &str); 15] = [
 
 pub(super) type Options = Vec<(&'static str, String)>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Block {
+    One(u64),
+    Drawn(Options),
+}
+
+impl Block {
+    pub(super) fn one(&self) -> Option<u64> {
+        match self {
+            Block::One(size) => Some(*size),
+            Block::Drawn(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Engine {
     Libaio,
@@ -83,7 +98,7 @@ pub(super) struct Job {
     pub(super) name: String,
     pub(super) word: String,
     pub(super) load: Load,
-    pub(super) blocks: Options,
+    pub(super) block: Block,
     pub(super) depth: u64,
     pub(super) queues: u64,
     pub(super) region: u64,
@@ -101,7 +116,10 @@ impl Job {
             options.push(("rwmixread", self.load.percents()[0].to_string()));
             options.push(("percentage_random", "100,0".to_owned()));
         }
-        options.extend(self.blocks.iter().cloned());
+        match &self.block {
+            Block::One(size) => options.push(("bs", size.to_string())),
+            Block::Drawn(drawn) => options.extend(drawn.iter().cloned()),
+        }
         let cpus: Vec<String> = self.cpus.iter().map(u32::to_string).collect();
         options.extend([
             ("iodepth", self.depth.to_string()),
@@ -149,11 +167,6 @@ impl Job {
 
     fn least_ms(&self) -> Option<u64> {
         self.timed.map(|(_, seconds)| seconds * 1000 - ROUNDING_MS)
-    }
-
-    fn block(&self) -> Option<u64> {
-        let block = self.blocks.iter().find(|(key, _)| *key == "bs");
-        block.and_then(|(_, bytes)| bytes.parse().ok())
     }
 }
 
@@ -261,7 +274,7 @@ pub(super) fn groups_on(
     let given = |line: &str| {
         jobs.iter().enumerate().find_map(|(at, job)| {
             let queue = line.strip_prefix(&format!("job {}: {} qid ", job.name, job.word))?;
-            Some((at, queue.parse::<u64>().ok()?))
+            Some((at, queue.parse::<u16>().ok()?.into()))
         })
     };
     while let Some((notice, rest)) = json.split_once('\n') {
@@ -283,10 +296,12 @@ pub(super) fn groups_on(
         Value::Array(entries) if entries.len() == jobs.len() => entries.iter(),
         _ => return Err(format!("the output holds no list of {} groups", jobs.len())),
     };
+    let mut held = BTreeSet::new();
     let read = jobs.iter().zip(entries).zip(queue_ids).enumerate();
     let read = read.map(|(at, ((job, entry), queue_ids))| {
-        let distinct: BTreeSet<_> = queue_ids.iter().filter(|id| **id > 0).collect();
-        let counts = [queue_ids.len(), distinct.len()].map(|count| count as u64);
+        let own = queue_ids.iter().filter(|id| **id > 0);
+        let own = own.filter(|id| held.insert((&job.word, **id))).count();
+        let counts = [queue_ids.len(), own].map(|count| count as u64);
         if engine != Engine::Libaio && counts != [job.queues; 2] {
             return Err(format!(
                 "{}: the engine names the queues {queue_ids:?} for its {}",
@@ -422,14 +437,15 @@ fn side(
             ));
         }
     } else if job
-        .block()
+        .block
+        .one()
         .map(|block| job.region / block * block * job.queues)
         != Some(bytes)
     {
         return Err(format!("moved {bytes} bytes and not its whole region"));
     }
     let slack = job.timed.map_or(0, |_| job.depth * job.queues);
-    if let Some(block) = job.block()
+    if let Some(block) = job.block.one()
         && (bytes % block != 0 || (bytes / block).abs_diff(completed) > slack)
     {
         return Err(format!(
