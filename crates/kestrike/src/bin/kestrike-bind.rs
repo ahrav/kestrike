@@ -4792,17 +4792,31 @@ mod tests {
             );
         }
         let unread = io::Error::from_raw_os_error(libc::EIO);
-        let first = format!("kestrike-bind: /run/b: {unread}");
-        let cause =
-            format!("the file system type of the --other-state-dir /run/b was not read: {unread}");
-        let unread = StateDirFault::Unexamined(PathFault::Unread, unread);
-        let unread = BindError::Mappings(MappingsError::Io(refused_at("/run/b", unread)));
-        assert_slip(
-            &bind_lines(&unread, &bind_request(&other), None),
-            &first,
-            &[&cause],
-            &remedy,
+        let odd = {
+            use std::os::unix::ffi::OsStringExt as _;
+            std::ffi::OsString::from_vec(b"/run/b\n\xff".to_vec())
+        };
+        let first = format!("kestrike-bind: /run/b\\n\\xff: {unread}");
+        let cause = format!(
+            "the file system type of the --other-state-dir /run/b\\n\\xff was not read: {unread}"
         );
+        let unread = StateDirFault::Unexamined(PathFault::Unread, unread);
+        let unread = StateDirRefusal::new(PathBuf::from(&odd), unread);
+        let unread = BindError::Mappings(MappingsError::Io(unread.into()));
+        let bind = ["--wc-manifest", MANIFEST, "--volume", VOLUME];
+        for action in [&bind[..], &["--release"][..]] {
+            let words = action
+                .iter()
+                .chain(&["--state-dir", STATE, "--other-state-dir"]);
+            let words = words.map(std::ffi::OsString::from).chain([odd.clone()]);
+            let arguments = devices(words).expect("premise: a valid request");
+            assert_slip(
+                &bind_lines(&unread, &arguments, None),
+                &first,
+                &[&cause],
+                &remedy,
+            );
+        }
     }
 
     /// A release that names its volume and meets a record of another format could not compare a

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::binder::{BindError, BindRequest, STAND_IN_TYPE, mappings_path};
-use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed};
+use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed, untouched};
 use super::configfs_pin_tests::{in_a_copy, mount_code, own_user_namespace};
 use super::fixture::base_tests::private_home_base;
 use super::fixture::{
@@ -435,7 +435,10 @@ fn held_link(path: &Path) -> File {
 fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
     let base = Some(temp_base())
         .filter(|base| private_state_dir(base, euid()).is_ok())
-        .unwrap_or_else(private_home_base);
+        .or_else(|| std::env::var_os("HOME").map(|_| private_home_base()));
+    let Some(base) = base else {
+        return not_run("the scratch base fails the state directory's rule, and HOME is unset");
+    };
     let scratch = ReplayScratch::create(&base, "bind-served-state");
     let dir = scratch.path().to_owned();
     let state = dir.join("state");
@@ -564,5 +567,85 @@ fn a_bind_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ah
         observed(&fixture, BDF).0.as_deref(),
         Some("nvme"),
         "no refused bind moved the controller"
+    );
+}
+
+/// The other directory stands with no record, so it names no device of the release. Under the kernel's own
+/// type the release reads it and restores the controller. Under a served type, or a failed read of the type,
+/// the release stops before it reads the other directory's record, and preserves every driver file and its own
+/// record byte for byte.
+///
+/// A release that reads no type of `others` restores the controller in all three rows.
+#[test]
+fn a_release_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ahead_of_its_record()
+ {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let other = fixture.root.join("other-owner");
+    fs::create_dir(&other).unwrap();
+    let own = mappings_path(&fixture.state_dir());
+    let recorded = fs::read(&own).unwrap();
+    binder.kernel.writes.borrow_mut().clear();
+    let release = |served: bool, unread: bool| {
+        let at = Some(link_identity(&other));
+        SERVED_AT.set(at.filter(|_| served));
+        UNREAD_AT.set(at.filter(|_| unread));
+        let consulted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::clone(&consulted);
+        let ahead = super::replay_control::ahead_of("consultRead", move || seen.set(true));
+        let released = binder.release(std::slice::from_ref(&other));
+        drop(ahead);
+        let refusal = match released {
+            Ok(()) => None,
+            Err(BindError::Mappings(MappingsError::Io(error))) => {
+                Some((error.kind(), error.to_string()))
+            }
+            Err(error) => panic!("a release that ends with another refusal: {error}"),
+        };
+        let wrote = !untouched(&binder);
+        (refusal, consulted.get(), wrote, fs::read(&own).ok())
+    };
+    let reader = StandInType::set(stand_in_type);
+    let served = release(true, false);
+    let unread = release(false, true);
+    let control = release(false, false);
+    drop(reader);
+    let sentence = format!(
+        "{} must be root's or the owner's, writable by them alone, on a local file system type",
+        other.display()
+    );
+    assert_eq!(
+        served,
+        (
+            Some((io::ErrorKind::PermissionDenied, sentence)),
+            false,
+            false,
+            Some(recorded.clone())
+        ),
+        "(the refusal, whether the consult reached its read of the other record, whether a driver file was \
+         written, the release's own record) under a served type"
+    );
+    let unread_type = io::Error::from_raw_os_error(libc::EIO);
+    let sentence = format!("{}: {unread_type}", other.display());
+    assert_eq!(
+        unread,
+        (
+            Some((unread_type.kind(), sentence)),
+            false,
+            false,
+            Some(recorded)
+        ),
+        "the same four under a failed read of the type"
+    );
+    assert_eq!(
+        control,
+        (None, true, true, None),
+        "control: under the kernel's own type the release reads the other directory, writes and removes its record"
+    );
+    assert_eq!(
+        observed(&fixture, BDF).0.as_deref(),
+        Some("nvme"),
+        "the control restored the controller"
     );
 }

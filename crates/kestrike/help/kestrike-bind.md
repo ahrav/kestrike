@@ -144,7 +144,10 @@ mappings file also fails the bind or release before any driver write.
 For each such directory the kernel must report a local file system type,
 as for the state directory: the tool reads the type on the directory it
 opened, ahead of the mappings file, and another type or a failed read of
-the type also fails the bind or release before any driver write.
+the type also fails the bind or release before any driver write. A
+release whose own state directory holds no mappings file ends ahead of
+every read of an `--other-state-dir`: with no `--volume` it prints
+`nothing to release` and exits 0.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
 `O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO

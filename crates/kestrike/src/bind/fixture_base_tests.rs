@@ -224,7 +224,8 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
 #[test]
 fn the_overflow_reading_is_the_text_of_a_regular_file_of_at_most_eleven_bytes() {
     use std::io::Write;
-    let own = Own(own_dir(&private_home_base(), "scratch-overflow", 0o700));
+    let base = crate::scratch::temp_base(euid());
+    let own = Own(own_dir(&base, "scratch-overflow", 0o700));
     let file = |name: &str, text: &str| {
         let path = own.0.join(name);
         fs::write(&path, text).unwrap();
@@ -242,13 +243,18 @@ fn the_overflow_reading_is_the_text_of_a_regular_file_of_at_most_eleven_bytes() 
     assert_eq!(overflow_text(&own.0.join("absent")), None, "no entry");
     let fifo = own.0.join("fifo");
     make_fifo(&fifo);
-    let mut writer = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&fifo)
-        .unwrap();
+    let nonblocking =
+        |options: &mut fs::OpenOptions| options.custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+    let reader = nonblocking(fs::OpenOptions::new().read(true));
+    let mut writer = nonblocking(fs::OpenOptions::new().write(true));
     writer.write_all(b"65534\n").unwrap();
-    assert_eq!(overflow_text(&fifo), None, "a FIFO that holds a valid text");
+    drop(writer);
+    assert_eq!(
+        overflow_text(&fifo),
+        None,
+        "a FIFO whose queued bytes are a valid text that ends at end of file"
+    );
+    drop(reader);
 }
 
 /// [`select_on`] judges the owner by the one overflow reading it is given. An owner equal to the kernel's own

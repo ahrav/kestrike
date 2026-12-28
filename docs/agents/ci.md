@@ -179,8 +179,11 @@ Pull requests and pushes to `main` run, in dependency order:
    of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
    prints `skipped:` and passes the same way. These are the cases this
    guide names; a further case that mounts passes held without its body
-   as well. Where the suite runs held, the lane therefore does not show
-   what the bodies of these three assert.
+   as well. Where the suite runs held, the lane therefore shows no mount
+   of these three: the namespace legs of the first, the mount of the
+   tree-removal case that the second starts, and the body of the third.
+   The second still asserts held: its child passes one case and reports
+   no attempted mount.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
@@ -196,7 +199,11 @@ Pull requests and pushes to `main` run, in dependency order:
    and no further line of either kind.
    The listed cases outside the kernel crate start their bodies under
    `unshare --user --map-root-user --mount`, so the lane's host needs
-   that program and a user and mount namespace it can make.
+   that program and a user and mount namespace it can make. That run of
+   `unshare` is the probe alone. The bodies need more: the supervisor's
+   four start `mount` and `umount` by name, for a bind mount and a tmpfs
+   mount in that namespace; the seven of `kept-threads` make tmpfs
+   mounts and bind mounts there, and one remounts `/proc` read-only.
    Four of the listed cases, those of `bind::fuse_base_tests`, mount a
    FUSE file system that a thread of the case's forked copy serves. For them the
    lane's host needs a user and mount namespace that the lane's user can
@@ -206,9 +213,13 @@ Pull requests and pushes to `main` run, in dependency order:
    namespace, as Linux does from 4.18 on. On a host that lacks one of
    these, each of the four takes
    its `not run` path, which fails the case under
-   `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails
-   with the first such case's name. Such a host gives no passing run of
-   the lane.
+   `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails.
+   Its headline names the first listed case, in the list's order, that
+   lacks its passing line or its `body ran` line. Cargo stops at the
+   first test executable that fails, so that case can be one whose
+   executable never started: the output of the executable that failed,
+   in `unheld.txt`, names the case that failed. Such a host gives no
+   passing run of the lane.
    The lane also fails where that run changed, removed or replaced a
    file that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
    step's output and the listings among them. A completed workspace
