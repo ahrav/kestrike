@@ -3604,7 +3604,7 @@ fn a_publish_under_another_pass_proof_refuses() {
 
 /// A tenure of `attempts` attempts over a fresh store holding `chain` beside the checkpoint [`prior`] names, so the
 /// record's current session is `3·2^32 + 2·attempts`.
-fn tenure(
+pub(crate) fn tenure(
     attempts: u32,
     chain: &[crate::failover::records::Suffix],
 ) -> (Shared, Client<Shared, MemLog>, Target) {
