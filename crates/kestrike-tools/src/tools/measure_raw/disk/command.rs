@@ -414,11 +414,15 @@ fn admitted<'c>(host: &'c Host, asked: &'c Asked, end: Instant) -> Result<Comman
     Ok(command)
 }
 
+fn holds(path: &Path, record: &File) -> io::Result<bool> {
+    let (made, named) = (record.metadata()?, fs::symlink_metadata(path)?);
+    Ok((made.dev(), made.ino()) == (named.dev(), named.ino()))
+}
+
 fn published(record: &File, directory: &File, path: &Path) -> io::Result<()> {
     record.sync_all()?;
     directory.sync_all()?;
-    let (made, named) = (record.metadata()?, fs::symlink_metadata(path)?);
-    match (made.dev(), made.ino()) == (named.dev(), named.ino()) {
+    match holds(path, record)? {
         true => Ok(()),
         false => Err(io::Error::other(
             "the name holds another file than the one made",
@@ -451,8 +455,16 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let name = asked.record.file_name();
     let name = name.ok_or_else(|| named(io::ErrorKind::InvalidFilename.into()))?;
     let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
-    let mut record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
-    published(&record, &directory, &asked.record).map_err(named)?;
+    let made = Path::new(&within).join(name);
+    let mut record = measure_judge::fresh(&made, false).map_err(named)?;
+    published(&record, &directory, &asked.record).map_err(|error| {
+        let removed = || fs::remove_file(&made).and_then(|()| directory.sync_all());
+        let left = match holds(&made, &record).is_ok_and(|own| own && removed().is_ok()) {
+            true => "",
+            false => ", and the empty file that the command made may stay",
+        };
+        format!("{}{left}", named(error))
+    })?;
     let mut log = Log::default();
     let worked = command.worked(&mut log);
     let text = command.text(&head, &log, worked.as_ref().err());
