@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 84 |
+| Revision | 85 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -141,6 +141,9 @@
   in step C1; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
+  Until the gate has released each handoff's action, do not stop, start or reboot the old host's instance: the target
+  of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
+  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3).
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
@@ -323,7 +326,14 @@
   with no ended entry and no mark, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** stop the old host's owner and standby processes and keep them stopped, by stopping its instance or
-  disabling their supervisor, which otherwise reruns them. The stop ends new nominations of the old host. The loop
+  disabling their supervisor, which otherwise reruns them. The stop waits for the release of the last handoff from
+  the old host: `gate.unreleased` reads zero beside `gate.rebuilt` true in `status.json`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)), which shows that the gate holds no
+  unreleased action and so none of a handoff from the old host; on any other reading, a document below format 11
+  among them, the stop waits. A handoff from the old host that an `Abandon` ended is no release for this stop: the
+  stop waits until the owner that its shard's record names reads `entries.recovery.outcome` `completed` and
+  `entries.serving` `serving` at the record's tenure, as [RB-handoff](RB-handoff.md) step 4's Action reads a
+  target's entry. The stop ends new nominations of the old host. The loop
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already
   admitted: the host agent keeps sealing the process's last status for `STALE_US` (3 s) after it arrives
   (`Agent::seal` in `host/agent.rs`), and actuation takes an admitted survey for up to one tick. So once the exit is
