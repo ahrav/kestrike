@@ -1141,7 +1141,7 @@ fn an_owner_s_queue_pairs_are_carried_and_another_count_than_was_asked_is_refuse
     numbers(&record, &[("owners.1.queue.pairs", 2)]);
     assert_eq!(*at(&record, "owners.0.queue"), Value::Null);
     let why = "states 1 queue pairs where 2 were asked";
-    refused("unlike", SECOND, why, |case| {
+    refused("queue", SECOND, why, |case| {
         let queue = "{\"pairs_requested\":2,\"pairs\":1}".to_owned();
         case.units[1].record.push(("queue", queue));
     });
@@ -1178,4 +1178,84 @@ fn a_load_of_thirty_seconds_states_its_rate_behind_the_burst_s_seconds_or_bytes(
         );
         assert_eq!(*at(&record, "phases.1.settled"), Value::Null);
     }
+}
+
+fn steady_counts(change: impl FnOnce(&mut Case)) -> [u64; 3] {
+    let mut case = Case::new();
+    change(&mut case);
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    ["all", "refused", "failed"].map(|name| {
+        let path = format!("phases.1.requests.{name}");
+        match at(&record, &path) {
+            Value::Integer(count) => *count,
+            other => panic!("{path} is {other:?}"),
+        }
+    })
+}
+
+#[test]
+fn a_miss_counts_once_at_the_end_of_its_fill_at_either_edge_of_a_window() {
+    assert_eq!(steady_counts(|_| ()), [10, 1, 0]);
+    let closing = steady_counts(|case| {
+        let samples = &case.units[0].samples;
+        let samples = changed(samples, "7666950,\"get\",9", "7667340,\"get\",9");
+        case.units[0].samples = changed(&samples, "\"end_us\":7666950", "\"end_us\":7667340");
+    });
+    assert_eq!(
+        closing,
+        [10, 1, 0],
+        "a miss inside the window whose fill ends behind it"
+    );
+    let opening = steady_counts(|case| {
+        let hit = "[6000000,6000004,6000284,\"get\",4,4096,\"hit\"]\n";
+        let miss = hit.replace("hit", "miss");
+        let fill = "[6000000,6000294,6000500,\"fill\",4,4096,\"refused\"]\n";
+        let samples = changed(&case.units[0].samples, hit, &format!("{miss}{fill}"));
+        case.units[0].samples = samples;
+    });
+    assert_eq!(
+        opening,
+        [11, 2, 0],
+        "a fill inside the window whose miss ended ahead of it"
+    );
+}
+
+#[test]
+fn an_owner_s_drive_is_its_identity_s_and_its_queue_its_two_counts() {
+    let mut case = Case::new();
+    let own = [
+        ("serial", "\"another\""),
+        ("namespace", "\"nvme9n9\""),
+        ("bytes", "7"),
+        (
+            "queue",
+            "{\"pairs_requested\":2,\"pairs\":2,\"late\":-1,\"share\":0.5}",
+        ),
+    ];
+    let own = own.map(|(name, value)| (name, value.to_owned()));
+    case.units[0].record.extend(own);
+    case.units[1]
+        .identity
+        .push(("queue", "{\"pairs\":-3}".to_owned()));
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let text = |text: &str| Value::Text(text.to_owned());
+    for path in ["owners.0.serial", "phases.0.owners.0.serial"] {
+        assert_eq!(*at(&record, path), text(FIRST), "{path}");
+    }
+    assert_eq!(*at(&record, "owners.0.namespace"), text("nvme2n1"));
+    numbers(
+        &record,
+        &[("bytes", 1 << 30), ("extent.begin_us", 4_999_000)],
+    );
+    let counts = ["pairs_requested", "pairs"].map(|name| (name.to_owned(), Value::Integer(2)));
+    assert_eq!(*at(&record, "owners.0.queue"), Value::Object(counts.into()));
+    assert_eq!(*at(&record, "owners.1.queue"), Value::Null);
+    let Value::Integer(end) = at(&record, "extent.end_us") else {
+        panic!("the extent has no end");
+    };
+    assert_eq!(*end, 12_403_360 + 357);
 }

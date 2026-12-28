@@ -118,6 +118,10 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
         "workload_sha256": quoted(workload.sha256()), "bound_ppm": asked.bound_ppm,
     };
     let outcome = members! {
+        "extent": or_null(figures.map(|figures| {
+            let (begin, end) = figures.extent;
+            object(members! { "begin_us": begin, "end_us": end })
+        })),
         "owners": listed(owners.map(owner)), "counted": quoted(COUNTED), "phases": listed(phases),
         "latency": or_null(figures.map(|figures| latency(&figures.latencies[0]))),
         "delivered": or_null(delivered), "condition": "null", "ceiling": "null", "share": "null",

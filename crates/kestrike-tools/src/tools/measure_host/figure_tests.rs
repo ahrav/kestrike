@@ -34,7 +34,7 @@ fn read(burst: Burst, end_us: u64) -> Option<(u64, u64, Vec<u128>)> {
         bytes: Vec::new(),
         requests: Requests::default(),
         burst,
-        settled_bytes: Vec::new(),
+        settled_bytes: vec![0; 2],
         ended: Vec::new(),
     };
     for (owner, row) in [
@@ -90,4 +90,31 @@ fn a_process_reads_the_host_s_clocks_in_the_first_time_namespace_or_on_a_kernel_
     fs::remove_file(&time).expect("the entry goes");
     symlink(scratch.0.join("absent"), &time).expect("the link is made");
     assert_eq!(kind(), Err(ErrorKind::NotFound));
+}
+
+#[test]
+fn completions_of_one_instant_are_cut_alike_in_either_order_of_the_owners() {
+    let read = |swapped: usize| {
+        let mut shared = Shared {
+            name: PhaseName::Load,
+            spans: vec![(0, 9_000_000); 2],
+            bytes: Vec::new(),
+            requests: Requests::default(),
+            burst: Burst::Bytes(100),
+            settled_bytes: vec![0; 2],
+            ended: Vec::new(),
+        };
+        for (owner, row) in [
+            (0, (2_000_000, 300)),
+            (1, (2_000_000, 120)),
+            (1, (3_000_000, 7)),
+        ] {
+            shared.count(owner ^ swapped, 0, row);
+        }
+        shared.ordered();
+        let mut bytes = shared.settled().expect("a settled part").bytes;
+        bytes.rotate_left(swapped);
+        bytes
+    };
+    assert_eq!([read(0), read(1)], [[300, 7], [300, 7]]);
 }
