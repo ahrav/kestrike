@@ -2137,10 +2137,16 @@ pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), Str
 pub(crate) fn warm_clock<D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> Option<String> {
+    let (cause, reason) = {
+        let warm = &volume.recovery_report().warm;
+        (warm.cause, warm.reason)
+    };
+    if cause != Some(crate::storage::LoadCause::Clock) {
+        return None;
+    }
     if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
         return Some(format!("{cause:?}"));
     }
-    let reason = volume.recovery_report().warm.reason;
     reason.map(|reason| format!("warm load {reason:?}"))
 }
 
@@ -2264,6 +2270,20 @@ pub(crate) fn shape_of(
     Ok(planned(kind, rated)?.shaped().shape)
 }
 
+/// The memory node of `processor`, where the host states one.
+pub(crate) fn node_of(processor: u32) -> Option<u32> {
+    bind::node_of(&bind::Host::system(), processor)
+}
+
+/// The platform of a storage on the memory node `node`: its mappings lie on the node they are bound to. A run
+/// whose processor names no node takes a heap that binds nothing.
+pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {
+    node.map_or_else(
+        || TestPlatform::heap(4096),
+        |_| TestPlatform::placed_heap(4096),
+    )
+}
+
 /// The storage poll of the host's plan for a volume of `kind`.
 ///
 /// # Errors
@@ -2290,6 +2310,16 @@ pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, 
     };
     let shaped = planned(kind, rated)?.shaped();
     Ok(Some((shaped.read_buffers, shaped.write_buffers)))
+}
+
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn puts(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().puts))
 }
 
 /// # Errors

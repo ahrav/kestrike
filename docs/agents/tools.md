@@ -740,8 +740,13 @@ that the family's cases begin to read, and quotes the case's name in
 count and the models to the runner, and `each_family_of_the_run_table_has_one_command_level_replay` of
 `crates/kestrike-tools/tests/quint_starts/mod.rs` holds the quoted names.
 The same change adds a case to the family's test file for the new case's
-fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
-cases whose search and whose mutation the added case shares. The join family's case takes its
+fields, argv and input texts. The mint family's case
+`mint-mutant-write-skips-a-version-at-the-write` takes them from the recorded rows of the two
+cases whose search and whose mutation the added case shares. Each other added mint case takes the
+argv of a recorded case of its form under its own invariant, and holds its `case.qnt` to a digest
+of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
+holds the mutated `mint.qnt` to a second digest; where the blob differs, it skips both.
+The join family's case takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
 recorded `joins.qnt`.
@@ -5638,7 +5643,8 @@ under: GCC searches
 the headers `native/bindings.h` reaches. Seven headers of the install stand outside the digest:
 the C sources under `native/` reach them and `bindings.h` does not. They are `bus_driver.h`,
 `bus_pci_driver.h`, `dev_driver.h`, `rte_bus_pci.h`, `rte_pci.h` and `rte_tailq.h`, which
-`native/registry.c` reaches, and `spdk/log.h`, which `native/shim.c` and `native/log.c` reach.
+`native/registry.c` and `native/ena_probe.c` reach, and `spdk/log.h`, which `native/shim.c` and
+`native/log.c` reach.
 A change to one of the seven changes no record's header digest. The digest's set stays as it is,
 since another set gives every install's record another digest.
 `select_tests::the_guide_names_each_header_the_shim_reaches_outside_the_header_digest` of

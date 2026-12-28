@@ -2224,6 +2224,14 @@ pub(crate) fn selected(
     Ok(None)
 }
 
+pub(crate) fn node_of(_processor: u32) -> Option<u32> {
+    None
+}
+
+pub(crate) fn platform_on(_node: Option<u32>) -> TestPlatform {
+    TestPlatform::heap(4096)
+}
+
 pub(crate) fn tick(
     _kind: &str,
     _rated: Option<&Rated>,
@@ -2232,6 +2240,10 @@ pub(crate) fn tick(
 }
 
 pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {
+    Ok(None)
+}
+
+pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
     Ok(None)
 }
 

@@ -39,8 +39,9 @@ pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, less
-KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK, which it ignores: it compares whole, runs
-five phases, attaches the cases' clock and keeps the harness's bounds where KESTRIKE_CELL_SHAPE is unset. It
+KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS, KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_FILLS_IN_FLIGHT, which it
+ignores: it compares whole, runs five phases, attaches the cases' clock, fills at rates.concurrency and keeps
+the harness's bounds where KESTRIKE_CELL_SHAPE is unset. It
 refuses a set KESTRIKE_CELL_STEP. It refuses a stated rate of the volume by both names, KESTRIKE_CELL_VOLUME_IOPS
 and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC, ahead of the state directory: its attach derives no shape from a rate.
 Run the ignored case as root in the host's PID namespace:

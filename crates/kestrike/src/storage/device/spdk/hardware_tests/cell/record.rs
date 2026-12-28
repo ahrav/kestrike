@@ -18,7 +18,7 @@ const LIMIT_NOTE: &str = "the command passed its limit and ended in process with
                           on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
 pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
 const SHAPE_SCOPE: &str = "the attach alone: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes; \
-                           the requests in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own";
+                           the requests and the fills in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own";
 
 const TEXT_LIMIT: usize = 256;
 
@@ -136,6 +136,7 @@ pub(crate) struct Attached {
     pub(crate) serving: Option<Value>,
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
+    pub(crate) fills_in_flight: Option<u32>,
 }
 
 pub(crate) const JOURNAL: &str = "closed";
@@ -154,6 +155,7 @@ impl Attached {
             serving: None,
             pool_bytes: None,
             concurrency: None,
+            fills_in_flight: None,
         }
     }
 
@@ -365,6 +367,9 @@ fn ended_with(
         "cpus": {
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),
+            "node": provenance.cpus.node(),
+            "arena_node": provenance.cpus.memory_node(),
+            "storage_node": provenance.cpus.memory_node(),
         },
         "warm": {"install_run": provenance.install_run},
         "generator": provenance.generator,
@@ -400,6 +405,8 @@ fn ended_with(
     record["pool_bytes"] = json!(attached.pool_bytes);
     let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
     record["concurrency"] = json!(slots);
+    let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
+    record["fills_in_flight"] = json!(fills);
     record["journal"] = json!(JOURNAL);
     if let Some(serving) = attached.serving {
         record["serving"] = serving;
