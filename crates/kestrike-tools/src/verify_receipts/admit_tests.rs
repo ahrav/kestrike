@@ -29,7 +29,9 @@ use crate::selector::{READ_BYTES, load_inventory, read_committed};
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::records::{keyed, malformed};
 use crate::verify_receipts::shared::READ_LIMIT;
-use crate::verify_receipts::test_support::{ROOM, fifo_at, no_room, unwaited, wide};
+use crate::verify_receipts::test_support::{
+    BUFFER_NO_ROOM, ROOM, fifo_at, no_room, padded, unwaited, wide,
+};
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTRY: &str = "scripts/test-registry.json";
@@ -1034,6 +1036,13 @@ fn an_absent_declaration_is_no_fault_where_no_shape_valid_quint_record_asks_for_
 /// refused request, and without it. The crash names the file and the parser's reservation, so
 /// the case rejects a split form that words a refused reservation as a file that is no
 /// document, or that leaves the reservation out of its sentence.
+///
+/// The crash carries the mark of a refused reservation (`Fault::found_no_room`) and the
+/// control's carries none, for the parse and for the reader's own fault of the kind: a file
+/// with spaces behind its document up to twice the thread's limit, which the read buffer
+/// finds no room for ahead of any parse. Its crash names the file, then the reader's fault,
+/// which names the file ahead of the room for one more chunk of 8,192 bytes. A strict read
+/// that builds either crash with no mark fails the row.
 #[test]
 fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reservation() {
     let scratch = Scratch::new("verify-receipts-admit-no-room");
@@ -1043,18 +1052,24 @@ fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reserv
     let read = || {
         let read = read_strict(&scratch.0, "catalog.json", limited);
         read.map(|read| matches!(read, Value::Object(_)))
-            .map_err(|fault| fault.to_string())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
     fs::write(&path, catalog("0")).expect("the catalog is written");
     let fault = format!("Crash: unreadable {shown}: {}", no_room(&catalog("0")));
-    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    let under = refusals(|| heap::limited(ROOM, read));
+    assert_eq!(under, (Err((fault, true)), 1));
+    assert_eq!(read(), Ok(true));
+
+    fs::write(&path, padded(r#"{"records": []}"#)).expect("the catalog is written");
+    let fault = format!("Crash: unreadable {shown}: {shown}: {BUFFER_NO_ROOM}");
+    let under = refusals(|| heap::limited(ROOM, read));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(), Ok(true));
 
     fs::write(&path, catalog("NaN")).expect("the catalog is written");
-    let blamed = Err(format!(
-        "Crash: unreadable {shown}: holds NaN, which is no JSON value"
-    ));
+    let blamed = format!("Crash: unreadable {shown}: holds NaN, which is no JSON value");
+    let blamed = Err((blamed, false));
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed.clone(), 0));
     assert_eq!(read(), blamed);
 }

@@ -794,6 +794,187 @@ fn a_scripted_read_sends_start_data_and_complete() {
     assert_eq!(core.requests().census(), Default::default());
 }
 
+fn round(core: &mut Core<Chunk>, budget: usize) -> Vec<(u16, Kind)> {
+    let mut sent = Vec::new();
+    core.poll(0, budget, |frames| {
+        frames
+            .map(|out| {
+                let slot = RequestId::from_wire(out.header.request).slot();
+                sent.push((slot, out.header.kind));
+            })
+            .count()
+    });
+    sent
+}
+
+fn two_read(empty: bool) -> Core<Chunk> {
+    let mut core = core();
+    let one = Manifest {
+        allocation: 7,
+        metadata_len: 100,
+        body_len: 900,
+    };
+    let none = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    let data = payload(1000);
+    for (slot, manifest) in [(1, one), (2, if empty { none } else { one })] {
+        let id = started(&mut core, &get(slot, 0, 8), 8);
+        if manifest.count() == 1 {
+            assert!(core.chunk(id, manifest, 0..1000, data[..].into(), &[], 0));
+        }
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+    }
+    core
+}
+
+/// If a round has staged a frame and only one budget slot remains, it defers a START with a granted, retained first fragment. The next poll starts at that request. A round can spend its first slot on START alone, and an empty object's START can use the last slot.
+#[test]
+fn a_start_leaves_in_the_poll_that_takes_its_first_fragment() {
+    let mut core = two_read(false);
+    assert_eq!(
+        round(&mut core, 3),
+        [(1, Kind::Start), (1, Kind::Data)],
+        "the third frame would be the second request's START alone"
+    );
+    assert_eq!(
+        round(&mut core, 3),
+        [(2, Kind::Start), (2, Kind::Data)],
+        "the held request is the next round's first"
+    );
+    let mut core = two_read(false);
+    assert_eq!(
+        round(&mut core, 1),
+        [(1, Kind::Start)],
+        "a round's first frame is staged"
+    );
+    assert_eq!(round(&mut core, 2), [(2, Kind::Start), (2, Kind::Data)]);
+    assert_eq!(round(&mut core, 2), [(1, Kind::Data)]);
+    let mut core = two_read(true);
+    assert_eq!(
+        round(&mut core, 3),
+        [(1, Kind::Start), (1, Kind::Data), (2, Kind::Start)],
+        "an empty object's START has no fragment to wait for"
+    );
+}
+
+/// When only one frame fits, the scheduler holds the next request's START and preserves its turn for the next poll.
+#[test]
+fn a_held_start_opens_the_next_round() {
+    let mut core = Core::<Chunk>::new(
+        CONFIG,
+        RequestTable::new(4, 1, 4),
+        1,
+        8,
+        0,
+        4,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 3 * 8192,
+    };
+    for slot in 1..=3 {
+        let id = started(&mut core, &get(slot, 0, 8), 8);
+        core.chunk(id, manifest, 0..3 * 8192, payload(3 * 8192).into(), &[], 0);
+    }
+    let frame = |out: Out<'_, '_>| {
+        (
+            RequestId::from_wire(out.header.request).slot(),
+            out.header.kind,
+            out.header.index,
+        )
+    };
+    for slot in 1..=3 {
+        assert_eq!(
+            offer(&mut core, 5, 5, frame),
+            [
+                (slot, Kind::Start, 0),
+                (slot, Kind::Data, 0),
+                (slot, Kind::Data, 1),
+                (slot, Kind::Data, 2)
+            ],
+            "the round of request {slot}"
+        );
+    }
+}
+
+/// When a peer exhausts its pacing tokens, the scheduler skips that peer's START and offers the round's last frame to another peer.
+#[test]
+fn a_start_whose_peer_is_out_of_tokens_leaves_the_last_frame_to_another_peer() {
+    let mut core = Core::<Chunk>::new(
+        ServeConfig {
+            rate_per_sec: 1,
+            burst: 4,
+            ..CONFIG
+        },
+        RequestTable::new(8, 2, 4),
+        2,
+        64,
+        0,
+        4,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let near = session(8);
+    let far = Admitted {
+        peer: PeerId(1),
+        ..session(8)
+    };
+    let one = Manifest {
+        allocation: 7,
+        metadata_len: 100,
+        body_len: 900,
+    };
+    let none = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    let data = payload(1000);
+    let read = |core: &mut Core<Chunk>, session: Admitted, slot: u16, manifest: Manifest| {
+        let GetOutcome::Read { id, .. } = core.get(session, &get(slot, 0, 8), 0) else {
+            panic!("a new request");
+        };
+        core.read_started(id);
+        if manifest.count() == 1 {
+            assert!(core.chunk(id, manifest, 0..1000, data[..].into(), &[], 0));
+        }
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+    };
+    let frame = |out: Out<'_, '_>| {
+        (
+            out.peer.0,
+            RequestId::from_wire(out.header.request).slot(),
+            out.header.kind,
+        )
+    };
+    read(&mut core, far, 1, one);
+    read(&mut core, far, 2, one);
+    assert_eq!(
+        offer(&mut core, 64, 64, frame),
+        [
+            (1, 1, Kind::Start),
+            (1, 1, Kind::Data),
+            (1, 2, Kind::Start),
+            (1, 2, Kind::Data)
+        ],
+        "peer 1 spends its burst of four"
+    );
+    read(&mut core, near, 1, one);
+    read(&mut core, far, 3, one);
+    read(&mut core, near, 2, none);
+    assert_eq!(
+        offer(&mut core, 3, 3, frame),
+        [(0, 1, Kind::Start), (0, 1, Kind::Data), (0, 2, Kind::Start)],
+        "the third frame is peer 0's, behind peer 1's paced START"
+    );
+}
+
 /// The hand-over builds every frame's header from the request's state: START, DATA and COMPLETE carry the request's wire ID, key and manifest, DATA its fragment's index, offset and length, and a refusal's ERROR its status; frames a partial batch leaves are offered again with the same header, payload and body crc.
 #[test]
 fn handed_over_frames_carry_their_headers_and_repeat_unchanged_when_left() {
@@ -3316,8 +3497,13 @@ fn a_partly_taken_data_round_resumes_at_the_first_frame_it_left() {
     );
     assert_eq!(
         offer(&mut core, 3, 1, frame),
-        [(1, Kind::Data, 1), (1, Kind::Data, 2), (2, Kind::Start, 0)],
-        "the burst runs to the request's last granted fragment before the next request's START"
+        [(1, Kind::Data, 1), (1, Kind::Data, 2)],
+        "the burst runs to the request's last granted fragment, and the next START waits for room for its fragment"
+    );
+    assert_eq!(
+        offer(&mut core, 3, 1, frame),
+        [(1, Kind::Data, 2), (2, Kind::Start, 0), (2, Kind::Data, 0)],
+        "the next request's START leaves with its first fragment"
     );
 }
 
@@ -4411,12 +4597,13 @@ fn the_data_round_skips_idle_requests_and_resumes_after_its_last_send() {
         sent
     };
     assert_eq!(
-        order(&mut core, 4),
+        order(&mut core, 5),
         [
             (0, Kind::Start, 0),
             (0, Kind::Data, 0),
             (0, Kind::Data, 1),
-            (1, Kind::Start, 0)
+            (1, Kind::Start, 0),
+            (1, Kind::Data, 0)
         ]
     );
     // Request 0 spent its grant of two; the round resumes at request 2, wraps past the idle request 0, and finishes request 1's grant.
@@ -4426,7 +4613,6 @@ fn the_data_round_skips_idle_requests_and_resumes_after_its_last_send() {
             (2, Kind::Start, 0),
             (2, Kind::Data, 0),
             (2, Kind::Data, 1),
-            (1, Kind::Data, 0),
             (1, Kind::Data, 1)
         ]
     );

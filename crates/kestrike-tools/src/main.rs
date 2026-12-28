@@ -28,6 +28,13 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     };
+    // SAFETY: `tool` and `rest` are this process's own command line, and `main` has opened no
+    // descriptor ahead of this call. The descriptors that a `hold` names are ones that the process
+    // inherited from its launcher, and no value of the process owns them.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = unsafe { tools::hold(tool, rest) } {
+        return ExitCode::from(code);
+    }
     let Some(entry) = tool.to_str().and_then(tools::entry) else {
         let _ = writeln!(
             io::stderr(),
