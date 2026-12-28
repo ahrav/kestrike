@@ -143,10 +143,23 @@ impl Graph {
             boots,
             next: 1000,
         };
+        let mode = std::env::var("WALK_NUMBERS").unwrap_or_default();
+        let present = PLACES.map(|place| at.contains(&Some(place)));
+        let boot = boots as u64 * 10_000;
+        live.next = match mode.as_str() {
+            "order" => 100 + present.iter().filter(|here| **here).count() as u64,
+            "distinct" => boot + 1000,
+            _ => 1000,
+        };
         for (index, &slot) in self.slots.iter().enumerate() {
             if let Some(at) = at[index] {
                 let place = PLACES.iter().position(|place| *place == at).unwrap();
-                Self::arrive(&mut live, slot, index, at, 100 + place as u64);
+                let number = match mode.as_str() {
+                    "order" => 100 + present[..place].iter().filter(|here| **here).count() as u64,
+                    "distinct" => boot + 100 + place as u64,
+                    _ => 100 + place as u64,
+                };
+                Self::arrive(&mut live, slot, index, at, number);
             }
         }
         live
@@ -180,6 +193,9 @@ impl Graph {
     }
 
     fn settle_bound(live: &mut Live, b: bool, before: Option<Vec<u8>>) {
+        if std::env::var_os("WALK_DOWN").is_some() {
+            as_format_4(&mappings_path(&live.host.world.dir(owner(b))));
+        }
         let now = live.host.world.records()[usize::from(b)].clone();
         if now == before {
             return;
@@ -762,6 +778,17 @@ impl Graph {
         let mut passed = Vec::new();
         let host = &live.host.world.fixture.host;
         for b in self.owners() {
+            if let Some(record) = live.host.record(b).filter(|r| r.boot != live.host.boot) {
+                for at in Self::recorded_at(&record) {
+                    if marks::gone(&live.host.world, owner(b), &record, &at) == Some(false) {
+                        let whose = self.whose(live, &at, b);
+                        passed.push(format!("EQUAL NUMBER of an earlier boot, {whose}"));
+                    }
+                }
+                if record.nvme.is_none() && crate::native::claims_interface(host, &record) {
+                    passed.push("client over an earlier boot's record".to_owned());
+                }
+            }
             let Some(record) = live.host.record(b).filter(|r| r.boot == live.host.boot) else {
                 continue;
             };
@@ -811,6 +838,49 @@ impl Graph {
         passed
     }
 
+    fn beside_a_server(&self, live: &Live) -> Vec<String> {
+        let mut said = Vec::new();
+        for b in self.owners() {
+            let Some(record) = live.host.record(b).filter(|r| r.boot == live.host.boot) else {
+                continue;
+            };
+            let bound = &live.bound[usize::from(b)];
+            let other = |at: &&String| {
+                let stands = live.stands.get(at.as_str());
+                stands.is_some()
+                    && bound.get(*at) != stands
+                    && live.host.world.driver(at).as_deref() == Some("vfio-pci")
+            };
+            let recorded = Self::recorded_at(&record);
+            let Some(at) = recorded.iter().find(other) else {
+                continue;
+            };
+            let whose = self.whose(live, at, b);
+            let lock = live.host.world.fixture.lock_device(at);
+            live.host
+                .world
+                .fixture
+                .hold(&live.host.world.group_node(at));
+            let (line, status, writes) = live.host.act(Act::Release(b));
+            let kept = live.host.world.driver(at).as_deref() == Some("vfio-pci");
+            let record = if live.host.record(b).is_some() {
+                "kept"
+            } else {
+                "gone"
+            };
+            let wrote = writes
+                .iter()
+                .any(|(path, value)| path.contains(at.as_str()) || value == at);
+            said.push(format!(
+                "SERVED over {whose}: {} {status}, record {record}, driver kept {kept}, wrote {wrote}",
+                worded(&line)
+            ));
+            drop(lock);
+            return said;
+        }
+        said
+    }
+
     fn explored(&self) -> (States, Vec<Edge>) {
         let first = self.start();
         let mut states: States = vec![(self.key(&first), Vec::new(), self.passes(&first))];
@@ -833,8 +903,12 @@ impl Graph {
                             for event in self.events(&self.replay(path)) {
                                 let live = self.replay(path);
                                 let (live, line, unbound) = self.step(live, event);
-                                let passes = self.passes(&live);
-                                let entry = (from, event, self.key(&live), line, unbound, passes);
+                                let (passes, key) = (self.passes(&live), self.key(&live));
+                                let passes = passes
+                                    .into_iter()
+                                    .chain(self.beside_a_server(&live))
+                                    .collect();
+                                let entry = (from, event, key, line, unbound, passes);
                                 found.lock().unwrap().push(entry);
                             }
                         }
@@ -895,6 +969,7 @@ fn kind_of(event: Event) -> &'static str {
 
 fn walked(graph: &Graph) {
     let (states, edges) = graph.explored();
+    digested(graph, &states, &edges);
     let name = graph.name;
     let done: Vec<bool> = (states.iter()).map(|(key, ..)| graph.done(key)).collect();
     let call = |event: Event| matches!(event, Event::Call(_) | Event::Detached(_));
@@ -1218,4 +1293,60 @@ fn instance_one_volume_two_directories_that_name_nobody() {
     graph.one = true;
     graph.names = [false, false];
     walked(&graph);
+}
+
+fn as_format_4(path: &std::path::Path) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    if text.starts_with("format=5\n") {
+        let kept: String = (text.lines())
+            .filter(|line| !line.starts_with("nvme.mark=") && !line.starts_with("eni.mark="))
+            .map(|line| format!("{}\n", line.replacen("format=5", "format=4", 1)))
+            .collect();
+        fs::write(path, kept).unwrap();
+    }
+}
+
+fn digested(graph: &Graph, states: &States, edges: &[Edge]) {
+    let mut lines: Vec<String> = (edges.iter())
+        .map(|edge| {
+            let (from, to) = (&states[edge.from].0, &states[edge.to].0);
+            format!(
+                "{from:?} {:?} {} {:?} {to:?}",
+                edge.event, edge.line, edge.unbound
+            )
+        })
+        .collect();
+    lines.sort();
+    let digest = super::super::super::wc::sha256(lines.join("\n").as_bytes());
+    println!("\nDIGEST | {} | {} | {digest}", graph.name, lines.len());
+    let equal = |i: usize| {
+        let other = |said: &String| {
+            said.starts_with("EQUAL") && !said.ends_with("his own, another instance")
+        };
+        states[i].2.iter().any(other)
+    };
+    let mut said: BTreeMap<String, usize> = BTreeMap::new();
+    for edge in edges
+        .iter()
+        .filter(|edge| equal(edge.from) && !kind_of(edge.event).is_empty())
+    {
+        let foreign = if edge.unbound.is_empty() {
+            ""
+        } else {
+            " AND WROTE"
+        };
+        *said
+            .entry(format!("{} | {}{foreign}", kind_of(edge.event), edge.line))
+            .or_default() += 1;
+    }
+    println!(
+        "EQUAL | {} | states {}",
+        graph.name,
+        (0..states.len()).filter(|&i| equal(i)).count()
+    );
+    for (what, count) in said {
+        println!("EQUAL | {} | {count} | {what}", graph.name);
+    }
 }
