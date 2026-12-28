@@ -680,7 +680,11 @@ impl SuffixLog {
                 payload,
             });
             self.head += 1;
-            self.paid_to = self.paid_to.max(since).saturating_add(self.pace.0);
+            let (cost, lead) = self.pace;
+            let most = since
+                .saturating_add(lead)
+                .saturating_add(cost.saturating_mul(2));
+            self.paid_to = (self.paid_to.max(since).saturating_add(cost)).min(most);
         }
         self.opened = self.opened.filter(|_| !self.packer.open.is_empty());
     }

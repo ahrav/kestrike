@@ -2404,6 +2404,30 @@ fn a_block_of_a_paced_log_rests_one_charge_behind_its_first_record_whatever_seal
 }
 
 #[test]
+fn a_paced_log_that_idles_behind_a_burst_seals_its_next_block_at_the_flush_interval() {
+    for (pass_ns, idle_ns) in [(PASS_NS, 100_000_000), (20 * PASS_NS, 1_000_000_000)] {
+        let mut log = paced(pass_ns);
+        for at in 0..300 {
+            log.append(FIRST_NS, &insert(at, 8 * at as u64)).unwrap();
+            assert_eq!(log.seal_cut(), at as u64 + 1, "a cut seals at once");
+            write_sealed(&mut log);
+        }
+        let appended = FIRST_NS + idle_ns;
+        log.append(appended, &insert(300, 2_400)).unwrap();
+        assert_eq!(
+            log.due(),
+            Some(appended + KIND_NS),
+            "{pass_ns}: 300 blocks charged at one instant leave two charges behind the lead, 10 ms and 200 ms, \
+             and the log idled {idle_ns} ns"
+        );
+        log.flush_due(appended + KIND_NS - 1);
+        assert_eq!(log.head(), 300, "{pass_ns}");
+        log.flush_due(appended + KIND_NS);
+        assert_eq!(log.head(), 301, "{pass_ns}");
+    }
+}
+
+#[test]
 fn a_log_that_does_not_turn_or_holds_no_pass_time_seals_each_block_at_the_flush_interval() {
     let once = |log: &mut SuffixLog| log.paces(PASS_NS, 32);
     let unpaced = |log: &mut SuffixLog| log.turns();
