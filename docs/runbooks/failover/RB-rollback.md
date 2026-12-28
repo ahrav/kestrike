@@ -1042,7 +1042,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   evidence or by an approved `Abandon` ([RB-wave](RB-wave.md) step 7: IRREVERSIBLE, TWO-PERSON-REQUIRED), then send
   the rollback again behind the action's read of the two lists and its other pre-send checks. Where that action is a restart of a wave that still admits, take the Precondition's zone hold first: the tick that verifies the restart can admit the next host's. The abandon's
   target proof is that step's. For a live host it holds a proof for a resumed
-  action under a `moved` hold, for an unreleased canary whose shard record moved and for a retry that halted the
+  action under a `moved` hold, for an unreleased restart whose shard record moved and for a retry that halted the
   gate `resumed-twice`; for a live host that none of its proofs covers, the target proof reads
   `TBD - BLOCKS EXECUTION`: do not abandon, and escalate to `{escalation_owner}`. Where that action is a wave's canary that went dark, its host's reports refused for their schema, `busy` is the first answer to a `Rollback` whose target passes the format checks, and the reconciler goes first ([RB-route-deploy](RB-route-deploy.md), `report-schema`). Example: the rollback reads
   `Refused` with `busy`, and before it goes out again a build that declares writes of volume format 4 runs
