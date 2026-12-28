@@ -3162,6 +3162,7 @@ fn twenty_stops_under_load_leave_the_next_host_id_wait_at_its_first_value() {
     control.set_attach_rule(super::sim::AttachRule {
         first_us: FIRST_US,
         open_max: 8,
+        lasts_us: 288_000_000,
     });
     let mut waits = Vec::new();
     for stop in 0..STOPS {

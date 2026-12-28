@@ -2967,6 +2967,9 @@ fn a_disable_over_more_pending_writes_than_the_rule_s_count_doubles_the_host_id_
         Kill,
         Attach,
     }
+    const FIRST_US: u64 = 50_000;
+    const LASTS_US: u64 = 288_000_000;
+    const MINUTE_US: u64 = 62_000_000;
     let arena = arena();
     let buffers: Vec<_> = [PoolKind::ReceiveWrite, PoolKind::ReadResponse]
         .into_iter()
@@ -2985,21 +2988,48 @@ fn a_disable_over_more_pending_writes_than_the_rule_s_count_doubles_the_host_id_
     let (mut disk, mut control) = sim(next());
     assert_eq!(control.host_id_wait_us(), None, "a device with no rule");
     control.set_attach_rule(AttachRule {
-        first_us: 50_000,
+        first_us: FIRST_US,
         open_max: 8,
+        lasts_us: LASTS_US,
     });
-    assert_eq!(control.host_id_wait_us(), Some(50_000));
+    assert_eq!(control.host_id_wait_us(), Some(FIRST_US));
     let steps = [
-        (16, End::Disable, 100_000, "sixteen open at the disable"),
-        (9, End::Disable, 200_000, "nine open at the disable"),
-        (8, End::Disable, 200_000, "eight open at the disable"),
-        (0, End::Disable, 200_000, "none open at the disable"),
-        (16, End::Kill, 200_000, "sixteen open and no disable"),
-        (16, End::Disable, 400_000, "sixteen open at the disable"),
-        (0, End::Attach, 50_000, "a new attach of the volume"),
-        (16, End::Disable, 100_000, "sixteen open at the disable"),
+        (16, End::Disable, 0, 100_000, "sixteen open at the disable"),
+        (
+            9,
+            End::Disable,
+            MINUTE_US,
+            200_000,
+            "nine open, read a minute behind the disable",
+        ),
+        (8, End::Disable, 0, 200_000, "eight open at the disable"),
+        (0, End::Disable, 0, 200_000, "none open at the disable"),
+        (16, End::Kill, 0, 200_000, "sixteen open and no disable"),
+        (
+            16,
+            End::Disable,
+            LASTS_US - 1,
+            400_000,
+            "sixteen open, read short of the span",
+        ),
+        (
+            0,
+            End::Kill,
+            1,
+            FIRST_US,
+            "the span behind the last counted disable has passed",
+        ),
+        (
+            16,
+            End::Disable,
+            0,
+            800_000,
+            "sixteen open at the first disable behind the span",
+        ),
+        (0, End::Attach, 0, FIRST_US, "a new attach of the volume"),
+        (16, End::Disable, 0, 100_000, "sixteen open at the disable"),
     ];
-    for (open, end, wait_us, step) in steps {
+    for (open, end, later_us, wait_us, step) in steps {
         for (at, buffer) in buffers.iter().take(open).enumerate() {
             submit(
                 &mut disk,
@@ -3018,11 +3048,13 @@ fn a_disable_over_more_pending_writes_than_the_rule_s_count_doubles_the_host_id_
             control.attach_anew();
         }
         (disk, control) = control.reattach(next());
+        control.advance_to(control.now() + later_us);
         assert_eq!(control.host_id_wait_us(), Some(wait_us), "{step}");
     }
     control.set_attach_rule(AttachRule {
         first_us: 1 << 63,
         open_max: 0,
+        lasts_us: u64::MAX,
     });
     submit(&mut disk, Operation::Write, 0, block(0), &buffers[0]).unwrap();
     control.set_quiesce(QuiesceMode::Reset);
