@@ -36,8 +36,9 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// ([`Kernel::start_settled_listing`]). Two readings that are equal show
 /// no change of those tables that the kernel counts between them, and a
 /// reading that cannot be taken returns its error, which fails the run
-/// that asked for it. A capture gives the seven counts of its network
-/// namespace's IPv6 route tables (`route_census` in `eni.rs`).
+/// that asked for it. A capture gives the census of its network
+/// namespace's IPv6 route tables (`route_census` in `eni.rs`): five of
+/// the kernel's seven counts, each in its place.
 pub type Census<'c> = dyn Fn() -> io::Result<[u32; 7]> + 'c;
 
 /// Writes the kernel's control files, whose success is the kernel's

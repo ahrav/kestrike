@@ -267,9 +267,15 @@ pub(super) const TABLE_LISTINGS: usize = 6;
 /// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
 const NAME_PASSES: u32 = 8;
 
-/// The seven counts of `proc/thread-self/net/rt6_stats`, the IPv6 tables' nodes and routes among them. A route's deletion moves
+/// The census of the IPv6 route tables: five of the seven counts of `proc/thread-self/net/rt6_stats`, each in its
+/// place, with the third and the sixth as zero. A route's deletion moves
 /// `fib_rt_entries` and `fib_discarded_routes`, which never falls, and a change to the tables' shape moves
-/// `fib_nodes`.
+/// `fib_nodes`. The third count, `fib_rt_alloc`, and the sixth, the destination entries that live, move with
+/// traffic while no table changes: the kernel allocates a destination entry for each neighbor-discovery message
+/// it sends, which a peer on the link can ask of it at will, so a census that held them would count no listing on
+/// such a host. The fifth, `fib_rt_cache`, moves with traffic as well, at each cached exception that arrives or
+/// leaves, and stays: the kernel renews the serial of the exception's route's node at the insert, which is a
+/// table's root for a default route, and a listing in flight begins again where the root's serial moved.
 ///
 /// # Errors
 ///
@@ -285,6 +291,7 @@ fn route_census(net: &Path) -> io::Result<[u32; 7]> {
     for (count, field) in counts.iter_mut().zip(fields) {
         *count = u32::from_str_radix(field, 16).map_err(|_| malformed())?;
     }
+    (counts[2], counts[5]) = (0, 0);
     Ok(counts)
 }
 

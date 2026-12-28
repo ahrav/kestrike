@@ -70,7 +70,7 @@ use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
 use super::eni::EniError;
 use super::eni_classes_tests::{COMPLETE6, DERIVED6, ROUTES6};
-use super::eni_tests::{rt6_stats, table_reads};
+use super::eni_tests::table_reads;
 use super::fake_neighbors::Entry;
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL, ROUTE_READ,
@@ -1951,16 +1951,27 @@ const STILL_BEHIND: usize = 8;
 /// reads of a census that counts no deletion. Each read behind those holds
 /// the count of deletions `deletions` gives for it, in order: the read
 /// ahead of the IPv6 program's first run, then the read behind each of its
-/// runs. The count of routes stands in every read. [`STILL_BEHIND`] reads
+/// runs. The count of routes stands in every read. With `traffic`, the
+/// third and the sixth count of each read hold the read's place in the
+/// script, so that no two reads agree in them; without it both hold zero.
+/// [`STILL_BEHIND`] reads
 /// of the last count stand ready behind them. Returns what the bind
 /// showed, the count of the stand-in's runs for each IPv6 listing run of a
 /// capture, and how many of the scripted reads the bind left untaken.
-fn bound_under_a_census(runs: &'static str, deletions: &[u32]) -> (Bound, Vec<usize>, usize) {
+fn bound_under_a_census(
+    runs: &'static str,
+    deletions: &[u32],
+    traffic: bool,
+) -> (Bound, Vec<usize>, usize) {
     let fixture = Fixture::new(4096);
     let last = deletions[deletions.len() - 1];
     let reads: Vec<String> = ([0; 4].iter().chain(deletions))
         .chain(&[last; STILL_BEHIND])
-        .map(|&deleted| rt6_stats(2, deleted))
+        .enumerate()
+        .map(|(read, &deleted)| {
+            let moved = if traffic { read } else { 0 };
+            format!("0003 0002 {moved:04x} 0002 0000 {moved:04x} {deleted:04x}\n")
+        })
         .collect();
     let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
     let census = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &reads);
@@ -2008,6 +2019,14 @@ fn bound_under_a_census(runs: &'static str, deletions: &[u32]) -> (Bound, Vec<us
 /// run. A read that counted the second run would end behind two runs, and
 /// one that began its agreement again behind it would take four.
 ///
+/// In the fifth row every run prints the listings whole and the census
+/// counts no deletion, while its third and its sixth count move at every
+/// read: the kernel's allocations of destination entries and the entries
+/// that live, which traffic moves with no change of a table. The census
+/// leaves both out, so the first two runs count and agree and the capture
+/// judges the listing behind two runs. A census that held those two
+/// counts would count no run and refuse the bind with `"ip"` behind six.
+///
 /// Each bind is refused before any driver write and with no record, and
 /// takes the census reads of its one capture and none of those that stand
 /// ready behind them.
@@ -2016,16 +2035,31 @@ fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run
     let id = "bind::interrupted_listing_tests::\
               a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run";
     exact_child::run(id, ALONE, || {
-        let rows: [(&'static str, &[u32], &'static str, usize, Ended); 4] = [
-            ("twice", &[0, 1, 2, 2, 2], "routes", 4, Ended::Listed),
-            ("every", &[0, 1, 2, 3, 4, 5, 6], "ip", 6, Ended::Unsettled),
-            ("later", &[0, 1, 1, 1, 1, 1, 1], "ip", 6, Ended::Unsettled),
-            ("never", &[0, 0, 1, 1], "routes", 3, Ended::Listed),
+        let rows: [(&'static str, &[u32], bool, &'static str, usize, Ended); 5] = [
+            ("twice", &[0, 1, 2, 2, 2], false, "routes", 4, Ended::Listed),
+            (
+                "every",
+                &[0, 1, 2, 3, 4, 5, 6],
+                false,
+                "ip",
+                6,
+                Ended::Unsettled,
+            ),
+            (
+                "later",
+                &[0, 1, 1, 1, 1, 1, 1],
+                false,
+                "ip",
+                6,
+                Ended::Unsettled,
+            ),
+            ("never", &[0, 0, 1, 1], false, "routes", 3, Ended::Listed),
+            ("never", &[0, 0, 0], true, "routes", 2, Ended::Listed),
         ];
         let mut ended = Vec::new();
         let (mut shown, mut expected) = (Vec::new(), Vec::new());
-        for (runs, deletions, refusal, ran, end) in rows {
-            let (seen, taken, untaken) = bound_under_a_census(runs, deletions);
+        for (runs, deletions, traffic, refusal, ran, end) in rows {
+            let (seen, taken, untaken) = bound_under_a_census(runs, deletions, traffic);
             ended.extend(seen.ended.clone());
             shown.push((
                 runs,

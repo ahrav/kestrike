@@ -265,7 +265,9 @@ also reads the kernel's counts of the IPv6 route tables,
 behind each run, and takes a run of that program only where the counts
 stood still across it: a run they moved across is made again, inside
 the six, and a capture that cannot read the counts refuses with `ip` as
-well. A bind reads the proxy neighbor entries of the host the same way,
+well. Of the file's seven counts it compares five: the third and the
+sixth move with traffic while no table changes and are left out. A
+bind reads the proxy neighbor entries of the host the same way,
 as runs of `ip` that must print the same listing twice in a row, and
 the other neighbor entries of the ENI in one run: a proxy entry that is
 added or removed between two runs of that read refuses the bind with
