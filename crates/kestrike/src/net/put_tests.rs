@@ -3026,36 +3026,40 @@ fn a_zero_ttl_prepare_drops_at_parse_and_keeps_the_attempt() {
 
 #[test]
 fn a_begin_the_namespace_refuses_repeats_its_refusal() {
-    scene_with(super::owner_tests::MEASURED_OWNER, &PRINCIPALS, |mut scene| {
-        for slot in [0, 1] {
-            scene.sequences[1] += 1;
-            let get = Header {
-                request: request(slot, 1),
-                sequence: scene.sequences[1],
-                key: key(1),
-                ..scene.templates[1]
-            };
-            scene.inject(1, &get);
-        }
-        scene.polls(2);
-        assert_eq!(scene.live(), 2, "two GETs fill peer 1's share");
-        for _ in 0..2 {
-            let full = scene.frame(1, Kind::PutBegin, request(2, 1), 5, |_| {});
-            let replies = scene.send(1, &full);
-            let put: Vec<_> = replies.iter().filter_map(error).collect();
-            assert_eq!(put, [Status::RequestPressure]);
-        }
-        let report = scene.owner.put_report();
-        assert_eq!(
-            (report.refused_live, report.refused_namespace),
-            (0, 1),
-            "the namespace, not the PUT capacity, refused once and its row answered the repeat: {report:?}"
-        );
-        assert_eq!(
-            scene.begin(0, request(1, 1), 5),
-            scene.begin(0, request(1, 1), 5)
-        );
-    });
+    scene_with(
+        super::owner_tests::MEASURED_OWNER,
+        &PRINCIPALS,
+        |mut scene| {
+            for slot in [0, 1] {
+                scene.sequences[1] += 1;
+                let get = Header {
+                    request: request(slot, 1),
+                    sequence: scene.sequences[1],
+                    key: key(1),
+                    ..scene.templates[1]
+                };
+                scene.inject(1, &get);
+            }
+            scene.polls(2);
+            assert_eq!(scene.live(), 2, "two GETs fill peer 1's share");
+            for _ in 0..2 {
+                let full = scene.frame(1, Kind::PutBegin, request(2, 1), 5, |_| {});
+                let replies = scene.send(1, &full);
+                let put: Vec<_> = replies.iter().filter_map(error).collect();
+                assert_eq!(put, [Status::RequestPressure]);
+            }
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (report.refused_live, report.refused_namespace),
+                (0, 1),
+                "the namespace, not the PUT capacity, refused once and its row answered the repeat: {report:?}"
+            );
+            assert_eq!(
+                scene.begin(0, request(1, 1), 5),
+                scene.begin(0, request(1, 1), 5)
+            );
+        },
+    );
 }
 
 #[test]

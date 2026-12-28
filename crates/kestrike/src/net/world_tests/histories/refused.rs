@@ -60,7 +60,8 @@ const REFUSED: &str = "the GET past the share was refused typed";
 const RETIRED: &str = "the client retired the settled request";
 const REPLAYED: &str = "the owner replayed the refusal after the share had room";
 const RESENT: &str = "the client retransmitted before the refusal reached it";
-const ONCE: &str = "the refusal reached the client behind its first retransmission and ahead of its second";
+const ONCE: &str =
+    "the refusal reached the client behind its first retransmission and ahead of its second";
 pub(super) const UNBOUND: &str = "the settled GET's slot binds no request";
 
 /// The client that reads, and its link.
@@ -190,10 +191,14 @@ fn third_refused(world: &mut Mixed<'_, '_, '_>, now: u64, resent: bool) -> u64 {
         return premised(world, false, REFUSED);
     };
     let decided = world.scene.clients[READER].terminal(id);
-    let waited = decided.map_or(0, |ended| ended.decided_us.saturating_sub(world.history.since));
+    let waited = decided.map_or(0, |ended| {
+        ended.decided_us.saturating_sub(world.history.since)
+    });
     let outcome = world.collect_get(READER, id);
     let again = retransmitted(world) > world.history.sent;
-    let second_us = 3 * crate::net::owner_tests::client_config(READER).fetch.retry_us;
+    let second_us = 3 * crate::net::owner_tests::client_config(READER)
+        .fetch
+        .retry_us;
     let _ = world.scene.clients[READER].retire(id);
     world.history.deadline = now + QUIET_US;
     world.history.wake = Some(world.history.deadline + 1);
