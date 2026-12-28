@@ -4759,6 +4759,45 @@ is not above 365 seconds plus the prefill's seconds plus the workload's timed se
 4 GiB of the span, rounded up. A device that takes the prefill's writes more slowly spends the
 difference inside the limit as well.
 
+## The tool measure-drive
+
+```sh
+bash scripts/tool.sh measure-drive plan --workload FILE --run RUN
+bash scripts/tool.sh measure-drive dry --plan FILE --tape FILE --samples FILE
+```
+
+The tool holds the measuring driver, the in-process half of the end-to-end measure of a device kind
+on a pair of hosts; the entry of 2026-12-15 under "What is committed" in `docs/DECISIONS.md` says why
+the tree holds it. The driver runs a kind's seeded tape against a cache through one small client
+interface, compares every returned byte with content it generates itself, and writes a samples file
+of form 2. Reading that file into `MEASURE` lines is the work of the pair's measuring command, a tool
+of its own ([The tool measure-pair](#the-tool-measure-pair)). The tool's usage text states the plan's
+seven lines, the dry run on the stand-in client, what the header, the phase lines and the rows of the
+samples file hold, the read limits and the exit statuses 0, 1 and 2. The tool takes no `--help`: a
+command line it cannot read, that word among them, prints its cause and the whole usage text on
+standard error and exits 2.
+
+The driver's own files are `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`,
+`samples.rs`, `steady.rs` and `tape.rs` of `crates/kestrike-tools/src/tools/measure_drive/`, and
+`mod.rs`, `command.rs` and `stand_in.rs` are the tool around the driver. Each file's own text states
+its rules: the client interface of seven operations (`client.rs`), a key's content (`content.rs`), the
+plan and the tape's reader (`plan.rs`, `tape.rs`), the run with its three phases, its read-back and
+its stops (`driver.rs`, with the open loop of the steady phase in `steady.rs` and the closed loops in
+`closed.rs`), the writer of the samples file (`samples.rs`), the stand-in client (`stand_in.rs`) and
+the two commands with their exit statuses (`command.rs`). The driver retries no request that was
+refused or failed. Every file of the
+directory whose name does not end in `_tests.rs` is a sealed input of a kind's workload once the
+kind's workload file names it, as `verification/measurement/targets/workload-io2-served.json` names
+each of the eleven: a change of one behind the seal breaks the seal at every later commit. The
+case `the_driver_s_own_files_name_paths_under_std_core_self_and_super_alone` holds the driver's own
+files to the paths they may name.
+
+The cases stand in the `*_tests.rs` files of the directory, each of which says at its head what it
+holds, and run in the library's test executable
+(`cargo test -p kestrike-tools --lib -- tools::measure_drive::`). The cases of `measure_drive::` of the
+crate's integration target (`cargo test -p kestrike-tools --test tools -- measure_drive::`) start the
+built tool.
+
 ## The tool measure-pair
 
 ```sh
