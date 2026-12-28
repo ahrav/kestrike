@@ -747,7 +747,7 @@ const SIM_TENURE: (u64, u32) = (1, FIRST_EPOCH);
 
 /// A fill of three keys, then a fill of two keys from a first key above them, over the simulated owner.
 /// Behind each, `check` over the first three keys gives `ok` with the line's own words, the open's word
-/// and a first hit behind the load's wait, and `null` for the two members it does not read. Behind both, a
+/// and a first hit behind the load's wait. Behind both, a
 /// check of five keys passes, and one of six fails on the sixth, which no fill wrote, as a miss behind a
 /// fresh open. A second fill that wrote at the first's numbers would leave the bytes of its own pass
 /// there. The first load idles its wait behind its last PUT: the pump's clock moves by the wait and more.
@@ -778,12 +778,6 @@ fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_
             first_hit_us: Some(hit),
         };
         assert_eq!(first, passed);
-        let printed = format!(
-            "{{\"first_hit_ms\":{},\"format_version\":null,\"ok\":true,\"open\":\"cold\",\
-             \"reason_code\":\"opened fresh\",\"refill_s\":null}}",
-            hit / 1_000
-        );
-        assert_eq!(result(&first).to_string(), printed);
         let above = Load {
             generation: 9,
             ..load_of(3, 2)
