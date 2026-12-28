@@ -2015,7 +2015,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// What the tenure reports of a warm load, for an attach whose metadata outcome is
     /// `Unloadable`, `Collided` or `MetadataFailed`: the outcome's label, the retention account once the load's
     /// stage recorded one, and the attach's completed reads. An `Unloadable` attach reports its refusal beside
-    /// them, the warm report's cause where it names one, and the class of the clock's reason beside the cause
+    /// them, the warm report's cause where it names `Saved`, `Limit` or `Clock`, the three causes an entry codes,
+    /// and the class of the clock's reason beside the cause
     /// `Clock`. A load refused with the cause `Clock` records its reason: the warm load gives that cause only for
     /// the verdicts `ClockReason::of` names, a malformed pair reading `Saved` and an expired one being left out,
     /// so the class stands beside that cause. A `Collided` or `MetadataFailed` attach reports no refusal, no cause
@@ -2035,7 +2036,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     "a load refused with the cause `Clock` records its reason"
                 );
                 let class = warm.reason.map(crate::failover::report::ClockClass::from);
-                (Some(refusal), warm.cause, class)
+                let coded =
+                    |cause: &crate::storage::LoadCause| *cause != crate::storage::LoadCause::Later;
+                (Some(refusal), warm.cause.filter(coded), class)
             }
             MetadataOutcome::Collided | MetadataOutcome::MetadataFailed if retention.is_some() => {
                 (None, None, None)
@@ -2381,8 +2384,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// turn goes on and receives nothing.
     ///
     /// A turn ends behind a recovery only where the turn before it did not end so. The second such turn in a row
-    /// goes on through every stage at its `now_us`, so a request it admits or resends counts its wait from before
-    /// that recovery's pause. Of any two turns in a row at least one therefore runs the stages: a device that is
+    /// goes on through every stage at its `now_us`, so a request it admits, a frame it sends for the first time
+    /// or one it resends counts its wait from before that recovery's pause. Of any two turns in a row at least
+    /// one therefore runs the stages: a device that is
     /// recovered at every reclaim does not keep the owner from its storage tick, its observations of the
     /// authority, its receive and sends, or the close of a closed owner's volume.
     pub fn poll(&mut self, now_us: u64) {
@@ -2751,6 +2755,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let recovery = self.volume.recovery_record();
         let (io_peak, io_saturated) = self.volume.recovery_io_peak();
         let reads = self.volume.counters();
+        let late = self.volume.authority_report_counts().given_up;
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
@@ -2857,6 +2862,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             absent_pairs: Some(crate::failover::report::absent_pairs(
                 self.volume.absent_counts(),
             )),
+            missed: Some(self.serve.report().errors_of(Status::Missing)),
+            evicted: Some(self.volume.storage().maintain_totals().evicted),
+            reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
+            read_errors: Some(crate::failover::report::command_errors(reads.read_errors)),
+            write_errors: Some(crate::failover::report::command_errors(reads.write_errors)),
         })
     }
 
@@ -4970,7 +4980,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// After [`Owner::close`] or during [`DrainStage::Mutations`], `invalidate` returns `Closed` and preserves the mapping: an acknowledged close cuts off later invalidations. After [`Owner::refuse_mutations`] it returns `History`. Otherwise, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `History`. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
     /// With `mutations_refused` set, `invalidate` returns `Closed` if admission is `Closed`, `draining()` is `Some(DrainStage::Mutations)`, or storage is closed. Otherwise, `invalidate` returns `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases.
     pub fn invalidate(
         &mut self,
@@ -4989,7 +4999,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
-        if self.admission == Admission::Closed || self.draining() == Some(DrainStage::Mutations) {
+        if self.volume.is_lost() {
+            self.admission.lose();
+        }
+        if matches!(self.admission, Admission::Closed | Admission::Lost)
+            || self.draining() == Some(DrainStage::Mutations)
+        {
             return Err(InvalidateError::Closed);
         }
         if self.mutations_refused {

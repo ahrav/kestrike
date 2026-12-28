@@ -77,6 +77,7 @@ pub(super) fn mappings(volume: bool) -> Mappings {
             },
             next_hops: vec![(Ipv4Addr::new(10, 0, 2, 7), [0x0a, 0, 0, 0, 1, 1])],
         }),
+        marks: crate::bind::Marks::default(),
     }
 }
 

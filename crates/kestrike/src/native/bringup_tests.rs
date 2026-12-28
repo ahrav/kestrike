@@ -34,6 +34,7 @@ use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
@@ -62,6 +63,7 @@ use crate::storage::{
 };
 
 mod boot_mark;
+mod frame_held;
 mod runner;
 
 /// The acquisition order.
@@ -310,6 +312,8 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// Whether both roads on which the kernel moves a huge page stand open on the scripted host, where a case sets it: the scripted DMA port then judges that host's own kernel files.
+    pub(super) movable: Cell<bool>,
     /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
     pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
@@ -558,6 +562,10 @@ impl Stages<TestPlatform> for Scripted {
         // The physical-address posture is the host's, so it stands on the scripted DMA port from the start's first read of the port on, ahead of the registration's.
         if self.script.physical.get() {
             self.fake.physical();
+        }
+        if self.script.movable.get() {
+            frame_held_tests::open(&self.host.0);
+            self.fake.over(&self.host.0);
         }
         self.observations += 1;
         DmaObserved::read(&self.fake)
@@ -3280,6 +3288,7 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     let forbidden = StartError::Dma(DmaObserved {
         guest_iommu: Some(false),
         vfio_no_iommu: Some(true),
+        movable: None,
     });
     assert_eq!(forbidden.stage(), None);
     assert_eq!(refused, forbidden);
@@ -4641,6 +4650,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 config,
                 inventory,
                 MarkKeeper::Start(&lock),
+                None,
                 Arc::new(Recorder::new()),
                 &lines,
                 platform,
@@ -4658,6 +4668,14 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             ended.body.err()
         };
         // The stale start carries a configuration the arena refuses, so a start that passed the inventory's check would end at that refusal, ahead of the arena and of the environment's probe.
+        // A start whose policy admits a host with no IOMMU takes the directory for its device memory from its caller.
+        let mut listed = config();
+        listed.dma.allow_no_iommu = true;
+        let unheld = start(&listed, &mappings(false));
+        assert!(
+            matches!(unheld, Some(StartError::Unheld)),
+            "a listed start that is handed no files: {unheld:?}"
+        );
         let mut invalid = config();
         invalid.arena.pools = &[];
         let stale = start(&invalid, &mappings(false));
@@ -4915,4 +4933,51 @@ fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_lea
         assert_eq!(link, Some(Link::Down), "the scripted restart failed");
         assert_eq!(took, LOG, "descriptor 2 with no writer");
     });
+}
+
+#[test]
+fn a_short_pool_s_words_come_for_a_held_start_whose_arena_s_mapping_ended_for_want_of_pages() {
+    use crate::storage::{ArenaFailure, InitError, InitPhase, OsCode, Region};
+
+    let scratch = crate::bind::ScratchStart::new("short-pool");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let free = crate::bind::NodePages::read(&crate::bind::Host::system());
+    let ended = |code: i32| Ended::<(), ()> {
+        body: Err(StartError::Arena(ArenaFailure {
+            error: InitError::Os {
+                phase: InitPhase::Map,
+                region: Region::Buffers,
+                code: OsCode(code),
+            },
+            retained: None,
+        })),
+        release: Ok(super::ReleaseReport::default()),
+    };
+    let config = config();
+    let arena = config.arena.validate().unwrap();
+    let wanted = arena.backing_len() / arena.hugepage().bytes();
+    let words = super::short_pool(&config, &ended(libc::ENOMEM), Some(&start), &free).unwrap();
+    let opens = format!("the hugepage pool {} ", scratch.pool().display());
+    let asked = format!("the arena takes {wanted} pages of 2097152 bytes and ");
+    assert!(
+        words.starts_with(&opens) && words.contains(&asked),
+        "{words}"
+    );
+
+    assert_eq!(
+        super::short_pool(&config, &ended(libc::ENOMEM), None, &free),
+        None
+    );
+    assert_eq!(
+        super::short_pool(&config, &ended(libc::EINVAL), Some(&start), &free),
+        None
+    );
+    let served = Ended::<(), ()> {
+        body: Ok(()),
+        release: Ok(super::ReleaseReport::default()),
+    };
+    assert_eq!(
+        super::short_pool(&config, &served, Some(&start), &free),
+        None
+    );
 }
