@@ -123,6 +123,7 @@ fn a_scan_lane_records_its_end_behind_its_last_check_and_none_where_it_is_killed
             shell_word(&which("sha256sum"))
         );
         executable(&scan.lane.bin().join("sha256sum"), &seen);
+        fs::File::create_new(scan.root.join("Cargo.lock")).unwrap();
         let step = scan.lane.run(scan.command(&scan.root));
         assert_eq!(step.code, Some(0), "{step:?}");
         assert_eq!(end().as_deref(), Some("0\n"), "{step:?}");
@@ -134,7 +135,6 @@ fn a_scan_lane_records_its_end_behind_its_last_check_and_none_where_it_is_killed
         assert!(evidence("receipt.json").exists(), "{step:?}");
         assert!(!evidence("failure.txt").exists(), "{step:?}");
         assert_eq!(end(), None, "{step:?}");
-        fs::File::create_new(scan.root.join("Cargo.lock")).unwrap();
         let mut changed = scan.command(&scan.root);
         changed.env("AT_SUMMARY", "echo '# resolved' >> Cargo.lock");
         let step = scan.lane.run(changed);
