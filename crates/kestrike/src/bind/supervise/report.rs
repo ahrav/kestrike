@@ -1,5 +1,7 @@
 //! The report file of a supervised host, in the supervisor's state directory: the bytes of the latest host
-//! report sealed in the supervisor's process, replaced whole at each seal.
+//! report sealed in the supervisor's process, replaced whole at each seal. The file is the report of that
+//! one state directory's lab store, under that directory's host number, shard and key: a reader merges no
+//! two directories' files and reads none as the whole host's (ONE-AGENT of `agent`).
 //!
 //! Invariants owned by this module:
 //!
@@ -40,7 +42,9 @@ pub const REPORT_NAME: &str = "report";
 ///
 /// The error of the staging file's create, of the removal of an entry that stands at its name, as for a
 /// directory there, of the change of mode, of the write or of the rename. Behind each the report file holds
-/// what it held, and the staging file is removed where that removal succeeds.
+/// what it held, and the staging file is removed where that removal succeeds. A write at the process's
+/// file size limit returns its error only where the process ignores or blocks `SIGXFSZ`, which the shell's
+/// caller owes (`supervise` of `shell`); under the signal's default action the process ends in the write.
 pub(super) fn install(state: &HeldDirectory, report: &[u8]) -> io::Result<()> {
     let name = OsStr::new(REPORT_NAME);
     let mut staging = name.to_owned();

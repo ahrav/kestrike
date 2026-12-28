@@ -59,16 +59,22 @@
 //!   `Withdrawn`: GRACE-SUM of the core) is published behind its incarnation's end, where it would start
 //!   that count again for a process that has ended. A refused status of such a phase is dropped with its
 //!   child, a final status the owner built under one among them, and the next child's first status states
-//!   the end by its label. A death by signal leaves no status, so no hand-over opens and the cell keeps the
-//!   status it held. For each publish the core asks for, the shell publishes the status the keeper hands
-//!   out for that incarnation, unchanged, and answers with what the cell said. It compares no status with
+//!   the end by its label. A death by signal leaves no status, so no hand-over opens: the cell holds at the
+//!   wait what the child's frames of that turn published, the supervision's agent takes it behind the wait
+//!   and the reading of the end's time, and with no agent the cell keeps the status it held. For each
+//!   publish the core asks for, the
+//!   shell publishes the status the keeper hands out for that incarnation, unchanged, and answers with what
+//!   the cell said. It compares no status with
 //!   an exit label: the label of an end is the one the caller's table gives the exit code. Behind an end
 //!   whose label and whose final status differ, an owner whose last status says held and whose exit names
 //!   a fault among them, the cell reads the final status until the agent's take or the next child's first
 //!   status, and that status carries the end's label.
 //! - AGENT-TURN: where the supervision built an agent (`agent`), the shell gives it a turn behind each
 //!   `poll` of the loop, in a turn with a child behind that child's frames, and a turn ahead of every
-//!   start, as the first act of the start's carrying-out. A turn is the two takes of the cell and, where
+//!   start, as the first act of the start's carrying-out. In the turn that reaps a child the agent's turn
+//!   stands behind the wait and the reading of the end's time and ahead of the end's handing to the core:
+//!   at the wait the cell holds what that turn's frames published, and the time a report's install takes
+//!   is no part of the child's run and moves no backoff. A turn is the two takes of the cell and, where
 //!   they gave a status or the agent's work is due, the agent's own turn over what they gave and the
 //!   install of a report it sealed (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
 //!   holds when a start is carried out, a final status the keeper handed over among them, reaches the
@@ -77,7 +83,8 @@
 //!   with no `poll`, so the turn in the start is the one take between a hand-over that closed at the
 //!   backoff's end and the successor. The turn is the shell's scheduling and no event of the core: it
 //!   changes no start, hand-over, backoff or stop, and what a turn left undone is one line on the error
-//!   stream. A supervision with no agent takes nothing from the cell.
+//!   stream, said where a seal or an install first fails and again only behind an install that succeeded
+//!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -193,7 +200,10 @@ pub struct Supervision<'s> {
     /// `Core::new` checks this time namespace source before `Record::open`.
     pub time: &'s Source<'s>,
     /// The volume's status cell, which takes each status of the running child and each hand-over, and from
-    /// which the supervision's agent takes, where it built one (AGENT-TURN).
+    /// which the supervision's agent takes, where it built one (AGENT-TURN). The caller hands it empty, and
+    /// while the supervision runs the shell alone publishes to it and, where the shell built an agent, the
+    /// shell alone takes from it: a status the cell held at the call, and one another taker removed, would
+    /// be sealed into the report or kept from it.
     pub cell: &'s StatusCell,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
@@ -287,13 +297,18 @@ thread_local! {
 /// (`agent`). A refusal of the read or of the construction leaves the supervision with no agent and is
 /// said in one line on the error stream; the supervision then runs as it does with one, and seals nothing.
 ///
-/// The calling process owes the shell three things. It calls from the thread it runs on to its end, since
+/// The calling process owes the shell five things. It calls from the thread it runs on to its end, since
 /// the kernel's signal to a child at its starter's end is tied to that thread. It leaves `SIGCHLD` neither
 /// ignored nor set with `SA_NOCLDWAIT`, and reaps no child of its own but through this call: the shell opens
 /// a child's descriptor by the process ID the spawn returned, which names that child only while nothing
 /// else has reaped it, and under either setting the kernel releases a process's children at their ends, so
-/// that the shell could not read them. And it hands an error stream that does not block
-/// ([`Supervision::err`]).
+/// that the shell could not read them. It hands an error stream that does not block
+/// ([`Supervision::err`]). It hands the volume's cell empty and leaves it to the shell
+/// ([`Supervision::cell`]). And it ignores or blocks `SIGXFSZ` ahead of the call, as
+/// `native::ignore_write_signals` does for a process: the shell appends to its record, replaces the open
+/// file and installs the report on the calling thread, and under the signal's default action a write at
+/// the process's file size limit ends the process where the shell would say the write's error. The shell
+/// sets no action of that signal, and a child it starts inherits an ignored one.
 ///
 /// # Errors
 ///
@@ -464,8 +479,8 @@ impl Shell<'_> {
     }
 
     /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
-    /// agent's turn at a reading of the clock and the install of a sealed report. What the turn left
-    /// undone is said and changes nothing else.
+    /// agent's turn at a reading of the clock and the install of a sealed report. What the turn returns as
+    /// left undone is said and changes nothing else.
     fn turn(&mut self) {
         if self.sealer.is_none() {
             return;
@@ -590,7 +605,8 @@ impl Shell<'_> {
 
     /// One turn with `child` running: a forward that is still owed, a `poll` of its descriptor, its
     /// standard output and its status pipe for a turn at most, its lines and its frames, the agent's turn
-    /// behind them (AGENT-TURN), and its end once
+    /// behind them (AGENT-TURN), which in the turn that reaps the child stands behind the wait and the
+    /// reading of the end's time, and the child's end once
     /// the wait through its descriptor returns its status (REAPED-BEFORE-NEXT). A child whose descriptor
     /// reads ended writes no further frame, so the frames it left are taken ahead of that wait, [`DRAIN`]
     /// reads at most. Behind the wait the shell takes what the child left in its standard output,
@@ -608,8 +624,8 @@ impl Shell<'_> {
         let [ended, _, _] = polled.map_err(Failed::Poll)?;
         self.heard(&mut child, READS);
         let framed = self.framed(&mut child, if ended { DRAIN } else { READS });
-        self.turn();
         if let Some(output) = framed {
+            self.turn();
             self.child = Some(child);
             return Ok(Some(output));
         }
@@ -628,6 +644,7 @@ impl Shell<'_> {
             false => None,
         };
         let Some(status) = status else {
+            self.turn();
             if ended {
                 descriptor::poll::<0>([], PAUSE).map_err(Failed::Poll)?;
             }
@@ -637,9 +654,10 @@ impl Shell<'_> {
             }
             return Ok(None);
         };
-        // The end's time is the reading right behind the wait: what the drain writes is no part of the
-        // child's run, and the core counts its backoff from this time.
+        // The end's time is the reading right behind the wait: what the agent's turn installs and what the
+        // drain writes is no part of the child's run, and the core counts its backoff from this time.
         let ended_us = self.now_us();
+        self.turn();
         if self.heard(&mut child, DRAIN) {
             let at_us = self.now_us();
             let bound = DRAIN * LINE_BYTES;

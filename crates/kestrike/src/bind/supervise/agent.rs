@@ -12,13 +12,17 @@
 //!   executable's; and its instance is the one the host shows of itself (`failover::report::shown_instance`),
 //!   read once here, and none where the host shows none. The gate the agent's constructor takes is made by
 //!   the one function of the binder's module file that calls that constructor, and nothing of this module
-//!   holds or names it.
+//!   holds or names it. The agent and its report are one state directory's: the host number, the shard and
+//!   the key are that directory's lab store's, so two state directories on one host give two writer boots
+//!   of one host number, each under its own directory's key and with its own volume's statuses, and
+//!   neither report is the whole host's.
 //! - LOCAL-ALONE: the agent is given the statuses the shell took from the volume's cell and nothing else: no
 //!   sync, no heartbeat and no probe message, an untrusted detector clock and the unavailable host sample.
 //!   Its detector bounds are valid constants ([`WATCH`]) that no peer exercises, since an agent with no sync
 //!   tracks no host. So a report of this agent reads its detector 0 of 0, its producer gauge unavailable and
 //!   its health bit healthy, and none of the three judges the host. Of a turn's outputs the shell reads the
-//!   sealed report and the seal's refusal alone: it delivers no heartbeat, probe, message or repair demand,
+//!   sealed report, the seal's refusal and the time of the agent's next work (DUE-TURN) alone: it delivers
+//!   no heartbeat, probe, message or repair demand,
 //!   and the agent writes no ownership, durability or fencing state.
 //! - TWO-TAKES: [`Sealer::turn`] takes the cell twice and stops at the first take that gives nothing, so
 //!   both slots of the cell reach the agent in one turn, a status of an incarnation ahead of the final
@@ -29,13 +33,30 @@
 //!   (`Outputs::deadline` of `host::agent`), or where that turn named no time. Every other call returns
 //!   behind its first take: the agent has nothing to read and nothing due. So a status is given to the agent
 //!   in the call that took it and waits for no later turn, and the shell's turns between two of the agent's
-//!   cost one take and one comparison.
+//!   cost one take and one comparison. The agent dates a status's publication from its own previous turn,
+//!   which under this rule lies up to a status period back, so the ages a heartbeat would carry read older
+//!   by that much, the safe side; no heartbeat leaves this agent (LOCAL-ALONE).
 //! - LATEST-INSTALLED: a turn that sealed a report installs its bytes as the report file of the state
 //!   directory the supervisor's record holds (`report::install`). The period is the status period, one
-//!   second, a lab host's working value. The file holds the latest seal alone: an entry stands in it only
-//!   where a seal was due while the agent held the entry's status fresh and unreplaced, and no seal is made
-//!   for a status's sake. A refused seal and a failed install are returned as an [`Unsealed`] for the shell
-//!   to say, and change no later turn.
+//!   second, a lab host's working value. The file holds the latest seal alone, and no seal is made for a
+//!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
+//!   fresh and unreplaced, or held it latched. This agent is given no sync, so its latch keeps every final
+//!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
+//!   the freshness rule: through a successor's `Starting` status labelled `held` for up to the restart
+//!   grace, and for as long as no later start publishes a status. A refused seal and a failed install are
+//!   returned as an [`Unsealed`] for the shell to say, once: for the first such turn behind the agent's
+//!   construction or behind an install that succeeded, and for none behind it until an install has
+//!   succeeded. A failure changes no later turn: the next due seal is made and installed as every other.
+//!   A `reset` of the store beside a running supervisor clears no latch, so a report can carry a final
+//!   held status of a store cycle the reset erased until the next child reports.
+//! - ATTEMPTS-SINCE-BOOT: a report counts a volume's recovery attempts since its writer's boot
+//!   (`Recovery::attempts` of `failover::report`), and an owner process counts its own incarnation's. This
+//!   agent's writer lives through the supervision's children, so [`Sealer::turn`] gives the agent each
+//!   status with the last counts of the volume's earlier incarnations added to its own, saturating, and a
+//!   status with no count as it came. The sum is a lower bound: an attempt of a child that ended ahead of a
+//!   status that reported it, or whose status the cell replaced or refused, is not counted. A status of an
+//!   earlier incarnation than the newest one counted is given as it came, and the agent's order of
+//!   incarnations drops it.
 
 use std::fmt;
 use std::io;
@@ -54,7 +75,7 @@ use crate::failover::records::Host;
 use crate::failover::report::{BuildIdentity, SealError, Writer, shown_instance};
 use crate::host::agent::{Agent, Inputs, Keys, SELF_SUSPECT, Unbuilt};
 use crate::host::duties::STATUS_US;
-use crate::host::link::{Status, StatusCell};
+use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::time_namespace::Source;
 use crate::soak::store::HOST;
 
@@ -115,12 +136,45 @@ fn wall_us() -> u64 {
     })
 }
 
+/// The recovery attempts of the supervised volume as the writer's boot counts them (ATTEMPTS-SINCE-BOOT).
+#[derive(Default)]
+struct Attempts {
+    /// The newest incarnation whose status carried a count, with the last count it carried.
+    newest: Option<(Incarnation, u32)>,
+    /// The sum of the last counts of the incarnations ahead of `newest`.
+    earlier: u32,
+}
+
+impl Attempts {
+    /// `status` with the earlier incarnations' sum added to the attempt count of its entry, where it
+    /// carries one and names no earlier incarnation than the newest one counted.
+    fn summed(&mut self, mut status: Status) -> Status {
+        let count = (status.entry.as_mut()).and_then(|entry| entry.recovery.attempts.as_mut());
+        let Some(count) = count else {
+            return status;
+        };
+        match self.newest {
+            Some((newest, _)) if status.incarnation < newest => return status,
+            Some((newest, last)) if status.incarnation > newest => {
+                self.earlier = self.earlier.saturating_add(last);
+            }
+            _ => {}
+        }
+        self.newest = Some((status.incarnation, *count));
+        *count = count.saturating_add(self.earlier);
+        status
+    }
+}
+
 /// The supervisor's host agent with its report writer (ONE-AGENT).
 pub(super) struct Sealer {
     agent: Agent,
+    attempts: Attempts,
     /// The time the agent's last turn named for its next work, and `None` ahead of its first turn and where
     /// that turn named none (DUE-TURN).
     due_us: Option<u64>,
+    /// Whether the last seal that fell due was refused or its report not installed (LATEST-INSTALLED).
+    failed: bool,
 }
 
 impl Sealer {
@@ -152,7 +206,9 @@ impl Sealer {
         match built {
             Ok(agent) => Ok(Self {
                 agent,
+                attempts: Attempts::default(),
                 due_us: None,
+                failed: false,
             }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
             Err(Unbuilt::Watch(_)) => Err(Refused::Watch),
@@ -161,13 +217,15 @@ impl Sealer {
 
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
     /// (TWO-TAKES) and, where they gave a status or the agent has work due (DUE-TURN), the agent's turn over
-    /// what they gave and the install of a report the turn sealed as the report file of `state`
+    /// what they gave, each count of attempts summed (ATTEMPTS-SINCE-BOOT), and the install of a report the
+    /// turn sealed as the report file of `state`
     /// (LATEST-INSTALLED).
     ///
     /// # Errors
     ///
     /// [`Unsealed::Seal`] for a due seal the writer refused, and [`Unsealed::Install`] for a sealed report
-    /// that did not replace the file.
+    /// that did not replace the file, each for the first such turn behind the construction or behind an
+    /// install that succeeded (LATEST-INSTALLED).
     pub(super) fn turn(
         &mut self,
         cell: &StatusCell,
@@ -179,7 +237,8 @@ impl Sealer {
             return Ok(());
         }
         let second = first.and_then(|_| cell.take());
-        let taken: Vec<Status> = first.into_iter().chain(second).collect();
+        let counted = |status| self.attempts.summed(status);
+        let taken: Vec<Status> = first.into_iter().chain(second).map(counted).collect();
         let inputs = Inputs {
             statuses: &taken,
             wall_us: wall_us(),
@@ -187,12 +246,12 @@ impl Sealer {
         };
         let turned = self.agent.turn(now_us, inputs);
         self.due_us = turned.deadline;
-        if let Some(refused) = turned.seal_refused {
-            return Err(Unsealed::Seal(refused));
-        }
-        match turned.report {
-            Some(report) => install(state, &report).map_err(Unsealed::Install),
-            None => Ok(()),
-        }
+        let sealed = match (turned.seal_refused, turned.report) {
+            (Some(refused), _) => Err(Unsealed::Seal(refused)),
+            (None, Some(report)) => install(state, &report).map_err(Unsealed::Install),
+            (None, None) => return Ok(()),
+        };
+        let repeated = std::mem::replace(&mut self.failed, sealed.is_err());
+        if repeated { Ok(()) } else { sealed }
     }
 }
