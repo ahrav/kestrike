@@ -13,7 +13,9 @@
 # Usage: crates/spdk-sys/regenerate.sh
 # Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustfmt 1.10.0 and rustc, and
 # reads the install through SPDK_PKG_CONFIG_PATH (default
-# /usr/local/lib/pkgconfig). To check that the checked-in files are current:
+# /usr/local/lib/pkgconfig). It asks pkg-config through the word `answer` of the
+# tool `native-install`, which scripts/tool.sh starts, so it needs `rustup` with
+# the pinned stable toolchain. To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
 # `regenerate.sh` requires `flock` from util-linux.
 # Each output's bindings record the generator digest of this script and of the
@@ -43,19 +45,32 @@ require bindgen "$(bindgen --version)" "bindgen 0.73.2"
 require clang "$(clang --version | head -1)" "clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)"
 require rustfmt "$(rustfmt --version)" "rustfmt 1.10.0"
 
-pc_path=${SPDK_PKG_CONFIG_PATH:-/usr/local/lib/pkgconfig}
-export PKG_CONFIG_PATH=$pc_path PKG_CONFIG_LIBDIR=$pc_path
+# The variable by the rule of the crate's build (build.rs): absent, it is the default; an empty value and a
+# value with an entry that is no absolute path, an empty entry among them, are refused by the variable's name.
+pc_path=${SPDK_PKG_CONFIG_PATH-/usr/local/lib/pkgconfig}
+[[ :$pc_path: != *:[!/]* ]] \
+  || { echo "regenerate.sh: SPDK_PKG_CONFIG_PATH is \`$pc_path\`; each of its entries must be an absolute path" >&2; exit 1; }
+# The script asks pkg-config through the word `answer` of the tool `native-install`, which prints the words of
+# pkg-config's answer to a query over the install's metadata, one a line. The word starts pkg-config over those
+# directories alone and holds the answer to the closed form in which the crate's build reads it: for a query
+# that fails and for an answer outside that form it prints one line that names the query and exits 1, and the
+# script ends there. A word holds no white space, so each line of the word's answer is one word of
+# pkg-config's, and the script splits no answer. Noninteractive Bash sources BASH_ENV before running the
+# launcher, so stdout from BASH_ENV would become part of a captured answer.
+asked=(command env -u BASH_ENV bash ../../scripts/tool.sh native-install answer "$pc_path")
 target=$(uname -m)-unknown-linux-gnu
-read -r -a cflags <<<"$(pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
+answer=$("${asked[@]}" --cflags libdpdk spdk_nvme spdk_env_dpdk) || exit
+mapfile -t cflags <<<"$answer"
 core=$(printf '%s\n' "${cflags[@]}" | sed -n 's/^-m\(cpu\|arch\)=//p' | head -n 1)
 [[ -n $core ]] || { echo "regenerate.sh: the install's flags name no -mcpu or -march core" >&2; exit 1; }
-includedir=$(pkg-config --variable=includedir libdpdk)
+includedir=$("${asked[@]}" --variable=includedir libdpdk) || exit
 [[ ${cflags[0]} == "-I$includedir" ]] \
   || { echo "regenerate.sh: the install's flags open with ${cflags[0]}, not its include root -I$includedir" >&2; exit 1; }
-# The -lasan rule native/select.rs (sanitizer) reads an ASan install by.
-libs=$(pkg-config --static --libs libdpdk)
+# The -lasan rule native/select.rs (sanitizer) reads an ASan install by: the word is one of libdpdk's static
+# libraries, a whole line of the answer.
+answer=$("${asked[@]}" --static --libs libdpdk) || exit
 sanitizer=
-[[ " $libs " != *" -lasan "* ]] || sanitizer=address
+[[ $'\n'"$answer"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
 install=src/generated/installs/$target-$core${sanitizer:+-asan}
 target_line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
 # The work directory holds the two programs the script compiles and runs. The tool's word `scratch` requires
