@@ -1283,27 +1283,28 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
 /// `supervised-restart` starts nothing and prints what the record shows. With no kill file it waits until
 /// the newest child serves and prints that child. The record of that run opens with a child whose last
 /// written `status` line is of the phase `Serving`, with no `end` line, whose process does not run at the
-/// look, as a supervisor that ended without that line
-/// leaves it: a word that took the newest child by its lines would print that child at its first look
-/// (SERVES-MEANS-RUNS). Behind a kill it waits for the killed child's end, which
-/// the record shows by signal 9, and for a child behind it that reached `Serving`, and prints the times of
-/// the restart. The killed child's successor ends short and the child behind that one serves and ends in
-/// the same look: `successor`, `started_us` and `serving_us` are of the child that served, whose end does
-/// not take them back, and `first_status_us` is the first `status` line behind the killed child's end,
-/// which the child that ended short wrote; `last_status_us` is the killed child's last change of phase,
-/// and `none` for a child killed ahead of its first status, where a word that printed 0 or left the
-/// field out would give a time the record does not hold.
-/// The record opens with a child of an earlier boot under the same incarnation as the killed one, another
-/// process, which the note does not name: a word that paired the note by incarnation alone would read
-/// that child's end, an exit, and end short. A note names a child by its process ID and the time of its
-/// `start` line as well: over a record whose one child has the note's volume and incarnation, a note with
-/// another process ID and one with another start time are each an earlier cycle's, and the word prints
-/// the serving child as it does with no kill file. A killed child whose end the record shows as an exit
-/// ends the word with status 1, and so does one whose end it shows as signal 15 with a child behind it
-/// that served, where a word that took any signal's end for the kill's would print a restart; so does
-/// one that the record shows with no end and a child started behind it, at the first look, since no line
-/// of the record can end that child any more and a word that waited for its end would wait for good; and
-/// so do a kill file that holds no note and a state directory with no record.
+/// look, as a supervisor that ended without that line leaves it: a word that took the newest child by its
+/// lines would print that child at its first look (SERVES-MEANS-RUNS). Behind a kill it waits for the
+/// killed child's end, which the record shows by signal 9, and for a child behind it that reached
+/// `Serving`, and prints the times of the restart. The killed child's successor ends short and the child
+/// behind that one serves and ends in the same look: `successor`, `started_us` and `serving_us` are of
+/// the child that served, whose end does not take them back, and `first_status_us` is the first `status`
+/// line behind the killed child's end, which the child that ended short wrote; `last_status_us` is the
+/// killed child's last change of phase, and `none` for a child killed ahead of its first status, where a
+/// word that printed 0 or left the field out would give a time the record does not hold. The record
+/// opens with a child of an earlier boot under the same incarnation as the killed one, another process,
+/// which the note does not name: a word that took the first child of the note's incarnation from the
+/// record's front would read that child's end, an exit, and end short. A note names a child by its
+/// process ID and the time of its `start` line as well: over a record whose one child has the note's
+/// volume and incarnation, a note with another process ID and one with another start time are each an
+/// earlier cycle's, and the word prints the serving child as it does with no kill file, where a word that
+/// paired a note with a child by incarnation alone would wait for that child's end. A killed child whose
+/// end the record shows as an exit ends the word with status 1, and so does one whose end it shows as
+/// signal 15 with a child behind it that served, where a word that took any signal's end for the kill's
+/// would print a restart; so does one that the record shows with no end and a child started behind it, at
+/// the first look, since no line of the record can end that child any more and a word that waited for its
+/// end would wait for good; and so do a kill file that holds no note and a state directory with no
+/// record.
 #[test]
 fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one() {
     let (files, state, config) = lab_host("exercise-restart", None);
