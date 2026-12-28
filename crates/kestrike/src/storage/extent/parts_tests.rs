@@ -357,6 +357,16 @@ fn runs_of_2_24_units_and_more_take_turns_in_address_order_ahead_of_a_shorter_ru
     allocator.check(METADATA_UNITS);
 }
 
+/// A share of 32 GiB less one unit holds no two periods at eight parts, so the allocator refuses the count ahead
+/// of any change.
+#[test]
+#[should_panic(expected = "takes no 8 parts")]
+fn a_part_count_whose_share_holds_no_two_periods_is_refused() {
+    let mut tables = Tables::new(UNITS - 1, 4096);
+    let mut allocator = tables.parted(64);
+    allocator.place_in_parts(8);
+}
+
 /// The step of the period nearest the phase of the payload's first unit, of `count` steps.
 fn turn(offset_units: u64, count: u64) -> u64 {
     let step = PERIOD_UNITS / count;

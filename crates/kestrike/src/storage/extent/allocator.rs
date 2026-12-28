@@ -515,9 +515,9 @@ impl<'t> ExtentAllocator<'t> {
             "a best-fit volume of one part takes its parts once"
         );
         assert!(
-            (1..=parts::PARTS_LIMIT).contains(&count),
-            "a payload takes 1 to {} parts: {count}",
-            parts::PARTS_LIMIT
+            parts::part_count(self.root.payload_units, count) == count,
+            "a payload of {} units takes no {count} parts",
+            self.root.payload_units
         );
         self.root.parts = count as u32;
         let c = self.root.charge;
