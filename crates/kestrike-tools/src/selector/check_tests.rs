@@ -9265,6 +9265,10 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 /// - The same command with `--list` as its last word runs no test and places nothing, with CR
 ///   LF as with a line feed. A reader that leaves the carriage return in a command's last word
 ///   reads no `--list` there and places the name.
+/// - A carriage return inside a line that ends in CR LF stays in its line: the `#` behind it
+///   starts no comment, and the name behind that is read and refused. A reader that takes
+///   another carriage return off the line than the one ahead of the line feed reads a comment
+///   there, and no name.
 #[test]
 fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     let rows = [
@@ -9309,6 +9313,7 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
         ),
         (true, format!("{command}\r\n"), vec![]),
         (true, format!("{command} --list\r\n"), refused.clone()),
+        (true, format!(" \r# {CHURN_CASE}\r\n"), refused.clone()),
         (false, format!("{command}\r\n"), refused),
     ];
     let found: Vec<_> = lists
