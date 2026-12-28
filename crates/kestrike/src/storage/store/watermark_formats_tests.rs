@@ -1198,16 +1198,16 @@ fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_wi
                 refusal,
                 "{call}, the file's own owner {own}: the refusal"
             );
-            let meta = std::fs::metadata(&path).unwrap();
+            let meta = std::fs::metadata(&path).ok();
             let left = (
-                std::fs::read(&path).unwrap() == converted(),
-                (meta.nlink(), meta.mode() & 0o7777, meta.uid() == user),
+                std::fs::read(&path).ok().map(|held| held == converted()),
+                meta.map(|meta| (meta.nlink(), meta.mode() & 0o7777, meta.uid() == user)),
                 stands(&staged),
                 stands(&displaced),
             );
             assert_eq!(
                 left,
-                (true, (1, 0o600, true), false, false),
+                (Some(true), Some((1, 0o600, true)), false, false),
                 "{call}, the file's own owner {own}: the new file at the path"
             );
             std::fs::remove_file(&path).unwrap();
