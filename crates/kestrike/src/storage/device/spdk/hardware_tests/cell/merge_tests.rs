@@ -7622,7 +7622,7 @@ fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_
         assert!(refusal.ends_with(other), "{name}: {refusal}");
     };
     type Change = fn(&mut Value, &mut Value);
-    let changes: [(&str, Change); 22] = [
+    let changes: [(&str, Change); 23] = [
         ("another word", |bodies, _| bodies["word"] = json!("pieces")),
         ("the whole word beside a turn", |bodies, _| {
             bodies["word"] = json!("whole");
@@ -7672,6 +7672,9 @@ fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_
         }),
         ("a check of another name", |bodies, _| {
             bodies["check"] = json!("none");
+        }),
+        ("three holds for two edges", |bodies, _| {
+            bodies["edged"] = json!([true, true, true]);
         }),
         ("a phase's counts with no checker's share", |_, counts| {
             counts["load"].as_object_mut().unwrap().remove("by_checker");

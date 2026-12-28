@@ -757,11 +757,7 @@ struct Readied {
     lies: String,
     fragment_at: u64,
     check: String,
-    #[expect(
-        dead_code,
-        reason = "a member the merge reads no value of is decoded for its JSON type alone"
-    )]
-    edged: [bool; 2],
+    edged: Vec<bool>,
     #[serde(deserialize_with = "stated")]
     checker_cpu: Option<u64>,
     turn_fragments: u32,
@@ -886,6 +882,7 @@ impl Bodied {
                     && readied.lies == LIES
                     && readied.fragment_at == at
                     && readied.check == TAGGED
+                    && readied.edged.len() == 2
                     && readied.checker_cpu.is_none_or(|cpu| cpu < 1 << 16)
                     && readied.turn_fragments > 0
                     && readied.turn_copy_bytes >= fragment
