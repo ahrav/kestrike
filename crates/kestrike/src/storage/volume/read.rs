@@ -9,6 +9,7 @@
 //! The header is verified before any chunk, chunks verify in order within the tick's byte budget, and a buffer hands off its verified chunks only once all of them verified or the first failing chunk ended the operation.
 //! An object of several extents reads its extents in order under the read's one right, each extent's record read as above with its own local header: the header must name the object's identity, the extent's index and payload offset, and the whole lengths, which size the extent's coverage and match every earlier extent's; the first header's lengths name exactly the read's extent count. A sequence's locators come from its block, read under one quiet pool gate try as the read reaches each extent; a busy or poisoned gate, or a storage past its live phase, keeps that read waiting with its grant while other reads go on submitting. Commands ahead cross into the following extents, each once the commands of the extent before it are all submitted, within the same `read_ahead` bound, so an object whose extents each fill one command reads `1 + read_ahead` extents at a time; each extent's own header fixes the chunks of its commands. Chunk ranges are payload offsets in the object, and a later extent's header mismatch ends the read with none of that extent's bytes exposed.
 //! Header bytes are never exposed, and a failed or quiesced read command's buffer returns uninspected.
+//! When the volume's kind row sets `one_copy` and a device failure or a failed header or chunk check ends the read, the volume retries the failed command once after `Done`. The volume holds the read's right until the retry reaches its terminal and keeps the retry bytes private. If the device fails the retry or the retry checksum matches the failed command's checksum, the volume calls `FailedWrites::record_read` with the command's units and the object.
 
 use std::ops::Range;
 
@@ -371,6 +372,50 @@ pub(super) struct ReadRecord<'a> {
     pub(super) holder: u16,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
+    pub(super) failed: Option<Failed>,
+    pub(super) second: Second,
+}
+
+/// `extent` and `offset` identify the failed command. `crc` is `Some` for a header or chunk mismatch and `None` for a device error or short read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Failed {
+    pub(super) extent: u32,
+    pub(super) offset: u64,
+    pub(super) crc: Option<u32>,
+}
+
+impl Failed {
+    pub(super) fn of(command: &Command, crc: Option<u32>) -> Self {
+        Self {
+            extent: command.extent,
+            offset: command.offset,
+            crc,
+        }
+    }
+
+    /// `ends` matches the recorded command and failure class. When `first` is true, `ends` returns `false` for `HeaderMismatch::Key` even if the command matches and `crc` is `Some`.
+    pub(super) fn ends(&self, command: &Command, status: ReadStatus, first: bool) -> bool {
+        let named = self.extent == command.extent && self.offset == command.offset;
+        let class = match status {
+            ReadStatus::DeviceError | ReadStatus::Short => self.crc.is_none(),
+            ReadStatus::HeaderMismatch(HeaderMismatch::Key) if first => false,
+            ReadStatus::HeaderMismatch(_) | ReadStatus::ChunkMismatch { .. } => self.crc.is_some(),
+            _ => false,
+        };
+        named && class
+    }
+}
+
+/// Tracks the retry of a failed read command. `Unread` precedes the retry, `Reading` tracks the retry in progress, and `Read` marks its completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Second {
+    Unread,
+    Reading {
+        token: CommandToken,
+        span: ExtentLocator,
+        crc: Option<u32>,
+    },
+    Read,
 }
 
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
@@ -546,9 +591,11 @@ pub(super) enum Place {
 }
 
 impl ReadRecord<'_> {
-    /// Whether the table holds a command of this operation: the current command's or a command ahead's mapped token, or a submit whose driver call unwound.
     pub(super) fn outstanding(&self) -> bool {
-        self.token.is_some() || self.unmapped || self.ahead.tokens().next().is_some()
+        self.token.is_some()
+            || self.unmapped
+            || self.ahead.tokens().next().is_some()
+            || matches!(self.second, Second::Reading { .. })
     }
 
     pub(super) fn newest(&self) -> &Command {
@@ -719,6 +766,15 @@ pub(super) struct Verifying<'a> {
 }
 
 impl Command {
+    pub(super) fn span(&self) -> Option<ExtentLocator> {
+        let unit = super::super::device::IO_UNIT as u64;
+        let first = self.start_unit.checked_add(self.offset / unit)?;
+        let units = (self.offset % unit)
+            .checked_add(u64::from(self.len))?
+            .div_ceil(unit);
+        ExtentLocator::new(first, u32::try_from(units).ok()?).ok()
+    }
+
     /// The next command of a read covering `end` bytes from the record's start: the first one from the record's start while `layout` is unknown, else the one starting at chunk `next`'s window; `windows` whole `chunk_len` windows, ending early at `end`.
     ///
     /// Attach guarantees `windows` holds every window of the largest header plus one chunk, so every command carries at least one chunk, except the first of an empty payload.

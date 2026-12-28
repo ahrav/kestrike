@@ -5055,6 +5055,137 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
 }
 
 #[test]
+fn a_crash_behind_an_object_that_left_for_two_failed_reads_revives_it_not() {
+    use super::super::super::failed_read_leaves_tests::{UNRECOVERED, held, reads, run};
+    use super::super::super::recovery::delta::Identity;
+    const LEFT: u8 = 3;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let _kind = held(crate::bind::DeviceKind::Nvme);
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[suffix]));
+    let published: Vec<(u8, AllocationId)> = (1..=6)
+        .map(|n| {
+            let lease = publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap();
+            (n, lease.id())
+        })
+        .collect();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+
+    let head = log(&storage).1;
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(LEFT), 4).unwrap();
+    let object = lease.id();
+    assert_eq!(
+        Some(object),
+        published
+            .iter()
+            .find(|(n, _)| *n == LEFT)
+            .map(|(_, id)| *id)
+    );
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease, u64::MAX).unwrap();
+    let ends = run(&mut dev, from, |_| Some(Fault::Status(UNRECOVERED)));
+    assert_eq!(ends, [ReadStatus::DeviceError]);
+    assert_eq!(reads(&dev.control).len() - from, 2);
+    drop(reader);
+    let mut removed = Vec::new();
+    let mut report = super::super::super::MaintainReport::default();
+    let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |member| {
+        removed.push(member.allocation);
+    });
+    assert_eq!(maintained, Ok(None));
+    assert_eq!(
+        (report.evicted, &removed[..], report.suffix_refused),
+        (1, &[object][..], 0),
+        "{report:?}"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    let recorded: Vec<(Identity, Cause)> = (head..log(&storage).1)
+        .flat_map(|lsn| block_records(&dev.control, lsn))
+        .filter_map(|record| match record {
+            Record::Remove { identity, cause } => Some((identity, cause)),
+            _ => None,
+        })
+        .collect();
+    let identity = Identity {
+        key: key(LEFT),
+        allocation: object.record_tag(),
+        session,
+        version: 0,
+    };
+    assert_eq!(recorded, [(identity, Cause::Evict)]);
+    for n in 1..=6u8 {
+        let expected = (n != LEFT).then(|| bytes(&key(n), &[n; 40]));
+        assert_eq!(
+            served(&storage, &mut dev.volume, &dev.control, &key(n)),
+            expected,
+            "{n}"
+        );
+    }
+    assert!(dev.control.held().is_empty());
+    drop(dev);
+
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let seen = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            (1..=6u8)
+                .map(|n| {
+                    let found = lookup(&mut reader, &key(n), 4)
+                        .map(|lease| read_back(volume, control, &lease).bytes);
+                    (n, found)
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    for (n, found) in seen {
+        if n == LEFT {
+            assert!(matches!(found, Err(LookupError::Missing)), "{found:?}");
+        } else {
+            assert_eq!(found.ok(), Some(bytes(&key(n), &[n; 40])), "{n}");
+        }
+    }
+}
+
+#[test]
 fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_third() {
     let marks = super::super::config::VolumeWatermarks {
         low_units: 4,

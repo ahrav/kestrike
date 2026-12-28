@@ -453,7 +453,6 @@ pub struct MaintainReport {
     pub reclaim: StageReport,
     pub expiry: StageReport,
     pub headroom: StageReport,
-    /// Victims headroom eviction removed, over every pass of the stage.
     pub evicted: usize,
     /// Residents the sweep removed as expired.
     pub expired: usize,
@@ -702,6 +701,9 @@ impl<P: Platform> Storage<P> {
         let io_before = (budget.operations_used(), budget.bytes_used());
         let mut stage = MaintainStage::ALL[cursor.stage.load(Ordering::Relaxed)];
         report.started_in = stage;
+        if !self.readiness.attach_unfinished() {
+            self.leave_stage(budget, report, removed);
+        }
         let mut pressed = false;
         for position in 0..MaintainStage::ALL.len() {
             #[cfg(test)]
@@ -1018,6 +1020,42 @@ impl<P: Platform> Storage<P> {
             uncertified && stall.is_some() && stall != Some(CertifyStall::Busy),
             Ordering::Relaxed,
         );
+    }
+
+    #[inline(never)]
+    fn leave_stage(
+        &self,
+        budget: &mut WorkBudget,
+        report: &mut MaintainReport,
+        removed: &mut dyn FnMut(RemovedMember),
+    ) {
+        let Some(live) = self.live_pool() else {
+            return;
+        };
+        let mut from = 0;
+        while let Some((at, object)) = live.failed_writes.leaving(from) {
+            from = at + 1;
+            let kept = Retention {
+                held: 0,
+                unpublished: 0,
+                detached_seen: 0,
+                stale_marks: 0,
+            };
+            match self.leave_step(object, budget) {
+                Ok(commit @ Some(Commit::Contended | Commit::History)) => {
+                    report.tally(kept, commit, true, removed);
+                    report.more_work = true;
+                }
+                Ok(commit) => {
+                    report.tally(kept, commit, true, removed);
+                    live.failed_writes.left(at, object);
+                }
+                Err(_) => {
+                    report.more_work = true;
+                    return;
+                }
+            }
+        }
     }
 
     #[inline(never)]

@@ -789,7 +789,7 @@ fn return_held(
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
-            let marked = failed & WRITE_FAILED != 0;
+            let marked = failed & WRITE_FAILED != 0 || pool.failed_writes.take_read(locator);
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
                 units: locator.len_units(),
@@ -974,7 +974,7 @@ pub(crate) fn return_last(
 #[inline(always)]
 fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> bool {
     if failed & WRITE_FAILED == 0 {
-        return false;
+        return pool.failed_writes.take_read(locator);
     }
     let recorded = pool.failed_writes.take(locator);
     recorded || failed & RANGE_DROPPED != 0

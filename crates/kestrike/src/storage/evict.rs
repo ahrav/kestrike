@@ -411,6 +411,28 @@ impl<P: Platform> Storage<P> {
         Ok(report)
     }
 
+    pub(super) fn leave_step(
+        &self,
+        object: AllocationId,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<Commit>, EvictError> {
+        let live = self.live_pool().ok_or(EvictError::TornDown)?;
+        budget.preflight(SELECT_MIN + self.commit_bundle())?;
+        let refuse_replacing = true;
+        let framed = self.framed_step(live, refuse_replacing, budget, |tables, _| {
+            let slot = object.slot().0;
+            let current = word::checked(tables.word(slot));
+            let stands = tables.owner(slot) == object
+                && current & (ABANDONED | STATE) == SlotState::Resident.bits()
+                && word::refs(current) != 0;
+            stands.then(|| {
+                prefetch_retirement_lines(tables, live, slot);
+                Victim::read(live, slot, object.incarnation())
+            })
+        })?;
+        Ok(framed.commit)
+    }
+
     /// The frame one removal step shares: the pool-gate try and the
     /// selection controls, the pending mark applied first, `choose` run under
     /// the hold with the visits the allowance funds above the commit bundle,

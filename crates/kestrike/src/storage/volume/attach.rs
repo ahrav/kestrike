@@ -38,7 +38,7 @@ use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_a
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
     KeyReadError, MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan,
-    ReadStatus, Sequence, Stage, ValidatedChunk,
+    ReadStatus, Second, Sequence, Stage, ValidatedChunk,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -121,6 +121,7 @@ pub(super) struct Plan {
     unit_copy: usize,
     read_share: ReadShare,
     whole_unit: bool,
+    one_copy: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
 }
@@ -386,6 +387,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
     pub(super) read_share: ReadShare,
     pub(super) whole_unit: bool,
+    pub(super) one_copy: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
@@ -583,6 +585,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unit_copy,
                 read_share,
                 whole_unit,
+                one_copy,
                 order,
                 following,
             },
@@ -703,6 +706,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 - report_commands,
             read_share,
             whole_unit,
+            one_copy,
             order,
             write_held: 0,
             open_writes: u32::MAX,
@@ -1062,6 +1066,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unit_copy,
             read_share: facts.read_share,
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
+            one_copy: AttachShape::facts(facts.kind).one_copy,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
         })
@@ -1578,6 +1583,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             right,
             holder: Holder::stored(holder),
             sequence,
+            failed: None,
+            second: Second::Unread,
         };
         let Ok((slot, generation)) = self.reads.insert(record) else {
             unreachable!("a free record was confirmed before the submit")
@@ -1781,6 +1788,80 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.next_deadline = bound;
                 self.report.reads_refused += 1;
                 Err(refusal.into())
+            }
+        }
+    }
+
+    /// The volume retries the failed command for `slot` when its kind row sets `one_copy`, `Failed::ends` accepts `status`, the volume is open and holds its device, the authority admits a read, the read share has a free slot, and the pool has a free buffer. Each read can submit one retry. A retry in state `Reading` blocks other retries for the same object, limiting concurrent retries to one per object and, volume-wide, to the number of read operations.
+    pub(super) fn second_read(&mut self, slot: u32, status: ReadStatus) {
+        let Some((_, record)) = self.reads.slot_mut(slot) else {
+            return;
+        };
+        let failed = record.failed.take();
+        let first = record.expected.position.index == 0;
+        let (command, authority, second) = (record.command, record.authority, record.second);
+        let (Some(failed), Some(object)) = (failed, record.right) else {
+            return;
+        };
+        if !self.one_copy || !failed.ends(&command, status, first) {
+            return;
+        }
+        let Some(span) = command.span() else {
+            return;
+        };
+        let serving = crate::failover::serving::Operation::Read;
+        if self.lost || self.closed || self.admit_authority(serving, authority).is_err() {
+            return;
+        }
+        if second == Second::Read {
+            self.storage.pool().failed_writes.record_read(span, object);
+            return;
+        }
+        let reading = |other: u32| {
+            self.reads.slot(other).is_some_and(|other| {
+                other.right == Some(object) && matches!(other.second, Second::Reading { .. })
+            })
+        };
+        if (0..self.reads.len()).any(reading) || self.share_full() {
+            return;
+        }
+        let range = (self.descriptor).device_range(command.start_unit, command.offset, command.len);
+        let Some(range) = range else {
+            return;
+        };
+        let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
+            return;
+        };
+        let Some((_, record)) = self.reads.slot_mut(slot) else {
+            return;
+        };
+        record.second = Second::Read;
+        record.unmapped = true;
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        let result = self.table.submit_read(buffer, range);
+        withdrawal.returned();
+        record.unmapped = false;
+        match result {
+            Ok(token) => {
+                record.second = Second::Reading {
+                    token,
+                    span,
+                    crc: failed.crc,
+                };
+                map_token(&mut self.tokens, token, Owner::Read(slot));
+                #[cfg(test)]
+                if let Some(generation) = self.reads.generation_of(slot) {
+                    self.record_bound(token, Bound::Read { slot, generation });
+                }
+                self.read_free -= 1;
+                self.report.reads_submitted += 1;
+                self.observe_recorded_loss();
+            }
+            Err(Rejected { refusal, .. }) => {
+                self.report.reads_refused += 1;
+                if super::tick::lost(refusal) {
+                    self.lose();
+                }
             }
         }
     }
