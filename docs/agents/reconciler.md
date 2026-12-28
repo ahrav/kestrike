@@ -2756,19 +2756,65 @@ Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
 stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
-`crates/kestrike/src/host/agent.rs`). A third host in a partition ends that,
-whatever the count of partitions: three lost peers reach the threshold, each
-survivor that watches them suspects itself, and the shards of that partition
-wait for a person. So a zone that has to recover the loss of a partition by
-itself grows by a partition of two hosts and keeps two hosts in each. Past
+`crates/kestrike/src/host/agent.rs`). A third host in a partition changes
+nothing in that: toward the threshold the suspects of one partition count as
+two at most, each host in the partition that its agent's last accepted sync
+of the directory gave it (SELF-SUSPICION in
+`crates/kestrike/src/failover/detect/host.rs`). So a lost partition of any
+size recovers by itself where two partitions that can vote survive and no
+further host is down that a shard record still names. Two faults still wait
+for a person, since three suspects in two partitions reach the threshold and
+each survivor that watches them suspects itself: a lost partition beside one
+more silent host that a record names, and three hosts lost in three
+partitions. Past
 that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
 loop starts no new standby attach until those hosts read live again or a
 person retires them. Three partitions of three hosts are the smallest
 other shape that meets the rule. There the loss of a whole partition leaves
-that partition's shards to a person: three lost peers reach the threshold,
-and a standby that suspects itself publishes no nomination.
+two partitions that can vote, and that partition's shards are taken over.
+
+The rule has a price. A partition of three hosts or more that the rest of
+the zone does not hear loses all its owners at once, also where every host
+in it is sound and only its heartbeat paths are cut: the brake on correlated
+declarations holds hosts that declare themselves failed and not silent ones,
+and silence is a ground to ask for a takeover and no evidence that a device
+is lost. Each shard of such a partition is then down for the time of its
+takeover fence, whose completing write waits `detach_settle_us` as stated
+above (LAST-MARK); the invocation's line `times in force` prints that time.
+A cut that ends inside three detector windows moves no shard. A longer one
+can move every owner of the partition, also where it has ended before the
+fence completes. For a shard on a device that one host alone reaches the
+record names no standby, so no nomination names it and silence starts no
+replacement. An observer asks at most eight hosts at a time
+(`MAX_PROBERS`), so in a zone of up to twelve hosts one host outside the
+partition that hears the owner holds a takeover off, and in a larger zone
+the DEAD answers of two partitions can end the cycle before a hearer is
+asked.
+
+There is a second price. An observer that has lost a whole partition no
+longer holds its nomination of an owner there that the other hosts have lost
+as well, and it answers DEAD about it where it answered UNKNOWN. So a sound
+owner that only a few hosts still hear is named somewhat more often. With
+one host alone hearing it, in
+1,496 of 2,112 runs against 1,476 at four partitions of four hosts with no
+message lost, under each link form, and no more often at four partitions of
+three, five, eight and twelve; with 30 percent of messages lost beside the
+cut, 6 more namings beside 1,420 at four partitions of three, 2 beside 2,550
+at four of four and 10 beside 4,917 at four of five. At sixteen hosts in four
+partitions of four, with one, two or three hosts outside the partition still
+hearing the owner, it is named in 2,854, 1,075 and 113 of 4,000 drawn runs
+against 2,818, 1,014 and 99, with no message lost.
+While hosts read two directory versions that place a host in different
+partitions, a lost partition can read as two partitions at an observer,
+which then suspects itself until every host reads one version.
+
+For one lost partition no host suspects itself, so `self-suspect-host` and
+`self-suspect-zone` stay quiet. `host-silent` fires on the first status that
+counts a host whose report has not advanced inside the fresh window, and
+each survivor's host report reads the lost hosts in `detector.peers` beside
+a `detector.self_suspect_us` of 0.
 
 Below the rule the loss of one host can leave a named standby whose
 possible probers span one partition. A standing standby keeps its role, so
