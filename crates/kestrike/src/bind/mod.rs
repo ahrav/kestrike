@@ -597,6 +597,8 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{BudgetsRefusal, OwnerBudgets};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};

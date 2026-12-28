@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,059 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,075 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -12004,8 +12004,8 @@ read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 80 cases, 19 of them in `W`, and the family's
-obligation record names each of them. Its controls are the thirteen mutant
+[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 81 cases, 20 of them in `W`, and the family's
+obligation record names each of them. Its controls are the fourteen mutant
 cases that must violate an invariant, `overlap-U-lock`, `overlap-W-lock`, and
 the reaches `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4`,
 which break `noH3` and `noH4` where no hold stands. Every other case is a test,
@@ -12050,7 +12050,9 @@ record, `answerTime` from the tick at which F adopts the reply, which for a
 running F is the store's answer tick, and `lateEnd` ends a renewed
 window one tick late. `answerTime` reaches H1 in `L`,
 `D` and `U` and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
-and `U` and breaks `endBounded` in `D`. In `L`
+and `U` and breaks `endBounded` in `D`, and it reaches H3 in `W`, where a
+reply that names N's tenure, which the successor write started at `E = 0`,
+leaves F able to admit at N's first acknowledgment. In `L`
 `answerTime` renews an attached, serving F before its detach, so it reaches
 H1 there. `lateEnd` reaches H1
 in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
@@ -12063,6 +12065,15 @@ left and refuses F's naming replies, while N's reads stand: H3 stays unreached i
 states) and `U` (175,153), and those two cases also fail an oracle that reads
 F's remaining reads in place of its window, which the `lapsed` cases pass. A
 reach that a reach case or a mutant case expects is no defect.
+
+The `anyRecord` cases on H2 and H3 are analogues that show how F takes a read's
+answer. The order of an outside write ahead of the store's decision on N's bump
+is not modeled: `nConnect` folds the bump into one step, in `W` with the
+successor write ahead of it, and the model's record holds no version by which
+the store could refuse the bump. The controls of that order are
+`mint-mutant-fresh-bumps-commit-behind-the-write` and
+`mint-mutant-restart-bumps-commit-behind-the-write` of
+[the tenure model](#single-reach-tenure-model).
 
 Three mutants weaken the hold of `W`, and each reaches H3 there. `noHold`
 crosses with no close, and it reaches H4 as well. `shortHold` holds for
@@ -12276,7 +12287,7 @@ label is "exhaustive within the instance".
 
 ### The cases
 
-[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-two cases. `mint-typecheck`
+[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares fifty-four cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
@@ -12317,14 +12328,16 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
 | `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
-Nineteen mutations each change one line of the model's copy, and each
+Thirty-one mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
 case's scheduler and recipe; every other invariant held on a completed
 search of that run. A directed row's run steps its recipe. Of the
-fourteen free-scheduler rows, the runs of the two late-reply rows,
+seventeen free-scheduler rows, the runs of the two late-reply rows,
 `stopped-slot-mints` and `crossing-under-the-record` were made at
-`BOUND` 22 and at 28, and those of the other ten at `BOUND` 22 alone.
+`BOUND` 22 and at 28, those of `sender-adopts-the-committed-value`,
+`acknowledgment-names-the-next-value` and `write-keeps-the-version` at
+28, and those of the other ten at `BOUND` 22 alone.
 For those ten, a violation within 22 steps is a history at 28 too, and
 a "none" or an unnamed invariant is a completed search at 22, which
 states nothing for 28.
@@ -12350,6 +12363,31 @@ states nothing for 28.
 | `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |
 | `mint-mutant-crossing-ahead-of-the-mint` | the crossing from the acknowledged phase | `CrossBehindMint` | none |
 | `mint-mutant-crossing-under-the-record` | a minted slot crosses under the session of the record's last commit | `CrossBehindMint`: the slot minted another session | `NoEpochReuse` |
+| `mint-mutant-sender-adopts-the-committed-value` | a commit raises its sender's pre-bump value to the committed one, so the acknowledgment and the mint name `n + 1` | `MintAfterBump`: the slot's commit is of another value than its mint, and its acknowledgment is of the mint's | `InDomain` |
+| `mint-mutant-acknowledgment-names-the-next-value` | `acks` records the acknowledgment a slot accepts under `n + 1` | `MintAfterBump`: the slot's acknowledgment is of another value than its mint, and its commit is of the mint's | none |
+| `mint-mutant-write-replaces-the-initial-value` | the outside write sets the record's `E` and the run's initial `E` to 2, in a directed run of that one action from `E = 1` | `InDomain`: the initial `E` is 0 or 1 | none |
+| `mint-mutant-issue-skips-a-value` | a bump leaves its sender with the pre-bump value raised by one, in a directed run of 3 actions from `E = 0` that ends at its commit | `InDomain`: `E` above the initial value plus the commits | none |
+| `mint-mutant-write-keeps-the-version` | the outside write keeps the version | `InDomain`: the version below the number of commits and outside writes | none |
+| `mint-mutant-write-clears-the-binding` | the outside write sets the binding to `NOBODY`, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder, which is another value than `NOBODY` | none |
+| `mint-mutant-write-binds-the-slot-nobody-numbers` | the outside write sets the binding to `NOBODY` where that value is a slot's number and binds slot 1 otherwise, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, `NOBODY`, which is no slot's number | none |
+| `mint-mutant-mint-under-the-earlier-session` | mints under `2n`, in a directed run of 6 actions from `E = 1` that ends at the mint | `InDomain`: a mint under epoch 2, a session of the record at `E = 0` alone, with no crossing | `MintAfterBump` |
+| `mint-mutant-crossing-under-the-earlier-session` | a slot that minted under `2n + 2` crosses under `2n`, in a directed run of 7 actions from `E = 1` | `InDomain`: a crossing under epoch 2 behind a mint under epoch 4 | `CrossBehindMint` |
+| `mint-mutant-crossing-under-another-slots-session` | a slot crosses under `2n + 4`, in a directed run of 13 actions from `E = 1`: slot 1 mints, slot 2 reads the raised record and mints, and slot 1 crosses under slot 2's session | `CrossBehindMint`: another slot minted the session | none |
+| `mint-mutant-fresh-bumps-commit-behind-the-write` | the store commits every bump it decides behind the outside write, in a directed run of 15 actions from `E = 0`: two fresh runs read one record and issue, the write moves the version, the store commits both bumps, and both slots cross under one session | `NoEpochReuse` | `InDomain` |
+| `mint-mutant-restart-bumps-commit-behind-the-write` | the same change and history from `E = 1`, with two restarts | `NoEpochReuse` | `InDomain` |
+
+In the last two rows the outside write lands ahead of the store's
+decisions, and the exact-version comparison alone refuses the bumps read
+ahead of it. Of the five invariants `InDomain` fails first in each run, at the
+second decision; `NoEpochReuse`, which each case checks alone, fails at the
+second crossing. With the write moved behind both decisions, the changed store
+refuses the second bump as the model does, and the recipe stops ahead of
+`ready(2)` from `E = 0` and ahead of `mint(2)` from `E = 1`. The prefix it
+reaches, of 10 and of 12 actions, holds `safety`. A run with one commit in
+total, behind the write, breaks none of the five either, since the write keeps
+`E`: a directed run of 8 actions from each record, whose one slot crosses,
+holds `safety`. One commit ahead of the write and one stale commit behind it
+reuse the epoch, and `NoEpochReuse` fails from each record.
 
 ### Trusted base
 

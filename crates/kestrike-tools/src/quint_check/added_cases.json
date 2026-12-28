@@ -218,6 +218,19 @@
 {"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
 {"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
 {"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"},
-{"family": "preserve", "name": "preserve-replay", "after": "preserve-mutant-fallback-keeps-cold-cut"}
+{"family": "preserve", "name": "preserve-replay", "after": "preserve-mutant-fallback-keeps-cold-cut"},
+{"family": "mint", "name": "mint-mutant-sender-adopts-the-committed-value", "after": "mint-mutant-crossing-under-the-record"},
+{"family": "mint", "name": "mint-mutant-acknowledgment-names-the-next-value", "after": "mint-mutant-sender-adopts-the-committed-value"},
+{"family": "mint", "name": "mint-mutant-write-replaces-the-initial-value", "after": "mint-mutant-acknowledgment-names-the-next-value"},
+{"family": "mint", "name": "mint-mutant-issue-skips-a-value", "after": "mint-mutant-write-replaces-the-initial-value"},
+{"family": "mint", "name": "mint-mutant-write-keeps-the-version", "after": "mint-mutant-issue-skips-a-value"},
+{"family": "mint", "name": "mint-mutant-write-clears-the-binding", "after": "mint-mutant-write-keeps-the-version"},
+{"family": "mint", "name": "mint-mutant-write-binds-the-slot-nobody-numbers", "after": "mint-mutant-write-clears-the-binding"},
+{"family": "mint", "name": "mint-mutant-mint-under-the-earlier-session", "after": "mint-mutant-write-binds-the-slot-nobody-numbers"},
+{"family": "mint", "name": "mint-mutant-crossing-under-the-earlier-session", "after": "mint-mutant-mint-under-the-earlier-session"},
+{"family": "mint", "name": "mint-mutant-crossing-under-another-slots-session", "after": "mint-mutant-crossing-under-the-earlier-session"},
+{"family": "mint", "name": "mint-mutant-fresh-bumps-commit-behind-the-write", "after": "mint-mutant-crossing-under-another-slots-session"},
+{"family": "mint", "name": "mint-mutant-restart-bumps-commit-behind-the-write", "after": "mint-mutant-fresh-bumps-commit-behind-the-write"},
+{"family": "overlap", "name": "overlap-W-mutant-anyRecord-H3", "after": "overlap-W-mutant-failedReadReplaces-H3"}
 ]
 }
