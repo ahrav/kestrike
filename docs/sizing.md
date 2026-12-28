@@ -109,8 +109,8 @@ percent of the units or more at every publication behind the fill.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
-  7,690,391,109,632 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  charge of 196,402,464 bytes. Under the absent `engine_bytes` a volume of
+  7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
   1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
@@ -154,9 +154,9 @@ from the layout's entries, `keys_max` and 64 more:
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is 7,693,265,528 bytes, the capture's headroom 3,880,034,268 bytes
-and the sum 15,868,267,092 bytes.
+3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+allowance is about 7,693 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 15,868 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -262,11 +262,14 @@ them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places. The
-caps are the same on each device kind. On a device of the kind `hdd`,
+caps are the same on each device kind. On a disk of the kind `hdd` that
+stands on the instance's own controller,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
-have passed since the first was held. A put keeps its place and its READY
+have passed since the first was held. An `hdd` volume of the EBS
+controller, as an `st1` volume is, holds no write back: a fill's write goes
+beside a standing read. On the disk a put keeps its place and its READY
 through that wait and ends by its own deadline. The count and the time start
 again behind each write that the count lets go, and held puts go in the
 order of their BEGINs, so where reads end at about 8 a second the last of
@@ -495,6 +498,47 @@ and three quarters of the largest room, 2,752,510 entries, are used in
 about 8.6 hours; at one delete in a hundred of the same changes they are
 used in about 18 days. No document names the rate at which a service
 invalidates distinct keys: whoever creates a shard needs that figure first.
+
+**What the entries cost at each start.** An entry is paid for when its
+invalidation commits, and again at every start for the shard's whole life.
+A start reads and then writes each of the `B` pages whole, whatever the
+tenure before it changed (`Fencing::fenced` in
+`crates/kestrike/src/storage/cache/coverage.rs`), so its price follows the
+pages' size and not the changes. Under the production class a page write
+costs one write unit for each started 1,024 bytes of its item, and a page
+read one read unit for each started 4,096. An owner that ends its tenures
+by its slots starts about every 5 minutes on any shard whose objects change
+([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
+a minute on. The two rules multiply: `B` page writes of
+the pages' size about every 5 minutes.
+
+Runs of five tenures in a row on a simulated store and device, of an owner
+with the plan's 4 slots and one change of a cached key a second, ended each
+tenure 302.99 s behind its open, and each start wrote every page. At that
+pace, 303 s, a day holds 285 starts. By the two unit rules, on pages of
+equal counts:
+
+- 430 pages of 233 entries, 100,190 entries: 4.8 MB and 4,730 write units
+  a start, 1.37 GB and 1.35 million write units a day.
+- 430 pages of 2,326 entries, 1,000,180 entries: 48.0 MB and 47,300 write
+  units a start, 13.7 GB and 13.5 million write units a day.
+- 430 pages of 6,401 entries, 2,752,430 entries: 132.1 MB, 129,430 write
+  units and 32,680 read units a start, 37.7 GB and 36.9 million write units
+  a day.
+- 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
+  write units a start, 37.7 GB and 37.1 million write units a day.
+
+An owner that spends its delta blocks first starts more often, above 54
+blocks a second at 4,096 keys or more: up to 1,728 times a day on single
+reach, six times these figures.
+
+An entry of the third row costs 13.4 write units for each day it stands.
+Its commit, alone in a page write, costs the 301 units of its page once, so
+the starts pass the commit's price after 22 days. The starts write more
+page bytes than the changes of their tenures wherever fewer than `B / 303`
+changes a second each take a page write: 1.4 a second on 430 pages and 3.4
+on 1,024. No store of a provider was called for these figures, and a
+start's store calls took no time in the runs.
 
 A warm start charges its budget nothing for the coverage: it reads the
 table through its fencing's own pointer (`WarmSource::new` in

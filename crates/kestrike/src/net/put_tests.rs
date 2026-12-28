@@ -15887,8 +15887,7 @@ fn a_run_waits_ahead_of_a_put_s_longer_segment(refusals: u64) {
 }
 
 #[test]
-fn a_put_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_counts_order_waits_and_publishes()
-{
+fn a_put_behind_a_standing_read_on_an_hdd_disk_takes_its_ready_counts_order_waits_and_publishes() {
     let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
     scene(&PRINCIPALS, |mut scene| {
         set_clock(scene.storage, &[Some(5_000_000_000)]);
@@ -15932,8 +15931,50 @@ fn a_put_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_counts_order_wa
 }
 
 #[test]
-fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_and_publishes()
-{
+fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_disk_that_joins_sends_its_write_in_that_turn()
+ {
+    let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
+    let join = crate::storage::volume_fixture::BUFFER;
+    let storage = crate::storage::owner_fixture::storage_joining(join);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        set_clock(scene.storage, &[Some(5_000_000_000)]);
+        let reads = scene.owner.volume_report().reads_submitted;
+        let get = scene.get(0, request(2, 1), 1);
+        scene.inject(0, &get);
+        scene.polls(1);
+        assert_eq!(scene.owner.volume_report().reads_submitted, reads + 1);
+        let read = crate::storage::owner_fixture::last_read(&scene.control).expect("a read");
+        scene.control.hold(read);
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 5);
+        let before = scene.owner.volume_report();
+        let header = scene.frame(1, Kind::PutPrepare, at, 5, prepare(serial, 0, 60_000));
+        let replies = scene.send(1, &header);
+        let kinds: Vec<_> = replies.iter().map(|reply| reply.kind).collect();
+        assert_eq!(
+            kinds,
+            [Kind::PutReady, Kind::PutResult],
+            "the PREPARE draws its READY and its result while the read command stands"
+        );
+        let volume = scene.owner.volume_report();
+        assert_eq!(
+            (
+                volume.reads_done - before.reads_done,
+                volume.writes_submitted - before.writes_submitted,
+                volume.write_members - before.write_members,
+                volume.writes_kept_back - before.writes_kept_back,
+            ),
+            (0, 1, 1, 0),
+            "the header's one write is its own command beside the standing read"
+        );
+        assert!(scene.visible(5), "the empty object publishes");
+        scene.control.release(read);
+        scene.turns(20);
+    });
+}
+
+#[test]
+fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_disk_takes_its_ready_and_publishes() {
     let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
     scene(&PRINCIPALS, |mut scene| {
         set_clock(scene.storage, &[Some(5_000_000_000)]);

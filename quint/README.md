@@ -473,8 +473,8 @@ QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
 wait
 ```
 
-The join refuses a shard whose runner starts more than 365 minutes behind the
-second the name states: the lane's 360-minute runner deadline and 5 minutes of
+The join refuses a shard whose runner starts more than 415 minutes behind the
+second the name states: the lane's 410-minute runner deadline and 5 minutes of
 clock slack. A shard started only after the other has ended can start past
 that minute while the first ran inside its own deadline, and the join then
 refuses it. The tools come first because two shards that both find the tool
@@ -629,7 +629,7 @@ identity record and in each results record, so a host shard and a GitHub
 shard join under neither run. It holds each host shard to the revision and
 the registry digest of the joining checkout, and its runner's recorded start
 to the window the name opens: no earlier than 5 minutes ahead of the second
-the name states, and no later than the lane's 360-minute runner deadline and
+the name states, and no later than the lane's 410-minute runner deadline and
 those 5 minutes behind it. A run started again takes a new name, with both
 shards; a shard run again under a kept name past that window, and a second
 shard a day behind the first, are refused. The workflow's aggregate credits a
@@ -11865,10 +11865,13 @@ on the hold; `D` differs from `W` in the lock as well:
 | H3 | N acknowledges an invalidation while `canAdmit` holds for F. |
 | H4 | F admits a hit after N's acknowledgment in event order. |
 
-None is the return of a hit admitted earlier. The span between a hit's
-admission and its reply is omitted: an admitted device read runs to
-completion, and a bound on that span goes to the maintainers as a candidate
-statement.
+None is the return of a hit admitted earlier. In the code the owner's send
+round takes a `Reply` admission on a clock reading of its own ahead of each
+transport call (FRESH-AT-EFFECT in `storage/volume/authority.rs`), and `fHit`
+stands for that admission as for the hit's. So a hit's last reply admission
+stands in F's window, and in `W` ahead of N's acknowledgment. The model omits
+the time from that admission to the datagram's leaving the host, and the code
+bounds it nowhere.
 
 ### Premises, configurations and bounds
 

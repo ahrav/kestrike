@@ -85,7 +85,7 @@ the cache's own owner.
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case lays that record for the cycle's first volume, and
   `replace` lays it again for a spare.
-  Both starts of a cycle run with one list of words, so the writer is a step of its own. Its inputs:
+  Both starts of a cycle with no `replace` run with one list of words, so the writer is a step of its own. Its inputs:
 
   | Variable | Value |
   | --- | --- |
@@ -327,7 +327,7 @@ ledger row.
 
 | Variable | Value |
 | --- | --- |
-| `KESTRIKE_CELL_CLOCK` | unset, or `scripted`: the owner's volume reads the cases' clock, which reports each reading trusted, under the sizing's clock contract. `segment`: the owner opens the shipped clock provider over `/var/run/clockbound/shm0` and `/dev/vmclock0` with the soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one included, exits 2 at the `start` and at the owner ahead of every write, with the gated module's text of the word ahead of the cell's usage text. |
+| `KESTRIKE_CELL_CLOCK` | unset, or `scripted`: the owner's volume reads the cases' clock, which reports each reading trusted, under the sizing's clock contract. `segment`: the owner opens the shipped clock provider over the clock segment (`/run/kestrike-clock/shm0` on AArch64, `/var/run/clockbound/shm0` elsewhere) and `/dev/vmclock0` with the soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one included, exits 2 at the `start` and at the owner ahead of every write, with the gated module's text of the word ahead of the cell's usage text. |
 
 The `start` and the owner read the word. `start` hands its owner's unit the word `segment` and no other, and
 the unit unsets the variable where `start` hands it none. `fill`, `stop` and `check` read no word: they take
@@ -1480,7 +1480,7 @@ refused open, whatever the owner's exit.
 | Case | Exit 0 | Exit 1 | Exit 2 | Exit 3 |
 | --- | --- | --- | --- | --- |
 | `returned_owner` | its record passes and its own parting handed the device back | every other end | a refused input | the device served the write, or the write's outcome is unknown |
-| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record or one that does not read |
+| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record, one that does not read, or one of another run, cycle or start |
 | `returned_read` | the record passes beside the peer's two records | the record fails | a refused input | the record states a served or an unsettled write |
 
 A write is served where it ended with a status of success. It is unsettled where it is outstanding or ended
@@ -1494,7 +1494,8 @@ launch, and exits 1 where another start stands last behind the launch.
 `returned_read` reads three variables and no other: `KESTRIKE_CELL_RETURNED`, the path of a record;
 `KESTRIKE_CELL_PEER_OPEN`, the path of the peer's open record of its takeover start; and
 `KESTRIKE_CELL_PEER_SUCCESSOR`, the path of the peer's record `cell-successor.<ordinal>`. It exits 2 for a
-record that is not canonical, that lacks or adds a member, or whose stated rows differ from its Report's
+record that is not canonical, that lacks or adds a member, whose write states another outcome than the
+three or a status beside `refused` or `outstanding`, or whose stated rows differ from its Report's
 bytes. A record that states a served or an unsettled write exits 3 ahead of the read of the peer's two
 records. It exits 2 for a peer's open record that is refused or names another run or cycle; and for a
 successor's record that is absent, names another run or cycle, states no takeover or a refused open, states
@@ -1911,7 +1912,8 @@ cycle, ordinal or boot, with other members or other text than its one line, for 
 is unread, zero or another number than the record's process ID, for a process ID that names
 no process, for a process of another start time than the record's, and for a process that the same read of
 its `stat` file shows ended by itself, in state `Z` or `X`. Where one unit of the cycle is refused so and
-another took the signal, the exit is the one that the signalled unit's end gives. It exits 1 where the process
+another took the signal, the command prints `KILL` for the unit that took it and exits 1, since the refused
+unit is a cut; the exits 3 and 4 below stand ahead of that 1. It exits 1 where the process
 outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
 signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
 as 6 or 134 for an abort, or no signal, for an owner that exited. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
@@ -2249,8 +2251,9 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
-which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
-line.
+which also replaces the cell's `RESULT` line. Where the ledger has left its name in the directory the cell
+checked, the step ends with exit 1 ahead of the publication. A step that ends with 1 or 2 publishes no
+report and prints no line.
 
 A cycle whose check ended with 1 or 2 is ended. The cell's check appends a row for each refill ahead of the
 step, so a second check of the same start finds a row under the judged open's session in the ledger and
@@ -2332,16 +2335,24 @@ session and asks for one fill and then one get of the first key whose last line 
 fill: the fill at that line's version, so an owner that took it would hold the bytes it held. It sends no
 invalidation: the former's store is the former's own copy, and an invalidation there would be acknowledged by
 a store the successor does not read. The record's reader admits a reply of the fill and then a reply of the
-get and refuses a reply of an invalidation. The case publishes the record again with the successor's session
-and `replies`, each as its operation and the outcome the cell's channel reads from the reply: `acked`, `hit`,
-`miss`, `refused`, `error` or `mismatched`. It prints the record as one line `BOUNDARY` and exits 0 whatever the
+get and refuses a reply of an invalidation. Once the connection stands and ahead of the fill, the case
+publishes the record with the successor's session, the ledger's length and SHA-256, no reply and `silent` as
+`unanswered`; where that publication fails it asks nothing and exits 1. Behind the asks it publishes the
+record again with `replies`, each as its operation and the outcome the cell's channel reads from the reply:
+`acked`, `hit`, `miss`, `refused`, `error` or `mismatched`. A reply that the asked operation does not produce
+keeps its own word: an `acked` get, and a `hit`, `miss` or `mismatched` fill, where an `error` with bytes to
+the fill reads `mismatched`. The case prints the record as one line `BOUNDARY` and exits 0 whatever the
 replies are.
 
 Where the case got fewer than its two replies the record states `silent`: `ended` where nobody listened at the
-socket when the case looked behind the missing reply, `unanswered` where an owner still listened. A reply that
-stands is published whatever fails behind it, so an `acked` fill reaches the record where the get's reply
-does not read. A failure of the connection or of the first reply, other than a silence, exits 1 and leaves
-the record as `mark` left it.
+socket when the case looked behind the missing reply, `unanswered` where an owner still listened. `unanswered`
+is also the word of the record published ahead of the asks, and it stays where the case asked and the look
+behind a missing reply fails: the case then publishes the replies that stand and exits 1. A case that ends
+behind the first publication leaves a record that names the successor's session: it exits 1 for a first reply
+that does not read and is no silence, and for a last publication that fails. No second `probe` replaces such a
+record, and `check` reads it as the table below states: `check:6-silent`, or `check:6` where it holds an
+`acked` fill. A failure of the connection, other than a silence, and a look that fails where the case asked
+nothing exit 1 and leave the record as `mark` left it.
 
 Where nobody listened at the socket at the case's first look and at its second, the case asked nothing, and
 it reads the end record of the last start, `cell-end.<ordinal>`. The gated owner's end record of a tenure
@@ -2375,6 +2386,7 @@ pass, since the control arm judges rules 1 to 3 alone:
 | names another run or cycle, another former session than the peer's open, a successor session that no accepted open of this cell in the cycle holds, or a pair of cells without this host | exit 2 |
 | marks a `last_seq` the peer's ledger lacks, another key at that line, or other invalidations than the ledger holds at or below it | exit 2 |
 | names no successor session, or holds fewer than two replies with no `silent` | exit 2 |
+| holds a reply that its operation does not produce: an `acked` get, or a `hit`, `miss` or `mismatched` fill | exit 2 |
 | holds an `acked` fill, a `hit` or a `mismatched` get, or the peer's ledger holds a line behind `last_seq` | `check:6` |
 | states a `last_acknowledged` whose instant lies behind the second listing's | `check:6`: that line counts as one behind the boundary |
 | states `silent` as `ended` with `listened` false and a `former_end` whose `cause` is `Exit::Rerun(ControllerEvent): DeviceRequest` and whose `at` lies at or behind `last_acknowledged.at` and `asked` and ahead of the second listing's instant | rule 6 judges the former by its end: a pass, or `check:6` where the peer's ledger holds a line behind `last_seq` |
@@ -2543,9 +2555,12 @@ A start that is refused ahead of the gated tenure publishes the open record alon
 tenure, the codes `carried`, `pair`, `local`, `store`, an act's name and a refused takeover among them,
 publishes the record ahead of the refused open. A store read that fails ahead of an act is recorded as
 `read`, the record's last entry, and ends the case under that code. A restart's record is accepted where
-its first Report shows B's pair holding; a takeover's where its first Report shows A's pair holding and its
-second B's pair alone, where each Report's rows are what its bytes hold, and where the mark's reading
-stands at or behind the second listing's by 900 seconds at most and at or ahead of the first Report's.
+its first Report shows B's pair holding; a takeover's where A's pair and B's pair differ, its first Report
+shows A's pair holding and its second B's pair alone, where each Report's rows are what its bytes hold, and
+where the mark's reading stands at or behind the second listing's by 900 seconds at most and at or ahead of
+the first Report's. A Report shows a pair holding where the product's parser reads its bytes, under the
+gated owner's limits, as a Report of the reservation type Exclusive Access. Under type zero, and under
+bytes that the parser refuses, a row's `holder` names no holder.
 
 A cycle on a volume begins with no registration of an earlier cycle on it. On B the first `check` runs
 ahead of any `fill` of B: it is the one that shows what A had acknowledged.
@@ -2603,22 +2618,26 @@ The record's members, in the order of their names:
 | `successor` | `cell`, the second host's instance ID, and `session`, always null |
 | `refusals` | `provider`, the `code` `VolumeInUse`, `at`, the instant the attach was asked, and `volume`; `product`, `SingleReach` |
 | `probe` | `key` and `version` of the fill the case asked for, and `seq`, the ledger line it appended behind the acknowledgment, the one behind `last_seq`, or null where the fill was not acknowledged |
-| `replies`, `silent` | as `probe` states them |
+| `replies` | each reply as its operation and the outcome the cell's channel reads from it: a reply that the asked operation does not produce reads `error` |
+| `silent` | absent in the record as first created; in the final record, where the case got fewer than its two replies, `ended` where nobody listened at the socket when the case looked behind the missing reply and `unanswered` where an owner still listened |
 | `excluded_by`, `store` | `refused` and `one-host` |
 | `limits` | `store-copied` and `provider-answer-stated`, and `volume-record-laid` where the case laid the volume record: the product answered over a copy of the owner's store, the provider's answer is the caller's statement, and the copy got a volume record the owner's store does not hold |
 
 The case exits 0 where the final record is published and its line printed, whatever the two replies are. It
 exits 2, with no record and no copy, for a word outside its form, a code other than `VolumeInUse`, an empty
 or unset one included, a successor that is this host, a volume other than the mappings record's or a
-mappings record that names none of attached reach or does not stand, a held lock, a ledger with no fill to
+mappings record that names none of attached reach or does not stand, a held lock, a last start whose open is
+the gated owner's, a ledger with no fill to
 ask for, and a record that already stands, which it leaves. It exits 1, with no record, where the last
 start's open was refused, where the copy fails, a taken directory name included, which it leaves as it
 stands, where the copied shard record names another active volume, where the product takes the standby, as
 over the store of a gated tenure of shared reach, which it names, where the product refuses for another
 cause, as with `Conflict` over the store of the cell's own owner of shared reach, which it names, where
 nobody listens at the owner's socket, and where the owner does not hold the key ahead of the fill. It exits
-1 with the record as first created, with no reply and a null `seq`, where a reply fails otherwise or stands
-under another session than the open's; the ledger then holds the fill's line where the fill was
+1 with the record as first created, with no reply and a null `seq`, where the fill's reply fails otherwise,
+either reply stands
+under another session than the open's, or the look behind a missing reply fails; the ledger then holds the
+fill's line where the fill was
 acknowledged first. It exits 1 with the final record standing where the line `BOUNDARY` cannot be written
 to its output. `probe` takes no record of this form.
 
@@ -2634,7 +2653,7 @@ and rules 1 to 3 pass:
 
 | The record | `check` |
 | --- | --- |
-| stands beside a peer, is another text than `cell-boundary.<ordinal>` of the last start in the state directory, or that entry does not stand | exit 2 |
+| stands beside a peer, is another text than the highest `cell-boundary.<ordinal>` at or below the last start in the state directory, or no such entry stands | exit 2 |
 | names another run, cycle or former cell, a successor session, another code or variant, a probe whose `seq` is not the line behind `last_seq` beside an acknowledged fill or is set beside any other reply, or holds no reply and no `silent` | exit 2 |
 | names another volume than the mappings record's, or that record names none of attached reach or does not stand, or the open is a gated one | exit 2 |
 | marks a `last_seq` the ledger does not hold | exit 2 |
@@ -2646,7 +2665,8 @@ and rules 1 to 3 pass:
 While the ledger lacks the probe's line, `check` refills no key, under either arm, so that no repair of its
 own stands where the case's line is asked for. `fill` exits 2 on a record of this form. Rules 1 to 3 judge
 the owner as a check with no event does. A pass shows, on this host, that the product refused the standby
-over a copy of this owner's shard record, that the owner held the asked key ahead of the case's fill, and
+over a copy of this owner's shard record, that the owner held the asked key ahead of the case's fill or,
+behind a cold open, missed it, and
 that it acknowledged that fill and served it behind the product's answer under the same open. It does not
 show the provider's refusal, which is the caller's word, nor the product's answer over the owner's live
 store, nor a new publication by the owner: the fill repeats a version the ledger already held, and the

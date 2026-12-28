@@ -786,6 +786,10 @@ impl Pool {
     /// One nonblocking attempt at the gate; a failed try is counted.
     #[inline(always)]
     pub(super) fn try_lock(&self) -> Result<PoolAccess<'_>, GateError> {
+        #[cfg(test)]
+        if let Ok(Some(interpose)) = INTERPOSE_BEFORE_GATE_TRY.try_with(|hook| hook.take()) {
+            interpose();
+        }
         // SAFETY: as for `descriptor`; the tables were initialized with it.
         let result = unsafe { self.image.tables.try_lock(&self.control) };
         if result.is_err() {
@@ -1223,6 +1227,12 @@ impl Pool {
             .failed_tries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static INTERPOSE_BEFORE_GATE_TRY: std::cell::Cell<Option<fn()>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Test views of the lifetime words, and the tampering some tests apply to

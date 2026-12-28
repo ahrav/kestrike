@@ -3300,12 +3300,27 @@ fn varied(seed: u64, count: usize, large: usize) -> Vec<CaptureEntry> {
 /// The walk's copy of `entries`: the first `walked` pushed in order under an unlimited budget, the rest saved as
 /// the side list.
 fn cut_of(entries: &[CaptureEntry], walked: usize) -> Cut {
+    use super::capture::{Capture, CaptureEpoch, SideCap};
     let mut cut = Cut::new();
     for entry in &entries[..walked] {
         cut.push(entry, &crate::storage::EngineBudget::unlimited())
             .unwrap();
     }
-    cut.save(entries[walked..].to_vec());
+    let cap = SideCap {
+        entries: entries.len().max(1),
+        words: usize::MAX,
+    };
+    let mut capture = Capture::default();
+    capture
+        .start((1, CaptureEpoch::default()), 1, 0, 0, true, cap)
+        .unwrap();
+    for entry in &entries[walked..] {
+        capture.removed(1, entry.clone());
+    }
+    capture.advance(1).unwrap();
+    let saved = capture.take_saved().unwrap();
+    assert_eq!(&saved[..], &entries[walked..]);
+    cut.save(saved);
     cut
 }
 
@@ -3400,7 +3415,7 @@ fn a_cut_reserves_a_chunk_only_under_its_budget() {
     }
     assert!(pushed > 1, "one chunk holds many members");
     assert_eq!((cut.len(), cut.bytes()), (pushed, chunk));
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let crc = Crc32c::detect();
     assert!(
         encode_counted(
@@ -3411,6 +3426,25 @@ fn a_cut_reserves_a_chunk_only_under_its_budget() {
             &mut Vec::new()
         ) == encode(crc, checkpoint(5), &entries[..pushed], u32::MAX)
     );
+}
+
+#[test]
+fn a_walk_turn_of_one_extent_members_reserves_at_most_the_turn_s_reserve() {
+    use crate::storage::EngineBudget;
+    let turn = crate::failover::records::UNIT_ENTRIES as usize;
+    let mut cut = Cut::new();
+    let mut chunks = 0;
+    for at in 0..400 {
+        let (held, reserve) = (cut.bytes(), cut.turn_reserve());
+        for slot in turn * at..turn * (at + 1) {
+            cut.push(&entry(slot, 2, 0), &EngineBudget::unlimited())
+                .unwrap();
+        }
+        let reserved = cut.bytes() - held;
+        assert!(reserved <= reserve, "turn {at}: {reserved} past {reserve}");
+        chunks += usize::from(reserved > 0);
+    }
+    assert!(chunks > 8, "premise: the chunk list grew twice");
 }
 
 /// A recycled cut is empty, hands back its side list, and refills the chunks it reserved: a second walk of no more
@@ -3442,7 +3476,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     for entry in &second {
         cut.push(entry, &EngineBudget::new(held)).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     assert_eq!((cut.len(), cut.bytes()), (second.len(), held));
     assert!(
         encode_counted(
@@ -3473,7 +3507,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     for entry in &third {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     assert!(cut.bytes() >= trimmed + 20_000 * size_of::<u64>());
     assert!(
         encode_counted(

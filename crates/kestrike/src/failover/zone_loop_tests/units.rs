@@ -688,6 +688,38 @@ fn a_named_standby_s_bare_slot_beside_an_unfenced_owner_gives_its_unit_to_the_ot
     assert_eq!(started, [shard(2)], "{plan:?}");
 }
 
+#[test]
+fn a_named_standby_s_bare_slot_gives_its_unit_to_the_other_start_while_its_host_reads_unknown() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let (mut cell, standby, _) = reserved_standby(1, true);
+    cell.unenrolled.push(standby.get());
+    cell.silent.push(standby.get());
+    let unknown = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == standby);
+        seen.map(|seen| seen.verdict) == Some(HostEvidence::Unknown)
+    };
+    let silent = (0..6).any(|_| unknown(&tick(&mut cell).unwrap()));
+    assert!(silent, "the standby's host reads unknown");
+    release_named(&mut cell, 1, standby);
+    for at in 0..STUCK_TICKS + 4 {
+        let survey = tick(&mut cell).unwrap();
+        assert!(unknown(&survey), "tick {at}");
+        assert_eq!(survey.plan().shards[0].unit, Unit::Absent, "tick {at}");
+        assert!(
+            !attaches(&survey, 1),
+            "tick {at}: {:?}",
+            survey.plan().steps
+        );
+    }
+    assert_eq!(slot_host(&cell, 1), Some(standby));
+    assert!(cell.volume(1).live(standby).is_none());
+    assert!(
+        slot_host(&cell, 2).is_some(),
+        "shard 2's start took the unit"
+    );
+}
+
 /// A named standby whose entry binds `bound`, which the attach step refuses, stays in the stuck set on its own
 /// slot and gives its unit to shard 2's start. The entry then binds the directory's instance again.
 fn binding_repaired(bound: Option<crate::failover::attachments::InstanceId>) {

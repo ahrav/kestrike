@@ -82,7 +82,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
-use super::capture::CaptureEntry;
+use super::capture::{CaptureEntry, SideList};
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
@@ -418,12 +418,19 @@ impl Counted {
     }
 
     /// Counts one more entry of `extents` extents.
-    fn add(&mut self, allocation: u64, extents: usize) {
+    pub(super) fn add(&mut self, allocation: u64, extents: usize) {
+        #[cfg(test)]
+        COUNTED.with(|entries| entries.set(entries.get() + 1));
         self.rows += extents as u64;
         if self.invalid.is_none() && (extents == 0 || extents > usize::from(u16::MAX)) {
             self.invalid = Some(allocation);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COUNTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The words of one row before its extent count: the key in four words, the allocation, the session, the cache
@@ -599,10 +606,10 @@ impl Cut {
     }
 
     /// Moves the side list `saved` behind the walked members; its entries stay under the charge that held them.
-    pub fn save(&mut self, saved: Vec<CaptureEntry>) {
-        for entry in &saved {
-            self.counted.add(entry.allocation, entry.extents.len());
-        }
+    pub fn save(&mut self, saved: SideList) {
+        let (saved, counted) = saved.into_counted();
+        self.counted.rows += counted.rows;
+        self.counted.invalid = self.counted.invalid.or(counted.invalid);
         self.members += saved.len();
         self.saved = saved;
     }
@@ -1739,9 +1746,9 @@ pub(crate) fn chunk_bytes(
     destinations: usize,
     window_len: u128,
 ) -> u128 {
-    let (per, touched) = touched(units, window_len);
+    let (_, touched) = touched(units, window_len);
     let reads = usize::try_from(touched).unwrap_or(usize::MAX);
-    let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
+    let windows = touched + split_reads(units, slot_units, reads) as u128;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
     // An `Arc` block holds two counts beside its value.
     let stitched = 2 * size_of::<usize>() + size_of::<Entries>();
@@ -3801,7 +3808,7 @@ impl Regroup {
 #[cfg(kani)]
 mod verification {
     use super::super::capture::CaptureEntry;
-    use super::{Checkpoint, Member, ROW_LEN, fields, put_row, row};
+    use super::{Checkpoint, Member, ROW_LEN, UNIT_LEN, chunk_bytes, fields, put_row, row};
     use crate::net::ownership::Shard;
 
     /// Over two symbolic `(shard, session, capture, unit)` tuples: the unit identities are equal exactly when the
@@ -3868,5 +3875,53 @@ mod verification {
         };
         put_row(&mut written, &member, decoded.index, decoded.extent);
         assert!(written == bytes);
+    }
+
+    fn placed_slot() -> (u32, u32, u128, u128) {
+        let units: u32 = kani::any();
+        kani::assume((1..=4096).contains(&units));
+        let slot_units: u32 = kani::any();
+        kani::assume((units..=4096).contains(&slot_units));
+        let shift: u32 = kani::any();
+        kani::assume(shift <= 6);
+        let per = 1u32 << shift;
+        let start: u32 = kani::any();
+        kani::assume(start < per);
+        let last = (start + units - 1) >> shift;
+        let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+        let charged = chunk_bytes((units, slot_units), 1, u128::from(per) * UNIT_LEN as u128);
+        (units, per, charged, (u128::from(last) + 1) * window)
+    }
+
+    #[kani::proof]
+    fn the_chunk_state_charge_covers_every_window_a_slot_touches() {
+        let (units, per, charged, touched) = placed_slot();
+        assert!(
+            charged >= touched,
+            "the charge covers each window from the slot's first unit to its last"
+        );
+        kani::cover!(
+            charged == touched && per == 64 && units == 56,
+            "a slot of 56 units over two windows of 64 is charged exactly those two"
+        );
+        kani::cover!(
+            charged == touched && per == 1,
+            "a slot in one-unit windows is charged one window a unit"
+        );
+        kani::cover!(
+            charged > touched && per == 1,
+            "a slot with split reads is charged more"
+        );
+    }
+
+    #[kani::proof]
+    fn a_planted_charge_of_the_quotient_alone_misses_a_window() {
+        let (units, per, _, touched) = placed_slot();
+        let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+        let quotient = u128::from(units.div_ceil(per)) * window;
+        kani::cover!(
+            quotient < touched && per == 64 && units == 56,
+            "a planted charge of the quotient misses the second window of 56 units"
+        );
     }
 }

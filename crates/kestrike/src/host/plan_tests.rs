@@ -57,7 +57,9 @@ use crate::net::{
     Status, UploadOutcome,
 };
 use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
-use crate::storage::device::identify_fixture::{HDD_8061, NVME_CD01, facts_sized};
+use crate::storage::device::identify_fixture::{
+    Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
+};
 use crate::storage::device::sim::{
     Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media,
     sim_attached,
@@ -269,8 +271,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_480, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_232));
+    assert_eq!(charged, (4096, 325_496, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_248));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -394,11 +396,15 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         metadata_commands: 1,
         write_join: 0,
     };
+    let hdd = AttachShape {
+        write_join: 262_144,
+        ..ebs
+    };
     for (entry, granted, shape) in [
         (mapped(DeviceKind::Ebs), 262_144, ebs),
         (mapped(DeviceKind::Nvme), 131_072, nvme),
-        (mapped(DeviceKind::Hdd), 262_144, ebs),
-        (direct_hdd(), 262_144, ebs),
+        (mapped(DeviceKind::Hdd), 262_144, hdd),
+        (direct_hdd(), 262_144, hdd),
     ] {
         let composed = Composed::over(&configured(), &entry);
         assert_eq!(composed.shape(), shape, "{entry:?}");
@@ -577,6 +583,51 @@ fn two_sizings_of_an_equal_layout_hold_an_equal_slot_count_and_index_limit() {
     assert_eq!(small.0, large.0);
     assert_eq!((small.1, large.1), ((664, 664), (664, 664)));
     assert_eq!((small.2, large.2), (Some(64), Some(64)));
+}
+
+#[test]
+fn a_plan_s_pass_of_one_extent_members_fits_its_side_list_and_a_checkpoint_slot() {
+    use crate::storage::checkpoint::units;
+    let repair = "a plan with a sequence arena makes members of several extents, and four rules then need their \
+         repair: a pass is admitted by its member count alone (Capture::start), a walk turn reserves one chunk \
+         (Cut::turn_reserve), the encode takes more extents than the load guard (EncodeRefusal::Extents), and a \
+         side list of one word a member overflows (CaptureConfig::extent_words)";
+    let two_extents = Config {
+        object_bytes: 253_889,
+        ..configured()
+    };
+    assert!(
+        planned(&two_extents).is_err_and(|refused| refused.keys == ["object_bytes"]),
+        "an object of 253889 bytes is not refused by its size: {repair}"
+    );
+    for (keys_max, object_bytes) in [(6, 1 << 10), (600, 253_888), (1024, 253_888), (1984, 1)] {
+        let config = Config {
+            keys_max,
+            object_bytes,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the sizing plans");
+        let layout = plan.layout();
+        assert_eq!(
+            plan.storage.volume().block_roots,
+            0,
+            "{keys_max} keys: {repair}"
+        );
+        let policy = CapturePolicy::new(plan.capture, 0, &mut EngineBudget::new(BUDGET));
+        let policy = policy.expect("the plan judged its capture policy");
+        let members = policy.n_max();
+        assert_eq!(members, plan.storage.volume().slot_count);
+        assert!(
+            units(members as u64) <= u64::from(layout.slot_units),
+            "{keys_max} keys: {members} rows and a slot of {} units",
+            layout.slot_units
+        );
+        let side = policy.side_cap();
+        assert!(
+            side.entries >= members && side.words >= members,
+            "{keys_max} keys: {members} members and {side:?}"
+        );
+    }
 }
 
 #[test]
@@ -2152,15 +2203,7 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
     );
 }
 
-fn hdd_facts(capacity: u64) -> AttachFacts {
-    let facts = facts_sized(HDD_8061, capacity / 512);
-    let (name, pci) = (String::new, mapped(DeviceKind::Hdd).pci);
-    DeviceAcceptance::form_over(DeviceKind::Hdd, name(), name(), pci, facts, true).0
-}
-
-#[test]
-fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publishes_a_second_later()
- {
+fn put_behind_a_held_read(entry: NvmeBinding, fields: Fields) -> u64 {
     use crate::storage::device::Operation;
     use crate::storage::owner_fixture::last_read;
     let config = Config {
@@ -2168,13 +2211,14 @@ fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publ
         object_bytes: 253_888,
         ..six_keys()
     };
-    let plan = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
+    let plan = Plan::of(&config, cpus(), Some(&entry)).expect("the configuration plans");
     assert_eq!((plan.owner.put.puts, plan.owner.put.peer_puts), (4, 2));
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
     };
-    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Attached));
+    let reach = crate::bind::identity_reach(entry.kind, entry.pci);
+    let shard = first_generation(single(fresh_tests::shard_record(0), reach));
     let volume = Volume {
         store: created(shard, |shared| fresh_tests::store(shared, record)),
         media: media(config.volume_bytes),
@@ -2229,7 +2273,10 @@ fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publ
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    let device = (DeviceKind::Hdd, hdd_facts(config.volume_bytes));
+    let facts = facts_sized(fields, config.volume_bytes / 512);
+    let name = String::new;
+    let facts = DeviceAcceptance::form_over(entry.kind, name(), name(), entry.pci, facts, true).0;
+    let device = (entry.kind, facts);
     let exit = single_reach_tenure_on(device, &plan, config.volume_bytes, &volume, script);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(
@@ -2239,13 +2286,29 @@ fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publ
             Some(UploadOutcome::Published)
         )
     );
-    let waited = ended - begun;
+    let fetched = fetched.map(|(outcome, bytes)| (outcome, bytes == objects[0]));
+    assert_eq!(fetched, Some((Fetched::Complete, true)));
+    ended - begun
+}
+
+#[test]
+fn a_put_on_the_plan_of_an_hdd_disk_keeps_its_ready_behind_a_read_that_does_not_end_and_publishes_a_second_later()
+ {
+    let durable = Fields { vwc: 0, ..HDD_CD02 };
+    let waited = put_behind_a_held_read(direct_hdd(), durable);
     assert!(
         (1_000_000..1_010_000).contains(&waited),
         "the PUT ends {waited} us behind the hold of the read command"
     );
-    let fetched = fetched.map(|(outcome, bytes)| (outcome, bytes == objects[0]));
-    assert_eq!(fetched, Some((Fetched::Complete, true)));
+}
+
+#[test]
+fn a_put_on_the_plan_of_an_attached_hdd_volume_publishes_beside_a_read_that_does_not_end() {
+    let waited = put_behind_a_held_read(mapped(DeviceKind::Hdd), HDD_8061);
+    assert!(
+        waited < 10_000,
+        "the PUT ends {waited} us behind the hold of the read command"
+    );
 }
 
 /// An owner started from the plan's values takes a PUT past its fill records and a key past its key count in
@@ -5971,7 +6034,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
     let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
     assert_eq!(past.keys, named);
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971600 }; the \
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971616 }; the \
         engine budget is `engine_bytes`; ";
     assert!(past.refusal.starts_with(asked), "{}", past.refusal);
     let lifted =
@@ -5979,13 +6042,13 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     assert_eq!(most.budgets(), 2_415_919_104);
-    let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
-    assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
-    assert_eq!(plan.budgets(), 303_971_600 + (2 << 30));
-    let under = keyed(1_835_008, 303_971_599).expect_err("one byte under the charge");
+    let plan = keyed(1_835_008, 303_971_616).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 303_971_616);
+    assert_eq!(plan.budgets(), 303_971_616 + (2 << 30));
+    let under = keyed(1_835_008, 303_971_615).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
-        "storage: EngineBudgetExceeded { limit: 303971599, used: 0, requested: 303971600 }; ";
+        "storage: EngineBudgetExceeded { limit: 303971615, used: 0, requested: 303971616 }; ";
     assert!(under.refusal.starts_with(limit), "{}", under.refusal);
     let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
     assert_eq!(

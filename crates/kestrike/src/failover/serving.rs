@@ -977,6 +977,8 @@ fn authorize(standing: &Standing, submitted: &Token, now: u64) -> Result<(), Den
 
 #[cfg(kani)]
 mod record_window_kani;
+#[cfg(kani)]
+mod report_window_kani;
 #[cfg(test)]
 #[path = "serving_tests.rs"]
 mod tests;
