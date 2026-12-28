@@ -719,7 +719,8 @@ impl Day {
         }
         let named = |number| self.cell.shard(number).standby == Some(lost);
         let named = (1..=self.cell.fixture.shards).any(named);
-        if *retired || named || !self.unserved().is_empty() {
+        let never = number_of("WAVE_RETIRE", 1) == 0;
+        if never || *retired || named || !self.unserved().is_empty() {
             return None;
         }
         self.cell.list(lost, DirectoryState::Retired);
@@ -974,6 +975,23 @@ fn order_back(day: &mut Day, colors: &[u16], mode: &str) -> Back {
         return back;
     }
     day.listed_as(|listing| listing.zone_hold = true);
+    if mode == "a tick clear" {
+        while back.refused < 40 && (back.held == 0 || !unreleased(day).is_empty()) {
+            for _ in 0..3 {
+                day.tick();
+                back.held += 1;
+                if unreleased(day).is_empty() {
+                    break;
+                }
+            }
+            if !unreleased(day).is_empty() {
+                day.listed_as(|listing| listing.zone_hold = false);
+                day.tick();
+                day.listed_as(|listing| listing.zone_hold = true);
+                back.refused += 1;
+            }
+        }
+    }
     let progress = (day.times.progress_us / TICK) as usize;
     while back.held == 0 || (!unreleased(day).is_empty() && back.held < progress) {
         day.tick();
@@ -1445,4 +1463,45 @@ fn outside_a_host_lost_behind_its_restarts_costs_the_wave_its_own_shards_alone()
         twice <= 8,
         "{twice} of 64 shards restart onto the build that they run"
     );
+}
+
+fn restarts_behind_a_takeover(retires: bool) -> usize {
+    let mut day = standing_with(16, ONE_LIFE);
+    let (ended, _) = forward(&mut day, 30, "load");
+    assert!(!ended);
+    let lost = role_of(&day, "other").unwrap();
+    day.cell.lose(lost);
+    let mut person = Person {
+        acts_at_all: true,
+        whole_again: true,
+        lost: host(lost),
+        retired: !retires,
+        moved: 0,
+        acts: Vec::new(),
+    };
+    let mut before = None;
+    let mut each = |day: &mut Day, seen: &[Read]| {
+        person.act(day, seen, 0);
+        if before.is_none() && day.unserved().is_empty() {
+            before = Some(day.restarts);
+        }
+        true
+    };
+    follow(&mut day, 400, &mut each);
+    day.restarts - before.unwrap()
+}
+
+#[test]
+fn outside_a_wave_goes_on_behind_the_takeover_of_a_lost_host_s_shards() {
+    let restarts = restarts_behind_a_takeover(false);
+    assert!(
+        restarts > 0,
+        "no restart in 336 ticks behind the last takeover"
+    );
+}
+
+#[test]
+fn outside_a_wave_goes_on_once_the_directory_reads_the_lost_host_retired() {
+    let restarts = restarts_behind_a_takeover(true);
+    assert!(restarts > 0, "no restart behind the last takeover");
 }
