@@ -268,7 +268,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   any read it stopped at; on a repeat of this step, the step or the review that ordered it and whether that pass
   reached its read under the lock; each host started in step 3 that still awaits step 4's verification and each
   step's read or write that is still open; any running `{restart_wait}` deadline; and the point of resumption,
-  or that the stop names none.
+  or that the stop names none. Where this run wrote a record of going on ahead of a stop or a pause that it
+  records, its staying stopped or paused behind a pass among them, the record of that stop or pause names the
+  last claim or record of going on that this run recorded ahead of it, as step 1's Evidence of RB-zone-hold
+  states.
   If this run recorded reliance, record any abandonment here
   as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
   still awaits step 4's verification and no step's read or write is open. On each pass at a way back, record
