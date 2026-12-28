@@ -33980,6 +33980,23 @@
       "reference": "failover/report/alarms.json, failover/report/status_contract.json and docs/runbooks/failover/RB-shard-unserved.md; the reconciler binary runs ZoneLoop::tick, which runs the clocks and seals their counts"
     },
     {
+      "id": "zone-loop-replacement-debt-ends-on-two-whole-listings-with-no-sighting-between",
+      "property": "ATTACH-DEBT; SIGHTING-RESETS",
+      "transition": "ZoneLoop::survey's reading of each replacement debt that charges against the survey's volume listing (Debts::observe, Debt::absent): a whole listing, or a refused one with the sightings the survey kept of it (ZoneView::sighted)",
+      "invariant": "a replacement's attachment debt ends by absence only on the second of two whole volume listings, detach_settle_us or more apart, that both omit the debtor's instance on the volume, with no reply between them that showed the volume on that instance; a sighting of a refused listing that holds that instance on the volume starts the pair again as a whole listing that shows it does, whether the source refused the listing or the loop refused its rows; a refused listing is neither listing of the pair, and one whose sightings hold the volume on another instance alone, hold an entry of it with no readable instance, or hold no entry of the volume leaves the pair as it stands",
+      "job": "workspace",
+      "tests": [
+        "failover::zone_loop::tests::replace::a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_the_pair_again"
+      ],
+      "controls": [
+        {
+          "test": "failover::zone_loop::tests::replace::a_refused_listing_without_a_sighting_of_the_instance_leaves_the_pair_of_omitting_listings_as_it_stands",
+          "violation": "the debt ends at the second whole listing"
+        }
+      ],
+      "reference": "failover/zone_loop/plan.rs lists_attached and Debt::absent, which read a refused listing's sightings through failover/zone_loop/reclaim.rs rows_of; failover/zone_loop/observe.rs ZoneLoop::observe for the two places a survey keeps sightings; the zone double's Faults::sightings and Faults::surveys; the control runs the same history with a reply that holds no sighting of the volume on its debtor and reads the end that the case must not read; LIMITS: the double hands out the sightings a test writes, and no case joins the adapter's sightings with the loop; a reply that omits the volume and is whole still counts as an absence; an empty entry resets nothing, as in a whole listing"
+    },
+    {
       "id": "zone-loop-volume-replacement-actuation",
       "property": "fp-loop-03-fp-loop-04-fp-loop-08-fp-loop-09-fc8-r2-r3-d10-d11-d26-d29; CorrelatedHold; HostLossKeepsVolume; CreateAfterIssue; AcknowledgedOnly",
       "transition": "ZoneLoop::actuate's Step::Replace over Reconciler::replacement, latch, create_attempt, record_attach, the replacement's attach request, add_spare, displacement, the fence's write-backs of the shard record and the receipt (Reconciler::bar), the end of the entry of each host it detaches (Reconciler::end_named) and its graceful detach of the displaced volume (Attacher::detach with Witness::Displaced), flip_to over two settled listings at the witness's shard version, retire, retire_spare and abandon, planned by zone_loop::plan from the survey's loss state, the later retirement of a displaced volume, and the status events every phase of the tick feeds",

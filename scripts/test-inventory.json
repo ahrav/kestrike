@@ -2912,6 +2912,8 @@
             "failover::zone_loop::tests::replace::a_refused_layout_stops_a_recorded_and_an_attached_replacement_ahead_of_the_request_and_the_naming",
             "failover::zone_loop::tests::replace::a_refused_listing_alarms_on_each_tick_its_replacement_reads_no_status_value",
             "failover::zone_loop::tests::replace::a_refused_listing_raises_its_alarm_on_a_tick_whose_budgets_are_spent",
+            "failover::zone_loop::tests::replace::a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_the_pair_again",
+            "failover::zone_loop::tests::replace::a_refused_listing_without_a_sighting_of_the_instance_leaves_the_pair_of_omitting_listings_as_it_stands",
             "failover::zone_loop::tests::replace::a_refused_replacement_attach_waits_its_backoff",
             "failover::zone_loop::tests::replace::a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothing",
             "failover::zone_loop::tests::replace::a_rejection_retires_a_replacement_named_after_the_survey",
