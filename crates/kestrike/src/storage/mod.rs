@@ -1247,7 +1247,7 @@ pub(crate) use os::serialize_after_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use os::serialize_before_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use os::{HugepageSize, LinuxPlatform, OsCode, Platform};
+pub use os::{HugepageSize, LinuxPlatform, LockStep, OsCode, Platform, ProgramUnlocked};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use owner::READER_CAPTURE;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1343,6 +1343,7 @@ pub use recovery::{
     guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use recovery::{Head, HeadSlots};
 pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{
@@ -1422,6 +1423,8 @@ pub(crate) use volume::gated;
 pub(crate) use volume::lapse_plant;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::next_start_tests as next_start_fixture;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::older_root;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::place_lower_root;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

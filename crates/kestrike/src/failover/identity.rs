@@ -141,6 +141,57 @@ pub fn is_az(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Number of lowercase hexadecimal digits after `vol-` in a split range's drive name.
+pub const DRIVE_DIGITS: usize = 15;
+
+/// One range of a drive split into `count` equal ranges: `count` is 2 to 4 and `index` is below it.
+///
+/// A range name starts with `vol-` and [`DRIVE_DIGITS`] lowercase hexadecimal digits, followed by `count` and
+/// `index` as one decimal digit each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Split {
+    count: u8,
+    index: u8,
+}
+
+impl Split {
+    pub fn new(count: u8, index: u8) -> Option<Self> {
+        ((2..=4).contains(&count) && index < count).then_some(Self { count, index })
+    }
+
+    pub fn count(self) -> u8 {
+        self.count
+    }
+
+    pub fn index(self) -> u8 {
+        self.index
+    }
+
+    pub fn of(name: &str) -> Option<(&str, Self)> {
+        if name.len() != 4 + DRIVE_DIGITS + 2 || !is_volume(name) {
+            return None;
+        }
+        let (drive, digits) = name.split_at(4 + DRIVE_DIGITS);
+        let &[count, index] = digits.as_bytes() else {
+            return None;
+        };
+        let split = Self::new(count.wrapping_sub(b'0'), index.wrapping_sub(b'0'))?;
+        Some((drive, split))
+    }
+
+    pub fn name(self, drive: &str) -> Option<String> {
+        (drive.len() == 4 + DRIVE_DIGITS && is_volume(drive))
+            .then(|| format!("{drive}{}{}", self.count, self.index))
+    }
+
+    /// The length is `capacity / count` rounded down to whole GiB, and the base is `index` lengths.
+    pub fn span(self, capacity: u64) -> Option<(u64, u64)> {
+        const GIB: u64 = 1 << 30;
+        let length = capacity / u64::from(self.count) / GIB * GIB;
+        (length != 0).then(|| (u64::from(self.index) * length, length))
+    }
+}
+
 /// An opaque generation from the issuer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Generation(pub u64);

@@ -1,0 +1,318 @@
+use super::{first_range, first_start, other_layouts};
+use crate::bind::{DeviceKind, NvmeBinding};
+use crate::failover::fresh::tests as fresh_tests;
+use crate::failover::identity::Split;
+use crate::failover::records::{
+    Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
+use crate::host::plan::Plan;
+use crate::host::plan::tests::{configured, cpus};
+use crate::host::recover::Role;
+use crate::host::recover_reach_tests::mapped;
+use crate::net::ownership::Shard;
+use crate::storage::FormatId;
+use crate::storage::store::Key;
+use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store_tests::{client, seed_shard};
+
+const DRIVE: &str = "vol-0123456789abcde";
+const FIRST: &str = "vol-0123456789abcde20";
+const LAST: &str = "vol-0123456789abcde21";
+const ID: FormatId = FormatId([0x44; 16]);
+
+fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: name.to_owned(),
+        capacity: 5_625_000_000_000,
+        ..mapped(kind)
+    }
+}
+
+fn ranged(name: &str) -> Plan {
+    let (_, split) = Split::of(name).expect("a range's name");
+    Plan::of_range(&configured(), cpus(), &entry(DeviceKind::Nvme, name), split).unwrap()
+}
+
+fn whole(kind: DeviceKind, name: &str) -> Plan {
+    Plan::of(&configured(), cpus(), Some(&entry(kind, name))).unwrap()
+}
+
+fn volume(name: &str, state: VolumeState) -> VolumeRecord {
+    VolumeRecord {
+        volume: VolumeId::new(name).unwrap(),
+        state,
+        shard: None,
+        ..fresh_tests::volume_record()
+    }
+}
+
+fn stored(records: &[VolumeRecord]) -> Shared {
+    let store = Shared::new();
+    let mut seed = client(&store);
+    for record in records {
+        seed.create(Key::Volume(record.volume), record.clone())
+            .unwrap();
+    }
+    store
+}
+
+fn asked(store: &Shared) -> u64 {
+    store.0.borrow().asked()
+}
+
+#[test]
+fn a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges()
+ {
+    let eight = [
+        "vol-0123456789abcde",
+        "vol-0123456789abcde30",
+        "vol-0123456789abcde31",
+        "vol-0123456789abcde32",
+        "vol-0123456789abcde40",
+        "vol-0123456789abcde41",
+        "vol-0123456789abcde42",
+        "vol-0123456789abcde43",
+    ];
+    assert_eq!(other_layouts(&ranged(LAST), LAST), eight);
+    assert_eq!(other_layouts(&ranged(FIRST), FIRST), eight);
+    let seven = other_layouts(&ranged("vol-0123456789abcde31"), "vol-0123456789abcde31");
+    let six = other_layouts(&ranged("vol-0123456789abcde43"), "vol-0123456789abcde43");
+    assert_eq!((seven.len(), six.len()), (7, 6));
+    assert!(
+        seven
+            .iter()
+            .all(|name| !name.ends_with("30") && !name.ends_with("32")),
+        "{seven:?}"
+    );
+    assert!(
+        six.iter()
+            .all(|name| name.len() == 19 || !name[19..].starts_with('4')),
+        "{six:?}"
+    );
+    let nine = [
+        "vol-0123456789abcde20",
+        "vol-0123456789abcde21",
+        "vol-0123456789abcde30",
+        "vol-0123456789abcde31",
+        "vol-0123456789abcde32",
+        "vol-0123456789abcde40",
+        "vol-0123456789abcde41",
+        "vol-0123456789abcde42",
+        "vol-0123456789abcde43",
+    ];
+    assert_eq!(other_layouts(&whole(DeviceKind::Nvme, DRIVE), DRIVE), nine);
+    let none: [&str; 0] = [];
+    for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
+        assert_eq!(
+            other_layouts(&whole(DeviceKind::Nvme, name), name),
+            none,
+            "{name}"
+        );
+    }
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        assert_eq!(other_layouts(&whole(kind, DRIVE), DRIVE), none, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name() {
+    let plan = ranged(LAST);
+    let own = volume(LAST, VolumeState::Active);
+    let names = other_layouts(&plan, LAST);
+    let passing = [VolumeState::Retired, VolumeState::Deleted];
+    let mut records = vec![own.clone(), volume(FIRST, VolumeState::Active)];
+    records.extend(
+        names
+            .iter()
+            .take(4)
+            .zip(passing.iter().cycle())
+            .map(|(name, state)| volume(name, *state)),
+    );
+    let store = stored(&records);
+    let before = asked(&store);
+    assert_eq!(
+        first_start(&plan, &mut client(&store), Role::Fresh, &own),
+        Ok(())
+    );
+    assert_eq!(asked(&store) - before, 8, "one read a name");
+    for name in &names {
+        let key = Key::Volume(VolumeId::new(name).unwrap());
+        assert!(store.0.borrow().requests(&key) >= 1, "{name} was read");
+    }
+    for state in [
+        VolumeState::Provisioning,
+        VolumeState::Fresh,
+        VolumeState::Active,
+    ] {
+        for name in &names {
+            let store = stored(&[own.clone(), volume(name, state)]);
+            let refused = first_start(&plan, &mut client(&store), Role::Fresh, &own);
+            let words = format!(
+                "the drive is live under another layout: the volume record of {name} is {state:?}"
+            );
+            assert_eq!(refused, Err(words), "{name} {state:?}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted() {
+    let plan = whole(DeviceKind::Nvme, DRIVE);
+    let own = volume(DRIVE, VolumeState::Active);
+    let store = stored(&[own.clone(), volume(LAST, VolumeState::Active)]);
+    let refused = first_start(&plan, &mut client(&store), Role::Fresh, &own);
+    let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
+    assert_eq!(refused, Err(words.to_owned()));
+    let free = stored(&[own.clone(), volume(LAST, VolumeState::Retired)]);
+    let before = asked(&free);
+    assert_eq!(
+        first_start(&plan, &mut client(&free), Role::Fresh, &own),
+        Ok(())
+    );
+    assert_eq!(asked(&free) - before, 9);
+}
+
+#[test]
+fn a_failed_read_refuses_the_first_start_and_the_next_start_reads_again() {
+    let plan = ranged(LAST);
+    let own = volume(LAST, VolumeState::Active);
+    let store = stored(std::slice::from_ref(&own));
+    let mut reader = client(&store);
+    store.schedule(Arm::Unavailable);
+    let refused = first_start(&plan, &mut reader, Role::Fresh, &own).unwrap_err();
+    assert_eq!(
+        refused,
+        "the read of the volume record of vol-0123456789abcde failed: Unavailable"
+    );
+    let before = asked(&store);
+    assert_eq!(first_start(&plan, &mut reader, Role::Fresh, &own), Ok(()));
+    assert_eq!(asked(&store) - before, 8);
+}
+
+#[test]
+fn a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read() {
+    let own = volume(LAST, VolumeState::Active);
+    let store = stored(&[own.clone(), volume(DRIVE, VolumeState::Active)]);
+    let before = asked(&store);
+    let plan = ranged(LAST);
+    let target = crate::failover::fresh::tests::shard_record(1);
+    let roles = [
+        Role::Restart,
+        Role::Retired,
+        Role::Unnamed,
+        Role::Standby {
+            target: crate::failover::retire::Target::of(&target),
+        },
+    ];
+    for role in roles {
+        assert_eq!(
+            first_start(&plan, &mut client(&store), role, &own),
+            Ok(()),
+            "{role:?}"
+        );
+    }
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        let kept = volume(DRIVE, VolumeState::Active);
+        let plan = whole(kind, DRIVE);
+        assert_eq!(
+            first_start(&plan, &mut client(&store), Role::Fresh, &kept),
+            Ok(()),
+            "{kind:?}"
+        );
+    }
+    for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
+        let kept = volume(name, VolumeState::Active);
+        let plan = whole(DeviceKind::Nvme, name);
+        assert_eq!(
+            first_start(&plan, &mut client(&store), Role::Fresh, &kept),
+            Ok(()),
+            "{name}"
+        );
+    }
+    assert_eq!(asked(&store), before);
+}
+
+fn first_shard(active: &str, label: Option<Label>) -> ShardRecord {
+    ShardRecord {
+        shard: Shard::new(77).unwrap(),
+        active: VolumeId::new(active).unwrap(),
+        reach: Reach::Instance,
+        spare: None,
+        standby: None,
+        label,
+        ..fresh_tests::shard_record(3)
+    }
+}
+
+fn named(state: LabelState) -> Option<Label> {
+    Some(Label { state, id: ID })
+}
+
+#[test]
+fn a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_that_names_it_active()
+ {
+    let plan = ranged(LAST);
+    let naming = |shard: Option<ShardRecord>| {
+        let record = VolumeRecord {
+            shard: shard.map(|shard| shard.shard),
+            ..volume(FIRST, VolumeState::Active)
+        };
+        let store = stored(&[record]);
+        if let Some(shard) = shard {
+            seed_shard(&store, shard);
+        }
+        store
+    };
+    let read = |store: &Shared| first_range(&plan, &mut client(store), LAST);
+    assert_eq!(read(&stored(&[])), Ok(None), "no record of the first range");
+    assert_eq!(
+        read(&naming(None)),
+        Ok(None),
+        "a record that names no shard"
+    );
+    for state in [LabelState::Pending, LabelState::Committed] {
+        let store = naming(Some(first_shard(FIRST, named(state))));
+        assert_eq!(read(&store), Ok(Some(ID)), "{state:?}");
+    }
+    assert_eq!(
+        read(&naming(Some(first_shard(FIRST, None)))),
+        Ok(None),
+        "no label"
+    );
+    let elsewhere = first_shard("vol-0123456789abcde30", named(LabelState::Committed));
+    assert_eq!(
+        read(&naming(Some(elsewhere))),
+        Ok(None),
+        "another active volume"
+    );
+    let store = naming(Some(first_shard(FIRST, named(LabelState::Committed))));
+    for nth in 0..2 {
+        let mut reader = client(&store);
+        (0..nth).for_each(|_| store.schedule(Arm::Pass));
+        store.schedule(Arm::Unavailable);
+        let refused = first_range(&plan, &mut reader, LAST).unwrap_err();
+        assert!(
+            refused.ends_with("failed: Unavailable"),
+            "read {nth}: {refused}"
+        );
+        assert_eq!(
+            first_range(&plan, &mut reader, LAST),
+            Ok(Some(ID)),
+            "read {nth}"
+        );
+    }
+}
+
+#[test]
+fn the_first_range_and_a_whole_drive_read_no_label() {
+    let store = stored(&[volume(FIRST, VolumeState::Active)]);
+    let before = asked(&store);
+    assert_eq!(
+        first_range(&ranged(FIRST), &mut client(&store), FIRST),
+        Ok(None)
+    );
+    let drive = whole(DeviceKind::Nvme, DRIVE);
+    assert_eq!(first_range(&drive, &mut client(&store), DRIVE), Ok(None));
+    assert_eq!(first_range(&drive, &mut client(&store), LAST), Ok(None));
+    assert_eq!(asked(&store), before);
+}

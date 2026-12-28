@@ -4,7 +4,7 @@ use crate::net::OwnerConfig;
 use crate::net::driver::{OperationId, Outcome, Request, Standing, Taken, Terminal};
 use crate::net::frame::{Kind, Status};
 use crate::net::link::Faults;
-use crate::net::owner_tests::{OWNER, key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, key, payload};
 use crate::net::requests::RequestId;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::storage::CacheVersion;
@@ -344,7 +344,7 @@ const HEDGED: Sizes = Sizes {
     owner: OwnerConfig {
         request_slots: 6,
         peer_requests: 4,
-        ..OWNER
+        ..FOUR_SLOTS
     },
     ..SIZES
 };

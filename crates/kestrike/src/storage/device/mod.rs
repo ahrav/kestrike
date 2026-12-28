@@ -123,6 +123,8 @@ mod shape_tests;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
+mod sim_range_tests;
+#[cfg(test)]
 mod sim_tests;
 #[allow(
     clippy::disallowed_methods,
