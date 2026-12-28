@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 108 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -2193,7 +2193,9 @@ What the read does not see:
       is of a controller of the EBS model on a pair that no row of any kind names, as one bare-metal instance
       showed `1d0f:0065` on its data volume: this build binds that model under kind `ebs` on the pair `1d0f:8061`
       alone, no `--kind` and no other option changes that, and where `--volume` named `{volume_id}` the act is
-      the same stop and escalation, with the output. A `kind-model` line whose remedy opens `stop, and escalate`
+      the same stop and escalation, with the output. No command ends a record that an earlier boot left in
+      `{bind_state_dir}` there, and the record is right to stay: the unit binds over it again once the instance
+      is back on the former type. A `kind-model` line whose remedy opens `stop, and escalate`
       is of a controller whose model no row of any kind names: no option binds it, and where `--volume` named
       `{volume_id}` the act is the same stop and escalation.
     - `kestrike-bind: identity: serial-stated kind=<kind>` and
@@ -2316,7 +2318,9 @@ What the read does not see:
   `kestrike-bind: Wc(Kernel)`, `kestrike-bind: Wc(Loaded("<name>"))` or
   `kestrike-bind: Wc(Interface("<symbol>"))` refused before any restore. This sentence holds over the tool's
   remedy line: run no bind and no release again, leave the record in place, and escalate to
-  `{escalation_owner}` with the output. A release
+  `{escalation_owner}` with the output. Under `Mappings(Instance)` the record names another instance, whose
+  binding can be live where the directory is shared, so the record stays, and this instance takes a new state
+  directory. A release
   that prints `Lock(Kind(WouldBlock))`, or one of the other refusals the Deviation states for the lock of
   `{bind_state_dir}`, refused ahead of every restore. It follows the Deviation's read of the lock's
   holder, which reads `/proc/locks` and takes no lock, and the Deviation's branches, with one
@@ -3285,7 +3289,7 @@ step 3's command carries neither `--kind` nor `--serial`. For a unit of kind `nv
 them. Where the unit of such a kind ends `failed`, start it in no way and escalate to `{escalation_owner}`
 with the journal, the file and the record.
 
-**The conditions of the install.** `{oncall}` answers each of the four ahead of the install's item 5 and keeps
+**The conditions of the install.** `{oncall}` answers each of the five ahead of the install's item 5 and keeps
 each answer with its reason in `{evidence_store}`. Where one of them is answered no, or cannot be answered,
 leave the unit disabled and bind by hand behind each reboot, by steps 1 and 2 and the bind over the record
 that the item on `AlreadyBound` in step 3's Deviation states. Where that answer comes behind
@@ -3350,6 +3354,12 @@ the enablement the install recorded and run `systemctl daemon-reload`: a unit th
    then allow no bind by hand in that boot: the other owner stays unbound, also where the client is its own.
    The answer is yes where no other owner's directory stands on `{bind_host}`, or where each such unit is
    disabled.
+5. While the unit is enabled, the deployment holds the instance type of `{bind_host}` fixed, and it disables
+   the unit ahead of a change of the type. Behind a change, and ahead of a bind on the new type, a person
+   reads the PCI pair of the volume's controller (the Entry conditions' read), what `/sys/class/iommu` lists
+   beside the module option (step 1's second block), the free huge pages, the number of processors, whether
+   `/dev/vmclock0` stands, and the roles and the disks that the zone's directory file states for the host. A
+   deployment that cannot state this leaves the unit disabled.
 
 **The install.** As root on `{bind_host}`, under `{oncall}`, on a host whose state directory stands on storage
 that a reboot keeps, outside `/run` and `/var/run`, and holds the record of a bind that an operator made, by
@@ -3702,7 +3712,7 @@ devices on their kernel drivers, and a hosted client that starts there bars the 
 boot (Entry conditions). Start each of them by hand behind a bind whose read-back has passed, and return a
 unit to the enablement the install recorded only where the deployment holds it behind that bind by other means.
 
-Keep in `{evidence_store}`: the four conditions' answers, the unit, the drop-in and the file as installed, the
+Keep in `{evidence_store}`: the five conditions' answers, the unit, the drop-in and the file as installed, the
 list of `{namespace_units}` with each unit file as changed, the read-back's output, the tests of the
 monitoring's reports, and behind each boot that this section is opened for, the unit's state and its journal.
 
