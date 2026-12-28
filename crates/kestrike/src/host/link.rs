@@ -22,8 +22,7 @@
 //!
 //! Invariants:
 //!
-//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. [`decode`] accepts exactly the
-//!   encodings [`encode`] and [`encode_status`] write, so a decoded message re-encodes to the bytes it came from. A
+//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. A
 //!   short, long or wrong-version encoding, an unknown kind or label byte and a field outside its type each return
 //!   a typed [`LinkError`].
 //! - BOUNDED: every message has a fixed length or a length bounded by [`REQUEST_MAX`]. The inbox holds at most

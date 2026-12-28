@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 112 |
+| Revision | 117 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -954,7 +954,8 @@ What the read does not see:
   exit 0: exit 0 with the skip's line of this step's Rollback, or with the `nothing to release` line, goes
   where that item sends every other end of its release.
   Status `75`: a bind was refused ahead of every record and driver write, by
-  `Lock(Kind(WouldBlock))` or by an `instance metadata:` line of a service out of reach, and the same command
+  `Lock(Kind(WouldBlock))`, by `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` or by an
+  `instance metadata:` line of a service out of reach, and the same command
   may pass later. A bind with `--earlier-boot`, which this step's command is in the item on `AlreadyBound`
   alone, ends at `75` behind
   `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`
@@ -2147,7 +2148,10 @@ What the read does not see:
       where it prints its Expected invariant, escalate to `{escalation_owner}` with both outputs.
     - `kestrike-bind: Request`, with the cause that the command gives more than 65535 `--peer` addresses: give the
       peers as the operator file gives them; where those number more than 65535, drop no peer, and escalate to
-      `{escalation_owner}` with the output.
+      `{escalation_owner}` with the output. With the cause that `--peer` addresses name no single station, each
+      being the unspecified address, a loopback address, a multicast address or the limited broadcast address:
+      give the peers as the operator file gives them; where the file gives an address the cause names, drop no
+      peer and change none, and escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: Mappings(Io(...))` whose error is of kind `NotFound`, printed as `Kind(NotFound)` or with
       `kind: NotFound` among its words, with the cause that an `--other-state-dir` names no directory, and
       `kestrike-bind: Mappings(Format("state directory"))`, with the cause that one names an entry that is no
@@ -3135,7 +3139,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   process, which returns no exit status. A refused attach whose rollback left the controller attached parks
   the process as well. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 4's rule for a killed owner: no release, no new bind, and an escalation to
-  `{escalation_owner}`.
+  `{escalation_owner}`. A soak that ends so with commands open leaves the volume's controller enabled, and nothing
+  stops those commands until a later start's connect disables it. On a host without an IOMMU they go on over the
+  memory that the soak held, which the kernel gives to other processes: an open read overwrites that memory, and an
+  open write puts its bytes on the volume. Device runs on one such host showed both. Start no other program on the
+  host, and ask in the escalation for a restart of the host ahead of any other use of it.
 - The verdict's reach: the device acceptance mode judges S1 and S2, and neither S3, whose line prints
   `reservations=`, nor S4, which holds no reading at attach. Its
   own attach has checked bit 0 of CTRATT, and the reservation share for two registrants. An inspection passes
@@ -3494,9 +3502,10 @@ is stopped stays down.
    `systemd-analyze verify /usr/local/lib/systemd/system/kestrike-bind.service`, which prints no line that names
    `kestrike-bind.service`, then `systemctl enable kestrike-bind.service`. Start the unit in no way in the boot
    of its install: the record there is of this boot, and a start refuses it.
-6. Have the deployment's monitoring report to `{oncall}` each boot of `{bind_host}` in which this unit has not
-   reached `ActiveState=active` once its starts are spent, a unit that a failed mount left `inactive` among
-   them, and each boot in which a run of this unit was killed, ended with no line of the tool, or printed a
+6. Have the deployment's monitoring report to `{oncall}` each boot of `{bind_host}` in which this unit makes no
+   further start and has not reached `ActiveState=active`: it reads `failed`, behind its first run as behind its
+   fourth, or `inactive` with no job of the unit listed, as a unit that a failed mount left, and each boot in
+   which a run of this unit was killed, ended with no line of the tool, or printed a
    refusal that reads `Unrestored` or `Identity(OpenFile(..))` or holds `; device now`, whatever the unit's state
    reads then: such a run wants a person also behind a later run that exited 0 (What each end means). Keep one
    test of each report in `{evidence_store}`. The unit sends nothing off the host by
@@ -3549,7 +3558,8 @@ route:
   on a run that passed the unit's 1,800 seconds, and a reading other than `Result=exit-code` beside
   `ExecMainStatus=75` by the rule above on a run that ended with no line of the tool. Exit 75 is the tool's
   status for a refusal that the same
-  command may pass later: `Lock(Kind(WouldBlock))`, where another holder has a lock the tool takes,
+  command may pass later: `Lock(Kind(WouldBlock))` or
+  `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`, where another holder has a lock the tool takes,
   `instance metadata: <error>`, where the service gave the token request no answer, and, at this unit's bind
   with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`
   and `processes-listing`. A volume that
@@ -3585,7 +3595,11 @@ route:
   start nothing and escalate to `{escalation_owner}` with the journal.
 - A journal line `start operation timed out. Terminating.`: a run passed the unit's 1,800 seconds, the service
   manager sent it `SIGTERM`, which the tool ignores, and killed it 90 seconds later where it still ran
-  (`TimeoutStopSec=90`). The unit then starts again as behind a run that exited 75. A killed run leaves one of two
+  (`TimeoutStopSec=90`). Behind a killed run the unit starts again, inside its four starts, as behind a run that
+  exited 75, and so it does behind a run that exited 75 by itself inside those 90 seconds. A run that ended by
+  itself inside those 90 seconds at exit 1, 2 or 126 takes no further start (`RestartPreventExitStatus=1 2 126`):
+  the unit reads `failed`, the item below on a run that exited 1 routes it by its refusal line, and the items
+  above on 2 and on 126 give those two ends their remedy. That end is read from the unit's directives, and no run of it is recorded below. A killed run leaves one of two
   records, and the next start shows which. The record of the earlier boot stands where the kill came ahead of
   the run's own record, or behind the write that put the earlier boot's record in its place: the next start
   binds over it. A record of this boot stands where the kill came between the two, and each later start refuses
@@ -3654,10 +3668,19 @@ route:
     `--earlier-boot` where its volume or ENI stands at another address, the same release with `--volume`
     and `--detached` where its own volume was detached and the controller's address is empty, and
     otherwise `{escalation_owner}`, who rules on a reboot of the instance.
+    Where a controller of the recorded PCI IDs with another serial stands on `nvme` at the address,
+    `{escalation_owner}` has a second act: the other owner's release clears its record, the refused
+    release then passes, and the other owner's next bind is step 3's.
+    A record of an earlier boot refuses no release for a device that it names by the release's own
+    serial or ENI ID: where
+    two directories name one device and one of the two records is of the running boot, that owner's
+    release comes first, and the clear of the other record or its owner's bind with `--earlier-boot`
+    follows it.
     A release that clears a record of an earlier boot passes every other record of an earlier boot,
     so where two such records name one device `{escalation_owner}` can order the clear of one of them.
-    Such a release is compared by serial and ENI ID with a record of the running boot: one that names
-    its address for another device refuses no clear, and the
+    A record of the running boot refuses such a release only where it names the release's own serial
+    or ENI ID at the release's own address: one that names its address for another device refuses no
+    clear, and the
     clear's own check keeps the record while a function on `vfio-pci` stands at that address.
     So the record of a disk that is gone is cleared ahead of the other owner's bind at its address, or
     behind that owner's next planned release, and no serving owner is stopped for it. Keep every
@@ -3688,6 +3711,13 @@ route:
     bind: it waits for the address to stand free.
   - `identity: in-use device=<name>`: a process held the namespace, and the run wrote no driver attribute.
     Step 3's Deviation states the line, and step 2's read, by an operator, names the holder.
+  - `Request`: the cause line names the `--peer` addresses of `KESTRIKE_BIND_ENI` that name no single station,
+    each being the unspecified address, a loopback address, a multicast address or the limited broadcast
+    address, or it gives their count where they number more than 65535. The run left the record of the
+    earlier boot and the devices as they stood. Correct the `--peer` values of `KESTRIKE_BIND_ENI` in
+    `/etc/kestrike/bind.env` to the ones the operator file gives, and start the unit by hand as below. Where
+    the operator file itself gives an address the cause names, or more than 65535 peers, drop no peer and
+    change none, and escalate to `{escalation_owner}` with the journal.
   - Any other refusal line: step 3's Deviation states it for a volume of kind `ebs`, and `kestrike-bind --help`
     for each kind. Where that item's act is to run step 2 and step 3 again, the act here is step 2's read and a
     start of the unit by hand.
@@ -4579,9 +4609,10 @@ statements, and what does not:
   first owner's record of the earlier boot named and released it with that directory listed, each at exit
   0 with the first owner's record as it was, and the first owner then bound over its record at another
   address. No run on a host shows a release that the address of such a record refuses, a release that
-  passes such a record with its device back on its kernel driver, a clear beside a record of the running
+  passes such a record with its device back on its kernel driver, a release beside an earlier record
+  of its own device, a clear beside a record of the running
   boot, a swap that a stop with a start made under this build, an ENI or a
-  record of another instance; cases of `bind/attachment_change_tests.rs` hold the first three on the
+  record of another instance; cases of `bind/attachment_change_tests.rs` hold the first four on the
   bind module's fixture. In that
   day's runs each of 20 attaches to the running instance took the first free of two addresses, whatever
   its device name: 14 took `0000:23:00.0` with no other spare volume attached, and

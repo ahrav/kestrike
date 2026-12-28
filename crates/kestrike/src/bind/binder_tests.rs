@@ -2051,7 +2051,7 @@ const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
 
 /// The bind runbook's text with each run of whitespace as one space, so a
 /// quoted diagnostic matches across the runbook's line breaks.
-fn runbook_words() -> String {
+pub(super) fn runbook_words() -> String {
     let runbook = Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
     let text = fs::read_to_string(&runbook)
         .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
@@ -4009,12 +4009,14 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
             .map(io::Error::raw_os_error),
         Some(Some(libc::ENOTDIR))
     );
-    let mount = root.join("proc");
-    let inside = mount.join("state");
+    let inside = Path::new("/proc/self/cwd");
     let trusted = super::binder::Trusted::read(owner).unwrap();
-    let walked = trusted.canonical_outside_proc(&inside, std::slice::from_ref(&mount));
-    let refusal = walked.expect_err("the walk refuses an entry below a proc mount");
-    assert_eq!((refusal.path, refusal.fault), (inside, PathFault::Proc));
+    let walked = trusted.canonical_outside_proc(inside);
+    let refusal = walked.expect_err("the walk refuses an entry below /proc");
+    assert_eq!(
+        (refusal.path.as_path(), refusal.fault),
+        (inside, PathFault::Proc)
+    );
     let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
     assert_eq!(
         shown,
@@ -4102,7 +4104,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(&state, owner),
             super::binder::private_canonical(&state, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&state, owner, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(&state, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
         )
     };
@@ -4145,7 +4147,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(slash, rooted),
             super::binder::private_canonical(slash, rooted).map(drop),
-            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(slash, rooted).map(drop),
             prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
         ),
         (Ok(()), Ok(()), Ok(()), Ok(())),
@@ -4214,7 +4216,7 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
         let judged = (
             private_state_dir(&base, owner),
             super::binder::private_canonical(&base, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(&base, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| {
                 (
                     error.kind(),
@@ -7765,6 +7767,12 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
     let locked = (kind(binder.release_found(&[]).0), entries());
+    let holder = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let beside = binder.release_found(&[]).0;
+    drop(holder);
+    let mut away = new_binder(&fixture);
+    away.state_dir = fixture.state_dir().join("away");
+    let unopened = away.release_found(&[]).0;
     let record = mappings_path(&fixture.state_dir());
     symlink(fixture.state_dir().join("absent"), &record).unwrap();
     let over_a_link = binder.release_found(&[]).0;
@@ -7790,6 +7798,14 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     assert!(
         matches!(over_a_link, Err(BindError::Mappings(_))),
         "a link at the record's name is a refusal of the read: {over_a_link:?}"
+    );
+    assert!(
+        matches!(&beside, Err(BindError::Lock(held)) if held.kind() == io::ErrorKind::WouldBlock),
+        "release_found beside a held lock in a directory with no record: {beside:?}"
+    );
+    assert!(
+        matches!(&unopened, Err(BindError::Lock(lost)) if lost.kind() == io::ErrorKind::NotFound),
+        "release_found of a state directory that does not stand: {unopened:?}"
     );
 }
 
@@ -8594,9 +8610,9 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
         Ended::OtherOwner(
             BDF.to_owned(),
             other.state_dir.clone(),
-            OtherRecord::Bound { at: BDF.to_owned() }
+            OtherRecord::Running
         ),
-        "the other owner's record names the controller"
+        "the other owner's record names the controller at its address"
     );
     assert_eq!(
         ended(binder.release_kept(&[]).0),
@@ -8713,11 +8729,9 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
         Ended::OtherOwner(
             ENI_BDF.to_owned(),
             peer.state_dir.clone(),
-            OtherRecord::Bound {
-                at: ENI_BDF.to_owned()
-            }
+            OtherRecord::Running
         ),
-        "the peer's record of the running boot names the ENI's ID"
+        "the peer's record of the running boot names the ENI at its address"
     );
     assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
@@ -8729,6 +8743,12 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
         "the peer's record of the earlier boot names the ENI's ID"
     );
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    let bound = bind_beside(&owner, (false, true), &beside);
+    assert!(
+        matches!(&bound, Err(BindError::OtherOwner { bdf, record: OtherRecord::Named { at, .. }, .. })
+            if bdf == ENI_BDF && at == ENI_BDF),
+        "a bind of the ENI that the peer's record of the earlier boot names: {bound:?}"
+    );
     put_back(&owner, &record);
     let unformed: fn(&mut Mappings) = |record| record.boot = "an-earlier-boot".to_owned();
     let elsewhere: fn(&mut Mappings) = |record| {
