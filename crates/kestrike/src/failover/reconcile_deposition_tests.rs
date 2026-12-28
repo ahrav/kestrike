@@ -1949,7 +1949,131 @@ fn a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fre
         let listings = listings.map(|(at, instances)| Listing { at, instances });
         let newest = || Ok(rows_at(2).to_vec());
         let released = steps.release_attach(
-            &gate, &record, &ended, &listings, SETTLE, &rows, stated, newest,
+            &gate,
+            &record,
+            record.standby,
+            &ended,
+            &listings,
+            SETTLE,
+            &rows,
+            stated,
+            newest,
+        );
+        assert_eq!(released, expected, "{what}");
+        let held = volume_now(&store);
+        assert_eq!(held == before, expected.is_err(), "{what}");
+        assert_eq!(held.fenced_beside(c).is_ok(), expected.is_ok(), "{what}");
+    }
+}
+
+#[test]
+fn a_gone_mark_the_fence_waits_for_follows_a_newest_listing_that_shows_the_standby_s_bound_instance()
+ {
+    let (owner, b, c) = (shard_record().owner, b_host(), c_host());
+    let gate = StandbyGate::qualified();
+    let shows_c = shown();
+    let stale = Err(ReconcileError::Stale);
+    let (named, other) = (Some(c), Some(d_host()));
+    type Roles = (Option<Host>, Option<Host>);
+    type Case<'a> = (
+        &'a str,
+        bool,
+        &'a [String],
+        Roles,
+        Result<(), ReconcileError>,
+    );
+    let cases: [Case<'_>; 7] = [
+        (
+            "the newest listing shows the standby",
+            true,
+            &shows_c,
+            (named, named),
+            Ok(()),
+        ),
+        (
+            "the newest listing omits the standby",
+            true,
+            &[],
+            (named, named),
+            stale,
+        ),
+        (
+            "the standby's live entry binds none",
+            false,
+            &[],
+            (named, named),
+            Ok(()),
+        ),
+        (
+            "the caller awaits no standby and the newest listing omits it",
+            true,
+            &[],
+            (named, None),
+            Ok(()),
+        ),
+        (
+            "the stored record names another standby than the caller's",
+            true,
+            &[],
+            (other, other),
+            stale,
+        ),
+        (
+            "the caller awaits none of a record that names another standby than the stored one",
+            true,
+            &[],
+            (other, None),
+            stale,
+        ),
+        (
+            "the caller awaits a host that its record does not name",
+            true,
+            &[],
+            (named, other),
+            Err(ReconcileError::Conflict),
+        ),
+    ];
+    for (what, bound, newest, (surveyed, awaited), expected) in cases {
+        let store = world_with_b();
+        rewrite_volume(&store, |volume| {
+            for entry in &mut volume.events {
+                if entry.host != c {
+                    let ended = Some(instance_of(entry.host));
+                    (entry.kind, entry.instance) = (EventKind::Ended, ended);
+                }
+            }
+        });
+        let mut steps = steps(&store);
+        let witness = witness_of(&mut steps, &store, owner).unwrap();
+        let settled = [(15, &shows_c[..]), (20, &shows_c[..])];
+        let wrote = mark(&mut steps, &witness, settled, SETTLE);
+        assert_eq!(wrote, Ok(()), "{what}: the owner's mark");
+        rewrite_volume(&store, |volume| {
+            volume.pairs.retain(|pair| pair.host != b);
+            let seq = volume.live(c).expect("the standby's live entry");
+            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = bound.then(|| instance_of(c));
+        });
+        let record = shard_now(&store);
+        let ended = steps.detachable(Zone(1), &record, record.active, b, &[], &[]);
+        let ended = ended.unwrap();
+        let before = volume_now(&store);
+        let listings = [15, 20].map(|at| Listing { at, instances: &[] });
+        let listed = || Ok(newest.to_vec());
+        let surveyed = ShardRecord {
+            standby: surveyed,
+            ..record
+        };
+        let released = steps.release_attach(
+            &gate,
+            &surveyed,
+            awaited,
+            &ended,
+            &listings,
+            SETTLE,
+            &[],
+            &[],
+            listed,
         );
         assert_eq!(released, expected, "{what}");
         let held = volume_now(&store);
@@ -3483,6 +3607,7 @@ fn a_last_write_reads_its_record_and_then_its_newest_listing_and_writes_behind_a
                 steps.release_attach(
                     &gate,
                     &record,
+                    record.standby,
                     &witness,
                     &listings,
                     SETTLE,

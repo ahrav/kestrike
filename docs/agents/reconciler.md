@@ -3728,11 +3728,8 @@ read every shard can print a `store:` line.
   whose `stage`, `step` and `kind` read as at a start
   ([Name service and network path](#name-service-and-network-path)); a
   reply that carries an error code is a complete reply and adds no such
-  words. A tick whose store client counted such a call beside no failed
-  store read prints
-  `tick <n>: store calls that ended before a complete reply: <count>; the first: Fault { ... }`
-  in the line's place; the service of this build prints that second form
-  in no run, since each call it loses fails a store read of the same tick.
+  words. Each call the service loses fails a store read of the same tick,
+  so a lost call is named on that line and on no other.
   The tick's duration gives one bound: a tick shorter than one
   second for each read the line counts rules out that every counted read
   ran to its deadline. A longer tick shows neither a silent store nor a
