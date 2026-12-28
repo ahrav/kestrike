@@ -494,7 +494,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// Loads each row's text through `load` from a private file and requires the row's refusal, a refusal that holds
-/// none of the row's planted text, and a directory that holds the file alone, as written.
+/// none of the row's planted text in its `Debug` form or in its sentence, and a directory that holds the file
+/// alone, as written.
 fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
     let scratch = Scratch::new("owner-config");
     for row in rows() {
@@ -507,7 +508,7 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
             row.name,
             row.error
         );
-        let shown = format!("{loaded:?}");
+        let shown = format!("{loaded:?} {}", row.error);
         assert!(
             row.planted.is_empty() || !shown.contains(row.planted),
             "{}: {shown} holds the file's text {:?}",
@@ -522,6 +523,152 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
 #[test]
 fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
     refuses_each_row(Config::load);
+}
+
+/// WORDS-FOR-AN-OPERATOR: each refusal's sentence, written out here apart from the loader's words. A sentence
+/// that printed the variant's name, a line counted from 0 or a key's place in the table fails its row. The
+/// rows of a number hold what the sentence says the key takes to the loader's read of it: the largest number
+/// the sentence names passes the key's type, and the number above it is refused with that sentence.
+#[test]
+fn each_refusal_is_a_sentence_of_its_line_or_its_key_and_of_what_the_key_takes() {
+    let said = |text: String| {
+        parse(&text)
+            .map(drop)
+            .map_err(|refusal| refusal.to_string())
+    };
+    let refused = |sentence: &str| Err(sentence.to_owned());
+    let outside = |key: &str, takes: &str| {
+        Err(format!(
+            "the value of {key} is outside what the key takes: {takes}"
+        ))
+    };
+    let rows = [
+        (
+            and("colorblue"),
+            refused(
+                "line 26 holds no `=`: each line reads <key>=<value>, and no line of another form is passed \
+                 over, one that opens with `#` and an empty one among them",
+            ),
+        ),
+        (
+            and("port =4001"),
+            refused(
+                "line 26 names a key outside the format: a key is every byte of its line ahead of the \
+                 leftmost `=`, a space among them",
+            ),
+        ),
+        (and("port=4001"), refused("port has two lines")),
+        (without("port"), refused("port has no line")),
+        (
+            and("client.3=13@10.0.0.13:4100"),
+            refused(
+                "client.2 has no line: the clients are client.0 and each next number, with no gap",
+            ),
+        ),
+        (
+            and("client.862=13@10.0.0.13:4100"),
+            refused("client.862 is past client.861, the last client a configuration names"),
+        ),
+        (
+            with("format", "2"),
+            refused("the first line names another format than the one this build reads, format=1"),
+        ),
+        (
+            String::new(),
+            refused("the first line is not the format line, format=1"),
+        ),
+        (
+            and("volume_iops=16000"),
+            refused(
+                "of volume_iops, volume_bytes_per_sec the file states one: a file states both rates of the \
+                 volume or neither",
+            ),
+        ),
+        (with("no_iommu", "true"), outside("no_iommu", "0 or 1")),
+        (
+            with("put", "11,12"),
+            outside(
+                "put",
+                "the principals granted PUT, each a number from 0 to 4294967295, with `;` between two, or no \
+                 byte for none",
+            ),
+        ),
+        (
+            with("client.0", "11@10.0.0.11"),
+            outside(
+                "client.0",
+                "<principal>@<IPv4 address>:<port>, as 7@192.0.2.1:4100",
+            ),
+        ),
+        (
+            with("state", "/run/kestrike/owner-1"),
+            outside(
+                "state",
+                "an absolute path with no `..` component, outside /run and /var/run",
+            ),
+        ),
+        (
+            with("keys", "owner-1.keys"),
+            outside("keys", "an absolute path"),
+        ),
+        (
+            with("attachment", "attach-1"),
+            outside("attachment", "an instance ID, as i-0123456789abcdef0"),
+        ),
+        (with("port", "65535"), Ok(())),
+        (
+            with("port", "65536"),
+            outside("port", "a number from 0 to 65535"),
+        ),
+        (with("endpoint", "4294967295"), Ok(())),
+        (
+            with("endpoint", "4294967296"),
+            outside("endpoint", "a number from 0 to 4294967295"),
+        ),
+        // The type takes the number, and the constructor behind it refuses the registrants past 65,535.
+        (
+            with("registrant_max", "4294967295"),
+            refused(
+                "the values of registrant_max, report_deadline_us, preempt_deadline_us are refused by the \
+                 reservation limits: Registrants",
+            ),
+        ),
+        (
+            with("registrant_max", "4294967296"),
+            outside("registrant_max", "a number from 0 to 4294967295"),
+        ),
+        (with("keys_max", "18446744073709551615"), Ok(())),
+        (
+            with("keys_max", "18446744073709551616"),
+            outside("keys_max", "a number from 0 to 18446744073709551615"),
+        ),
+        (
+            and("volume_iops=1\nvolume_bytes_per_sec=18446744073709551615"),
+            Ok(()),
+        ),
+        (
+            and("volume_iops=0\nvolume_bytes_per_sec=1"),
+            outside("volume_iops", "a number from 1 to 18446744073709551615"),
+        ),
+    ];
+    for (text, sentence) in rows {
+        assert_eq!(said(text.clone()), sentence, "{text}");
+    }
+    let file = |refusal: FileError| ConfigError::File(refusal).to_string();
+    assert_eq!(file(FileError::Relative), "the file's path is not absolute");
+    assert_eq!(
+        file(FileError::Above(PathBuf::from("/srv/open"))),
+        "the file's directory is refused at /srv/open: a path that another user than root and this one can write \
+         or retarget, that cannot be read, or that stands on a file system type the rule does not take"
+    );
+    assert_eq!(
+        file(FileError::Mode),
+        "the file's mode grants access to its group or to others, which a mode of 0600 does not"
+    );
+    assert_eq!(
+        file(FileError::Size),
+        "the file holds more than 65536 bytes"
+    );
 }
 
 /// Control for `each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing`. The planted loader

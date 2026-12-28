@@ -20,9 +20,13 @@
 //! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, are
 //!   absent together or present together, each a count above zero. An absent pair is read as no statement,
 //!   never as a rate, and one key without the other is refused by both keys.
+//! - WORDS-FOR-AN-OPERATOR: the `Display` form of a [`ConfigError`] is the sentence a program prints to its
+//!   operator. It names the line by its number or the key by its spelling, and for a value outside its type what
+//!   the key takes, and under NAMED-NOT-QUOTED it holds no text of the file.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -97,6 +101,38 @@ pub enum FileError {
     Size,
     /// The read failed, or returned fewer bytes than the opened file held or more than [`FILE_BYTES`].
     Read,
+}
+
+impl fmt::Display for FileError {
+    /// The file rule's refusal as WORDS-FOR-AN-OPERATOR states it. The words say `the file`: the rule reads a
+    /// configuration file and a principal key file alike.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Relative => f.write_str("the file's path is not absolute"),
+            Self::Above(path) => write!(
+                f,
+                "the file's directory is refused at {}: a path that another user than root and this one can \
+                 write or retarget, that cannot be read, or that stands on a file system type the rule does not \
+                 take",
+                path.display()
+            ),
+            Self::Link => f.write_str("the file's path ends in a symbolic link, which no load follows"),
+            Self::Open => f.write_str(
+                "the file cannot be opened, as one that is absent, one this user may not read and one under \
+                 another holder's lease cannot",
+            ),
+            Self::Kind => f.write_str("the file's path names no regular file"),
+            Self::Owner => f.write_str(
+                "the file belongs to neither root nor this user, or this user cannot be read or told from one \
+                 its user namespace leaves unmapped",
+            ),
+            Self::Mode => f.write_str(
+                "the file's mode grants access to its group or to others, which a mode of 0600 does not",
+            ),
+            Self::Size => write!(f, "the file holds more than {FILE_BYTES} bytes"),
+            Self::Read => f.write_str("the read of the file failed or gave another length than the file's"),
+        }
+    }
 }
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
@@ -273,6 +309,113 @@ pub enum ConfigError {
     Periods(&'static [Key], PeriodRefusal),
     /// The file states one of these two rates of the volume without the other.
     Rates([Key; 2]),
+}
+
+impl fmt::Display for Key {
+    /// The key as a line of the file spells it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(field) => f.write_str(field),
+            Self::Client(peer) => write!(f, "client.{peer}"),
+        }
+    }
+}
+
+/// What a value of `key` is, for the sentence of a [`ConfigError::Value`]: the type [`Config::parse`] reads the
+/// key's value into, and no rule a constructor holds that value to behind it.
+fn takes(key: Key) -> &'static str {
+    match key {
+        Key::Client(_) => "<principal>@<IPv4 address>:<port>, as 7@192.0.2.1:4100",
+        Key::Field("format") => FORMAT,
+        Key::Field("state") => "an absolute path with no `..` component, outside /run and /var/run",
+        Key::Field("keys" | "hugepages") => "an absolute path",
+        Key::Field("port") => "a number from 0 to 65535",
+        Key::Field("endpoint" | "registrant_max" | "retry_max") => "a number from 0 to 4294967295",
+        Key::Field("put") => {
+            "the principals granted PUT, each a number from 0 to 4294967295, with `;` between two, or no byte \
+             for none"
+        }
+        Key::Field("no_iommu") => "0 or 1",
+        Key::Field("attachment") => "an instance ID, as i-0123456789abcdef0",
+        Key::Field("volume_iops" | "volume_bytes_per_sec") => {
+            "a number from 1 to 18446744073709551615"
+        }
+        Key::Field(_) => "a number from 0 to 18446744073709551615",
+    }
+}
+
+/// `keys` as a sentence lists them.
+fn listed(keys: &[Key]) -> String {
+    let keys: Vec<String> = keys.iter().map(Key::to_string).collect();
+    keys.join(", ")
+}
+
+impl fmt::Display for ConfigError {
+    /// The refusal as WORDS-FOR-AN-OPERATOR states it. A constructor's refusal stands behind the keys the
+    /// loader handed that constructor, as the constructor returned it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(refusal) => write!(f, "{refusal}"),
+            Self::Format => write!(
+                f,
+                "the first line names another format than the one this build reads, format={FORMAT}"
+            ),
+            Self::Line(at) => write!(
+                f,
+                "line {at} holds no `=`: each line reads <key>=<value>, and no line of another form is passed \
+                 over, one that opens with `#` and an empty one among them"
+            ),
+            Self::Unknown(at) => write!(
+                f,
+                "line {at} names a key outside the format: a key is every byte of its line ahead of the leftmost \
+                 `=`, a space among them"
+            ),
+            Self::Clients(key) => write!(
+                f,
+                "{key} is past client.{}, the last client a configuration names",
+                CLIENTS_MAX - 1
+            ),
+            Self::Repeated(key) => write!(f, "{key} has two lines"),
+            Self::Missing(Key::Field("format")) => {
+                write!(f, "the first line is not the format line, format={FORMAT}")
+            }
+            Self::Missing(key @ Key::Client(_)) => write!(
+                f,
+                "{key} has no line: the clients are client.0 and each next number, with no gap"
+            ),
+            Self::Missing(key) => write!(f, "{key} has no line"),
+            Self::Value(key) => write!(
+                f,
+                "the value of {key} is outside what the key takes: {}",
+                takes(*key)
+            ),
+            Self::Limits(keys, refusal) => write!(
+                f,
+                "the values of {} are refused by the reservation limits: {refusal:?}",
+                listed(keys)
+            ),
+            Self::Bounds(keys, refusal) => write!(
+                f,
+                "the values of {} are refused by the bounds: {refusal:?}",
+                listed(keys)
+            ),
+            Self::Disagree(keys) => write!(
+                f,
+                "the reservation limits and the bounds disagree on one of {}",
+                listed(keys)
+            ),
+            Self::Periods(keys, refusal) => write!(
+                f,
+                "the values of {} are refused by the periods: {refusal:?}",
+                listed(keys)
+            ),
+            Self::Rates(keys) => write!(
+                f,
+                "of {} the file states one: a file states both rates of the volume or neither",
+                listed(keys)
+            ),
+        }
+    }
 }
 
 /// One client of the owner: its principal, its address and its base port.
