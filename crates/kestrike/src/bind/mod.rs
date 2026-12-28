@@ -566,7 +566,7 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use lock::swept_name;
 pub use lock::{
     DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,

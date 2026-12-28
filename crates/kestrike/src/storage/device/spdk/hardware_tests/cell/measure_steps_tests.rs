@@ -4524,6 +4524,94 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     assert!(dangling.is_symlink() && !state.join("cell-release/unmade").exists());
 }
 
+/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the input check, under the manifest's variable and in the check's standing words, and stands with its inode, its bytes and its one link. The file is one the sweep takes: of the case's own user, with one link, mode 0600 and no byte, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The case takes the measure's order: the check, and behind a check that passed alone the admission over the same inputs, with a probe that reads no device. A check that read the list of `owned` alone would pass the manifest, and the admission's lock would unlink it; so would a check that handed the binder's rule the name behind the strip of its staging suffix. The other side: a file of the same making at `notes.tmp`, at a refused record's name with 63 digits and at `authority.TMP`, none of which the sweep takes, passes the check. The premise, in a fixture of its own in which no check runs: the admission removes a file of the same making at each of the three names. Under the start form the check holds none of the three and the acquisition sweeps nothing, so the file stands there behind a check that passed.
+#[test]
+fn an_input_at_a_swept_staging_name_is_refused_ahead_of_the_owner_lock_and_stands_unchanged() {
+    let digest = "0123456789abcdef".repeat(4);
+    let taken = [
+        "authority.tmp".to_owned(),
+        format!("authority-refused-{digest}.tmp"),
+        format!("authority-unconfirmed-{digest}.tmp"),
+    ];
+    let staged = |scratch: &Scratch, name: &str| {
+        let state = scratch.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+        let file = state.join(name);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let eligible = meta.is_file() && meta.uid() == owner(&state) && meta.nlink() == 1;
+        assert!(
+            eligible && meta.len() == 0,
+            "premise: a file the sweep takes"
+        );
+        (state, file)
+    };
+    let admission = |inputs: &Inputs| {
+        // `_quiet` keeps a spawn of another case from holding the owner lock's file across this acquisition.
+        let _quiet = super::binding::spawn_quiet();
+        let user = owner(&inputs.state);
+        freed(|| admit(&inputs.base(), user, |_| Ok(device(inputs, Binding::Bind)))).map(drop)
+    };
+    let ordered = |scratch: &Scratch, name: &str| {
+        let (state, file) = staged(scratch, name);
+        let stood = (
+            std::fs::metadata(&file).unwrap().ino(),
+            std::fs::read(&file).unwrap(),
+        );
+        std::fs::write(state.join("workload.json"), super::measure_tests::WORKLOAD).unwrap();
+        let shell = scratch.path().join("sh");
+        std::fs::copy("/bin/sh", &shell).unwrap();
+        let mut given = super::measure_tests::variables(&state);
+        for (variable, path) in [("WC_MANIFEST", &file), ("TOOLS", &shell)] {
+            let path = path.to_str().unwrap().to_owned();
+            given.insert(format!("KESTRIKE_CELL_{variable}"), path);
+        }
+        let var =
+            |name: &str| -> Option<std::ffi::OsString> { given.get(name).cloned().map(Into::into) };
+        let refused = on_low_cpus(|| cell_checked(&var).err());
+        if refused.is_none() {
+            let _ = admission(&Inputs::read(&var).unwrap());
+        }
+        (refused, file, stood)
+    };
+    for name in &taken {
+        let scratch = Scratch::new();
+        let (refused, file, stood) = ordered(&scratch, name);
+        let named = Cell::new(None);
+        super::binding::head_form! {
+            named.set(kept("WC_MANIFEST", &file));
+        }
+        assert_eq!(refused, named.into_inner(), "{name}");
+        let stands = std::fs::symlink_metadata(&file).map(|meta| (meta.ino(), meta.nlink()));
+        let stands = stands.map_err(|error| error.kind());
+        assert_eq!(
+            stands,
+            Ok((stood.0, 1)),
+            "{name}: the entry and its one name"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), stood.1, "{name}: its bytes");
+    }
+    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
+    for name in ["notes.tmp", short.as_str(), "authority.TMP"] {
+        let scratch = Scratch::new();
+        let (refused, _, _) = ordered(&scratch, name);
+        assert_eq!(refused, None, "{name}: a free name");
+    }
+    super::binding::head_form! {
+        for name in &taken {
+            let scratch = Scratch::new();
+            let (state, file) = staged(&scratch, name);
+            let admitted = admission(&inputs(&state));
+            assert_eq!(admitted, Ok(()), "premise: {name}: the admission");
+            let gone = std::fs::symlink_metadata(&file).map(drop);
+            let gone = gone.map_err(|error| error.kind());
+            assert_eq!(gone, Err(io::ErrorKind::NotFound), "premise: {name}");
+        }
+    }
+}
+
 #[test]
 fn a_failed_sweep_of_an_earlier_run_s_files_refuses_the_run_with_and_without_a_left_identity() {
     let scratch = Scratch::new();

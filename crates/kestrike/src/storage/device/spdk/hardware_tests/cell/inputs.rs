@@ -94,6 +94,10 @@ The comparison is by bytes: on a state directory that folds case, a kept name sp
 check and is the operator's to keep out as well. A kept name's staging suffix .tmp is read as the build's
 record writer reads a staging name: in any ASCII case, past bytes outside ASCII and ahead of trailing periods
 in a build of the later tree, and as the literal .tmp in the start form, whose writer stages at that name alone.
+A staging name at which the acquisition of the owner lock removes a file is a kept name as well, compared byte
+for byte as it is spelled: mappings.tmp, authority.tmp, and authority-refused- or authority-unconfirmed- with 64
+lowercase hexadecimal digits and .tmp. The start form holds none by that rule, since its acquisition removes no
+file at one; mappings.tmp stays a kept name in it, as the staging name of mappings.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,

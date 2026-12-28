@@ -52,7 +52,7 @@ fn stepped(hook: &'static std::thread::LocalKey<RefCell<Option<Step>>>, name: &O
     });
 }
 
-/// Whether the state directory keeps an entry of the name `name`: a name that starts as this module's records do, compared byte for byte, a name that the cell's `owned` rule reserves with the tree below it, or a staging name at which the acquisition of the owner lock sweeps a file, by the binder's own rule, `swept_name`: `authority.tmp`, and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`, beside `mappings.tmp`, which `owned` reserves as well. The predicate reads the name and no file.
+/// Whether the state directory keeps an entry of the name `name`: a name that starts as this module's records do, compared byte for byte, a name that the cell's `owned` rule reserves with the tree below it, or a staging name at which the acquisition of the owner lock sweeps a file, by the binder's own rule, `swept_name`: `mappings.tmp`, `authority.tmp`, and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`. The cell's `owned` rule reserves each of those staging names as well: it asks the same rule of the binder for a path's first name, as that name is spelled. The predicate reads the name and no file.
 fn kept_name(name: &OsStr) -> bool {
     let bytes = name.as_encoded_bytes();
     bytes.starts_with(record::PREFIX.as_bytes())

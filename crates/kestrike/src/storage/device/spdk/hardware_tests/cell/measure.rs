@@ -2871,7 +2871,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-/// Owned top-level names and their staged variants recognized by [`binding::staged_record`] reserve their subtrees under `state`. Ownership includes this process's record and samples aside names ([`state::aside_name`]) because the pre-run sweep removes files at those paths.
+/// Owned top-level names and their staged variants recognized by [`binding::staged_record`] reserve their subtrees under `state`. Ownership includes this process's record and samples aside names ([`state::aside_name`]) because the pre-run sweep removes files at those paths. A first name that [`binding::swept`] accepts as it is spelled, ahead of any strip of a staging suffix, reserves its subtree as well: the acquisition of the owner lock unlinks an eligible file at such a staging name, `mappings.tmp`, `authority.tmp`, and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`, compared byte for byte by the binder's own rule. The start form's `binding::swept` accepts no name, since the start commit's acquisition sweeps nothing.
 pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
@@ -2891,10 +2891,11 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
     first.is_some_and(|first| {
-        let name = first.as_os_str().as_encoded_bytes();
-        let name = binding::staged_record(name).unwrap_or(name);
+        let spelled = first.as_os_str().as_encoded_bytes();
+        let name = binding::staged_record(spelled).unwrap_or(spelled);
         let store = crate::soak::STORE_DIR.as_bytes();
-        own.iter().any(|own| own.as_bytes() == name)
+        binding::swept(spelled)
+            || own.iter().any(|own| own.as_bytes() == name)
             || asides.iter().any(|aside| aside.as_bytes() == name)
             || name.split(|byte| *byte == b'.').next() == Some(store)
     })
