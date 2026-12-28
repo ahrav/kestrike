@@ -313,6 +313,7 @@ mod write_tests;
 
 #[cfg(test)]
 pub(crate) use attach::Bound;
+pub(crate) use attach::ByteBound;
 pub(crate) use attach::ReadShape;
 pub use attach::{TickReport, Volume, VolumeReport};
 pub use config::{
