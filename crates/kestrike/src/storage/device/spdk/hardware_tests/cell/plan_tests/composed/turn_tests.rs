@@ -374,9 +374,9 @@ fn drained<'a, R: Rig<'a>>(local: &mut Local<'_, '_, 'a, R>, ended: &mut Vec<(u6
     assert_eq!(local.in_flight(), 0, "{ended:?}");
 }
 
-/// The shape's one shard holds two fill records, and a published fill keeps its record until a fill service. Operations that service their fills themselves begin the third fill in both runs.
+/// The shape's one shard holds two fill records, and a published fill keeps its record until a fill service. A replace retires the object it replaces, 2 units for 64 bytes of metadata and a body of 4,096, until a certification and a slot service return them. Operations that make those services themselves begin the third fill at once and leave no retired unit in both runs.
 #[test]
-fn under_the_planned_turn_a_fill_s_record_returns_at_a_maintenance_call_and_at_no_settle_of_the_operations()
+fn under_the_planned_turn_a_fill_s_record_and_a_replaced_object_s_units_return_at_a_maintenance_call_alone()
  {
     for planned in [false, true] {
         let (shape, scratch) = (shape(), Scratch::new());
@@ -410,6 +410,23 @@ fn under_the_planned_turn_a_fill_s_record_returns_at_a_maintenance_call_and_at_n
         }
         drained(&mut local, &mut ended);
         assert_eq!(ended.last(), Some(&(3, Outcome::Acked)));
+        storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+        let replace = Request {
+            version: 2,
+            ..request(Op::Fill, 1)
+        };
+        assert_eq!(local.start(4, replace), None);
+        drained(&mut local, &mut ended);
+        for _ in 0..4 {
+            local.step(&mut ended);
+        }
+        assert_eq!(ended.last(), Some(&(4, Outcome::Acked)));
+        let retired = storage.domain_report().unwrap().retired_units;
+        let replaced = if planned { 2 } else { 0 };
+        assert_eq!(
+            retired, replaced,
+            "the units of the object the replace retired"
+        );
         drop(local);
         stop(&mut sim, tenure).unwrap();
     }
