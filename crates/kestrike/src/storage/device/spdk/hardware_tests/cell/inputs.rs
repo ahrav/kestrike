@@ -49,6 +49,8 @@ The recovery helpers and the warm load's scoped workers are placed on the CPUs t
 the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
 placement is best effort. A thread that may use that CPU alone is refused with recovery-cpus at the input check,
 ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
+RECORD states there too the memory node that the host states for that CPU, or null, and the nodes that the
+arena and the storage are bound to: that node, and 0 where the host states none.
 The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
 check is refused there with recovery-cpus, ahead of the state directory's creation.
 RECORD's warm.install_run is the warm load's install tick the executable was built with: the entries a
@@ -301,14 +303,15 @@ Optional: KESTRIKE_CELL_HUGEPAGES, the unit's share of the host's 2 MiB hugepage
 At the input check, behind the CPU read, the command takes the arena's pages from the pools' validated
 configuration and reads the kernel's count of free 2 MiB pages once
 (/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages), and then the count of each node that the
-configuration binds the arena to, which is node 0
-(/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages). It refuses, with a reason that
+configuration binds the arena to, which is the node N that the host states for the owner's CPU, and node 0
+where it states none (/sys/devices/system/node/nodeN/hugepages/hugepages-2048kB/free_hugepages). It
+refuses, with a reason that
 starts with hugepages, an arena above the share, fewer free pages than the share, fewer free pages on the
 arena's nodes than the arena takes, or a count it cannot read. RECORD states share, arena and free, the
 host-wide count, under hugepages, and null where the variable is unset. The share bounds the arena alone:
-the driver's own allocations draw on the same pool. The check holds node 0's count to this unit's arena
+the driver's own allocations draw on the same pool. The check holds that node's count to this unit's arena
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
-than node 0's free pages.
+than the free pages of the node their arenas lie on.
 Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the volume: 1 to 20 printable
 ASCII characters with no space and no =. The device probe refuses, under KESTRIKE_CELL_DEVICE and ahead of
 the identity record and the bind, a node whose serial reads otherwise and a bound volume of this boot whose

@@ -1626,7 +1626,7 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
     ),
 ];
 
-const BEHIND: [(&str, &str); 4] = [
+const BEHIND: [(&str, &str); 5] = [
     ("COMPARE", "whole or edges"),
     ("ENDS", "saturation"),
     ("CLOCK", super::binding::CLOCK_WORDS),
