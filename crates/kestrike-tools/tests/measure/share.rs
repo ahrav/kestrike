@@ -673,7 +673,10 @@ fn nine_whole_pairs_give_no_verdict_and_name_the_void() {
         &[
             ("rows.0.builds.0.pairs", "9"),
             ("rows.0.builds.0.ratio", "null"),
-            ("rows.0.builds.0.unjudged", "9 whole pairs, under 10"),
+            (
+                "rows.0.builds.0.unjudged",
+                "9 whole pairs, under 10; pair 10 is void first, as absent: the cache side has no record",
+            ),
             ("series.0.voids.0.pair", "10"),
             ("series.0.voids.0.word", "absent"),
         ],
@@ -1305,7 +1308,13 @@ fn a_side_that_ended_ahead_of_its_planned_release_puts_no_later_side_out_of_orde
         }
         _ => text,
     };
-    judged(&edited("hit", "half", planned));
+    let (_, record) = judged(&edited("hit", "half", planned));
+    let why = said(&record, "rows.0.builds.0.unjudged");
+    let side = "pair 4 is void first, as missing: cache-3 ended with exit 1: ";
+    assert!(
+        why.contains(side) && why.contains("in-use device=made"),
+        "{why}"
+    );
     let whole: Edit = |name, text| match name {
         "series" => {
             let text = swapped(

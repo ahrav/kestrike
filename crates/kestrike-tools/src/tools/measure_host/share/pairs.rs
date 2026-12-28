@@ -355,7 +355,11 @@ impl Series {
     ) -> Result<Option<String>, String> {
         if whole.len() < PAIRS_LEAST {
             let (count, least) = (whole.len(), PAIRS_LEAST);
-            return Ok(Some(format!("{count} whole pairs, under {least}")));
+            let first = voids.first().map_or(String::new(), |void| {
+                let Fault { word, why, .. } = &void.fault;
+                format!("; pair {} is void first, as {word}: {why}", void.pair)
+            });
+            return Ok(Some(format!("{count} whole pairs, under {least}{first}")));
         }
         let own = voids.iter().filter(|void| void.fault.own).count();
         if own > OWN_VOIDS_MOST {
