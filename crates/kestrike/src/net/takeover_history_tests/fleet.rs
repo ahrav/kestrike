@@ -11,7 +11,8 @@
 //! host's device double, and the production bring-up, one `host::serve::turn_up` per owner turn of the round loop;
 //! a bring-up whose turn ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and
 //! its release, and one whose setup is refused ahead of its first turn is the cell's blocker and reaches no
-//! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
+//! `settle`, a limit `Fleet::rise` states with what it leaves unshown. Each host holds one supervisor core a
+//! volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
 //! one view period of the standby branch of `begin` (`owners::stand_by`, `host::incarnation::standby`), whose
