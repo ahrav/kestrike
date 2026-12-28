@@ -1216,7 +1216,8 @@ later record that closed either. With no such record, or where one of the reads 
   removed the record: start no bind in `{stray_state_dir}`, write nothing at that address, and escalate to
   `{escalation_owner}` with the release's output, its command as it was run and the read ahead of it. A
   release that refused with `NotRecorded` for the controller's address wrote nothing and kept the record:
-  a function stands at that address, or the listing of PCI functions was not certified. Run no second
+  a function stands at that address, the listing of PCI functions was not certified, or no identity row of
+  the host admits the recorded PCI pair. Run no second
   release and no bind in `{stray_state_dir}`, and hand the escalation the release's output and a read of
   the record; the Expected invariant states what the kept record costs and its two ways out. A release that ends any other way
   than with the skip's line and exit status 0, a release that does

@@ -1636,7 +1636,7 @@
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "7", "field": "Deviation"}],
    "in": ["`released` with exit status 0 is no end of this step's command: it shows a release that was run without `--detached`, which restored a controller at the recorded address as the record's own and removed the record: start no bind in `{stray_state_dir}`, write nothing at that address, and escalate to `{escalation_owner}` with the release's output, its command as it was run and the read ahead of it.",
-          "A release that refused with `NotRecorded` for the controller's address wrote nothing and kept the record: a function stands at that address, or the listing of PCI functions was not certified.",
+          "A release that refused with `NotRecorded` for the controller's address wrote nothing and kept the record: a function stands at that address, the listing of PCI functions was not certified, or no identity row of the host admits the recorded PCI pair.",
           "Run no second release and no bind in `{stray_state_dir}`, and hand the escalation the release's output and a read of the record; the Expected invariant states what the kept record costs and its two ways out.",
           "By then the release has skipped the controller at the recorded address and written nothing there, since a release with `--detached` restores no controller, and so no release of this step's command fails at a controller's restore.",
           "A release that ends any other way than with the skip's line and exit status 0, a release that does not return and a session lost behind its start among them",

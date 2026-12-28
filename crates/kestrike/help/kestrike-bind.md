@@ -1538,11 +1538,12 @@ the ID that the bind's `--volume` gave.
 A release with `--volume <id> --detached` states that the named volume
 was detached from the instance inside this boot. The recorded
 controller's address then fails the release's device check whatever PCI
-IDs and driver stand there. Where the kernel's listing of PCI functions
-holds no entry of that address, certified as stated above, the release
+IDs and driver stand there. Where a row of the identity table holds the
+recorded kind and PCI IDs and the kernel's listing of PCI functions holds
+no entry of that address, each as stated above, the release
 skips the address, restores the record's ENI where it names one, removes
-the record, prints the skip's line and exits 0. Where a function stands
-at the address, or the listing is not certified so, the release refuses
+the record, prints the skip's line and exits 0. In every other case, as
+where a function stands at the address, the release refuses
 with `NotRecorded(<device>)` ahead of every VFIO group guard, driver
 write and command and keeps the record: a controller that stands at the
 address behind the detach, as one of another volume does, keeps its
