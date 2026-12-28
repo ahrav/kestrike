@@ -36,6 +36,17 @@ macro_rules! unit_test {
 }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+macro_rules! rule {
+    ($text:expr) => {{
+        const LISTED_RULE: $crate::oracle::RuleText = $crate::oracle::RuleText::listed(
+            $text,
+            &$crate::net::world_tests::narrate::rules::LISTS,
+        );
+        LISTED_RULE
+    }};
+}
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod replay_trace;
 
 pub mod storage;

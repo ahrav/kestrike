@@ -60,7 +60,7 @@
         "self.latch.store(false, Ordering::Release);"
       ],
       "writers": [
-        {"fn": "take", "actor": "every caller of Environment::initialize, which reserves the latch itself, on any thread", "evidence": "pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> { Self::initialize_with(config, &mut Native, None, None) }"},
+        {"fn": "take", "actor": "every caller of Environment::initialize, which reserves the latch itself, on any thread", "evidence": "pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> { Self::initialize_with(config, &mut Native, None, None) .inspect_err(|_| super::log::written()) }"},
         {"fn": "take", "actor": "every start of the bring-up, which reserves the latch ahead of its arena, on any thread", "evidence": "pub(crate) fn reserve() -> Option<Reservation<'static>> { Reservation::take(&INITIALIZED) }"},
         {"fn": "drop", "actor": "the holder of a reservation that no initialization spent, on its own thread", "evidence": "impl Drop for Reservation<'_> { fn drop(&mut self) { self.latch.store(false, Ordering::Release); } }"}
       ],
@@ -212,13 +212,15 @@
       "writers": [
         {"fn": "fill_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn fill_stage("},
         {"fn": "certify_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn certify_stage("},
-        {"fn": "headroom_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("}
+        {"fn": "headroom_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("},
+        {"fn": "window_step", "actor": "headroom_stage", "evidence": "fn window_step("},
+        {"fn": "removal_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("}
       ],
       "writers_at_once": "one",
       "exclusion": {"fn": "maintain_open", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::maintain_tests::a_second_caller_is_contended_for_one_attempt"],
-      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock or in the fill, certify and headroom stages, which only maintain_open calls under that guard. The totals saturate and decide nothing, so they grant no reclaim authority.",
+      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the fill, certify and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail. The totals saturate and decide nothing, so they grant no reclaim authority.",
       "words": [{"struct": "MaintainCursor", "path": "crates/kestrike/src/storage/maintain.rs"}],
       "foreign": [
         {"path": "crates/kestrike/src/storage/closing.rs", "fn": "advance", "word": "stage", "receiver": "self.close", "reason": "CloseCursor's own stage word, which the closing cursor surface classifies"},
@@ -280,8 +282,8 @@
         {"fn": "commit", "actor": "framed_step, after the selection hold", "evidence": "live.pending_mark() .set(victim.slot().0, victim.incarnation());"},
         {"fn": "commit", "actor": "framed_step, after the selection hold", "evidence": "live.pending_mark().name_expiry();"},
         {"fn": "apply_mark", "actor": "framed_step, under the pool gate", "evidence": "let Some((slot, incarnation)) = live.pending_mark().take() else {"},
-        {"fn": "framed_step", "actor": "evict_step and expire_step", "evidence": "pub(super) fn framed_step("},
-        {"fn": "evict_step", "actor": "headroom_stage", "evidence": "pub(crate) fn evict_step("},
+        {"fn": "framed_step", "actor": "removal_step and expire_step", "evidence": "pub(super) fn framed_step("},
+        {"fn": "removal_step", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("},
         {"fn": "expire_step", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expiry_stage", "evidence": "pub(crate) fn expire_step(&self, budget: &mut WorkBudget) -> Result<ExpiryReport, EvictError> {"},
         {"fn": "expiry_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn expiry_stage("},
         {"fn": "headroom_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("}
@@ -290,7 +292,7 @@
       "exclusion": {"fn": "maintain_open", "path": "crates/kestrike/src/storage/maintain.rs", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::evict_tests::a_pending_mark_applies_first_and_a_reused_slot_counts_it_stale"],
-      "argument": "After table initialization, which builds the mark before the mapping is shared, the mark's words are written only in PendingMark's set, name_expiry and take. The census follows every call it can name from there, through the pending_mark accessor: set and name_expiry from commit and take from apply_mark, all inside framed_step; framed_step from evict_step and expire_step; those from the headroom and expiry stages alone across the crate; and the stages from maintain_open after its root-gate try_lock. So the mark has one writer at a time. The Release store publishes the incarnation and the Acquire take consumes it. A new crate caller of either step outside the stages refuses the census.",
+      "argument": "After table initialization, which builds the mark before the mapping is shared, the mark's words are written only in PendingMark's set, name_expiry and take. The census follows every call it can name from there, through the pending_mark accessor: set and name_expiry from commit and take from apply_mark, all inside framed_step; framed_step from removal_step and expire_step; those from the headroom and expiry stages alone across the crate; and the stages from maintain_open after its root-gate try_lock. So the mark has one writer at a time. The Release store publishes the incarnation and the Acquire take consumes it. A new crate caller of either step outside the stages refuses the census.",
       "words": [{"struct": "PendingMark", "path": "crates/kestrike/src/storage/policy.rs"}],
       "foreign": [
         {"path": "crates/kestrike/src/storage/device/pool.rs", "fn": "fmt", "word": "incarnation", "receiver": "&self", "reason": "a buffer handle's plain incarnation field, borrowed for Debug output"}

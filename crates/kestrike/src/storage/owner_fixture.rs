@@ -142,7 +142,7 @@ fn sequence_config_reading(metadata_cap: usize, shape: Shape, read_ops: u32) -> 
     config
 }
 
-/// [`sequence_storage_shaped`] over two index shards that split the slots evenly and keep `fills` fill records each, so one shard's records can run out while the other's stay free.
+/// Each index shard can exhaust its `fills` fill records while the other shard still has free records.
 pub(crate) fn two_shard_sequence_storage(
     metadata_cap: usize,
     shape: Shape,
@@ -152,7 +152,7 @@ pub(crate) fn two_shard_sequence_storage(
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
-        &[shape.slots / 2; 2],
+        &[crate::index::shard_room(shape.slots, 2); 2],
         &[fills; 2],
     )
 }
@@ -273,7 +273,17 @@ pub(crate) fn storage_with_read_share(
     read_ops: u32,
     read_commands: u32,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, chunk_len, 0, 64), read_ops, shape);
+    storage_sharing_reads(shape, chunk_len, (read_ops, read_commands), 0)
+}
+
+/// [`storage_with_read_share`] whose volume reads `read_ahead` commands ahead of a read's current one.
+pub(crate) fn storage_sharing_reads(
+    shape: Shape,
+    chunk_len: u32,
+    (read_ops, read_commands): (u32, u32),
+    read_ahead: u8,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, chunk_len, read_ahead, 64), read_ops, shape);
     config.volume.read_commands = read_commands;
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
 }
@@ -421,9 +431,17 @@ pub(crate) fn storage_marked(
 pub(crate) fn storage_watched(
     marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    storage_watched_over(FIXTURE.slots, marks)
+}
+
+pub(crate) fn storage_watched_over(
+    slots: usize,
+    marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
+) -> Storage<TestPlatform> {
+    let shape = Shape { slots, ..FIXTURE };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
     config.volume.maintenance = config.volume.maintenance.and_then(marks);
-    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+    indexed(&config, super::publish_tests::BATCH_MAX, slots)
 }
 
 /// The engine charges of [`storage`]'s configuration, and that storage
@@ -628,6 +646,10 @@ pub(crate) fn publish_sequence<'s>(
 
 pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     storage.platform.ticks(samples);
+}
+
+pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
+    storage.live_pool().unwrap().ask_sweep();
 }
 
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.

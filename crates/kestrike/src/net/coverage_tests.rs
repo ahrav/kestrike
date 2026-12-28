@@ -260,7 +260,7 @@ impl Derived {
                 0 < self.min_free_slots && self.min_free_slots < self.slots,
             ),
             (
-                "shard visible limits sum within the slots",
+                "the shard's visible limit is within the slots",
                 self.visible <= self.slots,
             ),
             (
@@ -663,6 +663,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             puts: derived.puts as u32,
             peer_puts: derived.peer_puts as u32,
             run_waiters: derived.puts as u32,
+            run_wait_us: 30_000_000,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: derived.put_command_bytes as usize,
@@ -724,7 +725,7 @@ fn start(derived: &Derived) -> Result<Served, String> {
     let (volume, control) =
         attach_shaped(&storage, &arena, table_depth(derived), derived.span as u32)
             .map_err(|error| format!("attach: {error:?}"))?;
-    // Headroom counts free runs in whole charges of the largest object's
+    // The empty volume's placeable units count whole charges of the largest object's
     // first extent, which is `record_units` since every row's largest object
     // spans one extent. The object leaves the target rounded up to whole
     // charges free in one run, so maintenance keeps it resident through the
@@ -951,7 +952,7 @@ fn every_constraint_refuses_a_derivation_that_breaks_it() {
         ),
         (
             |d| d.visible = d.slots + 1,
-            "shard visible limits sum within the slots",
+            "the shard's visible limit is within the slots",
         ),
         (|d| d.span = 4096, "span at least a fragment and a chunk"),
         (|d| d.header_max = d.span + 1, "header windows fit the span"),

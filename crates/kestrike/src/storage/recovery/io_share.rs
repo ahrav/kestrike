@@ -106,6 +106,7 @@ const SLACK: u64 = 64;
 pub(crate) struct IoShare {
     part: u64,
     interval: u64,
+    divided: bool,
     /// The charged bytes the bucket holds, in byte-ticks: each charge adds its bytes times `interval`, and each tick
     /// of the clock drains `part`, so the accounting is exact for every part and interval.
     held: u128,
@@ -137,6 +138,7 @@ impl IoShare {
         Some(Self {
             part,
             interval: host.interval,
+            divided: host.owners > 1,
             held: 0,
             bulk: u128::from(capacity - RESERVE) * ticks,
             suffix: u128::from(capacity) * ticks,
@@ -147,6 +149,11 @@ impl IoShare {
             peak: 0,
             saturated: 0,
         })
+    }
+
+    /// Load I/O charges the host share when `host.owners > 1`.
+    pub(crate) fn charges_load(&self) -> bool {
+        self.divided
     }
 
     /// Charges `bytes` of `class` at `now` and returns whether the bucket holds them; a refusal charges nothing and
@@ -197,6 +204,17 @@ impl IoShare {
             .expect("a refund returns a charge of this tick");
     }
 
+    /// `holds` returns [`admit`](Self::admit)'s decision for `bytes` of `class` at `now` and refunds the charge on
+    /// success.
+    #[must_use]
+    pub(crate) fn holds(&mut self, now: u64, bytes: u64, class: IoClass) -> bool {
+        let held = self.admit(now, bytes, class);
+        if held {
+            self.refund(bytes);
+        }
+        held
+    }
+
     /// The most bytes charged in one window so far.
     pub(crate) fn peak(&self) -> u64 {
         self.peak.max(self.used)
@@ -212,6 +230,12 @@ impl IoShare {
     pub(crate) fn limit(&self) -> u64 {
         let capacity = self.suffix / u128::from(self.interval);
         self.part.saturating_add(capacity as u64)
+    }
+
+    pub(crate) fn span(&self, bytes: u64) -> u64 {
+        let ticks =
+            (u128::from(bytes) * u128::from(self.interval)).div_ceil(u128::from(self.part.max(1)));
+        u64::try_from(ticks).unwrap_or(u64::MAX)
     }
 
     /// An empty bucket admits `capacity - RESERVE` as one bulk charge.

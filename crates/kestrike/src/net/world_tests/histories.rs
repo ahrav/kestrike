@@ -15,7 +15,7 @@
 //! a published upload read back exactly. A control modifies a passing
 //! history to introduce a defect that the named check must detect.
 
-use crate::oracle::{Label, Obligation};
+use crate::oracle::{Label, Obligation, RuleText};
 use crate::sim::action::Profile;
 use crate::sim::trace::{Loaded, Outcome as Ending, Terminal};
 use crate::storage::device::sim::{Event as DiskEvent, QuiesceMode};
@@ -31,7 +31,7 @@ use super::super::observe::{Failure, Registry};
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
 use super::super::upload::{SupplyRefused, UploadOutcome};
-use super::narrate::rules::PREFIX_MISREAD;
+use super::narrate::rules::{PREFIX_MISREAD, cataloged};
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
 mod cancelled_first;
@@ -375,7 +375,7 @@ fn mark(world: &mut Mixed<'_, '_, '_>, name: &'static str) -> u64 {
 /// Records the violation `rule` of `obligation`, or, when a premise the
 /// plan declares is unmarked, the history unsuccessful: a kill counts only
 /// with its premise witnessed.
-fn fail(world: &mut Mixed<'_, '_, '_>, obligation: Obligation, rule: &'static str) -> u64 {
+fn fail(world: &mut Mixed<'_, '_, '_>, obligation: Obligation, rule: RuleText) -> u64 {
     let missing = world
         .plan
         .premise
@@ -483,7 +483,7 @@ fn invalidate(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "the invalidation removed no mapping",
+            rule!("the invalidation removed no mapping"),
         );
     }
     mark(world, "invalidation acknowledged")
@@ -555,7 +555,7 @@ fn fresh_missed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a GET after the acknowledged invalidation saw a removed version",
+            rule!("a GET after the acknowledged invalidation saw a removed version"),
         );
     }
     mark(world, "fresh GET missed")
@@ -654,7 +654,7 @@ fn publish_fill(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         Err(_) => fail(
             world,
             Obligation::Progress,
-            "the replacement never published",
+            rule!("the replacement never published"),
         ),
     }
 }
@@ -730,7 +730,7 @@ fn judge_old(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, bytes: &[u
         return fail(
             world,
             Obligation::Bytes,
-            "the old right returned bytes other than its own version",
+            rule!("the old right returned bytes other than its own version"),
         );
     }
     mark(world, "old right returned its version")
@@ -752,7 +752,7 @@ fn fresh_exact_of(world: &mut Mixed<'_, '_, '_>, expected: &[u8]) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a qualified GET missed the visible version's exact bytes",
+            rule!("a qualified GET missed the visible version's exact bytes"),
         );
     }
     mark(world, "qualified exact read")
@@ -800,7 +800,7 @@ fn read_named(world: &mut Mixed<'_, '_, '_>, object: &[u8], plant: u64) -> u64 {
         return fail(
             world,
             Obligation::Bytes,
-            "delivered identity differs from the acquired content",
+            rule!("delivered identity differs from the acquired content"),
         );
     }
     if premised(
@@ -1146,7 +1146,7 @@ fn put_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "the upload's result was other than published",
+            rule!("the upload's result was other than published"),
         );
     }
     mark(world, "upload published")
@@ -1235,7 +1235,7 @@ fn judge_cancel(world: &mut Mixed<'_, '_, '_>, live: u64, now: u64) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a cancel released custody before the read's terminal",
+            rule!("a cancel released custody before the read's terminal"),
         );
     }
     mark(world, "cancel kept custody")
@@ -1370,7 +1370,7 @@ fn census_judge(
         return fail(
             world,
             Obligation::Resources,
-            "a production report disagreed with the independent count",
+            rule!("a production report disagreed with the independent count"),
         );
     }
     mark(world, agreed)
@@ -1617,7 +1617,7 @@ fn census_judge_gone(world: &mut Mixed<'_, '_, '_>, reported: CensusReport) -> u
         return fail(
             world,
             Obligation::Resources,
-            "a production report disagreed with the independent count",
+            rule!("a production report disagreed with the independent count"),
         );
     };
     let formed = world.history.held.is_empty() && !outstanding && count == (0, 0);
@@ -1725,12 +1725,12 @@ fn before_ready_prepare(
         Ok(()) => fail(
             world,
             Obligation::History,
-            "the attempt's phases are out of order",
+            rule!("the attempt's phases are out of order"),
         ),
         Err(SupplyRefused::NotReady) if after > 0 => fail(
             world,
             Obligation::History,
-            "the attempt's phases are out of order",
+            rule!("the attempt's phases are out of order"),
         ),
         Err(SupplyRefused::NotReady) => mark(world, BEFORE_READY_REFUSED),
         Err(_) => premised(world, false, BEFORE_READY_ANSWERED),
@@ -1768,7 +1768,7 @@ fn before_ready_supply_judged(world: &mut Mixed<'_, '_, '_>, planted: Option<u32
         return fail(
             world,
             Obligation::History,
-            "the attempt's phases are out of order",
+            rule!("the attempt's phases are out of order"),
         );
     }
     mark(world, BEFORE_READY_GRANTED)
@@ -1882,7 +1882,7 @@ fn below_base_judge(world: &mut Mixed<'_, '_, '_>, index: u32) -> u64 {
         Ok(_) => fail(
             world,
             Obligation::Custody,
-            "a source slot took a fragment the receipt base had passed",
+            rule!("a source slot took a fragment the receipt base had passed"),
         ),
         Err(super::super::upload::SupplyRefused::Index) => mark(world, BELOW_BASE_REFUSED),
         Err(_) => premised(world, false, BELOW_BASE_REFUSED),
@@ -1986,7 +1986,7 @@ fn twice_supply_first(world: &mut Mixed<'_, '_, '_>, then: TwiceSupply) -> u64 {
                     return fail(
                         world,
                         Obligation::Custody,
-                        "an attempt took one fragment into two source slots",
+                        rule!("an attempt took one fragment into two source slots"),
                     );
                 }
                 Err(SupplyRefused::Index) => {
@@ -2014,7 +2014,7 @@ fn twice_supply_first(world: &mut Mixed<'_, '_, '_>, then: TwiceSupply) -> u64 {
         _ => fail(
             world,
             Obligation::Custody,
-            "an attempt took one fragment into two source slots",
+            rule!("an attempt took one fragment into two source slots"),
         ),
     }
 }
@@ -2126,12 +2126,12 @@ fn past_manifest_offered(
         Ok(()) => fail(
             world,
             Obligation::History,
-            "a source slot named a fragment beyond the attempt's manifest",
+            rule!("a source slot named a fragment beyond the attempt's manifest"),
         ),
         Err(_) if after > before => fail(
             world,
             Obligation::History,
-            "a source slot named a fragment beyond the attempt's manifest",
+            rule!("a source slot named a fragment beyond the attempt's manifest"),
         ),
         Err(SupplyRefused::Index) => mark(world, PAST_MANIFEST_REFUSED),
         Err(_) => premised(world, false, PAST_MANIFEST_REFUSED),
@@ -2256,7 +2256,7 @@ fn fill_serial_judge(world: &mut Mixed<'_, '_, '_>, foreign: bool) -> Result<(),
         return Err(fail(
             world,
             Obligation::History,
-            "the rows of one attempt name two serials",
+            rule!("the rows of one attempt name two serials"),
         ));
     }
     Ok(())
@@ -2324,7 +2324,7 @@ fn judge_cancelled(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>
         return fail(
             world,
             Obligation::History,
-            "a cancelled upload whose DATA was accepted claimed no effect",
+            rule!("a cancelled upload whose DATA was accepted claimed no effect"),
         );
     }
     let _ = world.scene.clients[0].abandon(id);
@@ -2404,12 +2404,12 @@ fn supply_two(
         (true, Ok(())) => fail(
             world,
             Obligation::Custody,
-            "a source slot was taken after the attempt's result or cancel",
+            rule!("a source slot was taken after the attempt's result or cancel"),
         ),
         (true, Err(SupplyRefused::NotReady)) if after > before => fail(
             world,
             Obligation::Custody,
-            "a source slot was taken after the attempt's result or cancel",
+            rule!("a source slot was taken after the attempt's result or cancel"),
         ),
         (true, Err(SupplyRefused::NotReady)) => {
             mark(world, "the cancelled upload refused fragment 1")
@@ -2483,7 +2483,7 @@ fn successor_put_named(world: &mut Mixed<'_, '_, '_>, now: u64, named: fn(u64, u
         return fail(
             world,
             Obligation::History,
-            "a successor took its predecessor's wire identity",
+            rule!("a successor took its predecessor's wire identity"),
         );
     }
     mark(world, "the successor upload took a fresh wire identity")
@@ -2576,7 +2576,7 @@ fn successor_get_named(
         return fail(
             world,
             Obligation::History,
-            "a successor took its predecessor's wire identity",
+            rule!("a successor took its predecessor's wire identity"),
         );
     }
     if id.slot() == old.slot() {
@@ -2632,7 +2632,7 @@ fn successor_get_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "a successor's result came from its predecessor",
+            rule!("a successor's result came from its predecessor"),
         );
     }
     mark(world, "qualified exact read")
@@ -2719,11 +2719,15 @@ fn close_retained(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a close released DATA the device still held",
+            rule!("a close released DATA the device still held"),
         );
     }
     if world.scene.owner.report().sent != world.history.sent {
-        return fail(world, Obligation::Custody, "a closed owner kept sending");
+        return fail(
+            world,
+            Obligation::Custody,
+            rule!("a closed owner kept sending"),
+        );
     }
     mark(world, "close retained DATA and stopped sends")
 }
@@ -2767,7 +2771,7 @@ fn released_in_domain(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "a custody domain kept a reference after its proof",
+            rule!("a custody domain kept a reference after its proof"),
         );
     }
     mark(world, "each custody domain released after its proof")
@@ -2896,7 +2900,7 @@ fn judge_peer_read(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, byte
         return fail(
             world,
             Obligation::Progress,
-            "an eligible peer's GET starved behind a saturated share",
+            rule!("an eligible peer's GET starved behind a saturated share"),
         );
     }
     1
@@ -2924,7 +2928,7 @@ fn peer_read_in_bound(
         fail(
             world,
             Obligation::Progress,
-            "an eligible peer's GET starved behind a saturated share",
+            rule!("an eligible peer's GET starved behind a saturated share"),
         );
         return false;
     }
@@ -2952,7 +2956,7 @@ fn peer_exact_charged(
         return fail(
             world,
             Obligation::Resources,
-            "a peer's charge left its live requests or its share",
+            rule!("a peer's charge left its live requests or its share"),
         );
     }
     // The completed GET may still drain while its references return.
@@ -2960,7 +2964,7 @@ fn peer_exact_charged(
         return fail(
             world,
             Obligation::Resources,
-            "a peer's charge left its live requests or its share",
+            rule!("a peer's charge left its live requests or its share"),
         );
     }
     mark(world, "eligible peer progressed");
@@ -2989,7 +2993,7 @@ fn saturated_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "a healed saturated GET missed its exact bytes",
+            rule!("a healed saturated GET missed its exact bytes"),
         );
     }
     mark(world, "qualified exact read")
@@ -3042,14 +3046,14 @@ fn reset_ended(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a proven stop kept a command on the device",
+            rule!("a proven stop kept a command on the device"),
         );
     }
     if withheld(world) < world.history.refs {
         return fail(
             world,
             Obligation::Custody,
-            "a device stop ended the links' custody",
+            rule!("a device stop ended the links' custody"),
         );
     }
     mark(world, "the proven stop ended its device custody")
@@ -3131,7 +3135,7 @@ fn judge_stop(world: &mut Mixed<'_, '_, '_>, live: u32) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a stop without proof ended custody",
+            rule!("a stop without proof ended custody"),
         );
     }
     mark(world, "the stop retained its custody")
@@ -3164,7 +3168,7 @@ fn judge_retained(world: &mut Mixed<'_, '_, '_>, now: u64, outcome: Option<Uploa
         Some(_) => fail(
             world,
             Obligation::History,
-            "a closed owner settled an upload from its receipt",
+            rule!("a closed owner settled an upload from its receipt"),
         ),
     }
 }
@@ -3193,7 +3197,7 @@ fn stalled(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "a stalled upload's request was not charged",
+            rule!("a stalled upload's request was not charged"),
         );
     }
     mark(world, "upload stalled before its DATA")
@@ -3258,7 +3262,7 @@ fn judge_beside_stall(
         return fail(
             world,
             Obligation::Progress,
-            "an eligible peer's GET starved beside a stalled upload",
+            rule!("an eligible peer's GET starved beside a stalled upload"),
         );
     }
     mark(world, "eligible peer progressed")
@@ -4827,7 +4831,7 @@ fn judge_exact(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]) ->
         return fail(
             world,
             Obligation::History,
-            "a qualified GET missed the visible version's exact bytes",
+            rule!("a qualified GET missed the visible version's exact bytes"),
         );
     }
     mark(world, "qualified exact read")
@@ -4932,7 +4936,9 @@ impl Expect {
     fn failure(self) -> Option<Failure> {
         match self {
             Self::Pass => None,
-            Self::Violation(obligation, rule) => Some(Failure::Violation(obligation, rule)),
+            Self::Violation(obligation, rule) => {
+                Some(Failure::Violation(obligation, cataloged(rule)))
+            }
             Self::Unsuccessful(witness) => Some(Failure::Unsuccessful(witness)),
         }
     }
@@ -5397,7 +5403,8 @@ impl History {
             Expect::Violation(obligation, rule) => (
                 Ending::Violation,
                 Some(super::bundle::failure_code(&Failure::Violation(
-                    obligation, rule,
+                    obligation,
+                    cataloged(rule),
                 ))),
             ),
             Expect::Unsuccessful(_) => (Ending::Unsuccessful, None),
@@ -7198,7 +7205,7 @@ mod tests {
                     first_failure(name, root),
                     Some(super::Failure::Violation(
                         crate::oracle::Obligation::Resources,
-                        "a production report disagreed with the independent count",
+                        rule!("a production report disagreed with the independent count"),
                     )),
                     "{name} under {root}"
                 );
@@ -7239,7 +7246,7 @@ mod tests {
         use super::{Failure, Mixed, Step, replaced, step};
         const RULE: Failure = Failure::Violation(
             crate::oracle::Obligation::Resources,
-            "a production report disagreed with the independent count",
+            rule!("a production report disagreed with the independent count"),
         );
         fn charged_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
             if !super::census_held_formed(world, "old read held") {

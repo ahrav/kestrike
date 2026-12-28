@@ -177,7 +177,8 @@ fn a_second_alarm_ten_ticks_behind_the_first_pages_beside_it() {
         let reads = |count: u64| counts.iter().position(|&read| read == count).unwrap();
         let fired = |parts: usize| fired_on_parts(alarm.row(), &zone.parts[..parts]);
         let (first, second) = (reads(1), reads(2));
-        assert_eq!(second - first, 10, "{alarm:?}: {counts:?}");
+        let apart = if alarm == Alarm::Quorum { 13 } else { 10 };
+        assert_eq!(second - first, apart, "{alarm:?}: {counts:?}");
         let around = [first, first + 1, second, second + 1, counts.len()].map(fired);
         assert_eq!(around, [0, 1, 1, 2, 2], "{alarm:?}: {counts:?}");
     }
@@ -301,8 +302,8 @@ fn a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand() {
         (Alarm::Lost, Fault::DirectoryRead, 1, 2, 0, 0),
         (Alarm::Lost, Fault::StatusOfOneVolume, 1, 2, 0, 0),
         (Alarm::Lost, Fault::RowOfOneVolume, 1, 1, 1, 0),
-        (Alarm::Quorum, Fault::LostHostReportRead, 1, 0, 1, 1),
-        (Alarm::Quorum, Fault::DirectoryRead, 1, 0, 1, 1),
+        (Alarm::Quorum, Fault::LostHostReportRead, 1, 2, 0, 0),
+        (Alarm::Quorum, Fault::DirectoryRead, 1, 2, 0, 0),
         (Alarm::Exhausted, Fault::VolumeListing, 1, 0, 1, 1),
         (Alarm::Exhausted, Fault::CensusRead, 1, 0, 1, 1),
         (Alarm::Exhausted, Fault::DirectoryRead, 1, 0, 1, 1),

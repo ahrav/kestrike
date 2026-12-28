@@ -409,7 +409,7 @@ impl OwnerLock {
     ///
     /// `Instance` when the host shows no instance and boot as the binder stamps them
     /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's
-    /// mount table cannot be read or checked. `Binding` when the file mismatches the host's instance or boot, when
+    /// mount table cannot be read or fails its check. `Binding` when the file mismatches the host's instance or boot, when
     /// `record` names another instance, and when the file holds no device entry of `record`'s volume.
     pub(crate) fn restart_authority(
         &self,
@@ -598,6 +598,11 @@ impl OwnerLock {
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
+    /// A held descriptor that reads `tmpfs` or `ramfs` is refused with `StateDirectory` where no earlier refusal
+    /// stands, since a reboot discards a memory file system wherever it is mounted. `local_fs::local` rejects
+    /// `ramfs`. It accepts `tmpfs`, and so does `OwnerLock::acquire` through `HeldDirectory::is_local`, so
+    /// [`durable_type`] refuses `tmpfs` here, behind the identity check.
+    ///
     /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
     /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
@@ -666,7 +671,7 @@ impl OwnerLock {
     ///
     /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host that shows no
     /// instance and boot as the binder stamps them (an ID file that cannot be read, a mount over an ID's lookup, a
-    /// mount table that cannot be read or checked), an instance `metadata` does not confirm and an assignment
+    /// mount table that cannot be read or fails its check), an instance `metadata` does not confirm and an assignment
     /// that names another instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and
     /// `Binding` for one that is not of this instance and boot; and the admission checks' errors.
     pub fn admitted_binding(
@@ -831,7 +836,7 @@ impl OwnerLock {
     ///
     /// The host's instance and boot are the pair the binder stamps (`Host::shown_instance_and_boot`): `binding`
     /// returns `Instance` where the host shows no such pair, for an ID file that cannot be read, a mount over an
-    /// ID's lookup or a mount table that cannot be read or checked.
+    /// ID's lookup or a mount table that cannot be read or fails its check.
     fn binding(
         &self,
         host: &Host,
@@ -1006,7 +1011,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
     /// mappings file to its instance and boot, as the binder stamps them (`Host::shown_instance_and_boot`). Once
     /// the directory check has passed and ahead of its write of the local record, it returns `Instance` where the
     /// host shows no such pair: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
-    /// cannot be read or checked. It returns `Retained` for a refused attachment once the checks ahead of its read
+    /// cannot be read or fails its check. It returns `Retained` for a refused attachment once the checks ahead of its read
     /// of the refusal marker have passed; an earlier error of those checks says nothing of a retained refusal.
     fn persist(
         &mut self,

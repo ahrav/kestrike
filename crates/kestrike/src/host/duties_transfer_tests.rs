@@ -53,6 +53,9 @@ thread_local! {
     /// Whether the harness saw a capture pass of its tenure under way; [`over_a_pass`] delivers the request from
     /// then on.
     static PASS_WALKS: Cell<bool> = const { Cell::new(false) };
+    /// Whether the tenure of [`beside_a_queued_result`] publishes a checkpoint of its own session ahead of the
+    /// client's upload.
+    static OWN_PUBLICATION: Cell<bool> = const { Cell::new(false) };
     /// When set, the harness holds the capture mutex across the first turn that starts in `Sealed` and records the
     /// seal there and after it.
     static BUSY_SEAL: std::cell::RefCell<Option<super::roll_tests::BusySeal>> =
@@ -317,7 +320,7 @@ fn a_requested_transfer_hands_the_shard_to_its_standby_which_serves_every_acknow
 
 /// How the store answers the transfer write, the first write that names the standby owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answer {
+pub(crate) enum Answer {
     /// The store commits and acknowledges it.
     Commit,
     /// The reply is lost; the write commits when `commit`.
@@ -329,6 +332,7 @@ enum Answer {
     /// The standby's own takeover compare-and-swap committed first, naming it owner at `E + 1`, so the transfer
     /// fails its condition.
     TakenOver,
+    TakenOverUnknown,
     /// The class documents that the principal may not make the write, which does not commit.
     Denied,
     /// The write commits and its reply names a version past the next one, which the client reads as a regression
@@ -441,6 +445,13 @@ impl crate::storage::store::Store for Answering {
                         crate::failover::takeover::tests::taken(&record, record.standby.unwrap())
                     })
                 }
+                Answer::TakenOverUnknown => {
+                    crate::failover::takeover::tests::rewrite(&self.inner, |record| {
+                        crate::failover::takeover::tests::taken(&record, record.standby.unwrap())
+                    });
+                    let lost = crate::storage::store::sim::Arm::Timeout { commit: false };
+                    self.inner.schedule(lost);
+                }
             }
         }
         self.inner.write(key, write)
@@ -510,7 +521,7 @@ struct Requested {
 }
 
 /// The request a tenure receives once its open settles, sealed for the tenure the record then names.
-type Request = fn(&ShardRecord) -> Vec<u8>;
+pub(crate) type Request = fn(&ShardRecord) -> Vec<u8>;
 
 /// Whether the request goes out on a turn, from whether a roll runs then.
 type Deliver = fn(bool) -> bool;
@@ -528,7 +539,7 @@ fn at_open(_: bool) -> bool {
     true
 }
 
-fn transfer_request(record: &ShardRecord) -> Vec<u8> {
+pub(crate) fn transfer_request(record: &ShardRecord) -> Vec<u8> {
     let target = record
         .standby
         .unwrap_or(crate::failover::takeover::tests::c_host());
@@ -1169,11 +1180,8 @@ fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() 
     );
 }
 
-/// The entries of every status a linked tenure of the warm volume published, in order, after it received `request`
-/// and the transfer write met `answer`: those the link took on each turn, then the exit turn's status from the
-/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it. A status before the
-/// owner observed a shard view carries no entry and is left out, and every status after the first entry carries one.
-fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::VolumeEntry> {
+/// Returns the warm volume's linked statuses in publication order.
+fn published_statuses(request: Request, answer: Answer) -> Vec<crate::host::link::Status> {
     use crate::host::link::Link;
     let link: &'static Link = Box::leak(Box::default());
     let statuses = std::cell::RefCell::new(Vec::new());
@@ -1196,10 +1204,18 @@ fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::V
         |_| take(),
     );
     take();
+    statuses.into_inner()
+}
+
+/// After the first status with an entry, every later status carries one.
+pub(crate) fn published(
+    request: Request,
+    answer: Answer,
+) -> Vec<crate::failover::report::VolumeEntry> {
     // The serving loop ends a tenure whose duty unwinds as `Rerun(Unwound)`, so the statuses are judged here, after
     // the tenure, where a failed assertion fails the test.
     let mut entries = Vec::new();
-    for status in statuses.into_inner() {
+    for status in published_statuses(request, answer) {
         assert!(
             status.entry.is_some() || entries.is_empty(),
             "a status after the first entry carries one"
@@ -1207,6 +1223,73 @@ fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::V
         entries.extend(status.entry);
     }
     entries
+}
+
+fn step(status: crate::failover::report::ExitStatus) -> u8 {
+    use crate::failover::report::ExitStatus;
+    match status {
+        ExitStatus::Received => 0,
+        ExitStatus::Draining => 1,
+        ExitStatus::Withdrawn => 2,
+        ExitStatus::Waiting => 3,
+        ExitStatus::Exited
+        | ExitStatus::Overtaken
+        | ExitStatus::Resumed(_)
+        | ExitStatus::Restarting(_) => 4,
+    }
+}
+
+/// Returns the first index where an exit request steps back within one run, tenure and operation.
+fn stepped_back(statuses: &[crate::host::link::Status]) -> Option<usize> {
+    let of = |status: &crate::host::link::Status| {
+        let exit = status.entry?.exit?;
+        Some((
+            (status.run(), status.tenure, exit.operation),
+            step(exit.status),
+        ))
+    };
+    (1..statuses.len()).find(|&at| {
+        let Some((key, now)) = of(&statuses[at]) else {
+            return false;
+        };
+        let ahead = statuses[..at].iter().filter_map(of);
+        ahead.filter(|(of, _)| *of == key).any(|(_, was)| was > now)
+    })
+}
+
+#[test]
+fn the_samples_of_an_exit_request_reach_the_link_in_the_order_of_its_steps() {
+    let histories = [
+        (
+            "a refused transfer",
+            transfer_request as Request,
+            Answer::Moved,
+        ),
+        (
+            "a lost reply that committed nothing",
+            transfer_request,
+            Answer::Unknown { commit: false },
+        ),
+        (
+            "a lost reply that committed",
+            transfer_request,
+            Answer::Unknown { commit: true },
+        ),
+        ("a requested restart", restart_request, Answer::Commit),
+    ];
+    for (name, request, answer) in histories {
+        let statuses = published_statuses(request, answer);
+        let steps: Vec<u8> = (statuses.iter())
+            .filter_map(|status| status.entry?.exit)
+            .map(|exit| step(exit.status))
+            .collect();
+        assert_eq!(stepped_back(&statuses), None, "{name}: {steps:?}");
+        assert_eq!(steps.last(), Some(&4), "{name}: {steps:?}");
+        assert!(steps[0] < 4, "{name}: {steps:?}");
+        let earlier = statuses[statuses.len() - steps.len()];
+        let replayed = [&statuses[..], &[earlier]].concat();
+        assert_eq!(stepped_back(&replayed), Some(statuses.len()), "{name}");
+    }
 }
 
 /// `exit-restarting`, its planned-exit labels: the statuses a tenure publishes after a transfer the store refuses,
@@ -1244,8 +1327,19 @@ fn the_planned_exit_outcomes_give_the_restarting_labels_and_a_committed_transfer
         let last = *entries.last().expect("a published status");
         let status = last.exit.map(|exit| exit.status);
         assert_eq!(status, Some(ExitStatus::Restarting(restart)), "{label}");
-        assert_eq!(signal_on_entry("exit-restarting", last), *label, "{label}");
-        assert_eq!(fired_on_entries("exit-restarting", &entries), 1, "{label}");
+        let sealed = crate::host::agent::tests::sealed_behind(last);
+        let history = [entries, sealed[1..].to_vec()].concat();
+        assert_eq!(
+            signal_on_entry("exit-restarting", sealed[1]),
+            *label,
+            "{label}"
+        );
+        let tickets = usize::from(restart != Restart::Planned);
+        assert_eq!(
+            fired_on_entries("exit-restarting", &history),
+            tickets,
+            "{label}"
+        );
     }
     let exited = published(transfer_request, Answer::Unknown { commit: true });
     let status = exited
@@ -1257,10 +1351,13 @@ fn the_planned_exit_outcomes_give_the_restarting_labels_and_a_committed_transfer
         Some(controls::exit_restarting().clean),
         "exit-restarting"
     );
+    let last = *exited.last().expect("a published status");
+    let sealed = crate::host::agent::tests::sealed_behind(last);
+    let history = [exited, sealed[1..].to_vec()].concat();
     assert_eq!(
-        fired_on_entries("exit-restarting", &exited),
+        fired_on_entries("exit-restarting", &history),
         0,
-        "{exited:?}"
+        "{history:?}"
     );
 }
 
@@ -1376,10 +1473,6 @@ fn a_request_sealed_for_the_session_owner_is_accepted_whatever_host_the_records_
     }
 }
 
-/// Requests that resume before the withdrawal change nothing: a restart request for a record that names no standby
-/// starts its machine on its first view and resumes `standby`, and a transfer request whose 1 µs deadline passes
-/// before its first view resumes `deadline` with no machine started. Each leaves admission open, keeps `E`, and its
-/// exit reads `resumed`.
 #[test]
 fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged() {
     use crate::failover::report::{ExitStatus, Resume};
@@ -1393,7 +1486,7 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
             unnamed,
             restart_request,
             super::roll_tests::deadline(),
-            Resume::Standby,
+            Resume::Store,
         ),
         (
             renamed,
@@ -1420,7 +1513,7 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
         assert!(left.admission_open, "{reason:?}: admission reopened");
         assert_eq!(
             left.started.is_some(),
-            reason == Resume::Standby,
+            reason != Resume::Deadline,
             "{reason:?}: only a request past its first view starts a machine"
         );
         assert_eq!(
@@ -2042,6 +2135,76 @@ fn a_takeover_that_races_the_transfer_leaves_one_successor() {
     standby_serves(&left).unwrap_or_else(|failure| panic!("{failure}"));
 }
 
+#[test]
+fn a_later_tenure_reads_overtaken_behind_a_refused_transfer_and_exited_behind_a_lost_reply() {
+    use crate::failover::report::{ExitStatus, Restart};
+    let rows = [
+        (Answer::Commit, ExitStatus::Exited, Exit::Stopped),
+        (
+            Answer::Unknown { commit: true },
+            ExitStatus::Exited,
+            Exit::Deposed,
+        ),
+        (Answer::TakenOver, ExitStatus::Overtaken, Exit::Deposed),
+        (Answer::TakenOverUnknown, ExitStatus::Exited, Exit::Deposed),
+        (
+            Answer::Moved,
+            ExitStatus::Restarting(Restart::TransferRefused),
+            Exit::Rerun(crate::host::Rerun::Planned),
+        ),
+    ];
+    let c = crate::failover::takeover::tests::c_host();
+    for (answer, status, exit) in rows {
+        let left = requested(
+            (warm(), transfer_request, at_open),
+            answer,
+            super::roll_tests::deadline(),
+            |_| {},
+        );
+        assert_eq!(
+            (left.status, &left.exit),
+            (Some(status), &exit),
+            "{answer:?}"
+        );
+        let moved = exit != Exit::Rerun(crate::host::Rerun::Planned);
+        assert_eq!(left.record.owner == c, moved, "{answer:?}");
+    }
+}
+
+#[test]
+fn a_later_tenure_in_a_view_sent_ahead_of_the_transfer_reads_overtaken_with_no_answer_adopted() {
+    use crate::failover::report::ExitStatus;
+    use crate::failover::takeover::tests::{c_host, rewrite, taken};
+    let volume = warm();
+    let (store, before) = (volume.0.clone(), record_of(&volume.0));
+    let taken_at = Cell::new(None);
+    let left = requested_with(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let duties = slot.as_mut().unwrap();
+            if duties.roll_certifying() && taken_at.get().is_none() {
+                rewrite(&store, |record| taken(&record, record.standby.unwrap()));
+                taken_at.set(Some(duties.views));
+                duties.view_at = 0;
+            }
+        },
+    );
+    assert!(taken_at.get().is_some(), "the certify ran");
+    assert!(left.transfer_entry.is_some(), "the transfer was submitted");
+    assert_eq!(
+        (left.status, &left.exit),
+        (Some(ExitStatus::Overtaken), &Exit::Deposed)
+    );
+    assert_eq!(
+        (left.record.owner, left.record.standby, left.record.attempts),
+        (c_host(), None, before.attempts + 2)
+    );
+}
+
 /// Ends C's latest attach entry in `store`'s volume record by one exact-version write, keeping its pair recorded.
 fn end_c(store: &crate::storage::store::sim::Shared) {
     use crate::failover::records::{EventKind, Record, VolumeRecord};
@@ -2186,6 +2349,7 @@ fn await_flip(store: &crate::storage::store::sim::Shared) {
         released: false,
         fence: None,
         judged: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let write = Write::Create(crate::failover::records::Record::encode(&receipt));
     let written = Store::write(&mut store.clone(), &Key::Replacement(record.shard), &write);
@@ -2441,9 +2605,10 @@ fn a_requested_restart_waits_for_the_pass_and_a_reconciled_read() {
             Some(false),
             "{label}: the machine started over a busy pass"
         );
-        assert!(
+        assert_eq!(
             over.no_slot > 0,
-            "{label}: the planned start found no free slot"
+            !pass,
+            "{label}: a planned start where no publication of the tenure stands"
         );
         assert!(over.left.drained, "{label}: the restart drained");
         assert_eq!(
@@ -3154,6 +3319,8 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
     let (prepared, open, outcome) = (Cell::new(false), Cell::new(false), Cell::new(None));
     let (resumed, done_at) = (Cell::new(false), Cell::new(None::<u64>));
     let (carried_at, offered) = (Cell::new(None::<u64>), Cell::new(0_usize));
+    let own = OWN_PUBLICATION.with(Cell::get);
+    let (stands, passes) = (Cell::new(!own), Cell::new(None::<(u64, u64)>));
     let blocked = Faults {
         would_block: 100,
         ..Faults::default()
@@ -3169,6 +3336,7 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
             let mut duties = step_duties_on(&stage, stage.store.clone(), policy, STEP_US)
                 .requesting(key(), Deadline::new(cap_us).unwrap());
             let storage = stage.storage;
+            let shared = stage.store.clone();
             let (mut requested, mut held, mut stage_left) = (None::<u64>, 0_u32, false);
             let (mut epochs_before, mut withdrawn_sent) = (None, None::<u64>);
             let (mut invalidations, mut admitted, mut waited) = (0_usize, 0_usize, 0_u32);
@@ -3183,7 +3351,8 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
                 |rounds, turn, stop| {
                     let now = turn * round;
                     let mut client = rounds.client.borrow_mut();
-                    if upload.get().is_none() && client.state() == SessionState::Active {
+                    let active = client.state() == SessionState::Active && stands.get();
+                    if upload.get().is_none() && active {
                         let key = crate::storage::warm_sim::object_key(FILLED);
                         upload.set(client.put(key, CacheVersion(0), now, 30_000_000).ok());
                     }
@@ -3228,6 +3397,18 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
                         &[Some(super::capture::nanos(now))],
                     );
                     let epochs = [0, 1].map(|peer| owner.session_epoch(PeerId(peer)));
+                    let opened = duties.open() == super::Open::Opened;
+                    if !stands.get() && opened && pass_idle(&duties) {
+                        let session = owner.tenure().get();
+                        let named = record_of(&shared).checkpoint;
+                        let capture = duties.capture.as_mut().unwrap();
+                        match named.is_some_and(|named| named.session == session) {
+                            true => stands.set(true),
+                            false => (capture.publish_due, capture.start_at) = (true, 0),
+                        }
+                    }
+                    let published = duties.capture.as_ref().unwrap().published;
+                    passes.set(passes.get().map(|(at_request, _)| (at_request, published)));
                     if owner.put_results_queued()
                         && requested.is_none()
                         && duties.open() == super::Open::Opened
@@ -3239,6 +3420,7 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
                         };
                         duties.deliver(&bytes);
                         requested = Some(now);
+                        passes.set(Some((published, published)));
                         due = Some(now + cap_us);
                         epochs_before = Some((owner.tenure().target(), epochs));
                         STALE_EPOCH.with(|stale| stale.set(refused));
@@ -3378,6 +3560,12 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
     if outcome.get() != Some(UploadOutcome::Published) {
         fail(format!("the client's upload ended {:?}", outcome.get()));
     }
+    let ran = passes.get().map(|(at_request, last)| last - at_request);
+    if own && ran != Some(0) {
+        fail(format!(
+            "the passes that published behind the request, over a publication of the tenure: {ran:?}"
+        ));
+    }
     let (ending, owner, standby, attempts) = match (asked, opens) {
         (Asked::Transfer, Opens::InStageOne(_)) => (Exit::Stopped, c, None, before.attempts + 2),
         (Asked::Restart, Opens::InStageOne(_)) => (
@@ -3416,11 +3604,16 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
 /// owner and standby unchanged.
 #[test]
 fn a_transfer_holds_stage_one_until_a_queued_put_result_is_sent_and_then_completes() {
-    for asked in [Asked::Transfer, Asked::Restart] {
-        let beside = exit_beside_a_queued_result(asked, Opens::InStageOne(40), 1 << 50, false);
+    for (asked, own) in [Asked::Transfer, Asked::Restart]
+        .into_iter()
+        .flat_map(|asked| [(asked, false), (asked, true)])
+    {
+        let beside = with_cell(&OWN_PUBLICATION, own, || {
+            exit_beside_a_queued_result(asked, Opens::InStageOne(40), 1 << 50, false)
+        });
         assert!(
             beside.failures.is_empty(),
-            "{asked:?}: {:#?}",
+            "{asked:?}, over a publication of the tenure {own}: {:#?}",
             beside.failures
         );
     }
@@ -4518,11 +4711,6 @@ fn a_put_result_lost_before_the_transfer_leaves_the_upload_unknown_and_the_objec
     }
 }
 
-/// ONE-LEDGER at the driver: only a request the ledger accepts starts an exit. A transfer sealed for the tenure's
-/// earlier `E` binds `Stale` and starts no machine, enters no drain stage and records no exit, under a cap that
-/// would let it drain. After a restart request resumed `standby` over a record naming no standby, the same request
-/// delivered again binds `Repeat` and a new operation under an earlier sequence binds `LowSequence`; neither starts
-/// a second machine, and `E` stays.
 #[test]
 fn a_request_the_ledger_refuses_starts_no_exit() {
     use crate::failover::report::{ExitStatus, Resume};
@@ -4600,7 +4788,7 @@ fn a_request_the_ledger_refuses_starts_no_exit() {
         1,
         "only the accepted request started a machine"
     );
-    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Standby)));
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
     assert_eq!(left.record.attempts, before.attempts + 1);
 }
 
@@ -5846,7 +6034,7 @@ fn a_short_restart_beside_a_running_exit_or_roll_binds_busy_and_leaves_no_mark()
         marks(),
         [
             (1, ExitStatus::Received),
-            (1, ExitStatus::Resumed(Resume::Standby)),
+            (1, ExitStatus::Resumed(Resume::Store)),
             (2, ExitStatus::Received),
             (2, ExitStatus::Resumed(Resume::Deadline))
         ]
@@ -6143,7 +6331,7 @@ fn a_short_transfer_to_the_owner_meets_a_roll_a_resume_and_a_wanted_request_as_t
         marks(),
         [
             (1, ExitStatus::Received),
-            (1, ExitStatus::Resumed(Resume::Standby)),
+            (1, ExitStatus::Resumed(Resume::Store)),
             (2, ExitStatus::Received),
             (2, ExitStatus::Resumed(Resume::Deadline))
         ]

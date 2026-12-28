@@ -230,7 +230,7 @@ coded!(AtomicsRefusal:
     StripeNotPowerOfTwo { stripe }, NoQualifyingRange
 );
 coded!(DeriveRefusal: ; wraps Ineligible, Atomics);
-coded!(SupplyRefusal: NoMechanism, SharedNamespace; wraps Derive);
+coded!(SupplyRefusal: NoMechanism, SharedNamespace, BelowRootSpan { capacity, least }; wraps Derive);
 coded!(GateRefusal:
     Unsupported, CommandFailed(step), AuthorityLost, ReportUnreadable, ReservationType, ForeignHolder,
     ForeignRegistrant, DuplicateOwnRecord, NotHolder
@@ -273,7 +273,7 @@ coded!(takeover::Check = "takeover::Check":
     Unfenced, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),
-    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named
+    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named, Unvetted(reason: fields)
 );
 
 impl OpenReason {

@@ -30,6 +30,10 @@ pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>
     landed_or(lane, || false);
 }
 
+pub(crate) fn threaded<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) -> bool {
+    matches!(lane.mode, Mode::Thread { .. })
+}
+
 /// [`landed`], which also returns once `held` reads true: for a test whose store holds a job's request until the
 /// test releases it.
 ///
@@ -74,6 +78,7 @@ pub(crate) struct Request {
 pub(crate) struct Locked {
     store: Arc<Mutex<SimStore>>,
     requests: Arc<Mutex<Vec<Request>>>,
+    batches: Arc<Mutex<Vec<Vec<Key>>>>,
     panic: Arc<AtomicBool>,
     bomb: Arc<AtomicBool>,
     dropped: Dropped,
@@ -84,6 +89,7 @@ impl Locked {
         Self {
             store: Arc::new(Mutex::new(shared.0.borrow().clone())),
             requests: Arc::default(),
+            batches: Arc::default(),
             panic: Arc::default(),
             bomb: Arc::default(),
             dropped: Arc::default(),
@@ -119,6 +125,11 @@ impl Store for Locked {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.issue(false, key);
         self.store.lock().unwrap().read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.batches.lock().unwrap().push(keys.to_vec());
+        keys.iter().map(|key| self.read(key)).collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -208,6 +219,7 @@ fn view() -> Job {
         volume: volume_id(),
         shard: shard(),
         sent_at: 7,
+        paired: false,
     }
 }
 
@@ -455,6 +467,43 @@ fn viewed(
         }) => (volume, shard),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_paired_view_sends_its_two_reads_in_one_call_and_an_unpaired_view_in_two() {
+    let shared = crate::storage::store_tests::seeded();
+    client(&shared)
+        .create(Key::Volume(volume_id()), volume_record())
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut lane = Lane::inline(locked_client(&store), &storage);
+    let keys = [Key::Volume(volume_id()), Key::Shard(shard())];
+    let unpaired = viewed(&mut lane);
+    let sent = |store: &Locked| -> Vec<Key> {
+        let requests = store.requests().into_iter();
+        requests.map(|request| request.key).collect()
+    };
+    assert_eq!(sent(&store), keys);
+    assert!(store.batches.lock().unwrap().is_empty());
+    let paired = Job::View {
+        volume: volume_id(),
+        shard: shard(),
+        sent_at: 9,
+        paired: true,
+    };
+    lane.submit(paired).unwrap();
+    match lane.poll() {
+        Some(Done::View {
+            sent_at: 9,
+            volume: Ok(volume),
+            shard: Ok(shard),
+        }) => assert_eq!((volume, shard), unpaired),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(sent(&store), [keys, keys].concat());
+    assert_eq!(*store.batches.lock().unwrap(), [keys.to_vec()]);
+    drop(lane.end());
 }
 
 /// VOLUME-MEMO: a serving owner's Views of a volume record that no write changed between them decode its stored
@@ -1362,6 +1411,7 @@ fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits
         released: false,
         fence: None,
         judged: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let awaits = receipt(Phase::Created(spare));
     let another = crate::failover::records::VolumeId::new("vol-0e").unwrap();

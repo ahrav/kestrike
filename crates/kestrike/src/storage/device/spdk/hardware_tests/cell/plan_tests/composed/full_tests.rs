@@ -13,8 +13,7 @@ use crate::storage::warm_cycle::Captured;
 const FULL: &str = "verification/measurement/targets/workload-ebs-full.json";
 
 #[test]
-fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budget_refuses_its_full_checkpoint()
- {
+fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budget_refuses_it() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let start = include_str!("../../binding.rs") == include_str!("../../binding_start.rs");
     let targets = std::fs::symlink_metadata(root.join("verification/measurement/targets"));
@@ -54,7 +53,8 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
         "\"attach_budget_bytes\": 536870912",
         "\"attach_budget_bytes\": 268435456",
     );
-    assert_eq!(lesser.held(&planned_for(&lesser)), Ok(()));
+    let refused = lesser.held(&planned_for(&lesser)).unwrap_err();
+    assert!(refused.ends_with(": Envelope"), "{refused}");
     let fuller = changed(
         "\"population_objects\": 978469",
         "\"population_objects\": 978470",
@@ -93,7 +93,8 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
     for new in [38, 17_860, 360_000] {
         assert_eq!(composed.attached(&sized_by(new)), Ok(()), "{new} new keys");
     }
-    assert_eq!(lesser.attached(&sized_by(17_860)), Ok(()));
+    let refused = lesser.attached(&sized_by(17_860)).unwrap_err();
+    assert!(refused.ends_with(": Envelope"), "{refused}");
 
     let dry = charged(&plan.shape, Arena::Cell).unwrap();
     let history = 262_144 * (8 + 8 * 48) + 65_535 * 9;
@@ -127,10 +128,10 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
         planned((planner, &pools), &disk, of, &file, session_at(1, 0))
     };
     let envelope = warm(room.unwrap()).unwrap();
-    assert!(dry < envelope && envelope + history <= 1 << 29);
+    assert!(dry == envelope && envelope + history <= 1 << 29);
     assert!(
-        dry <= lesser_room.unwrap() && lesser_room.unwrap() < envelope,
-        "the cell's budget holds the dry charge and refuses the full checkpoint's"
+        lesser_room.unwrap() < dry,
+        "the cell's budget refuses the dry charge"
     );
     assert_eq!(warm(envelope), Ok(envelope));
     assert_eq!(warm(envelope - 1), Err("Envelope".to_owned()));

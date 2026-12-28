@@ -184,8 +184,10 @@ fn generation() -> u64 {
 
 #[test]
 fn a_resume_activates_behind_an_end_between_the_bump_and_the_acquire() {
-    let behind_bump = &["report", "register", "acquire", "report", "write", "read"][..];
-    let behind_register = &["report", "acquire", "report", "write", "read"][..];
+    let behind_bump = &[
+        "report", "register", "acquire", "report", "look", "write", "read",
+    ][..];
+    let behind_register = &["report", "acquire", "report", "look", "write", "read"][..];
     for (stop_at, commands) in [(2, behind_bump), (4, behind_register)] {
         let mut ended = ended(stop_at);
         ended.restart_refuses_unheld();
@@ -638,20 +640,19 @@ fn fences() -> [(&'static str, u64); 4] {
             session(generation(), 2),
         ),
         ("an odd epoch of the generation", session(generation(), 1)),
-        ("the generation with epoch 0", session(generation(), 0)),
+        (
+            "a later generation with epoch 0",
+            session(generation() + 1, 0),
+        ),
         ("a later generation", session(generation() + 1, 2)),
     ]
 }
 
-fn unactivated_fences() -> [(&'static str, u64); 4] {
+fn unactivated_fences() -> [(&'static str, u64); 3] {
     [
         (
             "an odd epoch of an earlier generation",
             session(generation() - 1, 3),
-        ),
-        (
-            "an earlier generation with epoch 0",
-            session(generation() - 1, 0),
         ),
         (
             "an even epoch above the largest activated epoch",
@@ -711,6 +712,11 @@ fn a_nonzero_fence_of_page_0_below_the_generation_that_no_session_activated_hold
         (
             "an activated session of an earlier generation",
             session(generation() - 1, 4),
+        ),
+        ("the generation with epoch 0", session(generation(), 0)),
+        (
+            "an earlier generation with epoch 0",
+            session(generation() - 1, 0),
         ),
     ] {
         let mut ended = ended(2);
@@ -1199,7 +1205,9 @@ fn a_late_acquire_for_an_unregistered_pair_is_refused_and_creates_no_registratio
     assert_eq!(activated.session().target(), bumped_target());
     assert_eq!(
         *ended.log.borrow(),
-        ["report", "register", "acquire", "report", "write", "read"]
+        [
+            "report", "register", "acquire", "report", "look", "write", "read"
+        ]
     );
 }
 

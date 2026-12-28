@@ -2703,12 +2703,20 @@ fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
 ///
 /// When `case` returns.
 pub(crate) fn open_tail(case: impl FnOnce()) -> String {
-    let ended = crate::sim::unwind::caught(|| {
-        PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
-        case();
-    });
-    PLANT.with(|cell| cell.set(None));
+    let ended = crate::sim::unwind::caught(|| with_open_tail(case));
     ended.expect_err("the case passes under a replay that reads a followed suffix over its range")
+}
+
+pub(crate) fn with_open_tail<R>(history: impl FnOnce() -> R) -> R {
+    struct Clears;
+    impl Drop for Clears {
+        fn drop(&mut self) {
+            PLANT.with(|cell| cell.set(None));
+        }
+    }
+    let _clears = Clears;
+    PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
+    history()
 }
 
 fn stopped_at_the_certified_end() -> (SuffixLoad, Vec<u64>) {
@@ -2924,32 +2932,49 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
             session,
             ..entry.clone()
         };
-        let (p, q, w, mut x) = (under(b - 2, &p), under(b, &q), under(a, &w), under(a, &x));
-        (x.deadline_ns, x.lifetime_ms) = (5_000_000_000, 1_000);
-        let pair = (x.deadline_ns, x.lifetime_ms);
-        assert!(
-            !absent(pair) && !malformed(pair),
-            "premise: X's pair is present and well-formed, as a warm load installs an entry"
-        );
+        let (mut p, q, w, mut x) = (under(b - 2, &p), under(b, &q), under(a, &w), under(a, &x));
+        for installed in [&mut p, &mut x] {
+            (installed.deadline_ns, installed.lifetime_ms) = (5_000_000_000, 1_000);
+            let pair = (installed.deadline_ns, installed.lifetime_ms);
+            assert!(
+                !absent(pair) && !malformed(pair),
+                "premise: the pairs of P, which A evicts, and of X are present and well-formed, as a warm load installs an entry"
+            );
+        }
         let at = |session: u64, lsn: u64| Block {
             session,
             ..block(lsn)
         };
         let removal = remove(&p, Cause::Evict);
         let (first, fill) = (Record::Insert(w), Record::Insert(x.clone()));
-        let mut medium = Medium::default();
-        medium.write(10, packed_at(at(a, 10), [(0, &first)]));
-        let head = medium.write(11, packed_at(at(a, 11), [(1, &removal), (2, &fill)]));
-        assert_eq!(
-            head, 12,
-            "premise: A's suffix is the blocks at LSN 10 and 11"
-        );
         let own = Record::Insert(q.clone());
-        let head = medium.write(10, packed_at(at(b, 10), [(0, &own)]));
-        assert_eq!(
-            head, 12,
-            "premise: B's one block takes the unit of A's first"
-        );
+        let writes = [
+            (at(a, 10), vec![(0, &first)], "A's first block", vec![]),
+            (
+                at(a, 11),
+                vec![(1, &removal), (2, &fill)],
+                "A's second block",
+                vec![10],
+            ),
+            (
+                at(b, 10),
+                vec![(0, &own)],
+                "B's block, at the LSN of A's first",
+                vec![10, 11],
+            ),
+        ];
+        let mut medium = Medium::default();
+        for (block, records, write, ahead) in writes {
+            let units = packed_at(block, records);
+            assert_eq!(units.len(), 1, "premise: {write} is one unit");
+            let mut held: Vec<u64> = medium.units.keys().copied().collect();
+            held.sort_unstable();
+            assert_eq!(
+                held, ahead,
+                "premise: the LSNs the medium holds ahead of {write}"
+            );
+            medium.write(block.lsn, units);
+        }
         let load = medium.replay(std::slice::from_ref(&p), 10, &[suffix(10, 11, 13)]);
         (a, [p, q, x], load)
     };
@@ -3528,4 +3553,45 @@ fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_s
             "reads of {failed:?} fail from cut {cut}"
         );
     }
+}
+
+#[test]
+fn a_remove_and_a_replace_past_the_blocks_whose_records_a_suffix_is_charged_for_apply_as_any_other()
+{
+    assert_eq!(bytes(1_027), Some(1_027 * (4_096 + 3_980 * 17)));
+    assert_eq!(bytes(1_100), Some(1_100 * 4_096 + 1_027 * 3_980 * 17));
+    assert_eq!(bytes(16_387), Some(136_607_972));
+    let (removed, old) = (wide(1, 0, 1), wide(2, 8, 1));
+    let mut new = wide(2, 16, 1);
+    new.allocation += 1;
+    let filler = |lsn: u64| {
+        let mut gone = wide(3, 24, 1);
+        gone.version = lsn;
+        remove(&gone, Cause::Evict)
+    };
+    let record = |lsn: u64| match lsn {
+        0 => Record::Insert(removed.clone()),
+        1 => Record::Insert(old.clone()),
+        1_050 => remove(&removed, Cause::Invalidate),
+        1_060 => Record::Replace {
+            old: identity_of(&old),
+            cause: Cause::Evict,
+            new: new.clone(),
+        },
+        lsn => filler(lsn),
+    };
+    let mut medium = Medium::default();
+    for lsn in 0..1_100 {
+        medium.write(lsn, packed_at(block(lsn), [(lsn, &record(lsn))]));
+    }
+    let load = medium.replay(&[], 0, &[suffix(0, 1_100, 1_100)]);
+    assert_eq!(load.entries, vec![new.clone()]);
+    assert!(load.installable(), "{:?}", load.report);
+    assert_eq!(load.report.excluded.len(), 1_098);
+    for gone in [&removed, &old] {
+        assert!(load.report.excluded.contains(&identity_of(gone)));
+    }
+    // The same records with the suffix recorded to its 1,027th block: the two inserts stand.
+    let short = medium.replay(&[], 0, &[suffix(0, 1_027, 1_027)]);
+    assert_eq!(short.entries, vec![removed, old]);
 }

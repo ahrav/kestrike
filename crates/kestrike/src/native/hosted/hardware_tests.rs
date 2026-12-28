@@ -157,8 +157,8 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     let batch = dataplane.batch;
     let mut burst = Burst::over(port, wire, pools, &registration, watch, batch, &mut budget)
         .expect("the burst stands over the port and its pools");
-    let slots = charged.config.clients[0].caps.slots;
-    let releases = Releases::new(slots, &mut budget).expect("the release board");
+    let slots = charged.config.request_slots();
+    let releases = [Releases::new(slots, &mut budget).expect("the release board")];
     let parts = Parts {
         view,
         releases: &releases,
@@ -209,7 +209,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         }
         runtime::Wire::Silent => {
             let mut silent = Silent::beside(&burst);
-            let loan = OnLoan::plain(&mut silent);
+            let loan = OnLoan::new(&mut silent);
             serve(
                 &charged,
                 &shell,

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-lost-single-reach-disk-moves-its-shard-once-first-start-held-role-and-tried-latch",
+  "kind": "contract-change",
+  "changed": "The invariant of a-lost-single-reach-disk-moves-its-shard-once gains three clauses. A shard whose instance ends ahead of its owner's first start moves once, on both reaches, since the act of creation names the instance on the first attach event. The host of a disk that a marked receipt names counts that role under a hold as well (destined in crates/kestrike/src/failover/zone_loop/succession.rs), where only an unheld receipt counted it, so a standby of another shard could take the host's last role between the create and the attach event, and the release then took the host past host_roles_max. And the mark that a tried step leaves reads the hold that the step was to write, the claim's own as well as the shared latch (ZoneLoop::latches in crates/kestrike/src/failover/zone_loop/actuate.rs), so a latch whose write was lost yields the next tick's write to another shard also where its receipt has moved on. The record's other clauses are unchanged. Cases, of failover::zone_loop::tests::succession: an_instance_that_ends_ahead_of_its_shard_s_first_start_moves_the_shard_once, a_held_receipt_of_a_created_disk_keeps_its_host_s_last_role_until_the_release and a_tried_latch_whose_receipt_moved_on_yields_the_tick_s_write_to_another_shard.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-lost-single-reach-disk-moves-its-shard-once",
+    "reason": "That record holds the zone loop's Replace step of a single-reach shard, whose plan, order and evidence the three clauses state."
+  }
+}

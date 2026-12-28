@@ -125,7 +125,7 @@ fn judge_census(
     witness: &'static str,
 ) -> u64 {
     if charges.0 != own || charges.1 > other {
-        return fail(world, Obligation::Resources, MISCHARGED);
+        return fail(world, Obligation::Resources, rule!(MISCHARGED));
     }
     mark(world, witness)
 }
@@ -185,7 +185,7 @@ fn judge_b(world: &mut Mixed<'_, '_, '_>, decided_at: u64, own: u32) -> u64 {
         return premised(world, false, B_EXACT);
     };
     if decided_at > world.history.b_issued + WAIT_US {
-        return fail(world, Obligation::Progress, STARVED);
+        return fail(world, Obligation::Progress, rule!(STARVED));
     }
     if judge_peer_read(world, outcome, &bytes) == 0 {
         return 0;

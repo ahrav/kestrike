@@ -54,7 +54,7 @@ mod verification {
         }
     }
 
-    /// Over one symbolic call: an `Ok` carries the observation's target, bounds that validate, a healthy observer,
+    /// An `Ok` names the observation's target and requires valid bounds, a healthy observer,
     /// a suspicion of the observation's generation stamped at or before `now`, a holder past its grace, one to
     /// `hosts` votes that are each `Dead` and in round, and a trusted clock sampled at most `clock_age` before
     /// `now`. A suspicion of another generation never nominates, and under valid bounds and a healthy observer its

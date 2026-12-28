@@ -28,10 +28,15 @@
  * from a start or a stop under way. The storage a call writes
  * into stays writable until the call returns, and no other call and no other
  * thread uses it meanwhile: the library's lock guards its tokens, not a
- * caller's memory. The library writes to the process's error stream from its
- * polling thread (the native log of the port driver's re-initialization, in
- * a port's recovery; the start does not replay the log it captured of the
- * environment's initialization, which is no promise of silence there: the
+ * caller's memory. The library writes to the process's error stream from a
+ * thread of its own (the native libraries' log lines, which it takes from a
+ * bounded queue, the native log of the port driver's re-initialization, in
+ * a port's recovery, among them; a start replays the log it captured of the
+ * environment's initialization only where it returns
+ * KESTRIKE_START_STAGE_ENVIRONMENT, through that queue and ahead of that
+ * return, so that a host reads there why its environment did not start,
+ * and elsewhere replays none of it, which is no promise of silence there:
+ * the
  * capture takes the environment's log stream and no other sink, and where
  * it cannot be set up the initialization runs with that stream as it stood)
  * and from the thread of a call that panics (the panic's report, ahead of
@@ -49,8 +54,18 @@
  * a host gives the library an error stream that cannot reach that limit, or
  * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
  * signals bind every write of the library to the error stream but the line
- * of a refused load and the
- * notices written through the hold, whose thread first blocks both, and
+ * of a refused load, the native libraries' log lines, the report of a panic
+ * of the polling thread, and the notices written through the hold: of the
+ * writes this comment names, they bind the report of a panic on the calling
+ * thread alone. The thread that writes the native libraries' log lines
+ * blocks both on itself ahead of its first write, and SIGTTOU with them,
+ * and the polling thread blocks the three on itself as the first act of its
+ * body, so the native log, and the report of a panic of the polling thread,
+ * are written with the three blocked: a write of either thread that one of
+ * the two would answer fails as a write, and a line of a process in the
+ * background of a terminal that has TOSTOP set goes to that terminal and
+ * stops no thread. The thread of a notice written through the hold first
+ * blocks both, and
  * SIGTTOU with them, so that a notice of a process in the background of a
  * terminal that has TOSTOP set goes to that terminal and stops no thread:
  * the notice of a start that holds, and the notice of a containment, which
@@ -64,9 +79,17 @@
  * program set. From then on none of the three ends the process and no
  * handler of the program runs for them; SIGTERM keeps the action the program
  * gave it. The polling thread writes
- * under the C library's lock of the stream, and a stop waits for that
- * thread: a host holds no lock of its error stream across a call of the
- * library, and keeps that stream drained. The guide
+ * none of the native libraries' lines: the queue takes a line without a
+ * wait or drops and counts it, and a stop waits for that thread and, for at
+ * most two seconds, for the queue's; a start that returns
+ * KESTRIKE_START_STAGE_ENVIRONMENT has waited for the queue's thread twice,
+ * for at most two seconds each. The queue's thread writes to the file that
+ * descriptor 2 named at the start's environment stage, whatever that
+ * descriptor names later. A start whose descriptor 2 is closed at that
+ * stage is refused with KESTRIKE_START_STAGE_ENVIRONMENT, so a host keeps
+ * descriptor 2 open across kestrike_start. A host holds no lock of its error
+ * stream across a call of the library, and keeps that stream drained. The
+ * guide
  * `docs/agents/c-interface.md` states the rest of what a caller relies on.
  */
 
@@ -92,8 +115,12 @@ extern "C" {
 /*
  * A panic inside the call, which the library caught: the library is built
  * with panics that unwind and compiles under no other strategy. The panic's
- * report is written to the error stream ahead of this return, so a host
- * that reads this number kept that stream readable or SIGPIPE ignored.
+ * report is written to the error stream ahead of this return. Where the
+ * calling thread panicked, that thread wrote the report, so a host that
+ * reads this number for such a panic kept that stream readable or SIGPIPE
+ * ignored. Where the polling thread panicked, it wrote its report with
+ * SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, so there the number says
+ * nothing of the stream.
  *
  * kestrike_start and kestrike_stop return the number for a containment as
  * well, with their out-parameter as it stood: a start the hosted client
@@ -221,9 +248,14 @@ extern "C" {
 /* `slots` */
 #define KESTRIKE_START_CONFIG_SLOTS 124
 /*
- * The polling thread: the operating system refused it, its core is
- * unreadable, or it is allowed a CPU at or above the native environment's
- * limit on a core's number and none below it.
+ * The polling thread: the operating system refused it, or refused it the
+ * block of its three write signals, its core is unreadable, or it is
+ * allowed a CPU at or above the native environment's limit on a core's
+ * number and none below it. Also a host whose posture `no_iommu` does not
+ * admit, as the start reads it ahead of its arena: a start admits a guest
+ * IOMMU with VFIO out of no-IOMMU mode and, under
+ * KESTRIKE_NO_IOMMU_ALLOWED, no guest IOMMU with VFIO in no-IOMMU mode. The
+ * number does not tell that refusal from the thread's own.
  */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */
@@ -461,12 +493,24 @@ typedef struct kestrike_peer {
  * behind the wait that follows `fetch_attempts` resends in a row with no
  * answer. The four numbers below are the engine's own, stated here for a
  * caller's record.
+ *
+ * A start judges the two values together. An owner whose volume is slow
+ * answers a waiting request when a resend reaches it 100 milliseconds or
+ * more behind the request, and that answer restarts the count of
+ * resends. A start therefore takes a ladder whose last resend falls due
+ * 100 milliseconds and one `fetch_retry_us` behind the request, or later:
+ * 15 resends at 1000 microseconds, 7 at 3000, and 3 from 16667 on. It
+ * refuses fewer as KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS, so the
+ * two least numbers below together are a ladder it refuses. A
+ * configuration with fewer resends that an earlier build started is
+ * refused here; raise the count to the least for its retry time. A caller
+ * that wants a get to end sooner gives it an earlier `deadline_us`.
  */
 /* The least `fetch_retry_us` a start takes, in microseconds. */
 #define KESTRIKE_FETCH_RETRY_US_MIN 1000
 /* The `fetch_retry_us` a product ships, in microseconds. */
 #define KESTRIKE_FETCH_RETRY_US_DEFAULT 3000
-/* The least `fetch_attempts` a start takes. */
+/* The least `fetch_attempts` a start takes, at a `fetch_retry_us` of 16667 or more. */
 #define KESTRIKE_FETCH_ATTEMPTS_MIN 3
 /* The `fetch_attempts` a product ships. */
 #define KESTRIKE_FETCH_ATTEMPTS_DEFAULT 30
@@ -619,8 +663,12 @@ typedef struct kestrike_stop_report {
 
 /*
  * One snapshot of a runtime's counters. The first two are read at the
- * call: the entries that are not free and the calls refused for a full
- * table. `late_results` counts the results that came too late for their
+ * call: the entries that hold something (a loan, a request, its unread
+ * completion, a kept completion, or what a request left to return) and
+ * the calls refused for a full table. An entry outside the first count is
+ * not thereby free: one whose tickets are spent, and one a stop that gave
+ * its outcome discharged with its buffer gone, take no further request.
+ * `late_results` counts the results that came too late for their
  * ticket, behind a terminal or a cancel, where a reply of the owner decided
  * them: the table's at the call and the driver's as the last finished
  * turn left it. The members `fetch_*` are the engine's fetch counters. The
@@ -650,7 +698,11 @@ typedef struct kestrike_counters_record {
 	uint64_t fetch_reordered;
 	uint64_t fetch_dropped;
 	uint64_t fetch_data_pressure;
-	/* Gets decided, by outcome class. */
+	/*
+	 * Gets decided, by the engine's outcome class. A get the engine
+	 * completed and the library then ended KESTRIKE_OUTCOME_FAILED, for
+	 * fragments whose manifest names allocation zero, counts as complete.
+	 */
 	uint64_t fetch_complete;
 	uint64_t fetch_missing;
 	uint64_t fetch_pressure;
@@ -838,9 +890,10 @@ uint32_t kestrike_version(void);
  * mappings', with KESTRIKE_START_CONFIG_MAPPINGS, ahead of any native step
  * and with nothing written to the function.
  *
- * The call returns KESTRIKE_PANICKED, with nothing written into `result`,
- * where the hosted client returns the start as contained: the header
- * reserves the number 4 among the start errors for that answer. One such
+ * The call returns KESTRIKE_PANICKED, the number 2, with nothing written
+ * into `result`, where the hosted client returns the start as contained.
+ * No start error names that answer, and the number 4 names no error of
+ * this header. One such
  * start ends at or behind the
  * environment's native initialization with no stop of a port proven, and the
  * network function is not shown stopped: its bus mastering off and, read
@@ -914,7 +967,7 @@ int32_t kestrike_start(const kestrike_config *config,
  * the process keeps until then.
  *
  * On the notice of a containment the call returns KESTRIKE_PANICKED, with
- * nothing written and the token spent, in two cases. The first is the
+ * nothing written and the token spent, in three cases. The first is the
  * supervisor's containment: the hosted client's supervisor holds the
  * polling thread behind an unproven stop of the port, or holds the
  * teardown watchdog's thread where a step of the release passed its
@@ -923,9 +976,15 @@ int32_t kestrike_start(const kestrike_config *config,
  * its own deadline. The second is the function in reach: the polling
  * thread tells the containment and parks because the network function
  * could not be shown stopped, its bus mastering off and no request of its
- * own pending, behind a release with no proven stop of the port. In both
- * cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
+ * own pending, behind a release with no proven stop of the port. In these
+ * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
  * to ignore for the whole process, as the head of this file states. The
+ * third is a turn's unwind: a turn of the polling thread's request driver
+ * panicked, and the polling thread caught the unwind and contained the
+ * runtime, with no supervisor asked and no thread parked. Its release
+ * then runs, each stage behind the port's proven stop, and the call
+ * returns on the notice all the same, whether that release has run to
+ * its end or not. The
  * call returns so as well on a runtime that was contained before it.
  * Behind each the process stays alive until the host or the device is
  * confirmed contained from outside.
@@ -1241,6 +1300,19 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
  * replaces. An interval whose `high` is UINT64_MAX fences every version
  * from its `low` up: with a `low` of 0 or 1 it ends the caching of the key
  * for good.
+ *
+ * A sent invalidate ends KESTRIKE_OUTCOME_FAILED where its session ends at
+ * the client ahead of its receipt: a later session becomes active, or the
+ * shard's route leaves the session's tenure, as behind the owner's answer
+ * that names a later tenure. No receipt follows. The owner whose tenure
+ * ended wrote the purge or dropped it, so it may have applied, and the
+ * caller submits it again at once. KESTRIKE_OUTCOME_EXPIRED says that the
+ * deadline came first: the purge may never have left, the owner may hold it
+ * or may have dropped it, or the owner may be gone; the caller submits it
+ * again within its own bound. Under either outcome the client sends no
+ * invalidate again by itself. An invalidate never ends
+ * KESTRIKE_OUTCOME_UNKNOWN: that is a put's outcome, for an object that may
+ * be published and that the caller reconciles before it puts again.
  */
 int32_t kestrike_invalidate(kestrike_handle_token handle, const uint8_t *key,
 			    uint64_t low, uint64_t high, uint64_t intended_us,
@@ -1323,10 +1395,17 @@ int32_t kestrike_take(kestrike_handle_token handle, kestrike_ticket ticket,
  * KESTRIKE_TAKEN_PENDING. A stop that gave its outcome, a containment and
  * a cancel of the request wake it. A wait that a containment woke writes
  * the completion with KESTRIKE_OUTCOME_CONTAINED, as kestrike_take does; a
- * stop whose report holds that outcome is such a containment. A
- * caller held to the product's latency polls kestrike_take up to the
- * request's deadline, where the take writes the terminal: a get that ends
- * there is one its own wait ended, which kestrike_cancel tells from a
+ * stop whose report holds that outcome is such a containment. The
+ * runtime's polling thread makes the wake of a caller that slept for its
+ * completion, at the end of the turn that published it, and every other
+ * request of the runtime waits for that wake. A caller that polls
+ * kestrike_take spares itself its own wake and not another caller's. A
+ * program held to the product's latency has every caller of the runtime
+ * poll kestrike_take, on every thread that uses the runtime's handle. A
+ * caller that must sleep polls kestrike_take up to a bound of its own and
+ * then calls kestrike_wait. A caller that polls and never waits polls up to
+ * the request's deadline, where the take writes the terminal: a get that
+ * ends there is one its own wait ended, which kestrike_cancel tells from a
  * cancelled one.
  */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
@@ -1345,14 +1424,26 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
  * fetch ladder, and from a put that a send call was offered a frame of and
  * that no reply of the owner settled, which ends KESTRIKE_OUTCOME_UNKNOWN
  * or, at its deadline, KESTRIKE_OUTCOME_EXPIRED, each with zero datagrams
- * of the owner accepted since its admission. That silence is what opens a
+ * of the owner accepted since its admission. That silence opens a
  * session again behind a restart of the owner in place. A get that a
- * cancel ends ahead of its wait is left out of that reading, also where a
- * frame of it was sent. A program that cancels every get ahead of its wait
- * can therefore stay on the session of the owner that left, for as long as
- * it cancels so: its later gets draw no answer and its invalidates end
- * KESTRIKE_OUTCOME_EXPIRED. A caller gives each get the deadline it is
- * willing to wait and lets the get end there.
+ * cancel ends ahead of its wait enters that reading from one boundary on,
+ * the configuration's `silence_floor_us`: where a frame of the get was
+ * sent in a turn ahead of the one that takes the cancel, and the turn
+ * that takes the cancel comes at or past one floor behind the get's
+ * admission, it reads as a get its own wait ended at that instant. A get
+ * that a cancel ends sooner is left out, also where a frame of it was
+ * sent. A program that cancels every get sooner than three retry
+ * intervals, three times the larger of `fetch_retry_us` and
+ * `upload_retry_us` and 9 ms under the shipped values, as 5 ms behind the
+ * submit, can therefore stay on the session of the owner that left, for
+ * as long as it cancels so: its later gets draw no answer, and each of its
+ * invalidates whose deadline is shorter than those three retry intervals
+ * ends KESTRIKE_OUTCOME_EXPIRED. A get, a put or a sent invalidate that
+ * waits three retry intervals with zero datagrams of the owner accepted
+ * since its admission has the client ask its owner which tenure holds the
+ * shard, and an answer that names a later tenure opens a session too.
+ * Where no such answer comes, the floor is the boundary. A caller gives
+ * each get the deadline it is willing to wait and lets the get end there.
  */
 int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 			uint32_t *ended);
@@ -1361,15 +1452,19 @@ int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
  * Releases the completion that a take or a wait kept under `ticket`: the
  * caller's hold of its entry ends, and the completion's `bytes` are dead
  * from this call on. The entry takes a request again once the polling
- * thread owes it nothing more and its buffer is back, which for a request
- * the polling thread still held at a stop is never: the count of entries in
- * use need not fall with a release. Returns KESTRIKE_REFUSED for a ticket
- * that keeps no completion, a released one among them: a completion is
- * released once. A completion never released keeps its entry until the
- * process exits. The calls that name one ticket are the caller's to order:
- * a release beside a take or a wait of the same ticket can end the bytes
- * that call's record names, and KESTRIKE_TAKEN_GONE from a take says
- * nothing of whether a release would answer at that moment.
+ * thread owes it nothing more and its buffer is back, so while the runtime
+ * serves the count of entries in use need not fall with a release. The
+ * entry of a request the polling thread still held at a stop takes no
+ * further request. A stop that gave its outcome discharges such a request:
+ * its entry leaves the count once the stop has returned and the completion
+ * is released, whichever comes later. Behind a containment
+ * the entry stays counted. Returns KESTRIKE_REFUSED for a ticket that keeps
+ * no completion, a released one among them: a completion is released once.
+ * A completion never released keeps its entry until the process exits. The
+ * calls that name one ticket are the caller's to order: a release beside a
+ * take or a wait of the same ticket can end the bytes that call's record
+ * names, and KESTRIKE_TAKEN_GONE from a take says nothing of whether a
+ * release would answer at that moment.
  */
 int32_t kestrike_completion_release(kestrike_handle_token handle,
 				    kestrike_ticket ticket);

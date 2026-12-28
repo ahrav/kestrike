@@ -106,8 +106,9 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// directory, and under `git-trace-stderr` one that sends the trace to standard error; under
 /// `xdg-trace` a directory of configuration files, below which the fixture writes a Git
 /// configuration that names a file of the receipts' directory as the target of the event
-/// trace.
-const CALLER: [(&str, &str, &str); 30] = [
+/// trace, and so under `quint-traced`, which also holds what `quint-results` gives a stored
+/// run.
+const CALLER: [(&str, &str, &str); 31] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -151,6 +152,7 @@ const CALLER: [(&str, &str, &str); 30] = [
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
     ("xdg-trace", "XDG_CONFIG_HOME", "{work}/xdg"),
+    ("quint-traced", "XDG_CONFIG_HOME", "{work}/xdg"),
     ("absent-evidence", "EVIDENCE", "{work}/none"),
     ("file-evidence", "EVIDENCE", "{work}/bin/git"),
     ("bare-evidence", "EVIDENCE", "{work}/bin"),
@@ -182,6 +184,7 @@ const TWO: &str = "e-unit-two-holds";
 const UNITS: &str = "e-units-pass";
 const GUEST: &str = "e-guest-binds";
 const OTHER_JOB: &str = "e-ledger-one";
+const ABSENT: &str = "e-names-a-record-the-catalog-lacks";
 const ASSUMES: &str = "e-assumes-the-interpreter";
 const ASSUMES_NONE: &str = "e-assumes-no-record";
 const ASSUMES_PROVED: &str = "e-assumes-while-proved";
@@ -339,7 +342,7 @@ fn model_row(id: &str, record: &str, model: &str, mutant: [&str; 2], expect: &st
 
 /// `ledger` is the fixture's ledger with `mutant` as each row's old and new text: two rows on
 /// records of the workspace lane, two on exact tests of the library target, one on a record of
-/// another job, three that assume a record, one whose assumptions are a text, one that
+/// another job and one on a record that the catalog lacks, three that assume a record, one whose assumptions are a text, one that
 /// assumes an id of two entries, one that assumes an id with a rooted part behind a colon and
 /// one that assumes an id that opens with `/`, one whose
 /// mutant holds no expected text, two whose judge names its project file and one that names a
@@ -377,6 +380,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(UNITS, tests(UNITS, "--test unit::two --test unit::one")),
         plain(GUEST, tests(GUEST, "--test unit::one --test guest::binds")),
         plain(OTHER_JOB, record(OTHER_JOB, "ledger-one")),
+        plain(ABSENT, record(ABSENT, "no-such-record")),
         assumes(ASSUMES, "sampled", ASSUMED),
         assumes(ASSUMES_NONE, "sampled", UNRESOLVED),
         assumes(ASSUMES_PROVED, "proved", ASSUMED),
@@ -491,7 +495,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// the evidence and then ends its own shell with SIGKILL, a signal that the command neither
 /// sent nor recorded; with `ROW_STANDIN=link-tmp` it writes the evidence and puts a link to
 /// another directory in the place of its temporary directory, and the lane's next step then
-/// leaves a file in the receipts' directory; with `ROW_STANDIN=trace` it leaves a file in the
+/// leaves a file in the receipts' directory, and so with `ROW_STANDIN=link-home` for its home
+/// directory; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run, and so it does under `second-member`, and under `home-lock`, `ancestor-lock` and `unread-config`,
 /// and under `home-env-lock`, `ancestor-env-lock`, `committed-env-lock` and `formless-env`,
@@ -511,7 +516,12 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// directory `moved` of the checkout that the command judges, and leaves a link to the moved
 /// directory at the old name, so that a path through that name leads to the same directory,
 /// now inside the checkout.
+/// Behind its first line it holds the two arrays in which the lane's script holds what its
+/// two builds of library test targets leave out, the first on two lines.
 const LANE: &str = r#"LIBRARY_TREE_PEAK_MIB=128
+library=(--exclude replay-guest
+  --exclude replay-step)
+tools_library=(--exclude replay-step)
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:home-lock | workspace:ancestor-lock | workspace:unread-config \
@@ -519,6 +529,7 @@ case "${1-}:${ROW_STANDIN-}" in
     | workspace:formless-env)
     : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran-under-a-configuration-it-did-not-rule-out" ;;
   summary:link-tmp) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-tmp" ;;
+  summary:link-home) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-home" ;;
   workspace:interrupt)
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
@@ -602,6 +613,9 @@ case "${1-}:${ROW_STANDIN-}" in
     [ "${ROW_STANDIN-}" != kill-lane ] || kill -KILL "$$"
     if [ "${ROW_STANDIN-}" = link-tmp ]; then
       rmdir "$TMPDIR" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$TMPDIR" || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = link-home ]; then
+      rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$HOME" || exit 1
     fi ;;
 esac
 "#;
@@ -621,10 +635,15 @@ esac
 /// reached, with no entry read, and `ROW_STANDIN=fail-closing` sends none and ends at exit 1.
 /// `ROW_STANDIN=cut-listing` does what `cut-closing` does at the second listing of the
 /// entries that Git does not track, which is the closing one.
+/// With `ROW_STANDIN=interrupt-opening` it sends the SIGTERM where the command reads the commit
+/// that `HEAD` names, ahead of every read of the checkout's files in a run, and
+/// `ROW_STANDIN=cut-opening` sends it there to the command and then to the stand-in itself.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 [ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
 case "${ROW_STANDIN-}: $* " in
+  interrupt-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID" ;;
+  cut-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID"; kill -TERM "$$" ;;
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
   interrupt-removal:*" worktree remove "*) kill -TERM "$PPID" ;;
   interrupt-second-copy:*" worktree add "* | interrupt-second-removal:*" worktree remove "*)
@@ -681,6 +700,12 @@ exec "$git" "$@"
 /// identity of its package as the metadata states it: first that of a sibling package
 /// `replay-guest`, a program that fails every call, and then the package's own, so a rerun
 /// that took a test executable by its place, or by its target alone, ends with no verdict.
+/// A build with no words for Cargo's messages is one of the lane's selections of library
+/// tests: it adds its words as a line to the file `selections` of the build directory and
+/// builds nothing. The reproducer's build of a library's test then requires that file to
+/// hold the lane's two builds, in the lane's order, with the exclusions that the stand-in
+/// lane script states, and its build of another target requires no such file; a file in the
+/// receipts' directory says where either found otherwise.
 /// Under `twice-built` the build names the package's own test executable twice, and under
 /// `unnamed-package` the metadata states no identity of the package.
 /// Started in a scratch copy
@@ -813,6 +838,17 @@ case "$1" in
       exit 101
     fi
     mkdir -p "$CARGO_TARGET_DIR/debug/deps"
+    case " $* " in
+      *" --message-format=json "*)
+        wanted='test --locked --workspace --no-run --lib --exclude replay-guest --exclude replay-step
+test --locked --workspace --no-run --lib --exclude replay-step'
+        case " $* " in *" --lib "*) ;; *) wanted= ;; esac
+        [ "$(cat "$CARGO_TARGET_DIR/selections" 2> /dev/null)" = "$wanted" ] \
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-built-a-test-behind-other-builds-than-the-lane-s-selections" ;;
+      *)
+        printf '%s\n' "$*" >> "$CARGO_TARGET_DIR/selections"
+        exit 0 ;;
+    esac
     kind=lib built=replay
     case "${ROW_STANDIN-}: $* " in
       library-renamed:*" --lib "*) built=replay_core ;;
@@ -1039,9 +1075,11 @@ pub(super) struct Case {
     /// under, `replace` puts the
     /// ledger's blob in the statement's place by a
     /// replace ref, `assume-unchanged` marks the statement file in the index,
-    /// `quint-results` writes a `results.json` into the evidence, as a runner of the Quint
+    /// `quint-results` and `quint-traced` write a `results.json` into the evidence, as a runner of the Quint
     /// lane leaves one at its end, and `quint-stopped` the exit of such a runner that a
-    /// deadline stopped, with no results. Two write a
+    /// deadline stopped, with no results. `quint-linked-shards` puts a link at the evidence's
+    /// `shards`, behind the lane's receipt step, to a directory outside the evidence that
+    /// holds one shard's directory with no results. Two write a
     /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
     /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Four
     /// write one whose `env` table holds an entry: `home-env-lock` the Cargo home's, with the
@@ -1052,7 +1090,11 @@ pub(super) struct Case {
     /// with that path under another variable's name. Under `formless-env` the stand-in Cargo
     /// gives an `env` that is no table. Five change
     /// the judged commit, by [`built`]: `untracked-catalog`, `untracked-pins`, `linked-lane`,
-    /// `linked-lock` and `linked-pins`; `submodule` adds a submodule's entry to it. Under
+    /// `linked-lock` and `linked-pins`; `submodule` adds a submodule's entry to it. Under a
+    /// value that opens with `modelled-`, a row of another lane than the Quint lane holds the
+    /// checkout of [`modelled`], whose catalog names records of that lane: `modelled-catalog`
+    /// as it stands, and `modelled-untracked-pins` with the change
+    /// of the judged commit that the rest of the value names. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. Under
     /// `caller-homes` the caller's home directory holds the caller's installs of the
     /// toolchain manager and of Cargo. Under `metadata-edit` the stand-in Cargo changes the
@@ -1220,7 +1262,8 @@ fn adopted(top: &Path, ids: &[&str]) {
 /// `built` writes the case's checkout under `top` over the recorded `checkout` and commits it,
 /// in a repository whose Git directory is `git`: the recorded checkout with the ledger, the
 /// statement file, the project files, the recorded evidence `files` for the stand-in lane and
-/// that stand-in behind the lane script's declarations, and for a row of [`MODELLED`] what
+/// that stand-in behind the lane script's declarations, and for a row of [`MODELLED`], and
+/// under a stand-in value that opens with `modelled-`, what
 /// [`modelled`] adds. Behind the commit it writes a statement
 /// file that no commit holds. It returns the commit. Each path it plants is written through
 /// [`plant`] or [`planted`] and read through [`beneath`], so a link that a recorded checkout
@@ -1292,9 +1335,13 @@ fn built(
         assert_ne!(gated, with_job, "the recorded gate lists its needs");
         write(WORKFLOW, &gated);
     }
-    if MODELLED.contains(&case.row) {
+    // Under a value that opens with `modelled-`, a row of another lane holds the checkout of
+    // a row of the Quint lane, and the rest of the value changes the judged commit.
+    let standin = case.standin.strip_prefix("modelled-");
+    let (models, standin) = (standin.is_some(), standin.unwrap_or(case.standin));
+    if models || MODELLED.contains(&case.row) {
         modelled(top);
-    } else if case.standin == "untracked-pins" {
+    } else if standin == "untracked-pins" {
         // A row of another lane holds a file of the Quint lane's declaration's name, which its
         // lane's judge does not read.
         write(EXPECTED, "{}\n");
@@ -1353,12 +1400,12 @@ fn built(
     // the commit and the checkout. Three more leave the judged commit with a declared input
     // as a link to the file's text: the lane's script, the lock file and the Quint lane's
     // declaration.
-    for (standin, path) in [
+    for (value, path) in [
         ("untracked-catalog", CATALOG),
         ("untracked-census", CENSUS),
         ("untracked-pins", EXPECTED),
     ] {
-        if case.standin == standin {
+        if standin == value {
             run(&["rm", "-q", "--cached", path]);
             run(&["commit", "-q", "-m", "a commit without a file it reads"]);
         }
@@ -1375,12 +1422,12 @@ fn built(
         run(&["update-index", "--add", "--cacheinfo", &entry]);
         run(&["commit", "-q", "-m", "a commit with a submodule's entry"]);
     }
-    for (standin, path, aside) in [
+    for (value, path, aside) in [
         ("linked-lane", script, "scripts/lane.sh"),
         ("linked-lock", "Cargo.lock", "Cargo.lock.aside"),
         ("linked-pins", EXPECTED, "verification/quint/expected.aside"),
     ] {
-        if case.standin == standin {
+        if standin == value {
             let (named, moved) = (beneath(top, path, true), beneath(top, aside, true));
             let target = moved.file_name().expect("the moved file's name").to_owned();
             fs::rename(&named, moved).expect("the file is moved");
@@ -1478,6 +1525,7 @@ pub(super) fn ran(case: &Case) -> Ran {
     for (standin, configuration) in [
         ("configured-trace", home.join(".gitconfig")),
         ("xdg-trace", work.join("xdg/git/config")),
+        ("quint-traced", work.join("xdg/git/config")),
     ] {
         if case.standin == standin {
             let target = out.join("events.json");
@@ -1603,7 +1651,9 @@ pub(super) fn ran(case: &Case) -> Ran {
     // A stored run of the Quint lane states its revision in the results its runner writes at
     // its end, and the arm takes no stored run without them.
     match case.standin {
-        "quint-results" => planted(&work, "e/results.json", Value::String("{}\n".into())),
+        "quint-results" | "quint-traced" => {
+            planted(&work, "e/results.json", Value::String("{}\n".into()));
+        }
         "quint-stopped" => planted(&work, "e/quint.exit", Value::String("124\n".into())),
         _ => {}
     }
@@ -1747,6 +1797,14 @@ pub(super) fn ran(case: &Case) -> Ran {
             fs::create_dir(&inside).expect("the temporary directory is made");
             let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
             fs::set_permissions(&inside, private).expect("it is made private");
+        }
+        // A link at the stored run's `shards` to a directory outside the evidence, which holds
+        // one shard's directory with no results: made behind the lane's receipt step, which
+        // takes no evidence that holds a link.
+        "quint-linked-shards" => {
+            let behind = work.join("behind");
+            fs::create_dir_all(behind.join("first")).expect("the shard behind the link is made");
+            std::os::unix::fs::symlink(&behind, work.join("e/shards")).expect("the link is made");
         }
         _ => {}
     }
@@ -2255,6 +2313,13 @@ const CASES: &[Case] = &[
     Case { name: "a replaced object of the judged commit",
         shows: "one full commit: a replace ref of the repository gives the judgment no byte, so the receipt's digests are the commit's own",
         standin: "replace", said: CREDITED, ..GOOD },
+    Case { name: "a signal at the run's read of the commit that HEAD names",
+        shows: "an interrupted run: a signal that reaches the command while its first Git child reads the commit that HEAD names is recorded, where a command with no handler yet ends by the signal with no report; the run goes on to its end and ends as incomplete and not as the verdict it would give; exit 3 with an incomplete report and receipt",
+        standin: "interrupt-opening", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal that also ends the Git child of the run's read of the commit that HEAD names",
+        shows: "a step's failure under a signal: the signal reaches the command and the Git child that reads the commit that HEAD names, as a terminal's interrupt reaches both, so the command reads no commit and ends by that step's failure with its report, where a command with no handler yet ends by the signal with none; exit 2 and no receipt",
+        standin: "cut-opening", said: "git rev-parse --verify HEAD^{commit} failed", ..REFUSED },
     Case { name: "a signal inside the closing comparison of the checkout",
         shows: "an interrupted run: the closing comparison reads the checkout's every entry, and a signal recorded during it is read behind it, ahead of the detail and the receipt: the run ends as incomplete and not as the verdict it interrupted; exit 3",
         row: UNITS, standin: "interrupt-closing", exit: 3,
@@ -2366,9 +2431,17 @@ const CASES: &[Case] = &[
         shows: "no credit without a judgment: exit 0 on passed-over refusals alone, for exact tests as for a record",
         evidence: SELECTION, row: UNITS,
         said: "replay lib: workspace selection-refused: the saved judgment refused; no refusal names the row's selection", ..REFUSED },
-    Case { name: "a record the run did not judge",
-        shows: "no credit without a judgment: exit 0 on a record the run did not judge",
-        row: OTHER_JOB, said: "ledger-one: workspace unjudged: the lane's run did not judge the record", ..REFUSED },
+    Case { name: "a record of another job than the judge's",
+        shows: "no credit without a judgment: exit 0 on a record the run did not judge: the judge selects a record that the catalog holds under another job, which the lane's run judges under no name; exit 2 ahead of the live judgment",
+        row: OTHER_JOB, said: "selects the record ledger-one, which is no record of the job workspace", ..REFUSED },
+    Case { name: "a record of another job than the judge's, over a lane run that was cancelled",
+        shows: "no credit without a judgment: an incomplete receipt for a row that names no record of its lane: the cancelled run's refusal names no record and stands ahead of the look into the records the run judged, so the row would end at exit 3 with a receipt; the record is held to the judge's job ahead of the live judgment; exit 2 and no receipt",
+        row: OTHER_JOB, evidence: CANCELLED,
+        said: "selects the record ledger-one, which is no record of the job workspace", ..REFUSED },
+    Case { name: "a record that the catalog lacks, over a lane run that was cancelled",
+        shows: "no credit without a judgment: an incomplete receipt for a row whose record no catalog holds: the judge's record is looked up ahead of the live judgment, for every arm; exit 2 and no receipt",
+        row: ABSENT, evidence: CANCELLED,
+        said: "selects the record no-such-record, which the catalog lacks", ..REFUSED },
     Case { name: "a lane run and a receipt of another revision",
         shows: "one full commit: the commit that the lane recorded and its receipt names is not the head",
         revision: Some(OTHER_REVISION),
@@ -2613,8 +2686,15 @@ const CASES: &[Case] = &[
         standin: "leaving-link",
         said: "the judged commit lists a link to a path that leaves the tree, scripts/part.sh to ../../work/part.sh", ..REFUSED },
     Case { name: "a row of the workspace lane at a commit that lacks the Quint lane's declaration, with a copy in the checkout",
-        shows: "one interface a lane: the workspace arm declares no file beside the command's six, so its row is held to no file of the Quint lane; a file of that declaration's name that the checkout holds and the judged commit lacks changes nothing of the row's judgment; exit 0",
+        shows: "one interface a lane: the workspace arm declares no file beside the command's six, the manifest at the commit's top and the census's declaration, and the fixture's catalog names no record of the Quint lane, so the row is held to no file of that lane; over such a catalog a file of that declaration's name that the checkout holds and the judged commit lacks changes nothing of the row's judgment; exit 0",
         standin: "untracked-pins", said: CREDITED, ..GOOD },
+    Case { name: "a row of the workspace lane at a commit whose catalog names records of the Quint lane",
+        shows: "the control of the row below: the admission of a catalog that names a record of the Quint lane reads that lane's declaration for a row of every lane, and with the declaration a regular file of the judged commit the workspace row is credited; exit 0",
+        standin: "modelled-catalog", said: CREDITED, ..GOOD },
+    Case { name: "a row of the workspace lane over such a catalog, at a commit that lacks the Quint lane's declaration, with a copy in the checkout",
+        shows: "one full commit: an admission that passes on a file no commit holds: the catalog's judgment reads the declaration of each checker job that a record names by the file's path in the checkout, for a row of every lane, so the copy that the checkout holds and the judged commit lacks would supply the Quint records' cases to the admission of a workspace row; exit 2 ahead of the admission, and no receipt",
+        standin: "modelled-untracked-pins",
+        said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
@@ -2712,6 +2792,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a lane step that leaves a link in the place of the copy's temporary directory",
         shows: "the receipt is the one write: a child given an entry that is not the copy's own: the next child of the copy takes the standing entry as its temporary directory only where it reads, with no link followed, as a directory of the caller's alone; exit 2 ahead of the lane's next step",
         stored: false, standin: "link-tmp", said: "is no directory of the caller's alone", ..REFUSED },
+    Case { name: "a lane step that leaves a link in the place of the copy's home directory",
+        shows: "the receipt is the one write: a child given an entry that is not the copy's own: the lane's first step leaves a link to another directory at the home's name, under which its next step would run and write outside the copy; each step of the recipe takes the home only where it reads, with no link followed, as a directory of the caller's alone; exit 2 ahead of the lane's next step",
+        stored: false, standin: "link-home", said: "the entry home of the scratch copy is no directory of the caller's alone", ..REFUSED },
     Case { name: "a home directory that stands in the copy ahead of the lane's recipe",
         shows: "the receipt is the one write: a lane run under a home it did not make: the recipe makes the copy's home itself and takes no entry that stands there; exit 2 ahead of the lane's first step",
         stored: false, standin: "standing-home", said: "File exists: ", ..REFUSED },
@@ -2776,7 +2859,11 @@ const SCRATCH: &[Case] = &[
     Case { name: "a mutant that does not build",
         shows: "the mutant: a build failure is a tool failure, not an incomplete run; exit 2",
         mutant: [OLD, "fetch_add(7, Ordering::Relaxed)"],
-        said: "the reproducer gave no verdict on unit::one: exit ", ..UNJUDGED },
+        said: "the build of the lane's selection library of library tests gave no test executables: exit 101", ..UNJUDGED },
+    Case { name: "a mutant of a library's test at a commit whose lane script states no selection of library tests",
+        shows: "the mutant's build is the lane's: a rerun of a library's test that builds every member's library tests in one call of Cargo, where the lane builds them by two selections so that the kernel library's test compiler and the tools library's never run in one build: the judged commit's script holds its first array under another name, so the command reads no selection and runs no build; exit 2 and no receipt",
+        committed: &[("scripts/rust-lane.sh", "\nlibrary=(", "\nlibraries=(")],
+        said: "scripts/rust-lane.sh of the judged commit states no array library of --exclude and a member's name", ..UNJUDGED },
     Case { name: "a cancelled lane run under --mutant",
         shows: "a live exit 3 passes through under --mutant, and no mutant is run; the rejection is the row's own check's: a mutant receipt from an unapplied line, so the run leaves none",
         evidence: CANCELLED, mutated: true, exit: 3, said: "unit-one: workspace timeout: ", leaves: "", ..GOOD },
@@ -3070,7 +3157,8 @@ const SCRATCH: &[Case] = &[
 /// records of the catalog, which the built tool lists its runner's cases over. The table's
 /// fixture holds no run of the Quint lane, which the lane's own judge credits only with a
 /// result of every case of the runner, so each row ends at exit 2: ahead of the lane's
-/// judgment, where the arm refuses the row or a stored run that states no revision, or where
+/// judgment, where the arm refuses the row or a stored run that states no revision, where the
+/// stored evidence holds a link, or where
 /// the judged commit does not hold the lane's declaration as a regular file, or by
 /// that judgment of a stored run of another lane, which holds a `results.json` and no more
 /// of a Quint lane's run. The outcomes of a row over
@@ -3091,6 +3179,10 @@ const QUINT: &[Case] = &[
     Case { name: "the control selected, with no stored lane run",
         shows: "the Quint arm's mutant: the one control of the record that declares the row's replacement in the model at the mutant's path is the row's mutant, so the plan stands and the run ends at the next refusal, the recipe's; exit 2",
         row: MODEL_ROW, stored: false, said: "the arm of the job quint runs no recipe of its lane", ..UNJUDGED },
+    Case { name: "the control selected, with no stored lane run, under a sticky temporary directory that every user can write",
+        shows: "the Quint arm's mutant: a mutant run with no stored lane run makes no scratch copy either: under a temporary directory in which a copy's own rule refuses to stand, the refusal still names EVIDENCE and not the directory; exit 2",
+        row: MODEL_ROW, stored: false, standin: "sticky-tmp",
+        said: "the arm of the job quint runs no recipe of its lane: name the evidence directory of a stored lane run with EVIDENCE", ..UNJUDGED },
     Case { name: "the control of a check of what the model reaches selected, with no stored lane run",
         shows: "the Quint arm's mutant: the record's one control declares the row's replacement and, as its outcome, a check that passes, the search that ends with the witness unreached; that outcome is the rejection the row expects, so the plan stands and the run ends at the next refusal, the recipe's; exit 2",
         row: MODEL_REACH, stored: false, said: "the arm of the job quint runs no recipe of its lane", ..UNJUDGED },
@@ -3117,11 +3209,19 @@ const QUINT: &[Case] = &[
     Case { name: "a stored run of the Quint lane that was stopped ahead of its results",
         shows: "one full commit: a run whose runner was stopped holds no results.json and states no revision, and the lane's judge ends it as incomplete at any commit whose bound files are the run's, so the arm refuses it ahead of the lane's judgment; exit 2 and no receipt",
         row: MODEL_ROW, standin: "quint-stopped",
-        said: "the stored lane run states no revision: it holds no results.json there, which the lane's runner writes at its end", ..REFUSED },
+        said: "the stored lane run states no revision: it holds no regular file results.json there, in which the lane's runner states its revision at its end", ..REFUSED },
     Case { name: "the control selected, over a stored run that was stopped ahead of its results",
         shows: "one full commit, under --mutant: the plan stands, and the run that states no revision is refused as the live run is; exit 2 and no receipt",
         row: MODEL_ROW, standin: "quint-stopped",
-        said: "the stored lane run states no revision: it holds no results.json there", ..UNJUDGED },
+        said: "the stored lane run states no revision: it holds no regular file results.json there", ..UNJUDGED },
+    Case { name: "a row of the Quint lane over a stored run, under a Git configuration that names a trace target",
+        shows: "the receipt is the one write: a trace that a child of the lane's judge writes: the caller's directory of configuration files holds a Git configuration that names a file of the receipts' directory as the target of the event trace, with no trace variable in the environment; the lane's judge and the listings that the admission and the read-only path of credit start hold the three targets set off, so a Git process of theirs writes no such file; exit 2 by the judgment of a run that is none of the lane, and the receipts' directory holds nothing",
+        row: MODEL_ROW, standin: "quint-traced",
+        said: "binder-unlink-only-after-restores-model: quint unbound-input: report.json differs from the report derived from the evidence", ..REFUSED },
+    Case { name: "a stored run of the Quint lane whose shards is a link",
+        shows: "the Quint arm reads a stored run behind the structural check of its evidence: a link at shards leads to a directory outside the evidence, where an arm that lists through the link finds a shard with no results and refuses the run by that shard's name; the evidence is refused as a tree that holds a link, ahead of the arm's reading and with nothing listed behind the link; exit 2",
+        row: MODEL_ROW, standin: "quint-linked-shards",
+        said: "holds 'shards', a symbolic link or special file", ..REFUSED },
     Case { name: "a declaration of the Quint lane that the judged commit lacks and the checkout holds",
         shows: "one full commit: every declared input of a row is a regular file of the judged commit, the file of pins and blocked cases that the arm declares among them; the comparison of the checkout passes over a file that the commit does not name, so a copy that the checkout holds and the judged commit lacks would supply the pins to the admission, to the lane's judge and to the credit; exit 2 ahead of the checkout's read, and no receipt",
         row: MODEL_ROW, standin: "untracked-pins",

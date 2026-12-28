@@ -1669,12 +1669,16 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                 name,
                 "binder"
                     | "capture"
+                    | "coverage"
                     | "creation"
                     | "detect"
                     | "keyops"
                     | "loss"
+                    | "prefix"
+                    | "preserve"
                     | "route"
                     | "standbys"
+                    | "suffix"
                     | "tenure"
             ),
             "{name}"

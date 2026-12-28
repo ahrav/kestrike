@@ -1455,3 +1455,53 @@ fn a_due_check_runs_while_visits_stay_owed() {
     }
     drop(fills);
 }
+
+#[test]
+fn a_parked_get_that_leaves_its_fill_returns_the_fill_record_to_the_next_begin() {
+    use crate::storage::CacheVersion;
+    let records = OWNER.put.puts as usize;
+    let storage = crate::storage::owner_fixture::storage_filling(4, records);
+    super::put_tests::scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let (put, object) = open_upload(&mut scene);
+        let id = get(&mut scene, 1, 30_000_000);
+        drive(&mut scene, 10);
+        assert_eq!(parked(&scene), 1, "the GET parked");
+        let now = scene.turn * 100;
+        let held = scene.clients[1].put(key(NAME + 1), CacheVersion(0), now, 30_000_000);
+        let held = held.expect("peer 1's BEGIN leaves");
+        drive(&mut scene, 10);
+        let live = scene.owner.put_occupancy().live;
+        assert_eq!(live, OWNER.put.puts, "each fill record is held");
+        finish_upload(&mut scene, put, &object);
+        for _ in 0..2_000 {
+            if scene.owner.report().parked.woke == 1 {
+                break;
+            }
+            drive(&mut scene, 1);
+        }
+        assert_eq!(scene.owner.report().parked.woke, 1, "the parked GET woke");
+        assert_eq!(uploaded(&mut scene, put), Some(UploadOutcome::Published));
+        let next = payload(FRAGMENT, 62);
+        let now = scene.turn * 100;
+        let again = scene.clients[0].put(key(NAME + 2), CacheVersion(0), now, 30_000_000);
+        let again = again.expect("peer 0's next BEGIN leaves");
+        let (mut prepared, mut end) = (false, None);
+        for _ in 0..2_000 {
+            drive(&mut scene, 1);
+            if prepared {
+                let _ = scene.clients[0].supply(again, 0, &next);
+            } else {
+                let length = next.len() as u32;
+                prepared = scene.clients[0].prepare(again, 0, length, 60_000).is_ok();
+            }
+            end = scene.clients[0].put_outcome(again);
+            if end.is_some() {
+                break;
+            }
+        }
+        assert_eq!(end, Some(UploadOutcome::Published));
+        assert_eq!(scene.clients[1].put_outcome(held), None);
+        let (outcome, bytes) = collect(&mut scene, 1, id);
+        assert_eq!((outcome, bytes), (Some(Outcome::Complete), object));
+    });
+}

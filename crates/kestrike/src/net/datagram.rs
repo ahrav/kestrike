@@ -13,16 +13,26 @@
 //!   `capacity` bytes. Only a buffer the transport finished writing becomes
 //!   a lease. A receive may keep buffers posted to its device ring between
 //!   calls.
-//! - A send takes datagrams in order and reports the accepted prefix:
-//!   datagrams before the returned count were taken whole, later ones were
-//!   not taken and stay with the caller.
+//! - A send takes datagrams in order and reports the prefix it took from its
+//!   caller: datagrams before the returned count were taken whole, later
+//!   ones were not taken and stay with the caller. Only a datagram the
+//!   transport knows it did not take stands behind the count, so the last
+//!   datagram of the prefix may be one the transport's device did not send.
+//!   A taken datagram is in the transport's custody with its transmission
+//!   and its delivery unconfirmed, and the caller covers one that never
+//!   arrives as it covers a datagram lost on the link. A transport that
+//!   must recover before it sends again, as one whose device may hold a
+//!   datagram is, answers each send until then with
+//!   [`DatagramError::RecoveryDue`]: it took nothing of that call, and
+//!   every datagram of it stays with the caller, none of them failed.
 //! - A send copies the header and every [`Payload::Inline`] piece before it
 //!   returns. For a [`Payload::Retained`] piece it takes a device reference
 //!   to the source buffer's incarnation before publishing the datagram, and
-//!   returns that reference only once the device read the bytes; a datagram
-//!   it did not take holds no reference once the call returns. The caller
-//!   may drop its own handle at once: the buffer stays off the free stack
-//!   until the last reference returns.
+//!   that reference lasts until the device returns it or a proven stop of
+//!   the device establishes that it can be released locally; a datagram the
+//!   transport did not take holds no reference once the call returns. The
+//!   caller may drop its own handle at once: the buffer stays off the free
+//!   stack until the last reference returns.
 //! - The count of drawn frames never falls, and only a receive call that
 //!   drew a frame raises it, while its total stays within a `u64`
 //!   ([`Datagrams::rx_drawn`]).
@@ -127,6 +137,13 @@ pub enum DatagramError {
     Closed,
     /// The transport reported an error; `code` is its platform error number when it has one.
     Failed { code: Option<i32> },
+    /// A send met a transport whose recovery is due. The transport took none of this call's datagrams and posted
+    /// none, and it takes nothing of a later call until its recovery ran, which a later
+    /// [`reclaim`](Datagrams::reclaim) runs. The caller keeps every datagram it offered, none of which failed,
+    /// and can offer them again behind that reclaim: the answer states custody and promises no later send. An
+    /// owner keeps the work that is still eligible for a retry it admits. The engine's client offers none again:
+    /// it records the answer as an input-output error and goes on. Only a send returns it.
+    RecoveryDue,
 }
 
 /// A bounded, nonblocking datagram transport over a fixed peer set, whose
@@ -190,10 +207,10 @@ pub trait Datagrams<'a> {
         None
     }
 
-    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole.
+    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. The count states custody and leaves transmission unconfirmed: the last datagram of the prefix may be one the transport's device did not send.
     ///
     /// # Errors
     ///
-    /// `DatagramError` when the transport fails before taking the first datagram.
+    /// `DatagramError` when the transport fails before taking the first datagram, and [`DatagramError::RecoveryDue`] when it takes none because its recovery is due.
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError>;
 }

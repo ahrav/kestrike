@@ -72,7 +72,7 @@ impl Drop for Lengths {
     }
 }
 
-pub(super) fn with_reads<R>(units: u32, run: impl FnOnce() -> R) -> R {
+pub(in crate::host::duties) fn with_reads<R>(units: u32, run: impl FnOnce() -> R) -> R {
     let _before = Lengths(
         MAINTENANCE_LEN.replace(units * IO_UNIT as u32),
         RECOVERY_ROOM.replace(4 * units as usize),

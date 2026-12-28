@@ -93,7 +93,7 @@ fn cancel(handle: HandleToken, ticket: Ticket, ended: *mut u32) -> i32 {
     unsafe { requests::cancel(handle, ticket, ended) }
 }
 
-/// The polling side of a case's runtime: each request a turn starts is handed to `answer` with the turn's time, and the terminal `answer` gives is published and the request retired in that turn. A request `answer` gives no terminal for is never answered: it ends at its deadline, at a cancel or at the stop.
+/// The polling side of a case's runtime: each request a turn starts is handed to `answer` with the turn's time, and the terminal `answer` gives is published and the request retired in that turn. A request `answer` gives no terminal for is never answered: it ends at its deadline, at a cancel, at the stop or at a containment.
 fn serving(
     mut answer: impl FnMut(&Shell, Submit, u64) -> Option<Terminal> + Send + 'static,
 ) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static {
@@ -108,7 +108,7 @@ fn serving(
                 reports.push(Report::Retired { started });
             }
         }
-        // A report of a request that a cancel or the stop ended first is refused, and is dropped here.
+        // A report of a request that a cancel, the stop or a containment ended first is refused, and is dropped here.
         shell.lock.publish(&mut reports);
         reports.clear();
     }
@@ -1049,7 +1049,7 @@ fn the_clock_answers_while_a_wait_blocks_on_a_request_with_no_terminal() {
     self::ended(runtime);
 }
 
-/// Four threads each submit 25 gets of an object of their own and wait each out, while a fifth stops the runtime once the first gets have completed and one more get, of a key the owner never answers, stands outstanding across that stop. Every get reaches its one terminal or its refusal: complete with its own object's bytes, stopped by the stop, or refused under the stopped cause with no ticket. Every completion is released once, and a second release of its ticket is refused. The outstanding get reads the stopped outcome through its wait and is released once, and a get submitted behind the stop is refused under the stopped cause. Behind the last, the handle's table holds one entry in use and no more: the outstanding get's, whose buffer the polling side took and never gave back.
+/// Four threads each submit 25 gets of an object of their own and wait each out, while a fifth stops the runtime once the first gets have completed and one more get, of a key the owner never answers, stands outstanding across that stop. Every get reaches its one terminal or its refusal: complete with its own object's bytes, stopped by the stop, or refused under the stopped cause with no ticket. Every completion is released once, and a second release of its ticket is refused. The outstanding get reads the stopped outcome through its wait and is released once, and a get submitted behind the stop is refused under the stopped cause. Behind the last, the handle's table holds no entry in use: the stop discharged the outstanding get, whose buffer the polling side took and never gave back, and its entry left the count with its release.
 #[test]
 fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() {
     const GETS: usize = 25;
@@ -1132,8 +1132,8 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
     assert_eq!((late.ticket_present, late.cause), refused);
     assert_eq!(
         in_use(handle),
-        1,
-        "each buffer was released once, but the one the polling side took for the outstanding get and never gave back"
+        0,
+        "each completion was released once, and the stop discharged the outstanding get, whose buffer the polling side took and never gave back"
     );
 }
 

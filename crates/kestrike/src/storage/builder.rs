@@ -318,7 +318,8 @@ impl<'s, P: Platform> Builder<'s, P> {
     /// extent, one visit debited, or the search passes its work limit,
     /// with the search's visits debited; every refusal leaves the storage's
     /// tables and the builder's
-    /// placement unchanged. The promise counts free units in total, so a
+    /// placement unchanged, and `Reserve(PayloadFull)` raises the pool's kept
+    /// run to the units of the refused extent. The promise counts free units in total, so a
     /// fragmented volume can refuse `PayloadFull` with the charge still
     /// promised; the caller retries once extents return, or cancels.
     ///
@@ -437,6 +438,10 @@ impl<'s, P: Platform> Builder<'s, P> {
             Ok(self.is_complete())
         };
         let placed = place();
+        if placed == Err(refused(ReserveError::PayloadFull)) {
+            live.telemetry()
+                .keep_run(&mut access.tables(), self.wait_units);
+        }
         access.release();
         placed
     }
