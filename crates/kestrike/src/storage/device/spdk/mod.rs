@@ -97,6 +97,7 @@ mod disk;
 mod disk_tests;
 #[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
+mod holder;
 #[cfg(test)]
 mod host_id_tests;
 #[cfg(test)]
