@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use kestrike::failover::rollout::Family;
@@ -33,6 +33,12 @@ use file_size_limit::capped;
     reason = "this target expects the lines of its own binary's formats alone"
 )]
 mod version;
+
+#[path = "support/format_set_word.rs"]
+mod format_set_word;
+
+#[path = "support/format_set_refusal.rs"]
+mod format_set_refusal;
 
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
@@ -319,6 +325,13 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
             assert!(!state.exists(), "{args:?} created the state directory");
         }
         version::assert_answer("kestrike-bind", &formats, &run(&[asked.as_ref()]), &asked);
+        let behind_the_word: [&OsStr; 2] = ["format-set".as_ref(), asked.as_ref()];
+        version::assert_answer(
+            "kestrike-bind",
+            &formats,
+            &run(&behind_the_word),
+            &behind_the_word,
+        );
         let full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")
@@ -920,6 +933,128 @@ fn a_stream_closed_at_the_start_leaves_help_at_0_and_a_usage_refusal_at_2() {
             (usage.status.code(), usage.stdout.as_slice()),
             (Some(2), &[][..]),
             "a usage refusal with descriptor {descriptor} closed at the start"
+        );
+    }
+}
+
+/// `format-set` through the binary.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-bind format-set` prints the set the binder's build declares, under the SHA-256 of the binder's
+    /// own file, and exits 0 ahead of the privilege check, so a user other than root reads it, and the
+    /// inspector's `format-compare` reads the set. A copy that may not read its own file prints no set and ends
+    /// 2. A word behind `format-set` other than `--version` and `-V`, which answer the version, is a usage
+    /// refusal: status 2, no set and the usage line, whose text stands written out here, also where that line
+    /// cannot be written, on a device that takes no byte and at the process's file size limit.
+    /// `format-set` behind `--release` is an unknown argument. The two refused command lines that name a release
+    /// name a state directory of the case's own, which stays absent: a binder that took either for a release
+    /// would work on that directory and on no other. The word `build` is an unknown argument as well, with
+    /// status 2 and no set: a binder that answered it with its set would print one.
+    /// The help's table of statuses holds the word in its row of status 0 and, in its row of status 2, the
+    /// sentence that tells a set that did not print from a usage error. A state directory named
+    /// `format-set` is a value behind `--state-dir` and no word: `--state-dir format-set --move-kept`
+    /// reaches the move, which ends 0 with its own line and no set.
+    /// One proof needs an effective user that is not root, since root passes the privilege check: that the
+    /// word is answered ahead of that check. As root the case holds every other end above and does not run
+    /// that proof: it says so, and it fails where `KESTRIKE_REQUIRE_BODY` is set.
+    #[test]
+    fn format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behind_it() {
+        let binder: &Path = env!("CARGO_BIN_EXE_kestrike-bind").as_ref();
+        let set = format_set_word::printed_set(binder, "kestrike-bind");
+        format_set_word::read_by_format_compare(
+            env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
+            &set,
+        );
+        format_set_word::an_unread_executable_prints_no_set(binder, "kestrike-bind");
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(binder);
+        let dir = scratch("format-set-refused");
+        let state = dir.join("state");
+        let named: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+        let word: &OsStr = "format-set".as_ref();
+        let refused = bind(&[word, "--release".as_ref(), named[0], named[1]]);
+        assert_eq!(refused.status.code(), Some(2));
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            "kestrike-bind: format-set takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
+        );
+        let behind = bind(&[named[0], named[1], "--release".as_ref(), word]);
+        assert_eq!(behind.status.code(), Some(2));
+        assert_eq!(behind.stdout, b"");
+        assert!(
+            String::from_utf8_lossy(&behind.stderr).contains("unknown argument format-set"),
+            "{behind:?}"
+        );
+        assert!(!state.exists(), "a refused command line made {state:?}");
+        let unknown = bind(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert_eq!(unknown.stdout, b"");
+        assert!(
+            String::from_utf8_lossy(&unknown.stderr)
+                .starts_with("kestrike-bind: unknown argument build; "),
+            "{unknown:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        let help = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/help/kestrike-bind.md"
+        ))
+        .unwrap();
+        let row = |status: &str| {
+            let opens = format!("| {status} | ");
+            let rows: Vec<&str> = (help.lines())
+                .filter(|line| line.starts_with(&opens))
+                .collect();
+            assert_eq!(rows.len(), 1, "the help's row of status {status}");
+            rows[0]
+        };
+        assert!(
+            row("0").contains("`format-set` that prints its set"),
+            "the help's row of status 0 names the word"
+        );
+        assert!(
+            row("2").contains(
+                "A valid `format-set` that did not print a complete set also exits 2. This is not a usage error; its diagnostic, if any, is its own, never the usage line."
+            ),
+            "the help's row of status 2 tells a set that did not print from a usage error"
+        );
+        let named = move_scratch("format-set-named");
+        state_dir(&named.join("format-set"));
+        let moved = command(&["--state-dir".as_ref(), word, "--move-kept".as_ref()])
+            .current_dir(&named)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                moved.status.code(),
+                String::from_utf8_lossy(&moved.stdout),
+                String::from_utf8_lossy(&moved.stderr)
+            ),
+            (
+                Some(0),
+                "move-kept: 0 moved; \"format-set\" synced\n".into(),
+                "".into()
+            ),
+            "a state directory named format-set reaches the move; a binder that took the name for the word \
+             prints a set or refuses the line"
+        );
+        let _ = fs::remove_dir_all(&named);
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            format_set_word::not_run(
+                "the effective user is root, which passes the privilege check, so the set's run shows no answer ahead of that check",
+            );
+        }
+    }
+
+    /// `kestrike-bind format-set` reads its digest through `/proc/self/exe`, which still refers to the
+    /// running executable after its name is unlinked.
+    #[test]
+    fn format_set_of_an_unlinked_binder_prints_the_digest_of_the_file_the_kernel_started() {
+        format_set_word::an_unlinked_executable_prints_its_own_digest(
+            env!("CARGO_BIN_EXE_kestrike-bind").as_ref(),
         );
     }
 }
