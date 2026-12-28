@@ -1244,6 +1244,7 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
             read: read.clone(),
             outgoing: Outgoing::of(&session),
             target: c_host(),
+            own: None,
         })
         .unwrap();
         let Some(Done::Transfer {
@@ -1301,6 +1302,18 @@ fn transfer_with(
     Vec<(bool, Key)>,
     Locked,
 ) {
+    transfer_stating(shared, arms, None)
+}
+
+fn transfer_stating(
+    shared: &Shared,
+    arms: Option<Vec<Arm>>,
+    own: Option<crate::failover::records::StatedLimits>,
+) -> (
+    Result<crate::storage::store::Transferred, StoreError>,
+    Vec<(bool, Key)>,
+    Locked,
+) {
     use crate::failover::reconcile::StandbyGate;
     use crate::failover::takeover::tests::c_host;
     use crate::storage::Session;
@@ -1319,6 +1332,7 @@ fn transfer_with(
             read,
             outgoing: Outgoing::of(&session),
             target: c_host(),
+            own,
         })
         .unwrap();
         let Some(Done::Transfer { transferred, .. }) = lane.wait() else {
@@ -1364,6 +1378,81 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
             [(false, Key::Volume(volume_id()))],
             "{refused:?}: one volume read and no shard write"
         );
+    }
+}
+
+fn limits_of(largest: u32) -> crate::failover::records::StatedLimits {
+    use core::num::{NonZeroU32, NonZeroU64};
+    crate::failover::records::StatedLimits {
+        slots: NonZeroU64::new(64).unwrap(),
+        payload_units: NonZeroU64::new(4096).unwrap(),
+        reserve_units: NonZeroU64::new(1).unwrap(),
+        chunk_len: NonZeroU32::new(65536).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::new(largest).unwrap(),
+        admitted: true,
+    }
+}
+
+fn state_c(shared: &Shared, limits: crate::failover::records::StatedLimits) {
+    use crate::failover::takeover::tests::{c_host, rewrite_volume};
+    rewrite_volume(shared, |volume| {
+        let own = |pair: &&mut crate::failover::records::RecordedPair| pair.host == c_host();
+        volume.pairs.iter_mut().find(own).unwrap().limits = Some(limits);
+    });
+}
+
+#[test]
+fn a_transfer_judges_the_limits_its_volume_read_returns_and_none_stated_behind_that_read() {
+    use crate::failover::reconcile::StandbyGate;
+    use crate::failover::restart::tests::shard_now;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, rewrite, shard_record, with_c};
+    use crate::storage::Session;
+    use crate::storage::store::Outgoing;
+    let (own, large, small) = (limits_of(40), limits_of(62), limits_of(17));
+    let stale = Some(StoreError::Stale(Stale::Target));
+    let rows = [
+        (None, Some(own), None),
+        (Some(large), Some(own), None),
+        (Some(own), Some(own), None),
+        (Some(small), None, None),
+        (Some(small), Some(own), stale),
+    ];
+    for (stated, own, refused) in rows {
+        let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+        if let Some(stated) = stated {
+            state_c(&shared, stated);
+        }
+        let (transferred, keys, _) = transfer_stating(&shared, None, own);
+        let case = format!("{stated:?} against {own:?}");
+        assert_eq!(transferred.map(drop).err(), refused, "{case}");
+        match refused {
+            Some(_) => assert_eq!(keys, [(false, Key::Volume(volume_id()))], "{case}"),
+            None => assert_eq!(keys.last(), Some(&(true, Key::Shard(shard()))), "{case}"),
+        }
+    }
+    let condition = Some(StoreError::Refused(
+        crate::storage::store::Refusal::Condition,
+    ));
+    for (written_back, refused) in [(true, condition), (false, None)] {
+        let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+        state_c(&shared, large);
+        let mut owner = client(&shared);
+        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
+        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let admitted = super::admits_transfer(&mut owner, read.value(), c_host(), Some(&own));
+        assert_eq!(admitted, Ok(()), "the read ahead of the statement");
+        state_c(&shared, small);
+        if written_back {
+            rewrite(&shared, |record| record);
+        }
+        let gate = StandbyGate::qualified();
+        let transferred = owner.transfer(&gate, &read, &Outgoing::of(&session), c_host());
+        assert_eq!(transferred.map(drop).err(), refused, "{written_back}");
+        let named = shard_now(&shared).owner == c_host();
+        assert_eq!(named, !written_back, "the write-back alone keeps the owner");
     }
 }
 

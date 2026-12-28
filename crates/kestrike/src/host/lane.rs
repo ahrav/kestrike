@@ -45,7 +45,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::volume_state;
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::{StandbyGate, flip_pends};
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{
+    Host, ShardRecord, StatedLimits, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
@@ -136,6 +138,7 @@ pub enum Job {
         read: Read<ShardRecord>,
         outgoing: Outgoing,
         target: Host,
+        own: Option<StatedLimits>,
     },
     /// The owner's pair drop: an exact-version replace of `read`, the volume record a [`Job::View`] returned, with
     /// [`VolumeRecord::dropped`] of `pairs` for `session`, which keeps the record's fence (EndOrder). The caller
@@ -397,6 +400,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             read,
             outgoing,
             target,
+            own,
         } => {
             #[cfg(test)]
             let skips = crate::host::duties::transfer_tests::planted_enrollment_unread();
@@ -404,7 +408,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => admits_transfer(client, read.value(), target),
+                false => admits_transfer(client, read.value(), target, own.as_ref()),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -444,10 +448,15 @@ pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     record: &ShardRecord,
     target: Host,
+    own: Option<&StatedLimits>,
 ) -> Result<(), StoreError> {
     let refused = StoreError::Stale(Stale::Target);
     let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
     if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    let stated = own.zip(volume.value().stated(target));
+    if stated.is_some_and(|(own, stated)| !stated.holds(own)) {
         return Err(refused);
     }
     if record.spare.is_none() {

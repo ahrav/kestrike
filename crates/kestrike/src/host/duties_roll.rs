@@ -1334,6 +1334,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         target: crate::failover::records::Host,
         now: u64,
     ) -> Option<Exit> {
+        let own = own_limits(owner);
         #[cfg(test)]
         super::transfer_tests::boundary();
         #[cfg(test)]
@@ -1364,6 +1365,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 read,
                 outgoing: Outgoing::of(owner.tenure()),
                 target,
+                own,
             },
             (_, gate) => {
                 self.standby = gate;
@@ -1497,9 +1499,15 @@ fn limits_read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Option<Limits> {
     let (host, stated) = roll.stated?;
-    let storage = owner.storage();
-    let own = storage.stated_limits(storage.block_write()?)?;
+    let own = own_limits(owner)?;
     Some(Limits { own, host, stated })
+}
+
+fn own_limits<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Option<crate::failover::records::StatedLimits> {
+    let storage = owner.storage();
+    storage.stated_limits(storage.block_write()?)
 }
 
 /// Withdraws the authority for `Cause::Planned`. `Err` carries the exit [`serve::ended`] names when an earlier cause
