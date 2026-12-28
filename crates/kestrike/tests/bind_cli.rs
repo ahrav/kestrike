@@ -81,7 +81,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let synopsis = [
         "kestrike-bind --wc-manifest <file> <devices>",
         "[--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]",
-        "kestrike-bind --release [--volume vol-0123456789abcdef0] [--state-dir /run/kestrike]",
+        "kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-dir /run/kestrike]",
         "kestrike-bind --move-kept --state-dir <dir>\n",
         "moved the staging entry \"<name>\" to \"<new name>\" in \"<directory>\": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>\n",
         "kestrike-bind --help\n",
@@ -172,6 +172,9 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A bind that completes prints `cleared the record of the earlier boot <boot>` and then its `bound` line on standard output.",
         "Behind its checks of the record's instance and boot and ahead of every device lock, the release compares that ID, in its `vol-` form, with the volume the record names.",
         "Where the record names another volume, or none, as the record of an ENI alone does, the release refuses with `OtherVolume { expected: .., recorded: .. }`, which prints the expected ID in the `vol-` form and the recorded volume as the record holds it, or `None`, keeps the record byte for byte, takes no device lock, reads no record of an `--other-state-dir`, writes no driver file and runs no command.",
+        "Where a function stands at the address, or the listing is not certified so, the release refuses with `NotRecorded(<device>)` ahead of every VFIO group guard, driver write and command and keeps the record: a controller that stands at the address behind the detach, as one of another volume does, keeps its driver and its override, on `nvme`, on `vfio-pci` or on no driver.",
+        "A release with `--detached` prints `released` in no case.",
+        "`--detached` stands beside `--release` and `--volume` alone: a release with no `--volume`, a bind and a `--move-kept` that name it exit 2 with `choose one action`.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -490,7 +493,7 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let cases: [(&[&str], &str); 5] = [
         (
             &["--release", "--peer", "10.0.0.1"],
@@ -1050,6 +1053,15 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             state.as_os_str(),
         ],
         vec!["--release".as_ref(), "--bogus".as_ref()],
+        vec!["--release".as_ref(), "--detached".as_ref()],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--detached".as_ref(),
+        ],
+        vec!["--move-kept".as_ref(), "--detached".as_ref()],
         vec!["--release".as_ref(), non_utf8],
         vec![
             "--wc-manifest".as_ref(),
@@ -1300,6 +1312,14 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             "vol0123456789abcdef0".as_ref(),
         ],
         vec![
+            "--release".as_ref(),
+            "--detached".as_ref(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
             "--volume".as_ref(),
@@ -1476,7 +1496,7 @@ fn move_kept_takes_the_state_directory_alone() {
     let state = dir.join("state");
     state_dir(&state);
     fs::write(state.join("mappings.tmp"), b"abc").unwrap();
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let with: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     let cases: [(Vec<&OsStr>, &str); 4] = [
         (vec![], "--move-kept came with no --state-dir"),

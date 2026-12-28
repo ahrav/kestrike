@@ -51,6 +51,7 @@ enum Owner {
 enum Op {
     Bind(Owner),
     Release(Owner),
+    Detached(Owner),
 }
 
 const OPS: [Op; 4] = [
@@ -152,15 +153,15 @@ impl World {
 
     fn call(&self, op: Op, listed: bool) -> Outcome {
         let owner = match op {
-            Op::Bind(owner) | Op::Release(owner) => owner,
+            Op::Bind(owner) | Op::Release(owner) | Op::Detached(owner) => owner,
         };
         self.run(&self.tool(owner), op, listed)
     }
 
     fn run(&self, binder: &Binder<FakeKernel>, op: Op, listed: bool) -> Outcome {
         let (other, volume) = match op {
-            Op::Bind(Owner::A) | Op::Release(Owner::A) => (Owner::B, V1),
-            Op::Bind(Owner::B) | Op::Release(Owner::B) => (Owner::A, V2),
+            Op::Bind(Owner::A) | Op::Release(Owner::A) | Op::Detached(Owner::A) => (Owner::B, V1),
+            Op::Bind(Owner::B) | Op::Release(Owner::B) | Op::Detached(Owner::B) => (Owner::A, V2),
         };
         let others: Vec<PathBuf> = listed.then(|| self.dir(other)).into_iter().collect();
         let result: Result<Option<Released>, BindError> = match op {
@@ -176,6 +177,7 @@ impl World {
                 binder.bind(&request).map(|_| None)
             }
             Op::Release(_) => binder.release_kept(&others).0.map(Some),
+            Op::Detached(_) => binder.release_expecting(&others, volume, true).0.map(Some),
         };
         let answer = match &result {
             Ok(_) => "ok".to_owned(),
@@ -719,6 +721,39 @@ fn a_stale_release_at_an_address_another_volume_took_writes_that_controller_s_ov
     let stale = world.release(Owner::A, true);
     assert_eq!(stale, released(&[(override_of(X), "\n".to_owned())]));
     assert_eq!(world.record(Owner::A), None);
+}
+
+#[test]
+fn a_detached_release_writes_nothing_where_another_volume_s_controller_stands_on_nvme_at_the_address()
+ {
+    let mut world = World::detached(true);
+    world.attach(V2, X);
+    let before = world.bytes(Owner::A);
+    let outcome = world.call(Op::Detached(Owner::A), true);
+    kept(&world, &before, &outcome, X, "a controller on nvme");
+}
+
+/// `Owner::B`'s idle [`V2`] controller occupies [`X`] on `vfio-pci`. When the release omits `Owner::B`'s
+/// directory, reporting [`V1`] detached preserves the `vfio-pci` driver at [`X`] and both records.
+#[test]
+fn a_detached_release_writes_nothing_where_an_unlisted_owner_s_idle_controller_stands_at_the_address()
+ {
+    let world = two_records_of_one_address();
+    let (before, state) = (world.bytes(Owner::A), world.state());
+    let outcome = world.call(Op::Detached(Owner::A), false);
+    kept(&world, &before, &outcome, X, "a controller on vfio-pci");
+    assert!(world.state() == state, "{:?}", world.state());
+}
+
+/// When [`X`] is empty, a release reporting [`V1`] detached skips [`X`] and removes `Owner::A`'s record for
+/// either value of `listed`.
+#[test]
+fn a_detached_release_skips_the_controller_that_left_and_removes_the_record() {
+    for listed in [true, false] {
+        let world = World::detached(listed);
+        assert_eq!(world.call(Op::Detached(Owner::A), listed), skipped());
+        assert_eq!(world.record(Owner::A), None, "listed {listed}");
+    }
 }
 
 /// When the boot ID changes after the controller at [`X`] leaves, `release` returns `EarlierBoot` and retains

@@ -102,6 +102,7 @@ struct Arguments {
     action: Action,
     /// The volume a bind binds, or the volume a release expects its record to name.
     volume: Option<String>,
+    detached: bool,
     kind: Option<DeviceKind>,
     serial: Option<String>,
     eni: Option<String>,
@@ -121,7 +122,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(USAGE)
 }
@@ -200,6 +201,7 @@ struct Given {
     earlier_boot: bool,
     kind: bool,
     serial: bool,
+    detached: bool,
 }
 
 fn choose_one(given: &Given) -> Option<Slip> {
@@ -216,6 +218,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             (given.kind, "--kind"),
             (given.serial, "--serial"),
             (given.others, "--other-state-dir"),
+            (given.detached, "--detached"),
         ];
         let named: Vec<&str> = (other.iter())
             .filter(|(on, _)| *on)
@@ -260,7 +263,19 @@ fn choose_one(given: &Given) -> Option<Slip> {
                 format!("drop {named} from the release, or drop --release to bind"),
             ));
         }
+        if given.detached && !given.volume {
+            parts.push((
+                "--detached came with no --volume".to_owned(),
+                "give --volume the ID of the detached volume, or drop --detached".to_owned(),
+            ));
+        }
     } else {
+        if given.detached {
+            parts.push((
+                "--detached came with no --release".to_owned(),
+                "give --detached with --release --volume <id> alone, or drop --detached".to_owned(),
+            ));
+        }
         if !given.volume && !given.eni {
             parts.push((
                 "the command gives none of --release, --volume and --eni".to_owned(),
@@ -2078,6 +2093,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
     let (mut peers, mut release, mut allow_no_iommu) = (Vec::<Ipv4Addr>::new(), false, false);
     let mut move_kept = false;
     let mut earlier_boot = false;
+    let mut detached = false;
     let mut state_dir = None::<PathBuf>;
     let mut others = Vec::new();
     while let Some(arg) = args.next() {
@@ -2158,6 +2174,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
                 earlier_boot = true;
                 Ok(())
             }
+            "--detached" => {
+                detached = true;
+                Ok(())
+            }
             "--help" | "-h" => return Err(help()),
             other => Err(usage(&format!("unknown argument {other}"))),
         };
@@ -2177,6 +2197,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
         earlier_boot,
         kind: kind.is_some(),
         serial: serial.is_some(),
+        detached,
     };
     if let Some(slip) = choose_one(&given) {
         let code = usage("choose one action");
@@ -2204,6 +2225,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
     Ok(Asked::Devices(Arguments {
         action,
         volume,
+        detached,
         kind,
         serial,
         eni,
@@ -2449,7 +2471,8 @@ fn released_line(
     arguments: &Arguments,
 ) -> (Result<String, BindError>, Vec<KeptStaging>) {
     if let Some(volume) = &arguments.volume {
-        let (released, kept) = binder.release_expecting(&arguments.others, volume);
+        let (released, kept) =
+            binder.release_expecting(&arguments.others, volume, arguments.detached);
         return (released.map(verdict), kept);
     }
     let (found, kept) = binder.release_found(&arguments.others);
@@ -3086,6 +3109,64 @@ mod tests {
     }
 
     #[test]
+    fn detached_is_a_word_of_a_release_that_names_a_volume_and_each_other_request_refuses_it() {
+        assert!(release_request(&["--volume", VOLUME, "--detached"]).detached);
+        assert!(!release_request(&["--volume", VOLUME]).detached);
+        let slips = [
+            (
+                Given {
+                    release: true,
+                    detached: true,
+                    ..Given::default()
+                },
+                "--detached came with no --volume",
+                "give --volume the ID of the detached volume, or drop --detached",
+            ),
+            (
+                Given {
+                    volume: true,
+                    manifest: true,
+                    detached: true,
+                    ..Given::default()
+                },
+                "--detached came with no --release",
+                "give --detached with --release --volume <id> alone, or drop --detached",
+            ),
+            (
+                Given {
+                    move_kept: true,
+                    state_dir: true,
+                    detached: true,
+                    ..Given::default()
+                },
+                "--move-kept came with --detached, which a bind or a release takes",
+                "drop --detached from the move, or drop --move-kept",
+            ),
+        ];
+        for (given, cause, remedy) in slips {
+            let slip = choose_one(&given).expect("the request chooses no one action");
+            assert_eq!((slip.cause.as_str(), slip.remedy.as_str()), (cause, remedy));
+        }
+        let refused: [&[&str]; 4] = [
+            &["--release", "--detached"],
+            &["--wc-manifest", MANIFEST, "--volume", VOLUME, "--detached"],
+            &["--move-kept", "--state-dir", STATE, "--detached"],
+            &[
+                "--release",
+                "--volume",
+                VOLUME,
+                "--detached",
+                "--kind",
+                "ebs",
+            ],
+        ];
+        for words in refused {
+            let read = arguments(words.iter().map(OsString::from));
+            assert!(read.is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
     fn each_earlier_record_refusal_names_the_record_and_the_condition_it_fails() {
         let word = bind_request(&["--earlier-boot"]);
         let kept = "the record /run/kb/mappings in place";
@@ -3256,7 +3337,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -3302,7 +3383,7 @@ mod tests {
 
     #[test]
     fn choose_one_action_refuses_exactly_the_requests_that_choose_no_one_action() {
-        for bits in 0u16..1 << 12 {
+        for bits in 0u16..1 << 13 {
             let on = |bit: u16| bits & (1 << bit) != 0;
             let given = Given {
                 release: on(0),
@@ -3317,12 +3398,14 @@ mod tests {
                 state_dir: on(9),
                 others: on(10),
                 earlier_boot: on(11),
+                detached: on(12),
             };
             let binding = given.volume || given.eni;
             let bind_option =
                 given.allow_no_iommu || given.manifest || given.peers || given.earlier_boot;
             let stated = given.kind || given.serial;
-            let alone = !(given.release || binding || bind_option || stated || given.others);
+            let released = given.release || given.detached;
+            let alone = !(released || binding || bind_option || stated || given.others);
             let bind_only = given.eni
                 || given.peers
                 || given.manifest
@@ -3333,16 +3416,18 @@ mod tests {
             let refused = match given.move_kept {
                 true => !(alone && given.state_dir),
                 false => match given.release {
-                    true => bind_only,
-                    false => !(given.volume || given.eni) || given.eni != given.peers,
+                    true => bind_only || (given.detached && !given.volume),
+                    false => {
+                        !(given.volume || given.eni) || given.eni != given.peers || given.detached
+                    }
                 },
             };
             let slip = choose_one(&given);
-            assert_eq!(slip.is_some(), refused, "{bits:012b}");
+            assert_eq!(slip.is_some(), refused, "{bits:013b}");
             if let Some(slip) = slip {
                 assert!(
                     !slip.cause.is_empty() && !slip.remedy.is_empty(),
-                    "{bits:012b}"
+                    "{bits:013b}"
                 );
             }
         }
