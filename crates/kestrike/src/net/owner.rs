@@ -4917,6 +4917,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         {
             return Err(ReceiveError::Revoked);
         }
+        if self.draining() == Some(DrainStage::Mutations) {
+            return Err(ReceiveError::Closed);
+        }
         if self.volume.joins_writes() && self.put.waits_for_command() {
             return Err(ReceiveError::TableFull);
         }
@@ -5113,6 +5116,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn certified(&self) -> Option<crate::storage::LoadedEnds> {
         self.volume.certified()
+    }
+
+    pub(crate) fn tenure_writes(&self) -> crate::failover::planned::Writes {
+        self.volume.tenure_writes()
     }
 
     pub(crate) fn pass_run(&self) -> u32 {

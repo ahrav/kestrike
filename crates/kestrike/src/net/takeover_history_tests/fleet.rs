@@ -194,6 +194,8 @@ mod lost_owner_tests;
 #[cfg(test)]
 mod lost_tests;
 #[cfg(test)]
+mod open_write_tests;
+#[cfg(test)]
 mod own_build_tests;
 #[cfg(test)]
 mod owner_tests;

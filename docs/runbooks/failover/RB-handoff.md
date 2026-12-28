@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 106 |
+| Revision | 107 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -28,6 +28,13 @@
   `failover/planned/machine.rs`): a passed deadline resumes `deadline`; a record naming another tenure, too little
   attempt room or a failed store request resumes `store`; a record without the required standby resumes
   `standby`; a refused Publish or certify and a failed cut check resume `cut`. A resume consumes no attempt.
+- A transfer withdraws only once the device has posted a success for every payload write and every checkpoint-unit
+  write of the owner's tenure (`Planned::wrote_out` in `failover/planned/machine.rs`). The owner reads this in the
+  turn of the withdrawal, and the request's deadline bounds the wait: with a write still open there the exit reads
+  `resumed-deadline`. A write that ended with an error status, or with an end the driver made up at an abort, a
+  timeout, a reset or a queue's end, ends planned transfers for the rest of that tenure: each request then reads
+  `resumed-cut` ahead of the first drain stage, and the owner serves on. A same-host restart and a roll wait for no
+  such write, because the connect of the next tenure disables the controller.
 - The withdrawal and the transfer write are one turn. The transfer write is an exact-version compare-and-swap that
   names the standby owner at `E + 1`, clears the standby and keeps the generation, the volume and the spare; it
   takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). From
@@ -558,6 +565,12 @@
   `planned` only for a requested same-host restart or a roll (`Planned::withdrawn` in
   `failover/planned/machine.rs`). The entry's `entries.exit.operation` then names another request than step 2's: a
   same-host restart, which the deploy gate sends for a wave's action.
+  `resumed-cut` on the first request and again on the gate's retry can mean that a device write of the owner's
+  tenure ended without a posted success (What the code does). No later transfer request of that tenure succeeds, and
+  a tenure behind a same-host restart of the owner takes one again. A wave restarts its owners in place
+  ([RB-wave](RB-wave.md)), and an owner at its tenure's bound restarts by its own roll. This runbook holds no step
+  that restarts one owner outside both: `TBD - BLOCKS EXECUTION`. End this handoff first, as the passage on a
+  second resume below states.
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with

@@ -94,7 +94,7 @@ use super::capture::{CaptureRefusal, Pass};
 use super::{Duties, Open};
 use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
-    Published, RequestKey, State as PlannedState, Step, Then, Transferred,
+    Published, RequestKey, State as PlannedState, Step, Then, Transferred, Writes,
 };
 use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord};
 use crate::failover::report::Resume;
@@ -874,6 +874,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 Step::StopFills if transfers(&planned) && !roll.standby_enrolled => {
                     Step::Resume(Resume::Standby)
                 }
+                Step::StopFills => match planned.step(Input::Writes(owner.tenure_writes())) {
+                    Step::Wait => Step::StopFills,
+                    strayed => strayed,
+                },
                 step => step,
             };
             // A restart can stop fills when the open stands at `Opened`, the capture pass is idle and the duties'
@@ -965,6 +969,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         // Each input is read after the steps the earlier inputs returned took effect, so the coverage and the suffix
         // position follow a stop of mutations or a seal of this turn.
         let mut observed = false;
+        let mut writes = Writes::Open;
         let counted = match roll.count.as_mut().map(|count| owner.count_members(count)) {
             None | Some(Counted::Whole { current: true }) => true,
             Some(Counted::Whole { current: false }) => {
@@ -977,7 +982,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 true
             }
         };
-        for at in 0..7 {
+        for at in 0..8 {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
             let input = match at {
@@ -1022,6 +1027,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 4 => None,
                 5 if publish_waits(roll) && results_owed(owner) => None,
                 5 => roll.published.take().map(Input::Published),
+                6 => {
+                    writes = owner.tenure_writes();
+                    Some(Input::Writes(writes))
+                }
                 // A transfer whose latest view shows its target unenrolled resumes before the acknowledged certify can
                 // withdraw the tenure; the lane's enrollment read stays the guard for an end no view showed.
                 _ if matches!(roll.certified, Some(Certified::Acknowledged { .. }))
@@ -1037,7 +1046,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     None
                 }
                 _ => {
-                    let ready = roll.volume_read && observed && counted;
+                    let waits =
+                        writes == Writes::Open && roll.planned.as_ref().is_some_and(transfers);
+                    let ready = roll.volume_read && observed && counted && !waits;
                     #[cfg(test)]
                     let ready = ready
                         && !(super::roll_tests::planted(super::roll_tests::Plant::SealedGate)

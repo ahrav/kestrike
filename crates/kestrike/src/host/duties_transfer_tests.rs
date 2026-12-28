@@ -21,6 +21,9 @@ mod finding_tests;
 #[path = "duties_restart_admission_tests.rs"]
 mod admission_tests;
 
+#[path = "duties_transfer_writes_tests.rs"]
+mod writes_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
@@ -1957,11 +1960,11 @@ fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts(
 }
 
 const PINNED: [&str; 3] = [
-    "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 17; checks 48; identity ba0828197cb13728",
-    "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 16; checks 48; identity 18d6abeadd88cb80",
-    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 33; checks 96",
+    "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 1; \
+     restarts 2; fills 16; removals 17; checks 48; identity 6117993a38a92ec9",
+    "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 3; \
+     restarts 0; fills 17; removals 16; checks 48; identity 7f3fa65d57143620",
+    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 33; removals 33; checks 96",
 ];
 
 /// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
