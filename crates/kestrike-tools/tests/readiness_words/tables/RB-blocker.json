@@ -1246,7 +1246,7 @@
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "X1", "field": "Precondition"}],
-   "equals": "a shard row reads `ReplacementExhausted`. Where `part.blockers[\"replacement-exhausted\"]` counts above 0 and no row reads so, take the shard from an earlier or later document whose row does: the count keeps a shard whose volume is lost through each tick that counts its volume lost and decides no loss, and that tick's row reads `LossUnconfirmed`; it keeps a counted shard through a tick that leaves its record unread, whose row reads `Unobserved`. A shard of single reach whose bound instance reads terminated keeps the row itself through a tick with no instance listing."},
+   "equals": "a shard row reads `ReplacementExhausted`. Where `part.blockers[\"replacement-exhausted\"]` counts above 0 and no row reads so, take the shard from an earlier or later document whose row does: the count keeps a shard whose volume is lost through each tick that counts its volume lost and decides no loss, and that tick's row reads another state, and a tick that leaves a counted shard's record unread prints its row `Unobserved`. A shard of single reach whose bound instance reads terminated while no volume is lost keeps the row itself through a tick with no instance listing."},
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "1", "field": "Evidence"}],

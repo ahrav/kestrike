@@ -701,9 +701,9 @@ A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`
 [RB-retirement](RB-retirement.md#a-single-reach-shard) names, and by no state of a volume alone. Its row reads
 `Replacing`, `ReplacementHeld` or `ReplacementExhausted` on a tick that holds this evidence, and on each later tick
 while a receipt of the next generation carries a mark that reads as the shard record does. A row that reads
-`ReplacementExhausted` on the evidence of a terminated bound instance has no receipt: it keeps that state and blocker
-on each later tick whose instance listing fails or comes late, and reads by its record again on the first tick whose
-listing shows the instance in another state. In a build whose gate is
+`ReplacementExhausted` on the evidence of its tenure with no volume lost has no receipt: it keeps that state and
+blocker on each later tick whose instance listing fails or comes late, and reads by its record again on the first
+tick whose listing is whole and in time and gives that evidence no longer. In a build whose gate is
 open the loop then writes the receipt with the judged tenure, creates the record of a listed disk under the shard's
 name, writes the disk's attach event and the shard record, and retires the old volume where its record names the shard.
 It sends the provider no
@@ -837,9 +837,9 @@ replacement can follow, and `ReconcileError::Exhausted` asks an operator to diag
 - **Precondition:** a shard row reads `ReplacementExhausted`. Where `part.blockers["replacement-exhausted"]`
   counts above 0 and no row reads so, take the shard from an earlier or later document whose row does: the count
   keeps a shard whose volume is lost through each tick that counts its volume lost and decides no loss, and that
-  tick's row reads `LossUnconfirmed`; it keeps a counted shard through a tick that leaves its record unread, whose
-  row reads `Unobserved`. A shard of single reach whose bound instance reads terminated keeps the row itself through
-  a tick with no instance listing.
+  tick's row reads another state, and a tick that leaves a counted shard's record unread prints its row
+  `Unobserved`. A shard of single reach whose bound instance reads terminated while no volume is lost keeps the
+  row itself through a tick with no instance listing.
 - **Target proof:** the shard record's generation `g` ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** read the record and compare `g` with `2^32 - 2`, the last generation a replacement can activate
   (`decide` in `failover/loss.rs` names a replacement at `g + 1` only below `2^32 - 1`). Take the generation from

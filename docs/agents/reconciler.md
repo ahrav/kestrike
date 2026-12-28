@@ -1545,11 +1545,13 @@ state (EXHAUSTED-CARRIED in
 lost volume the status counts the
 shard under `zones.blockers.replacement-exhausted` on each later tick that
 counts its volume lost and whose row reads none of `Replacing`,
-`ReplacementHeld` and `RetirementRequested`. The row reads
-`LossUnconfirmed` there on every tick that reads the shard and decides no
-loss, which is every tick but the second and the later ones of a run of
-ticks that each read every shard, every lookup and a complete volume
-listing. On such a tick the count stands beside a row with another blocker and
+`ReplacementHeld` and `RetirementRequested`. On a tick that decides no
+loss the row reads there as it does below the last generation:
+`LossUnconfirmed` on each tick that reads the shard and is not the second
+or a later one of a run of ticks that read every shard, every lookup and a
+complete volume listing, the shard's state without the volume on a tick
+whose volume listing failed, and `VolumeImpaired` on the first tick whose
+complete listing follows that one. On such a tick the count stands beside a row with another blocker and
 `.shards[] | select(.blocker == "ReplacementExhausted")` does not name
 that shard: take the shard
 from an earlier or later document whose row reads the blocker. A tick
@@ -1564,7 +1566,10 @@ fire beside the page. A tick whose instance listing fails or comes late
 judges no instance. Such a shard keeps its row through that tick, the
 state and the blocker, and with the row its count (`ZoneLoop::prove` in
 `crates/kestrike/src/failover/zone_loop/succession.rs`), so the path names
-the shard in that document as well. A tick that leaves the
+the shard in that document as well. A shard of single reach whose volume
+counts lost beside that evidence is counted on the road of the lost
+volume: on a tick with no instance listing its row reads `Protected` or
+`LossUnconfirmed` beside the kept count. A tick that leaves the
 shard's record unread prints its row `Unobserved` and keeps the shard for
 the tick behind it, on the road of a lost volume while LOST-CARRIED keeps
 the volume counted lost; a status of such a tick prints no `store` in
