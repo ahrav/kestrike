@@ -166,9 +166,10 @@ shard, and hears nothing of it while its clock stands still.
   that the line names, or place this one on another host ([RB-activation](RB-activation.md), step 9); the `MemAvailable`
   line names no owner, so read the host's running owners with `kestrike-inspect owners`. Or the unit repeats
   `this start's permitted processors number <n> and the host's running owners leave <n> of them free`, a line that
-  ends with each running owner and its processor: none of the processors this owner is permitted is free, or it is
-  permitted one alone. Where the line's first number is 1, permit the unit a second processor. Otherwise the act is
-  the same: move or stop one owner that the line names, or place this one on another host.
+  ends with each running owner and its processor: none of the processors this owner is permitted is free. The act is
+  the same: move or stop one owner that the line names, or place this one on another host. Or the unit repeats
+  `recovery CPUs: none apart from the owner's CPU <n>`: its thread is permitted one processor alone, so permit the
+  unit a second processor.
 - **Expected invariant:** one line fits.
 - **Timeout:** none.
 - **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked

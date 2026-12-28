@@ -570,7 +570,7 @@ Beside this step: [what the code does](#the-code-at-step-1).
   has no such key, and that artifact's maintenance evicts down to its key: a plan of this revision lays out four
   delta blocks a key, at least 256 and at most 16,384, where the earlier artifact's plan lays out at most 1,024,
   and the two regions are equal through 128 entries alone. Where no `keys_max` of the earlier artifact's plan
-  lays out a zone's volume record, the procedure ends here: the volume has to be replaced first and starts cold. An earlier artifact from before the key `engine_bytes` refuses an owner file that states it, so the line is taken out on each host just ahead of its restart, as `keys_max` is changed; a volume of more keys than the absent key's budget admits has no plan under that artifact, and the procedure ends here for it.
+  lays out a zone's volume record, the procedure ends here: the volume has to be replaced first and starts cold. An earlier artifact from before the key `engine_bytes` refuses an owner file that states it, so the line is taken out on each host just ahead of its restart, as `keys_max` is changed; a volume of more keys than the absent key's budget admits has no plan under that artifact, `kestrike-inspect plan` of that artifact, on the three sizing values, exits 1 for it, and the procedure ends here for it.
   Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
   was not read shows none of that build's writes. The stop on a list that cannot be read holds whatever the
   earlier artifact's set declares, also for an artifact that reads volume format 4, receipt formats up to 4, shard record formats up to 7
@@ -660,11 +660,7 @@ Beside this step: [what the code does](#the-code-at-step-1).
   new list holds a shard the accepted one lacks, `{oncall}` withholds that act until `{approver}` has accepted
   the new list on record. The park's repair is an artifact whose declared shard record write range holds the
   stored format of each listed shard, and the act that starts a parked owner under it is
-  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. Ahead of the send, read each owner's
-  file for the key `engine_bytes` (The code at step 1). Where a file holds it and the earlier artifact does not read
-  it, run `kestrike-inspect plan` with the file's three sizing values and no `--engine-bytes`. At exit 0, take the
-  key out, and send no `Rollback` until it is out. At exit 1 this owner has no rollback to that artifact: leave the
-  key, send no `Rollback` and escalate to `{escalation_owner}` with the tool's line. Where the earlier artifact
+  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. Where the earlier artifact
   enters no processor in the host's table, hold each arena's hugepages on node 0 ahead of the send.
 - **Expected invariant:** each build reads every version the other writes, in every compared family but `Link`, where each present build reads every version the earlier artifact writes, against every
   reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
