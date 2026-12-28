@@ -1,6 +1,7 @@
 //! The lane's judge credits a receipt only beside the files of the same run: the two transcripts of
 //! each case in the receipt's own directory, and the exit event the case records, in the observer's
-//! log `observer/<episode>.jsonl` of the directory that holds that directory. Each case runs the
+//! log `observer/<episode>.jsonl` of the directory that holds that directory. Each case but the
+//! last three runs the
 //! fixture's role to a receipt the judge credits, then changes one of those files behind the run
 //! and judges the same receipt again, or runs the role again with no observer directory and judges
 //! the second receipt.

@@ -2473,7 +2473,7 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
         |_, log| both(unread(log, "the entry is no regular file")),
     );
     refuses(
-        "the log holds the client's event alone",
+        "the log lacks the owner's exit event",
         |_, log| {
             let events = planted_log(log);
             let exit = format!("{}\n", owner_exit(&events));
@@ -2834,8 +2834,9 @@ fn event_line(receipt: &Value, key: &str) -> String {
 
 /// `laid_once` lays one pair, an owner's receipt and a client's, under one artifacts directory, as
 /// a run of the profile under the episode `e1` leaves it: each receipt `receipt.json` of a run
-/// directory of its own with its run's files, and both roles' exit events in that directory's
-/// log. It returns the scratch, the judge's arguments ahead of the receipts, and the owner's and
+/// directory of its own with its run's files, and both roles' exit events and `end` events in that
+/// directory's log. It returns the scratch, the judge's arguments ahead of the receipts, and the
+/// owner's and
 /// the client's receipt paths, behind every link.
 fn laid_once([owner, client]: &[Value; 2]) -> (Written, Vec<OsString>, [PathBuf; 2]) {
     let mut written = Written::new();
@@ -2997,7 +2998,8 @@ fn refused_by(reasons: &[String]) -> (u8, String, String) {
 /// whose events hold both, has none; with the client's standard error transcript then gone, the
 /// client's own defect is the whole line, since one receipt alone is left without a defect and
 /// such a receipt has no reason. An owner without a host in its events, under one directory
-/// whose log is cut to the owner's own exit event, beside the client under another has its one
+/// whose log is cut to the owner's own lines, its case's exit event and the role's `end` event,
+/// beside the client under another has its one
 /// reason of the host, which stands ahead of the reason of the event its log lacks. The judge
 /// refuses a pair as well whose events hold a reading
 /// below zero, one past the observer's 64 bits, a float, a boolean or a text, or a host that is
@@ -3196,7 +3198,8 @@ fn a_log_that_holds_two_attempts_of_a_case_credits_no_pair() {
 /// second attempt's client ended and its owner did not, a second later and ten ordinals on, as
 /// the observer numbers an event that it appends behind the first attempt's, so the two start
 /// events of a case differ in their ordinals as well. The one log holds one exit event for each
-/// case, and the reads of each receipt leave no defect. With the start event that each of the
+/// case and each role's `end` event, and the reads of each receipt leave no defect. With the
+/// start event that each of the
 /// two receipts records in the log, the first owner's receipt beside the second client's
 /// credits: a log may hold the start event of a case. It credits still with each of the two
 /// lines written twice: a start event that equals the recorded one is no second attempt. With
@@ -3286,7 +3289,8 @@ fn a_log_that_holds_two_starts_of_a_case_credits_no_pair() {
 /// Two attempts of the profile under one artifacts directory and the episode `e1`, each cut ahead
 /// of one role's exit event: the first attempt's owner ended and its client did not, and the
 /// second attempt's client ended, a second later and ten ordinals on, and its owner did not. The
-/// log holds the exit event that each of the two receipts records and one start event of the
+/// log holds the exit event that each of the two receipts records, each role's `end` event and
+/// one start event of the
 /// client's case. Where that is the start event the client's receipt records, the pair credits.
 /// Where it is the cut client's, the other attempt's start event alone, the pair is refused in
 /// both orders of the receipts, each receipt by the client's case: the log holds a start event of
@@ -3332,7 +3336,8 @@ fn a_log_that_holds_another_attempt_s_start_alone_credits_no_pair() {
 /// directory of its own. The first directory holds the first run's owner and a client's receipt
 /// of the second run that is given the first run's exit event as its `end`; the second holds the
 /// second run's owner and a client's receipt of the first run that is given the second run's.
-/// Each log holds the two exit events that its two receipts record and no start event, so the
+/// Each log holds the two exit events that its two receipts record, each role's `end` event and no
+/// start event, so the
 /// reads of each receipt leave no defect and no log holds a start event to compare. The first
 /// pair is refused in both orders of the receipts by one reason, the client's: its exit event
 /// reads the clock of its host ahead of the start event its case records. The second pair
@@ -3421,7 +3426,8 @@ fn on_a_host_of_its_own(value: &Value) -> Value {
 /// over: the client's events name a host of their own and read that host's clock, five seconds
 /// on, so that the client's exit event has the lower ordinal and the higher reading of the two
 /// exit events, and each log holds both roles' exit
-/// events. The pair keeps its credit with the owner's receipt from the one directory and the
+/// events and `end` events. The pair keeps its credit with the owner's receipt from the one
+/// directory and the
 /// client's from the other. It keeps the credit, in both orders of the receipts, where the
 /// client's log then holds six events more: an event of kind `end` of the client's role; the
 /// start and the readiness event the owner's case records and the start event the client's case
@@ -3627,7 +3633,8 @@ fn each_log_is_held_on_its_own_to_a_peer_s_whole_exit_event() {
 }
 
 /// The killed profile's three receipts laid twice, each set under an artifacts directory of its
-/// own with its three exit events in that directory's log, the second set a second later. Each
+/// own with its three exit events and its roles' `end` events in that directory's log, the second
+/// set a second later. Each
 /// set credits. The first set's client and first owner beside the second set's second owner are
 /// refused by three reasons in the order of the roles' names: the two receipts of the first set
 /// by the second owner's event, which their log does not hold, and the second owner's by the

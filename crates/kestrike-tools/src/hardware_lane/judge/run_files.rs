@@ -257,7 +257,8 @@ struct Events {
 /// which declares each role's cases with their witnesses.
 ///
 /// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
-/// receipt's order, and the list below orders the defects of one case:
+/// receipt's order. Items 1 to 7 of the list below order the defects of one case, and item 8 is
+/// judged once for the receipt, where no recorded case has a defect:
 ///
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
 ///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
@@ -647,7 +648,8 @@ fn identity(run: &Path) -> Result<(u64, u64), String> {
 }
 
 /// The first defect of the recorded case `case` among what `held` holds its receipt to and the
-/// claims `claims` of the judgment's earlier cases, as [`defect`] orders them. A case whose two
+/// claims `claims` of the judgment's earlier cases, as items 1 to 7 of [`defect`] order them. A
+/// case whose two
 /// transcripts open claims them, and one whose recorded exit event stands in the log adds the
 /// place of the first line that holds it to `at`; a case with a defect ahead of that match adds
 /// nothing.
