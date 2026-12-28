@@ -952,8 +952,9 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// slot's previous or new bytes and the marks still fill a prefix of the slots. A raise replaces the file whole
 /// when it brings two or more new marks, when a new mark finds no free slot, and when the log holds no open file:
 /// before its first record or reload and after a failed record, reload or raise. A whole replacement changes which
-/// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file with
-/// more than one hard link, or of another length than its table's, returns `InvalidData`.
+/// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file that
+/// the path names returns `InvalidData` where the file has more than one hard link or another length than its
+/// table's.
 ///
 /// The log holds its file to one rule of owner and mode (`private`), read on the opened file: at each
 /// admission of a file it loads, reloads or reads for its sweep, and at the look behind a whole record.
@@ -1322,8 +1323,8 @@ impl FileLog {
     ///
     /// # Errors
     ///
-    /// `InvalidData`, with nothing written, for an open file with more than one hard link, or of another length than
-    /// its table's, a header and `capacity` slots. The write's, the sync's or
+    /// `InvalidData`, with nothing written, when the path names the open file and the file has more than one hard
+    /// link or another length than its table's, a header and `capacity` slots. The write's, the sync's or
     /// a metadata read's error, or `NotFound` when the path no longer names the written
     /// file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
     /// written file keeps a link under another name: a later load of the path reads none of this write.
