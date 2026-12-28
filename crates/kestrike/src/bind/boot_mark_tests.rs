@@ -789,17 +789,20 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// cause's own words, at the mark's name, at this process's aside name and at another process's, over another
 /// boot's id and over the running boot's alike: the bytes are not what refuses. No step of a removal is
 /// reached, each entry stands by its inode and its bytes, and the scripted failure of the mount's read is
-/// spent at the entry. With no entry at any name each cause admits: a name that links nothing is no mark,
+/// spent at the entry. Each row with an entry also scripts a failure of the comparison that stands behind a
+/// reopen of the entry, and that failure is left unspent: the admission refuses ahead of a reopen that
+/// succeeds, so it reads no byte of the entry. That seam shows no attempt at a reopen that failed. With no
+/// entry at any name each cause admits: a name that links nothing is no mark,
 /// and the scripted failure is left unspent, since no entry's mount was compared. The causes are scripted
 /// at the two seams that stand in the held directory: the thread's next comparison of an entry's mount with
 /// its directory's fails with an input/output error, and every `statx` answer on the thread lacks its mount
 /// ID. An admission that opens an entry with no comparison of its mount with the directory's fails every row
 /// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
 /// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
-/// mount for a stale entry or for none.
+/// mount for a stale entry or for none, and one that reopens the entry and then gives the same refusal.
 #[test]
 fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entry_s_name() {
-    use super::held_directory::{UNREAD, UNREPORTED};
+    use super::held_directory::{UNCOMPARED, UNREAD, UNREPORTED};
     /// A cause, the seam that scripts it, whether the seam is one failure that an entry's comparison
     /// spends, and the cause's words for an entry's name.
     type Cause = (&'static str, fn(), bool, fn(&str) -> String);
@@ -824,10 +827,11 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
             },
         ),
     ];
-    /// Ends both seams, and answers whether a scripted failure of a mount's read was left unspent.
-    fn ended() -> bool {
+    /// Ends the seams, and answers whether a scripted failure of a mount's read was left unspent, and
+    /// whether a scripted failure of a reopened entry's comparison was.
+    fn ended() -> (bool, bool) {
         UNREPORTED.set(0);
-        UNREAD.take().is_some()
+        (UNREAD.take().is_some(), UNCOMPARED.take().is_some())
     }
     let [own, other] = asides();
     let (mut seen, mut expected) = (Vec::new(), Vec::new());
@@ -838,19 +842,21 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
                 fs::write(state.dir.join(name), held).unwrap();
                 let before = state.entries();
                 arm();
+                UNCOMPARED.set(Some(libc::EIO));
                 let (answer, reached) =
                     scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
-                let left = ended();
+                let (left, unopened) = ended();
                 let row = format!("{cause} at {name} over {held}");
                 seen.push(format!(
-                    "{row}: {}; steps {:?}; a scripted failure left: {left}; every entry stands: {}",
+                    "{row}: {}; steps {:?}; a scripted failure left: {left}; no reopen of the entry: \
+                     {unopened}; every entry stands: {}",
                     said(answer),
                     steps(&reached),
                     state.entries() == before
                 ));
                 expected.push(format!(
-                    "{row}: {name}: read: {}; steps []; a scripted failure left: false; every entry \
-                     stands: true",
+                    "{row}: {name}: read: {}; steps []; a scripted failure left: false; no reopen of \
+                     the entry: true; every entry stands: true",
                     why(name)
                 ));
             }
@@ -858,7 +864,7 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
         let state = State::new();
         arm();
         let answer = said(state.lock.admit_boot(Some(BOOT)));
-        let left = ended();
+        let (left, _) = ended();
         seen.push(format!(
             "{cause} with no entry: {answer}; a scripted failure left: {left}; no entry: {}",
             state.entries().is_empty()
@@ -953,7 +959,9 @@ fn reported(root: &Path) -> i32 {
 /// directory, with the two mount IDs the kernel states for the two descriptors. The covering file is a file
 /// of the directory's own file system, so it has the directory's device number, and the mount ID alone tells
 /// it from the entry. Read outside that namespace, where no mount covers them, each entry and the covering
-/// file stand as they stood, by their inodes and their bytes. The case mounts in a user namespace and a mount
+/// file stand as they stood, by their inodes and their bytes. The rows show the refusal and the files that
+/// stand, and not that the covering file was left unopened: the rows of the scripted causes hold that the
+/// refusal stands ahead of a reopen. The case mounts in a user namespace and a mount
 /// namespace of a copy's own: where its host refuses the user namespace, the wait for the copy fails with
 /// that refusal, and where it refuses the mount, the case is not run. An admission that opens an entry with no
 /// comparison of its mount with the directory's fails it: it admits the start beside the covered aside entry,
