@@ -54,14 +54,16 @@ struct Slot<'a> {
     taken: bool,
 }
 
-/// The stream of `pending` writes. `submitted` counts each write that the driver took and each whose submit unwound, and
-/// `shown` marks that the record under the ask of `of` was left on the desk.
+/// The stream of `pending` writes. `submitted` counts each write that the driver took and each whose submit unwound.
+/// `shown` marks that the record under the ask of `of` was left on the desk, and `ended` that the record of the stream's
+/// end was.
 struct Stream {
     of: Of,
     first: u64,
     submitted: u64,
     terminals: BTreeMap<Raw, u64>,
     shown: bool,
+    ended: bool,
 }
 
 /// The token of the disk's command on the extent `extent`.
@@ -260,12 +262,13 @@ impl<'a, D: Disk> Recorder<'a, D> {
             submitted: 0,
             terminals: BTreeMap::new(),
             shown: false,
+            ended: false,
         });
         (stream.of, stream.shown) = (of, false);
     }
 
     /// `streamed` submits the next write of each extent whose last one ended, states the record for an ask that waits
-    /// (LIVE-ANSWER), and ends a stream that has ceased once no write is out.
+    /// (LIVE-ANSWER), and has a stream that ceased state its end.
     fn streamed(&mut self, sink: &mut CompletionSink<'_>) -> thread::Result<()> {
         let Some(session) = self.stream.as_ref().map(|stream| stream.of.session) else {
             return Ok(());
@@ -290,15 +293,13 @@ impl<'a, D: Disk> Recorder<'a, D> {
             }
         }
         if self.stream.as_ref().is_some_and(|stream| !stream.shown) && self.offered(sink)? {
-            if let Some(stream) = &self.stream {
-                self.stated(stream, None);
-            }
+            self.stated(false);
             if let Some(stream) = &mut self.stream {
                 stream.shown = true;
             }
         }
-        if self.ceased() && self.outstanding() == 0 {
-            self.closed();
+        if self.ceased() {
+            self.ceasing();
         }
         Ok(())
     }
@@ -323,31 +324,45 @@ impl<'a, D: Disk> Recorder<'a, D> {
         Ok(self.disk.drained() && !self.ceased() && taken(&self.slots))
     }
 
-    /// `stated` leaves the stream's record on the desk.
-    fn stated(&self, stream: &Stream, ended: Option<Ended>) {
-        let record = Pending {
-            of: stream.of.clone(),
-            extents: self.slots.iter().map(ranged).collect(),
-            first: stream.first,
-            ended,
-        };
-        self.desk.borrow_mut().put(Act::Pending, &record);
-    }
-
-    /// `closed` ends the stream and states what it left, also for a stream that no ask has had a record of yet.
-    fn closed(&mut self) {
-        let Some(stream) = self.stream.take() else {
+    /// `stated` leaves the stream's record on the desk: of a running stream, or of one that `ended`, with what it left
+    /// so far.
+    fn stated(&self, ended: bool) {
+        let Some(stream) = &self.stream else {
             return;
         };
-        let terminals = stream.terminals.iter();
-        let ended = Ended {
+        let left = || Ended {
             submitted: stream.submitted,
-            terminals: terminals
+            terminals: (stream.terminals.iter())
                 .map(|(&status, &count)| Terminals { status, count })
                 .collect(),
             outstanding: self.outstanding(),
         };
-        self.stated(&stream, Some(ended));
+        let record = Pending {
+            of: stream.of.clone(),
+            extents: self.slots.iter().map(ranged).collect(),
+            first: stream.first,
+            ended: ended.then(left),
+        };
+        self.desk.borrow_mut().put(Act::Pending, &record);
+    }
+
+    /// `ceasing` states the end of a stream that takes no further write as soon as it is called, with each write still
+    /// out as outstanding, and once more behind the last terminal, where it closes the stream. So no record of a
+    /// running stream stands while the last writes drain.
+    fn ceasing(&mut self) {
+        if self.outstanding() == 0 {
+            self.closed();
+        } else if let Some(stream) = &mut self.stream
+            && !std::mem::replace(&mut stream.ended, true)
+        {
+            self.stated(true);
+        }
+    }
+
+    /// `closed` ends the stream and states what it left, also for a stream that no ask has had a record of yet.
+    fn closed(&mut self) {
+        self.stated(true);
+        self.stream = None;
     }
 
     /// `written` submits a write of `block` to its extent where no command is out on that extent, and returns whether
@@ -386,12 +401,14 @@ impl<'a, D: Disk> Recorder<'a, D> {
         }
     }
 
-    /// `returned` gives the driver up for the rig's stop, behind the tenure's last pick and last turn. It submits
-    /// nothing more, takes the terminals of the disk's own commands that come inside the armed patience, and publishes
-    /// what waits on the desk. The cache's table released the driver idle or stopped, so no completion it picks here is
-    /// one the cache waits for. A pick of the driver that unwinds here ends the wait, and the unwind goes on behind that
-    /// publication: the driver is then not handed back.
+    /// `returned` gives the driver up for the rig's stop, behind the tenure's last pick and last turn. It publishes the
+    /// stream's end, submits nothing more, takes the terminals of the disk's own commands that come inside the armed
+    /// patience, and publishes the closing record. The cache's table released the driver idle or stopped, so no
+    /// completion it picks here is one the cache waits for. A pick of the driver that unwinds here ends the wait, and
+    /// the unwind goes on behind that publication: the driver is then not handed back.
     pub(super) fn returned(mut self) -> D {
+        self.ceasing();
+        self.desk.borrow_mut().publish();
         let (clock, patience) = {
             let desk = self.desk.borrow();
             (desk.armed.clock, desk.armed.patience_us)

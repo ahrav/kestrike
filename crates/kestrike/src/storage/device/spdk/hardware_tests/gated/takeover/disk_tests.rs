@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -430,24 +430,33 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
         [],
         "no write behind a deposing status"
     );
+    // The stream's end is on record while the last three writes drain: a record that still read as running would
+    // answer a command for a stream that is written no further.
+    let ended = |conflicts: u64| {
+        json!({
+            "submitted": 6,
+            "terminals": [
+                {"status": {"nvme": 0}, "count": 1},
+                {"status": {"nvme": 256}, "count": 1},
+                {"status": {"nvme": 262}, "count": conflicts},
+            ],
+            "outstanding": 4 - conflicts,
+        })
+    };
+    record["ended"] = ended(1);
+    assert_eq!(standing(&setup), Some(record.clone()));
+    inner.ends(tokens[1], CONFLICT);
+    turned(&mut disk, 8);
     assert_eq!(
         standing(&setup),
         Some(record.clone()),
-        "three writes are still out"
+        "once at the end, and once more behind the last terminal"
     );
-    for token in &tokens[1..] {
+    for token in &tokens[2..] {
         inner.ends(*token, CONFLICT);
     }
     turned(&mut disk, 8);
-    record["ended"] = json!({
-        "submitted": 6,
-        "terminals": [
-            {"status": {"nvme": 0}, "count": 1},
-            {"status": {"nvme": 256}, "count": 1},
-            {"status": {"nvme": 262}, "count": 4},
-        ],
-        "outstanding": 0,
-    });
+    record["ended"] = ended(4);
     assert_eq!(standing(&setup), Some(record.clone()));
     assert_eq!(inner.own(EXTENTS + 2), []);
     // A further ask behind the deposition begins no stream and leaves the record of the one that ended.
@@ -908,6 +917,45 @@ fn a_pick_that_unwinds_at_the_hand_back_leaves_the_closing_record_and_the_kept_b
     inner.0.borrow_mut().pick_unwinds = true;
     assert_eq!(unwound(|| disk.returned()), UNWOUND);
     left(&setup, &kept, (&arena, whole), 1);
+}
+
+thread_local! {
+    /// The state directory that [`seeing`] reads, and the end that the record stated at each of its readings.
+    static SEEN: RefCell<(PathBuf, Vec<Value>)> = RefCell::default();
+}
+
+/// [`stepped`], which first notes the end that the stream's record states.
+fn seeing() -> Option<u64> {
+    SEEN.with_borrow_mut(|(dir, seen)| {
+        let record = state::read(dir, "cell-pending.1").unwrap().unwrap();
+        let record: Value = serde_json::from_str(&record).unwrap();
+        seen.push(record["ended"].clone());
+    });
+    stepped()
+}
+
+/// The hand-back has the stream's end on record ahead of its wait for the last terminals, and the count behind that
+/// wait. A disk that stated the end behind the wait alone would leave a record of a running stream for its length.
+#[test]
+fn the_stream_s_end_is_on_record_through_the_hand_back_s_wait() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup, inner, disk, ..
+    } = Streaming::over(&arena, true);
+    SEEN.set((setup.state.clone(), Vec::new()));
+    disk.desk.borrow_mut().armed.clock = seeing;
+    for token in inner.own(0) {
+        inner.ends(token, LANDED);
+    }
+    drop(disk.returned());
+    let (_, seen) = SEEN.take();
+    let begun = json!({"submitted": 4, "terminals": [], "outstanding": 4});
+    assert!(seen.len() > 1, "{seen:?}");
+    assert_eq!(seen, vec![begun; seen.len()]);
+    let ended = json!({
+        "submitted": 4, "terminals": [{"status": {"nvme": 0}, "count": 4}], "outstanding": 0,
+    });
+    assert_eq!(standing(&setup).unwrap()["ended"], ended);
 }
 
 /// The pick for an ask's answer takes what a full sink left with the driver, and what waits in the disk for a sink with
