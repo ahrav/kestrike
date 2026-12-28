@@ -2842,7 +2842,11 @@ fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file
 /// the new file's owner to that user. A lookup that fails refuses a record, and a raise that falls to a
 /// record, with the lookup's error, kind `Other` over its `ENOENT`: the writer reaches no step, nothing is
 /// staged, and the log's file stands with its bytes and its inode. With the lookup passing, the same call
-/// replaces the file.
+/// replaces the file. The record writes another log's marks, which a record may put over whatever its path
+/// names. The raise runs over the log's own table: the case reloads the fixture, which converts it, so the
+/// log holds its open file, and raises the fixture's marks with two pages more, whose two new entries no
+/// write in place takes, so the raise falls to a whole record; behind it the log loads every mark of the
+/// fixture and both pages. A reload replaces the log's file, so the row reads the file's inode behind each.
 #[test]
 fn a_record_whose_lookup_of_the_log_s_user_fails_is_refused_ahead_of_its_write_with_nothing_staged()
 {
@@ -2851,14 +2855,34 @@ fn a_record_whose_lookup_of_the_log_s_user_fails_is_refused_ahead_of_its_write_w
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-record-lookup", 0o700);
     let path = directory.join("mark");
     let (theirs, bytes) = another_log();
-    let page = Key::Page(shard(9), 0);
+    let first = unobserved(&committed());
+    let pages = [Key::Page(shard(9), 0), Key::Page(shard(9), 1)];
+    let mut raised = first.clone();
+    for page in pages {
+        let at = (Version::new(5).unwrap(), (7, 0));
+        assert_eq!(raised.observe(page, at), Ok(true), "premise: a new page");
+    }
     for call in ["record", "raise"] {
         put(&path, V2);
-        let stood = inode(&path);
         let mut log = FileLog::new(path.clone()).unwrap();
+        // What the path holds ahead of the write, and its inode: the fixture, or for the raise the file the
+        // reload converted it to.
+        let reloaded = |log: &mut FileLog| {
+            let marks = log.reload().map_err(|error| error.kind());
+            assert_eq!(marks.as_ref(), Ok(&first), "premise: the fixture reloads");
+            inode(&path)
+        };
+        let (stands_as, stood) = match call {
+            "record" => ("format 2", inode(&path)),
+            _ => ("format 3", reloaded(&mut log)),
+        };
+        let marks = match call {
+            "record" => &theirs,
+            _ => &raised,
+        };
         let write = |log: &mut FileLog| match call {
-            "record" => log.record(&theirs),
-            _ => log.raise(&theirs, &[page]),
+            "record" => log.record(marks),
+            _ => log.raise(marks, &pages),
         };
         super::OWNER_ERRNO.set(Some(libc::ENOENT));
         SCRIPT.set(Some(Script {
@@ -2879,11 +2903,21 @@ fn a_record_whose_lookup_of_the_log_s_user_fails_is_refused_ahead_of_its_write_w
         assert_eq!(reached, 0, "{call}: the steps of the writer");
         let entries = std::fs::read_dir(&directory).unwrap().count();
         let left = (held(&path, &bytes), inode(&path) == stood, entries);
-        assert_eq!(left, ("format 2", true, 1), "{call}: the log as it stood");
+        assert_eq!(left, (stands_as, true, 1), "{call}: the log as it stood");
 
+        // The raise gets its table again where the refused write left the log with no open file.
+        let stood = match call {
+            "record" => stood,
+            _ => reloaded(&mut log),
+        };
         assert_eq!(write(&mut log).map_err(|error| error.kind()), Ok(()));
-        let left = (held(&path, &bytes), inode(&path) == stood);
-        assert_eq!(left, ("theirs", false), "{call}: with the lookup passing");
+        let loaded = log.load().map_err(|error| error.kind());
+        let left = (loaded.as_ref() == Ok(marks), inode(&path) == stood);
+        assert_eq!(
+            left,
+            (true, false),
+            "{call}: with the lookup passing: the log loads the marks written, from a new file"
+        );
         std::fs::remove_file(&path).unwrap();
     }
     std::fs::remove_dir_all(&directory).unwrap();
