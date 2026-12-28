@@ -30,6 +30,11 @@
 //! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
 //! start and behind it.
 //!
+//! The entry's `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed` are read
+//! from the case's two transcripts. A transcript that the host module's reader does not return
+//! fails the role by its path, and the entry then holds none of the five: an unread stream is not
+//! recorded as one that printed nothing.
+//!
 //! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
 //! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
 //! record it acts on to the one the lane read. The lane sets the variable itself, as it sets
@@ -482,6 +487,9 @@ impl Execution<'_> {
         }
     }
 
+    /// `after_case` records the case's exit and its exit event, then what its two transcripts
+    /// print. A transcript that the host module's reader does not return fails the role by its
+    /// path, ahead of every verdict, and the entry then holds no member read from a transcript.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,
@@ -515,9 +523,17 @@ impl Execution<'_> {
             Ok(event) => entry.insert("end", event.map_or(Value::Null, Value::Object)),
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         }
-        let mut output = read(stdout).unwrap_or_default();
-        output.push_str("\n");
-        output.push_text(&read(stderr).unwrap_or_default());
+        let mut output = Text::new();
+        for (path, between) in [(stdout, ""), (stderr, "\n")] {
+            let Some(transcript) = read(path) else {
+                let at = Text::from_os(path.as_os_str()).repr();
+                let reason = text!(id, " has a transcript at ", at, " that cannot be read");
+                self.fail(reason);
+                return Ok(());
+            };
+            output.push_str(between);
+            output.push_text(&transcript);
+        }
         let prefix = Text::from("test result:");
         let summary: Vec<Text> = output
             .splitlines()
