@@ -762,6 +762,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1554,6 +1559,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1775,6 +1785,11 @@
     {
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
      "sha256": null
     }
    ],
@@ -3329,6 +3344,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3551,6 +3571,11 @@
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3772,6 +3797,11 @@
     {
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub fn persist_standby",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
      "sha256": null
     }
    ],
