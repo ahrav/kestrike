@@ -47,8 +47,10 @@
 //! runs. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
-//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four opens a device,
-//! takes the owner lock or starts an owner.
+//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four starts an owner.
+//! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
+//! gives, which acts on what its own words name, and no word checks that those name the configuration's
+//! volume or state directory; the child that `kill` ends holds its device.
 
 use std::io::Write;
 use std::process::ExitCode;

@@ -3,8 +3,10 @@
 //! each is a thin caller: the bind command's run, the kill, the record's read and the reading of whether a
 //! recorded child runs are functions of the kernel crate (`kestrike::bind::supervise`), and the unit is
 //! asked through the bind tree's tool runner.
-//! No word constructs a gate, opens a device or takes the owner lock, and none starts an owner: the unit's
-//! supervisor does.
+//! No word constructs a gate or starts an owner: the unit's supervisor does. The words themselves open no
+//! device and take no owner lock; `start` runs the bind command its caller gives, which acts on what its
+//! own words name, and no word checks that those name the configuration's volume or state directory; the
+//! child that `kill` ends holds its device.
 //!
 //! - `start --config FILE -- BIND-PROGRAM [WORD...]`: it runs the bind command once, prints
 //!   `bind status=N line=...` with the command's status and the first line of its standard output, asks
