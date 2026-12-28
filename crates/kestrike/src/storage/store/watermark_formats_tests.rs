@@ -707,6 +707,16 @@ fn inode(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().ino()
 }
 
+/// Whether `path` names an entry, with no link followed: a link whose target is gone is an entry, which
+/// `Path::exists` reads as none.
+fn stands(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("the look at {}: {error}", path.display()),
+    }
+}
+
 /// Gives the file at `path` the process's effective group. A directory can hand its group down to the files
 /// made in it, and a change of mode clears the set-group-ID bit on a file whose group the caller is no member
 /// of, so a case that sets that bit puts its file in a group of the caller's first.
@@ -1192,8 +1202,8 @@ fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_wi
             let left = (
                 std::fs::read(&path).unwrap() == converted(),
                 (meta.nlink(), meta.mode() & 0o7777, meta.uid() == user),
-                staged.exists(),
-                displaced.exists(),
+                stands(&staged),
+                stands(&displaced),
             );
             assert_eq!(
                 left,
@@ -1333,10 +1343,18 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
 }
 
 /// What a name of a log's directory holds: one of the two committed files, another log's file `theirs`, other
-/// bytes, or nothing.
+/// bytes, or nothing. The name is looked at with no link followed, and only a name that links no entry is
+/// nothing: an entry that is no regular file, and a file whose read fails, each read as themselves, which no
+/// row of a case expects.
 fn held(path: &Path, theirs: &[u8]) -> &'static str {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return "nothing",
+        Err(_) => return "a name whose look fails",
+        Ok(entry) if !entry.is_file() => return "an entry that is no regular file",
+        Ok(_) => {}
+    }
     match std::fs::read(path) {
-        Err(_) => "nothing",
+        Err(_) => "a file whose read fails",
         Ok(bytes) if bytes == converted() => "format 3",
         Ok(bytes) if bytes == V2 => "format 2",
         Ok(bytes) if bytes == theirs => "theirs",
@@ -1392,7 +1410,7 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
         let mut log = FileLog::new(path.clone()).unwrap();
         let refused = log.reload();
         SCRIPT.set(None);
-        assert!(!other.exists(), "{at:?}: the other party's rename ran");
+        assert!(!stands(&other), "{at:?}: the other party's rename ran");
         let refused = refused
             .map(drop)
             .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
@@ -1403,7 +1421,7 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
             None => &displaced,
         };
         assert_eq!(
-            (left, inode(kept) == stood, staged.exists()),
+            (left, inode(kept) == stood, stands(&staged)),
             (
                 match cause {
                     Some(_) => ["theirs", "nothing"],
@@ -1472,7 +1490,7 @@ fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not
     let mut log = FileLog::new(path.clone()).unwrap();
     let refused = log.reload();
     SCRIPT.set(None);
-    let renamed = [first.exists(), second.exists()];
+    let renamed = [stands(&first), stands(&second)];
     assert_eq!(renamed, [false, false], "both parties' renames ran");
     let refused = refused.map(drop).map_err(|error| {
         let text = error.to_string();
@@ -1491,7 +1509,7 @@ fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not
             inode(&displaced) == stood[1],
             std::fs::read(&displaced).unwrap() == later,
         ),
-        staged.exists(),
+        stands(&staged),
     );
     assert_eq!(
         left,
@@ -1547,8 +1565,8 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
     let left = (
         inode(&path) == read,
         held(&path, &bytes),
-        staged.exists(),
-        displaced.exists(),
+        stands(&staged),
+        stands(&displaced),
     );
     assert_eq!(left, (true, "format 2", false, false), "no exchange");
     assert_eq!(
@@ -1613,7 +1631,7 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
     assert_eq!(unrestored, Err((kind(libc::EIO), None, true)));
     let left = (
         held(&path, &bytes),
-        staged.exists(),
+        stands(&staged),
         held(&displaced, &bytes),
     );
     assert_eq!(left, ("format 3", false, "theirs"), "a failed swap back");
@@ -1951,7 +1969,7 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
             (error.kind(), Unconfirmed::of(&error), unsynced)
         });
         assert_eq!(refused, Err(answer), "{row}");
-        let names = (held(&path, &bytes), staged.exists(), displaced.exists());
+        let names = (held(&path, &bytes), stands(&staged), stands(&displaced));
         assert_eq!(
             names,
             (left, false, false),
@@ -2014,7 +2032,7 @@ fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and
         let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
         assert_eq!(kept, Vec::<String>::new(), "{what}: the sweep's report");
         assert_eq!(reached, steps, "{what}: the steps the sweep reached");
-        assert!(!staged.exists(), "{what}: the staging name links nothing");
+        assert!(!stands(&staged), "{what}: the staging name links nothing");
         let left = (
             std::fs::read(&displaced).ok().map(|read| read == bytes),
             crate::bind::fixture::laid(&displaced, &laid),
@@ -2444,8 +2462,8 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         let file = if renamed { converted() } else { V2 };
         let left = (
             std::fs::read(&path).unwrap() == file,
-            staged.exists(),
-            directory.join("mark.displaced").exists(),
+            stands(&staged),
+            stands(&directory.join("mark.displaced")),
         );
         assert_eq!(left, (true, false, false), "{case}: one whole file stands");
         let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
@@ -2473,7 +2491,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     let stands = || {
         (
             std::fs::read(&path).unwrap() == converted(),
-            staged.exists(),
+            stands(&staged),
             std::fs::read(&displaced).ok().as_deref() == Some(V2),
         )
     };
@@ -2755,7 +2773,7 @@ fn a_log_file_with_a_special_bit_is_refused_by_the_load_the_reload_and_the_sweep
         );
         let kept = log.swept(held.as_fd()).1.len();
         assert_eq!(
-            (kept, staged.exists()),
+            (kept, stands(&staged)),
             (0, false),
             "{bit:o}: the sweep at mode 0600"
         );
