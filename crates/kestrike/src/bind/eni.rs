@@ -17,7 +17,7 @@
 //! `noprefixroute`, each a local address of `scope global` labeled with the
 //! device's name outside 127.0.0.0/8, and main-table IPv4 routes with one
 //! next hop whose every listed word release replays as the same route (see
-//! `RouteWords::read`), each with a listed scope unless it is a unicast
+//! `RouteWords::captured`), each with a listed scope unless it is a unicast
 //! route through a gateway, and each gateway reached by an address or a
 //! route release replays first (see `Reach`), an
 //! IPv6 gateway only at an MTU of at least 1280 and on a host whose
@@ -191,7 +191,6 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
@@ -203,6 +202,7 @@ use std::time::{Duration, Instant};
 
 use super::host::{Host, Kernel, Started, SysfsKernel, batch};
 use super::identity::Mounts;
+use super::listing;
 use super::metadata::Metadata;
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
@@ -221,6 +221,18 @@ pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
 /// without IPv6 it prints the link line alone. The device's IPv6 addresses
 /// come from the kernel's `if_inet6` table.
 const IP_SHOW6: [&str; 4] = ["-6", "-o", "-batch", "-"];
+/// `ip IP_NEIGHBORS` prints one JSON array for each show command on its
+/// standard input, each on a line of its own, which a neighbor read takes
+/// in the closed form of [`listing`]. `-4` holds each listing to the IPv4
+/// entries, and under `-N` the tool prints an entry's protocol as its
+/// number and reads no names file of the host. The two arrays of a read
+/// share the 1 MiB a tool's run may print, entries of addresses no peer
+/// routes through and proxy entries of other devices among them. A
+/// reachable entry with its hardware address takes 69 to 77 bytes of it
+/// by the length of its address, so a table of about 13,600 to 15,000
+/// such entries fits one read and a larger one refuses each bind with
+/// `neighbors`.
+const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses, and
 /// runs of one program a settled listing run takes
@@ -404,8 +416,8 @@ pub struct Eni {
 /// The kernel network state of the ENI's device, which release restores:
 /// its MTU, its administrative link state, its IPv4 addresses and its
 /// main-table IPv4 routes. The capture admits only the module's restoration
-/// domain. A bind compares two captures with `same_configuration`, which holds each prefix to its primary and otherwise
-/// ignores the order of addresses and routes. Release replays a record as it
+/// domain. A bind uses `same_configuration` to compare addresses in listed
+/// order and routes as a multiset. Release replays a record as it
 /// stands, whatever the admission rule a later binder applies: that holds for
 /// the captured addresses and routes, and not for a record that the mappings
 /// read refuses, which no release replays.
@@ -669,10 +681,12 @@ pub enum EniError {
     /// of another scope or in 127.0.0.0/8 (`"scope"`), a label other than the device's name,
     /// an alias such as `ens6:1` included (`"label"`), a `peer`
     /// (`"peer"`), `deprecated` (`"deprecated"`) or another word
-    /// (`"addresses"`), a route in another table, a local-table entry of
+    /// (`"addresses"`), on a link that is up, a listed address whose `brd`,
+    /// or the last address of whose prefix, is the local address of another
+    /// listed address (`"broadcast"`), a route in another table, a local-table entry of
     /// another address, a main-table route of type `local`, `broadcast` or
     /// `anycast`, a main-table route with a word outside the attributes
-    /// `RouteWords::read` admits, or with no scope word and no gateway, or
+    /// `RouteWords::captured` admits, or with no scope word and no gateway, or
     /// of type multicast with no scope word, or `default` through an IPv6
     /// gateway, or through a gateway no address or route that release
     /// replays first reaches, or through an IPv6 gateway on a device whose
@@ -707,7 +721,8 @@ pub enum EniError {
     NextHop(Ipv4Addr),
     /// The kernel's neighbor entry for this next hop is one the bind refuses
     /// and leaves in place: `NOARP`, a proxy entry, an unknown state, an
-    /// entry with more than one state, an entry whose `lladdr` lacks a
+    /// entry with more than one state or with a state the tool names no
+    /// word for, an entry whose `lladdr` is no
     /// well-formed MAC, or a `REACHABLE` or `PERMANENT` entry with no MAC or
     /// one that is zero, multicast or broadcast.
     Neighbor(Ipv4Addr),
@@ -808,23 +823,18 @@ pub(crate) fn next_hop(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> Ipv4Addr {
 
 impl NetState {
     /// Whether `other` records the same configuration: the MTU, the link
-    /// state, the same addresses with the same primary for each prefix, and
-    /// the same routes. A prefix's primary is the first address listed with
-    /// that network and prefix length. The secondaries and the routes
-    /// compare as multisets.
+    /// state, the addresses in listed order, and the routes as a multiset.
+    ///
+    /// Release assigns the addresses in recorded order, and the kernel uses
+    /// that order: the first address of a network and prefix length is the
+    /// prefix's primary, and a route with no `src` takes its source from the
+    /// first primary its lookup admits. The comparison therefore checks
+    /// every address.
     pub(crate) fn same_configuration(&self, other: &Self) -> bool {
         fn sorted(items: &[String]) -> Vec<&str> {
             let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
             items.sort_unstable();
             items
-        }
-        fn primaries(addresses: &[String]) -> BTreeMap<Option<(u32, u32)>, &str> {
-            let mut first = BTreeMap::new();
-            for address in addresses {
-                let prefix = address.split_whitespace().next().and_then(network);
-                first.entry(prefix).or_insert(address.as_str());
-            }
-            first
         }
         let Self {
             mtu,
@@ -832,13 +842,9 @@ impl NetState {
             addresses,
             routes,
         } = self;
-        let same = |items: &[String], others: &[String]| {
-            items == others || sorted(items) == sorted(others)
-        };
         (*mtu, *up) == (other.mtu, other.up)
-            && same(addresses, &other.addresses)
-            && primaries(addresses) == primaries(&other.addresses)
-            && same(routes, &other.routes)
+            && *addresses == other.addresses
+            && (*routes == other.routes || sorted(routes) == sorted(&other.routes))
     }
 
     /// Whether one of the device's addresses is `ip`.
@@ -1594,6 +1600,20 @@ impl Host {
                 None => rules.push(line),
             }
         }
+        // The local table holds the `broadcast` entry of one address and the `local` entry of another at
+        // one destination in the order of their assignments, and a lookup returns the first. The address
+        // listing can reverse assignment order: the kernel lists a primary ahead of a secondary assigned
+        // before it. A release assigns the addresses as listed, so it can leave the other entry first. The
+        // kernel derives a `broadcast` entry only when the link is up.
+        let crossed = |(place, address): (usize, &Assigned)| {
+            address.broadcasts().any(|broadcast| {
+                (assigned.iter().enumerate())
+                    .any(|(other, listed)| other != place && listed.local == broadcast)
+            })
+        };
+        if flags & IFF_UP != 0 && assigned.iter().enumerate().any(crossed) {
+            return Err(EniError::Unverifiable("broadcast"));
+        }
         for line in route_lines.iter().copied() {
             // A line of whitespace holds nothing.
             if first_word(line, plain).is_none() {
@@ -1628,7 +1648,7 @@ impl Host {
                     complete = true;
                 } else if !multipath {
                     route =
-                        RouteWords::read(&listed, true).ok_or(EniError::Unverifiable("routes"))?;
+                        RouteWords::captured(&listed).ok_or(EniError::Unverifiable("routes"))?;
                 }
             }
             witnessed |= route.witnesses();
@@ -1753,7 +1773,7 @@ impl Host {
         }
         let mut unclaimed: Vec<&[&str]> = admitted.iter().map(|route| &route.words[..]).collect();
         for words in &named {
-            let copy = RouteWords::read(words, true).ok_or(EniError::Unverifiable("routes"))?;
+            let copy = RouteWords::captured(words).ok_or(EniError::Unverifiable("routes"))?;
             if derived_entry(&assigned, &copy.words) {
                 continue;
             }
@@ -1818,8 +1838,14 @@ impl Host {
     ///
     /// `NextHop` naming the hop of the first peer without a MAC after the
     /// rounds; `Neighbor` for a hop whose entry the bind refuses as it is;
-    /// `Unverifiable("neighbors")` when the table cannot be read, names an
-    /// entry by a malformed address, or is on a device whose name `batch`
+    /// `Unverifiable("neighbors")` when the calling thread's network
+    /// namespace is not the process's or cannot be shown to be, which is
+    /// checked once ahead of the first listing, when a listing cannot be
+    /// read, when its
+    /// output or one entry of either listing, of any address, stands
+    /// outside the closed form that `bind/listing.rs` states, as an entry
+    /// whose `dst` is no IPv4 address does, or
+    /// when the device's name is one `batch`
     /// cannot pass to `ip -batch` as one word.
     pub fn next_hops(
         &self,
@@ -1888,19 +1914,42 @@ impl Host {
     }
 }
 
-/// Reads every proxy entry on `netdev`, then every neighbor entry on it in
+/// Reads every proxy entry of the network namespace, then every neighbor
+/// entry on `netdev` in
 /// any state (`nud all`), no earlier than `at`, and updates each unresolved
-/// hop of `hops` from its entries. `ip` prints proxy entries only for
-/// `neigh show proxy`, as the address and the word `proxy`, so that listing
+/// hop of `hops` from its ordinary entries. Both listings come from one
+/// `ip IP_NEIGHBORS` as JSON and are read as members, in the closed form
+/// of [`listing`]: a name that holds a space or spells a word of the tool
+/// is one string of one member. `ip` lists proxy entries only for
+/// `neigh show proxy`, so that listing
 /// runs first in the same batch: a hop with a proxy entry refuses before an
-/// ordinary entry could resolve it. A hop absent from both listings stays
+/// ordinary entry could resolve it, and a proxy entry that a later read of
+/// the same resolution lists refuses a hop an earlier read resolved. A
+/// proxy entry added behind the resolution's last read is not seen. The
+/// proxy listing is asked by no device: the kernel holds a proxy entry of
+/// no device for every device, and a listing asked by a device leaves it
+/// out. A proxy entry refuses its hop where it names `netdev` or no
+/// device, and one that names another device is held to its row and
+/// passed over. A hop
+/// absent from both listings stays
 /// unresolved, as does one whose
-/// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or `NONE`;
-/// `ip` prints kernel state zero, `NONE`, as an empty state list. A refused
-/// entry returns `Neighbor`. An unreadable listing, one `ip` flags as
+/// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
+/// kernel's state zero, `NONE`, for which `ip` prints no `state` member. A
+/// proxy entry returns `Neighbor` for its hop whether or not the hop holds
+/// a MAC. An ordinary entry of a hop that holds a MAC from an earlier read
+/// is passed over as it is, and one of a hop without a MAC returns
+/// `Neighbor` where the bind refuses it: one with a
+/// `state` of another count of words than one, or of a word outside the
+/// two that resolve and the five that do not, with a `lladdr` that is no
+/// MAC, `REACHABLE` or `PERMANENT` with no `lladdr`, or resolved to a MAC
+/// that names no one station. The
+/// whole output is held to the form ahead of any entry's judgment: an
+/// unreadable listing, one `ip` flags as
 /// interrupted among them (the read is a listing run, [`Kernel::list_at`]),
-/// an entry named by a
-/// malformed address, or a `netdev` that `batch` cannot pass as one word
+/// an output outside the form, an entry outside its row, an entry of the
+/// proxy listing without the member `proxy`, an address that two entries
+/// of one listing hold, or a `netdev`
+/// that `batch` cannot pass as one word
 /// returns `Unverifiable("neighbors")`.
 fn read_neighbors(
     kernel: &dyn Kernel,
@@ -1909,57 +1958,49 @@ fn read_neighbors(
     at: Instant,
 ) -> Result<(), EniError> {
     let unreadable = || EniError::Unverifiable("neighbors");
-    let proxies = ["neigh", "show", "proxy", "dev", netdev];
+    let proxies = ["neigh", "show", "proxy"];
     let entries = ["neigh", "show", "dev", netdev, "nud", "all"];
     let show = batch([&proxies[..], &entries[..]].map(|command| command.iter().copied()))
         .ok_or_else(unreadable)?;
-    let table = kernel
-        .list_at("ip", &["-4", "-o", "-batch", "-"], &show, at)
+    let output = kernel
+        .list_at("ip", &IP_NEIGHBORS, &show, at)
         .map_err(|_| unreadable())?;
-    for line in table.lines().filter(|line| !line.trim().is_empty()) {
-        // `ip` ends a word at ASCII whitespace alone, so a protocol name holding
-        // a space outside ASCII stays one word and gives the entry no second
-        // `lladdr` or state.
-        let mut words = line.split_ascii_whitespace();
-        let address: Ipv4Addr = words
-            .next()
-            .and_then(|word| word.parse().ok())
-            .ok_or_else(unreadable)?;
-        let Some(hop) = hops
-            .iter_mut()
-            .find(|hop| hop.address == address && hop.mac.is_none())
-        else {
+    let [proxies, entries] = listing::arrays(&output).map_err(|_| unreadable())?;
+    let proxies = listing::proxies(&proxies).map_err(|_| unreadable())?;
+    let entries = listing::neighbors(&entries, netdev).map_err(|_| unreadable())?;
+    // A proxy entry of no device answers on every device, and one of another device on none of
+    // this one's addresses.
+    let answers = |entry: &&listing::Neighbor<'_>| entry.device.is_none_or(|named| named == netdev);
+    for entry in proxies.iter().filter(answers).chain(&entries) {
+        let address = entry.address;
+        let Some(hop) = hops.iter_mut().find(|hop| hop.address == address) else {
             continue;
         };
         let refused = || EniError::Neighbor(address);
-        let (mut mac, mut proxy, mut states) = (None, false, Vec::new());
-        while let Some(word) = words.next() {
-            match word {
-                "lladdr" => mac = Some(words.next().and_then(parse_mac).ok_or_else(refused)?),
-                "proxy" => proxy = true,
-                "router" | "extern_learn" | "offload" | "managed" | "extern_valid" => {}
-                "proto" => {
-                    words.next().ok_or_else(refused)?;
-                }
-                state => states.push(state),
-            }
-        }
-        // An empty state list is how `ip` prints kernel state zero, `NONE`.
-        let state = match states[..] {
-            [] => "NONE",
-            [state] => state,
-            _ => return Err(refused()),
-        };
-        if proxy {
+        // A proxy entry refuses its hop whether or not an earlier entry, or an earlier read of
+        // the same resolution, gave the hop its MAC.
+        if entry.proxy {
             return Err(refused());
         }
+        if hop.mac.is_some() {
+            continue;
+        }
+        let mac = match entry.link_address {
+            Some(text) => Some(parse_mac(text).ok_or_else(refused)?),
+            None => None,
+        };
         hop.stale = false;
-        match state {
-            "REACHABLE" | "PERMANENT" => {
+        // An entry with no `state` member is in the kernel's state zero, `NONE`. One whose member
+        // holds no word is in a state the tool names none for, and refuses with every other count
+        // of words than one.
+        match entry.states.as_deref() {
+            Some(["REACHABLE" | "PERMANENT"]) => {
                 hop.mac = Some(mac.filter(|&mac| unicast(mac)).ok_or_else(refused)?);
             }
-            "STALE" | "DELAY" | "PROBE" | "FAILED" | "INCOMPLETE" | "NONE" => hop.stale = true,
-            _ => return Err(refused()),
+            None | Some(["STALE" | "DELAY" | "PROBE" | "FAILED" | "INCOMPLETE"]) => {
+                hop.stale = true;
+            }
+            Some(_) => return Err(refused()),
         }
     }
     Ok(())
@@ -2333,7 +2374,9 @@ fn address(line: &str, netdev: &str) -> Result<Option<String>, EniError> {
     let (head, lifetimes) = line.split_once('\\').unwrap_or((line, ""));
     // The words after `inet`: the address, its attributes and the label.
     let mut words = head.split_whitespace();
-    if !words.any(|word| word == "inet") {
+    // `ip` rule lines can contain `inet`, so the parser checks for `inet` in the third field of an address line.
+    let family = head.split_ascii_whitespace().nth(2);
+    if family != Some("inet") || !words.any(|word| word == "inet") {
         return Ok(None);
     }
     if words.next_back() != Some(netdev) || words.clone().next().is_none() {
@@ -2477,17 +2520,22 @@ const HOST: u8 = 254;
 /// keeps listing one added at a larger MTU.
 const IPV6_MIN_MTU: u32 = 1280;
 
-/// The number of a scope listed under one of `ip`'s own names or as a
-/// number, and `None` for a name the host's `rt_scopes` gives.
-fn scope_number(scope: &str) -> Option<u8> {
+/// `named_scope` maps `ip`'s built-in scope names to numbers.
+fn named_scope(scope: &str) -> Option<u8> {
     match scope {
         "global" => Some(0),
         "site" => Some(200),
         "link" => Some(LINK),
         "host" => Some(HOST),
         "nowhere" => Some(255),
-        number => number.parse().ok(),
+        _ => None,
     }
+}
+
+/// The number of a scope listed under one of `ip`'s own names or as a
+/// number, and `None` for a name the host's `rt_scopes` gives.
+fn scope_number(scope: &str) -> Option<u8> {
+    named_scope(scope).or_else(|| scope.parse().ok())
 }
 
 /// The network and prefix length of `prefix`, a destination or an address
@@ -2502,9 +2550,16 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
     Some((u32::from(address) & mask(length), length))
 }
 
-fn prefix_length(text: &str) -> Option<u8> {
-    let length = text.parse::<u8>().ok().filter(|length| *length <= 32)?;
-    (length.to_string() == text).then_some(length)
+/// The number `text` spells in canonical decimal: digits only, with a
+/// leading zero only for `0`. `ip` reads a prefix length and a route's
+/// numeric words in base 0: it reads `010` as 8 and refuses `08`. Release
+/// replays each word as recorded.
+fn canonical(text: &str) -> Option<u32> {
+    super::canonical_number(text.as_bytes())
+}
+
+fn prefix_length(text: &str) -> Option<u32> {
+    canonical(text).filter(|length| *length <= 32)
 }
 
 /// The bits of an address that a prefix of `length` bits holds, for a
@@ -2571,6 +2626,26 @@ impl<'r> RouteWords<'r> {
     /// annotation, which may run on over further words, so the read marks
     /// such a route ([`annotated`](Self::annotated)).
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
+        Self::parse(listed, strict, false)
+    }
+
+    /// `captured` returns `None` where a `strict` read does, and for a
+    /// destination with a bit set below its prefix length, for a numeric
+    /// `scope`, a `metric`, a `realm`, a side of `realms` or a numeric
+    /// metric outside [`canonical`] decimal, for a `scope` of `nowhere` or
+    /// 255, for a `realm` above 65535, and for a `hoplimit` above
+    /// 255, an `mtu` above 65520 or an `advmss` above 65495.
+    fn captured(listed: &[&'r str]) -> Option<Self> {
+        Self::parse(listed, true, true)
+    }
+
+    /// With `exact`, strict parsing applies the capture-time replay
+    /// constraints of [`captured`](Self::captured).
+    fn parse(listed: &[&'r str], strict: bool, exact: bool) -> Option<Self> {
+        let number = |text: &str| match exact {
+            true => canonical(text),
+            false => text.parse::<u32>().ok(),
+        };
         let mut words = listed.iter();
         let kind = listed.first().copied().filter(|word| {
             matches!(*word, "multicast" | "local" | "broadcast" | "anycast")
@@ -2582,8 +2657,12 @@ impl<'r> RouteWords<'r> {
         let destination = *words.next()?;
         if strict && destination != "default" {
             let (address, prefix) = destination.split_once('/').unwrap_or((destination, "32"));
-            address.parse::<Ipv4Addr>().ok()?;
-            prefix_length(prefix)?;
+            let address = u32::from(address.parse::<Ipv4Addr>().ok()?);
+            let length = prefix_length(prefix)?;
+            // The kernel refuses a destination with a bit set below its prefix length.
+            if exact && address & !mask(length) != 0 {
+                return None;
+            }
         }
         // A strict read keeps the route's words, at most the listed ones, in one allocation.
         let mut kept = Vec::new();
@@ -2637,8 +2716,15 @@ impl<'r> RouteWords<'r> {
                 }
                 "scope" => {
                     let scope = *words.next()?;
-                    if strict && scope_number(scope).is_none() {
-                        return None;
+                    if strict {
+                        let listed = match exact {
+                            true => named_scope(scope)
+                                .map(u32::from)
+                                .or_else(|| canonical(scope)),
+                            false => scope_number(scope).map(u32::from),
+                        };
+                        let most = if exact { 254 } else { 255 };
+                        listed.filter(|scope| *scope <= most)?;
                     }
                     route.scope = Some(scope);
                 }
@@ -2681,7 +2767,7 @@ impl<'r> RouteWords<'r> {
                 }
                 "metric" => {
                     let metric = *words.next()?;
-                    if strict && metric.parse::<u32>().is_err() {
+                    if strict && number(metric).is_none() {
                         return None;
                     }
                     route.metric = Some(metric);
@@ -2690,14 +2776,15 @@ impl<'r> RouteWords<'r> {
                 "onlink" => route.onlink = true,
                 "realm" => {
                     let realm = *words.next()?;
-                    if strict && realm.parse::<u32>().is_err() {
+                    let single = |realm: u32| !exact || realm <= 65_535;
+                    if strict && !number(realm).is_some_and(single) {
                         return None;
                     }
                 }
                 "realms" => {
                     let realms = *words.next()?;
                     let sides = realms.split_once('/');
-                    let small = |side: &str| side.parse::<u32>().is_ok_and(|realm| realm <= 255);
+                    let small = |side: &str| number(side).is_some_and(|realm| realm <= 255);
                     if strict && !sides.is_some_and(|(from, to)| small(from) && small(to)) {
                         return None;
                     }
@@ -2708,7 +2795,14 @@ impl<'r> RouteWords<'r> {
                         words.next();
                     }
                     let value = *words.next()?;
-                    if strict && word != "congctl" && value.parse::<u32>().is_err() {
+                    let limit = match word {
+                        "hoplimit" => 255,
+                        "mtu" => 65_520,
+                        "advmss" => 65_495,
+                        _ => u32::MAX,
+                    };
+                    let stored = |value: u32| !exact || value <= limit;
+                    if strict && word != "congctl" && !number(value).is_some_and(stored) {
                         return None;
                     }
                 }
@@ -3184,13 +3278,16 @@ impl Reach {
         let Some(gateway) = route.gateway else {
             return true;
         };
-        if route.onlink {
-            return true;
-        }
         if route.inet6 {
-            return gateway
-                .parse::<Ipv6Addr>()
-                .is_ok_and(|gateway| gateway.is_unicast_link_local());
+            let local = |gateway: Ipv6Addr| gateway.is_unicast_link_local();
+            return route.onlink || gateway.parse().is_ok_and(local);
+        }
+        if route.onlink {
+            let held = |gateway: u32| {
+                self.locals.binary_search(&gateway).is_ok()
+                    || self.broadcasts.binary_search(&gateway).is_ok()
+            };
+            return (gateway.parse::<Ipv4Addr>()).is_ok_and(|gateway| !held(gateway.into()));
         }
         let scope = route.scope.map_or(Some(0), scope_number);
         let (Ok(gateway), Some(scope)) = (gateway.parse::<Ipv4Addr>(), scope) else {

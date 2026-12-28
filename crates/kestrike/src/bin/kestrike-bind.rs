@@ -753,15 +753,25 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
         IdentityError::KindModel {
             kind,
             read: Some(model),
-        } => Slip::of(
-            format!("the controller's model {model:?} is no model of --kind {kind}"),
-            format!(
-                "give the --kind whose rows name that model, of these: {}; or the {} of the \
-                 controller meant",
-                identity_rows(|model, _| format!("{model:?}")),
-                arguments.selector()
-            ),
-        ),
+        } => {
+            let cause = format!("the controller's model {model:?} is no model of --kind {kind}");
+            let rows = identity_rows(|model, _| format!("{model:?}"));
+            let selector = arguments.selector();
+            // A model that no row of any kind names leaves no `--kind` to give.
+            let remedy = match identities().any(|(_, named, _)| named == model) {
+                true => format!(
+                    "give the --kind whose rows name that model, of these: {rows}; or the \
+                     {selector} of the controller meant"
+                ),
+                false => format!(
+                    "stop, and {ESCALATE}: this build binds a controller of a model its rows name \
+                     alone, of these: {rows}; no row of any kind names the model read, and no \
+                     option changes that; where the {selector} names another controller than \
+                     the one meant, give the {selector} of the controller meant"
+                ),
+            };
+            Slip::of(cause, remedy)
+        }
         IdentityError::KindPci {
             kind,
             read: Some((vendor, device)),
@@ -925,6 +935,10 @@ fn unverifiable(what: &str) -> Option<String> {
              lies inside 127.0.0.0/8"
         }
         "peer" => "an IPv4 address of the interface names a peer",
+        "broadcast" => {
+            "the link is up and an IPv4 address of the interface is the broadcast address of \
+             another of its addresses, that address's brd or the last address of its prefix"
+        }
         "deprecated" => "an IPv4 address of the interface is deprecated",
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
@@ -967,7 +981,7 @@ fn unverifiable(what: &str) -> Option<String> {
         _ => return None,
     };
     let listing = match what {
-        "label" | "scope" | "peer" | "deprecated" => "ip -4 addr show dev <device>",
+        "label" | "scope" | "peer" | "deprecated" | "broadcast" => "ip -4 addr show dev <device>",
         "ipv6" => "ip -6 addr show dev <device>",
         "master" => "ip link show dev <device>",
         "upper" => "ls /sys/class/net/<device>",
@@ -2335,10 +2349,16 @@ const STOP: u8 = 1;
 const USAGE: u8 = 2;
 const AGAIN: u8 = 75;
 
-fn exit_status(result: &Result<String, BindError>, release: bool) -> u8 {
+fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 {
+    let release = matches!(arguments.action, Action::Release);
     match result {
         Ok(_) => GO,
         Err(BindError::Lock(held)) if !release && held.kind() == io::ErrorKind::WouldBlock => AGAIN,
+        Err(BindError::Identity(
+            IdentityError::NotFound
+            | IdentityError::Namespaces(0)
+            | IdentityError::Unverifiable("rings-listing" | "processes-listing"),
+        )) if arguments.earlier_boot => AGAIN,
         Err(_) => STOP,
     }
 }
@@ -2370,7 +2390,7 @@ fn moved_kept(state_dir: &Path) -> u8 {
         Ok(moved) => {
             said(
                 Stream::Output,
-                format!("move-kept: {moved} moved; {state_dir:?} synced\n"),
+                format!("move-kept: {moved} moved; {} synced\n", escaped(state_dir)),
             );
             0
         }
@@ -2407,7 +2427,7 @@ fn reported(
     approved: Option<&WcManifest>,
     classes: &EniClasses,
 ) -> u8 {
-    let status = exit_status(&result, matches!(arguments.action, Action::Release));
+    let status = exit_status(&result, arguments);
     let outcome = match result {
         Ok(verdict) => Ok(verdict),
         Err(ref error) => Err(Refusal {
@@ -2882,10 +2902,6 @@ mod tests {
     fn the_bind_unit_admits_four_starts_in_all_and_bounds_each_run() {
         assert_eq!(bounded_starts(UNIT), Ok(4));
         assert_eq!(unit_setting(UNIT, "Service", "Restart"), Ok("on-failure"));
-        assert_eq!(
-            unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
-            Ok("2 126")
-        );
         let twice = UNIT.replace(
             "RestartSec=60\n",
             "RestartSec=60\n RestartPreventExitStatus = 1\n",
@@ -2923,6 +2939,125 @@ mod tests {
             let absent = UNIT.replace(&format!("{bound}\n"), "");
             assert!(bounded_starts(&absent).is_err(), "{name}");
         }
+    }
+
+    fn help_statuses(help: &str) -> Vec<(u8, &str)> {
+        help.lines()
+            .filter_map(|line| {
+                let mut cells = line.strip_prefix("| ")?.split(" | ");
+                Some((cells.next()?.parse().ok()?, cells.next()?))
+            })
+            .collect()
+    }
+
+    const CPU_REFUSED: u8 = 126;
+
+    fn restarts_follow(unit: &str, table: &[(u8, &str)]) -> Result<(), String> {
+        let restart = unit_setting(unit, "Service", "Restart")?;
+        if restart != "on-failure" {
+            return Err(format!("Restart={restart} starts the unit by another rule"));
+        }
+        for key in ["RestartForceExitStatus", "SuccessExitStatus"] {
+            if unit_setting(unit, "Service", key) != Err(format!("the unit holds no {key}")) {
+                return Err(format!("the unit holds {key}"));
+            }
+        }
+        let mut held = Vec::new();
+        for word in unit_setting(unit, "Service", "RestartPreventExitStatus")?.split_whitespace() {
+            let status: u8 = (word.parse())
+                .map_err(|_| format!("RestartPreventExitStatus holds {word:?}, no exit status"))?;
+            held.push(status);
+        }
+        for &(status, kind) in table {
+            match (kind, status, held.contains(&status)) {
+                ("go", 0, false) | ("again", 1.., false) => {}
+                ("go" | "again", ..) => {
+                    return Err(format!(
+                        "status {status} of kind {kind} is held back or is no status of that kind"
+                    ));
+                }
+                (_, 1.., true) => {}
+                _ => {
+                    return Err(format!(
+                        "the unit starts again behind status {status} of kind {kind}"
+                    ));
+                }
+            }
+        }
+        let retries = table.iter().filter(|(_, kind)| *kind == "again").count();
+        if retries != 1 {
+            return Err(format!("the table holds {retries} statuses of kind again"));
+        }
+        held.retain(|status| !table.iter().any(|(listed, _)| listed == status));
+        match held == [CPU_REFUSED] {
+            true => Ok(()),
+            false => Err(format!(
+                "beside the table's statuses the unit holds back {held:?}"
+            )),
+        }
+    }
+
+    #[test]
+    fn the_bind_unit_starts_again_behind_the_help_s_status_of_a_retry_alone() {
+        let table = help_statuses(HELP);
+        assert_eq!(restarts_follow(UNIT, &table), Ok(()));
+        assert_eq!(
+            unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
+            Ok("1 2 126"),
+            "the table's statuses of a stop and of a refused command line, and the CPU check's"
+        );
+        let changed = |from: &str, to: &str| {
+            let unit = UNIT.replace(from, to);
+            assert_ne!(unit, UNIT, "{from}");
+            restarts_follow(&unit, &table)
+        };
+        let held = "RestartPreventExitStatus=1 2 126";
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=2 126"),
+            Err("the unit starts again behind status 1 of kind stop".to_owned()),
+            "a unit that starts a refused bind again"
+        );
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=1 2 75 126"),
+            Err("status 75 of kind again is held back or is no status of that kind".to_owned())
+        );
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=1 2 3 126"),
+            Err("beside the table's statuses the unit holds back [3, 126]".to_owned())
+        );
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=1 2"),
+            Err("beside the table's statuses the unit holds back []".to_owned())
+        );
+        assert_eq!(
+            changed("Restart=on-failure", "Restart=always"),
+            Err("Restart=always starts the unit by another rule".to_owned())
+        );
+        assert_eq!(
+            changed(
+                held,
+                "RestartPreventExitStatus=1 2 126\nRestartForceExitStatus=1"
+            ),
+            Err("the unit holds RestartForceExitStatus".to_owned())
+        );
+        let with = |status: u8, kind: &'static str| {
+            let mut later = table.clone();
+            later.push((status, kind));
+            restarts_follow(UNIT, &later)
+        };
+        assert_eq!(
+            with(3, "stopped"),
+            Err("the unit starts again behind status 3 of kind stopped".to_owned()),
+            "a status that the table gains later, which the unit does not hold back"
+        );
+        assert_eq!(
+            with(76, "again"),
+            Err("the table holds 2 statuses of kind again".to_owned())
+        );
+        assert_eq!(
+            with(1, "again"),
+            Err("status 1 of kind again is held back or is no status of that kind".to_owned())
+        );
     }
 
     #[test]
@@ -2999,7 +3134,7 @@ mod tests {
     #[test]
     fn an_absent_record_carries_its_cause_under_earlier_boot_and_none_under_a_plain_bind() {
         let absent = || BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
-        let first = "kestrike-bind: Mappings(Io(Kind(NotFound)))";
+        let first = "kestrike-bind: Mappings(Io(Kind(NotFound))): entity not found";
         assert_slip(
             &bind_lines(&absent(), &bind_request(&["--earlier-boot"]), None),
             first,
@@ -4269,7 +4404,7 @@ mod tests {
         let lines = bind_lines(&absent, &release_request(&["--other-state-dir", ""]), None);
         assert_slip(
             &lines,
-            "kestrike-bind: Mappings(Io(Kind(NotFound)))",
+            "kestrike-bind: Mappings(Io(Kind(NotFound))): entity not found",
             &["or an --other-state-dir names no directory"],
             &["each --other-state-dir"],
         );
@@ -4566,11 +4701,30 @@ mod tests {
             !lines[2].contains("Mappings(Boot)"),
             "the remedy sends a record of an earlier boot to the release and to no escalation: {lines:#?}"
         );
-        let rule = lines[2].find("no hosted client ran on this boot of the host");
-        assert!(
-            rule.is_some() && rule < lines[2].find("kestrike-bind --release"),
-            "the rule that bars a release and a bind stands ahead of the first release: {lines:#?}"
-        );
+        let at = |words: &str| {
+            let found = lines[2].find(words);
+            found.unwrap_or_else(|| panic!("the remedy lacks {words:?}: {lines:#?}"))
+        };
+        let rule = at("no hosted client ran on this boot of the host");
+        for act in [
+            "kestrike-bind --release",
+            "run that same release",
+            "run this bind again",
+        ] {
+            assert!(
+                rule < at(act),
+                "the rule that bars a release and a bind stands ahead of {act:?}: {lines:#?}"
+            );
+        }
+        for ahead in [
+            "compare the record with the devices this bind meant",
+            "keep every other bind, release and client start off the directory",
+        ] {
+            assert!(
+                at(ahead) < at("kestrike-bind --release"),
+                "{ahead:?} stands ahead of the release command: {lines:#?}"
+            );
+        }
         assert_eq!(
             lines[2].matches("kestrike-bind --release").count(),
             1,
@@ -4697,7 +4851,7 @@ mod tests {
     #[test]
     fn an_absent_record_or_directory_names_the_state_directory_and_the_others() {
         let absent = || BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
-        let first = "kestrike-bind: Mappings(Io(Kind(NotFound)))";
+        let first = "kestrike-bind: Mappings(Io(Kind(NotFound))): entity not found";
         let others = ["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"];
         assert_slip(
             &bind_lines(&absent(), &release_request(&[]), None),
@@ -5344,6 +5498,7 @@ mod tests {
                     "give the --kind whose rows name that model",
                     "ebs \"Amazon Elastic Block Store\"",
                     "nvme \"Amazon EC2 NVMe Instance Storage\"",
+                    "or the --serial of the controller meant",
                 ],
             ),
             (
@@ -5433,6 +5588,55 @@ mod tests {
                  Storage\" 1d0f:cd02; no row of any kind names the pair read, and no option changes \
                  that; where the --serial names another controller than the one meant, give the \
                  --serial of the controller meant",
+            ]
+        );
+        // Resolution answers `kind-model` where no row of the stated kind names the model it read. Where no row of
+        // any kind names that model, no `--kind` is the remedy either: the remedy orders the escalation, lists each
+        // row's model, and keeps the selector of the controller meant, `--volume`, or `--serial` where one is
+        // stated. A model that a row of another kind names keeps the remedy that gives the `--kind` whose rows
+        // name it.
+        let modelled = |kind, model: &str, arguments: &Arguments| {
+            let error = IdentityError::KindModel {
+                kind,
+                read: Some(model.to_owned()),
+            };
+            bind_lines(&BindError::Identity(error), arguments, None)
+        };
+        assert_eq!(
+            modelled(DeviceKind::Ebs, "Another model", &bind),
+            [
+                "kestrike-bind: identity: kind-model kind=ebs model=\"Another model\"",
+                "kestrike-bind: cause: the controller's model \"Another model\" is no model of --kind ebs",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: this build binds a controller of a model its rows name alone, of these: ebs \
+                 \"Amazon Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon \
+                 Elastic Block Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; no row of any kind names \
+                 the model read, and no option changes that; where the --volume names another controller \
+                 than the one meant, give the --volume of the controller meant",
+            ]
+        );
+        assert_eq!(
+            modelled(DeviceKind::Nvme, "Another model", &stated),
+            [
+                "kestrike-bind: identity: kind-model kind=nvme model=\"Another model\"",
+                "kestrike-bind: cause: the controller's model \"Another model\" is no model of --kind nvme",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: this build binds a controller of a model its rows name alone, of these: ebs \
+                 \"Amazon Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon \
+                 Elastic Block Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; no row of any kind names \
+                 the model read, and no option changes that; where the --serial names another controller \
+                 than the one meant, give the --serial of the controller meant",
+            ]
+        );
+        assert_eq!(
+            modelled(DeviceKind::Ebs, "Amazon EC2 NVMe Instance Storage", &bind),
+            [
+                "kestrike-bind: identity: kind-model kind=ebs model=\"Amazon EC2 NVMe Instance Storage\"",
+                "kestrike-bind: cause: the controller's model \"Amazon EC2 NVMe Instance Storage\" is no model \
+                 of --kind ebs",
+                "kestrike-bind: remedy: give the --kind whose rows name that model, of these: ebs \"Amazon \
+                 Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon Elastic Block \
+                 Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; or the --volume of the controller meant",
             ]
         );
     }
@@ -5698,7 +5902,7 @@ mod tests {
         let (eni, release) = (eni_request(), release_request(&[]));
         let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
                         host's bindings";
-        let stated: [(&str, &str); 12] = [
+        let stated: [(&str, &str); 13] = [
             ("master", "a port of a bond, a bridge or a VRF"),
             ("upper", "stacked on the interface"),
             (
@@ -5707,6 +5911,10 @@ mod tests {
             ),
             ("scope", "lists no scope or another scope than global"),
             ("peer", "names a peer"),
+            (
+                "broadcast",
+                "is the broadcast address of another of its addresses",
+            ),
             ("deprecated", "is deprecated"),
             ("ipv6", "an IPv6 address other than one link-local address"),
             ("text", "opens with no index"),
@@ -5750,7 +5958,7 @@ mod tests {
             assert_slip(&lines, &first, &[&condition], &[]);
             assert_eq!(lines[2], escalate, "{word}");
             let listing = match word {
-                "label" | "scope" | "peer" | "deprecated" => {
+                "label" | "scope" | "peer" | "deprecated" | "broadcast" => {
                     "; ip -4 addr show dev <device> shows it"
                 }
                 "ipv6" => "; ip -6 addr show dev <device> shows it",
@@ -5957,7 +6165,7 @@ mod tests {
             (BindError::VfioInUse, "kestrike-bind: VfioInUse".into()),
             (
                 BindError::Lock(io::ErrorKind::PermissionDenied.into()),
-                "kestrike-bind: Lock(Kind(PermissionDenied))".into(),
+                "kestrike-bind: Lock(Kind(PermissionDenied)): permission denied".into(),
             ),
             // The refusal of a lock file's owner, as `docs/runbooks/failover/RB-bind-volume.md` quotes its line: the
             // refusal's name, the file's user and the directory's, two IDs that differ.
@@ -5969,7 +6177,7 @@ mod tests {
                         directory: 1002,
                     },
                 )),
-                "kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: 1001, directory: 1002 } })".into(),
+                "kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: 1001, directory: 1002 } }): the lock file bind.lock is owned by user 1001, not by user 1002, the owner of its directory".into(),
             ),
             (
                 BindError::RecordChanged {
@@ -5994,7 +6202,7 @@ mod tests {
     #[test]
     fn a_held_lock_names_the_lock_file_its_holders_and_an_act_for_its_action() {
         let held = || BindError::Lock(io::ErrorKind::WouldBlock.into());
-        let first = "kestrike-bind: Lock(Kind(WouldBlock))";
+        let first = "kestrike-bind: Lock(Kind(WouldBlock)): operation would block";
         let cause: [&str; 3] = [
             "the lock file /run/kb/bind.lock of the state directory",
             "a bind or a release of that directory, a kestrike-client started with its mappings \
@@ -6448,7 +6656,7 @@ mod tests {
         ),
         (
             "`move-kept: <count> moved; \"<dir>\" synced`",
-            "format!(\"move-kept: {moved} moved; {state_dir:?} synced\\n\")",
+            "format!(\"move-kept: {moved} moved; {} synced\\n\", escaped(state_dir))",
         ),
         (
             "`move-kept: refused, nothing moved`",
@@ -7641,7 +7849,7 @@ mod tests {
         let [(status, stdout, first, left), linked] = ran;
         assert_eq!(
             (status, stdout.ends_with(&said), first, left),
-            (Some(0), true, None, vec!["bind.lock".to_owned()]),
+            (Some(0), true, None, Vec::<String>::new()),
             "(status, standard output ends with the line, the first line of standard error, the \
              directory's entries) of a release whose directory holds no record: {stdout:?}"
         );
@@ -7813,13 +8021,7 @@ mod tests {
 
     #[test]
     fn the_help_s_table_of_exit_statuses_is_the_table_the_program_returns() {
-        let listed: Vec<(u8, &str)> = HELP
-            .lines()
-            .filter_map(|line| {
-                let mut cells = line.strip_prefix("| ")?.split(" | ");
-                Some((cells.next()?.parse().ok()?, cells.next()?))
-            })
-            .collect();
+        let listed = help_statuses(HELP);
         assert_eq!(
             listed,
             [
@@ -7832,11 +8034,13 @@ mod tests {
         );
         assert_eq!((GO, STOP, USAGE, AGAIN), (0, 1, 2, 75));
         let lock = |kind: io::ErrorKind| Err(BindError::Lock(kind.into()));
-        let exit_status = |result: &Result<String, BindError>| exit_status(result, false);
+        let (by_hand, at_boot) = (bind_request(&[]), bind_request(&["--earlier-boot"]));
+        let exit_status = |result: &Result<String, BindError>| exit_status(result, &by_hand);
+        let release = release_request(&[]);
         let released = [
-            super::exit_status(&Ok("released".to_owned()), true),
-            super::exit_status(&lock(io::ErrorKind::WouldBlock), true),
-            super::exit_status(&Err(BindError::Changed), true),
+            super::exit_status(&Ok("released".to_owned()), &release),
+            super::exit_status(&lock(io::ErrorKind::WouldBlock), &release),
+            super::exit_status(&Err(BindError::Changed), &release),
         ];
         assert_eq!(
             released,
@@ -7861,6 +8065,50 @@ mod tests {
             [GO, AGAIN, STOP, STOP, STOP, STOP],
             "(a bind that completes, a held lock, a lock refused for its owner, a lock whose name moved, a \
              standing record, a changed address)"
+        );
+        let identity = |error: IdentityError| Err(BindError::Identity(error));
+        let waited_for = [
+            identity(IdentityError::NotFound),
+            identity(IdentityError::Namespaces(0)),
+            identity(IdentityError::Unverifiable("rings-listing")),
+            identity(IdentityError::Unverifiable("processes-listing")),
+        ];
+        let stopped = [
+            identity(IdentityError::Duplicate),
+            identity(IdentityError::Namespaces(2)),
+            identity(IdentityError::Unverifiable("rings-moving")),
+            identity(IdentityError::Unverifiable("loops")),
+            identity(IdentityError::InUse("nvme1n1".to_owned())),
+            Err(BindError::Eni(EniError::NotFound)),
+            Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
+        ];
+        for (word, arguments, expected) in [
+            ("no word", &by_hand, STOP),
+            ("--earlier-boot", &at_boot, AGAIN),
+        ] {
+            for refusal in &waited_for {
+                assert_eq!(
+                    super::exit_status(refusal, arguments),
+                    expected,
+                    "{word}: {refusal:?}"
+                );
+            }
+            for refusal in &stopped {
+                assert_eq!(
+                    super::exit_status(refusal, arguments),
+                    STOP,
+                    "{word}: {refusal:?}"
+                );
+            }
+        }
+        assert_eq!(
+            [
+                super::exit_status(&Ok("bound".to_owned()), &at_boot),
+                super::exit_status(&lock(io::ErrorKind::WouldBlock), &at_boot),
+                super::exit_status(&Err(BindError::Changed), &at_boot),
+            ],
+            [GO, AGAIN, STOP],
+            "--earlier-boot: (a bind that completes, a held lock, a changed address)"
         );
         let metadata = [
             io::ErrorKind::TimedOut,
@@ -7914,11 +8162,11 @@ mod tests {
             [
                 (
                     Some(75),
-                    Some("kestrike-bind: Lock(Kind(WouldBlock))".to_owned())
+                    Some("kestrike-bind: Lock(Kind(WouldBlock)): operation would block".to_owned())
                 ),
                 (
                     Some(1),
-                    Some("kestrike-bind: Lock(Kind(WouldBlock))".to_owned())
+                    Some("kestrike-bind: Lock(Kind(WouldBlock)): operation would block".to_owned())
                 ),
                 (Some(1), Some("kestrike-bind: Changed".to_owned())),
             ],
