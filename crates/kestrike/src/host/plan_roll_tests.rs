@@ -189,6 +189,15 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             "{by_margin:?}: PUTs refused ahead of the second tenure's roll"
         );
         refusals.push(refused);
+        if by_margin == (false, false) {
+            assert_eq!(
+                second.under_the_bound_at_the_open,
+                Some(MARGIN + 5),
+                "the blocks the first tenure's cut lies under its bound: the margin, and 5 that a pass of the \
+                 lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; counted by the unit of the opening \
+                 pass's one run, the same pass of 26 units reads 21 blocks"
+            );
+        }
         assert!(second.last_published_version.len() > 900);
     }
     let (ahead, by_margin, behind) = (refusals[0], refusals[1], refusals[2]);
@@ -420,4 +429,69 @@ fn nine_tenures_in_a_row_run_one_pass_each_until_twice_the_blocks_under_the_boun
             ),
         }
     }
+}
+
+#[test]
+fn a_tenure_that_its_records_bytes_end_publishes_ahead_of_that_end_and_its_roll_starts_no_capture_pass()
+ {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4_096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    designate(&volume.store, Some(d_host()));
+    roll_tests::reset();
+    let mut named = volume.shard().checkpoint;
+    let mut uploads = [None, None];
+    let (mut sent, mut changes) = ([0_u64; 2], 0_u32);
+    let (mut started, mut left_at_the_roll) = (Vec::new(), None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = volume.shard().checkpoint;
+        if now != named {
+            (named, changes) = (now, changes + 1);
+        }
+        let room = round.storage.with_suffix(|log| log.headroom());
+        let Ok(Some((left, _))) = room else {
+            return;
+        };
+        if roll_tests::starts() as usize > started.len() {
+            started.extend(roll_tests::started_kind());
+            left_at_the_roll.get_or_insert(left);
+        }
+        for peer in 0..2_usize {
+            let client = &mut round.clients[peer];
+            if client.state() != SessionState::Active {
+                continue;
+            }
+            let n = (sent[peer] * 2 + peer as u64) % KEYS;
+            let named = (key(n), sent[peer] * 2 / KEYS);
+            let bytes = object(n, named.1);
+            if put(client, &mut uploads[peer], named, &bytes, round.now)
+                .0
+                .is_some()
+            {
+                sent[peer] += 1;
+            }
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, true), script);
+    assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    let left = left_at_the_roll.expect("the roll started over an open log");
+    assert!(
+        left > super::delta_blocks(&plan.layout()) / 8,
+        "premise: two changes a block end the tenure by its records' bytes, with {left} blocks of its journal \
+         left at the roll's start"
+    );
+    assert_eq!(
+        started,
+        [ExitKind::Roll { publish: false }],
+        "the roll at the bytes' end takes the publication the tenure made ahead of that end"
+    );
+    assert_eq!(
+        changes, 2,
+        "the opening publication and one ahead of the bytes' end"
+    );
 }

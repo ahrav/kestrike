@@ -224,8 +224,10 @@
   waited for, whatever checkpoint stands: a transfer takes it as its own and a restart starts behind it, and
   the tenure's time ceiling starts one each 60 seconds over changes. Where no such checkpoint stands, the drain takes
   the capture pass that runs already, or starts one. In both cases the floor is the pass that is left: behind a walk of the
-  pool's slots, two device commands, one at a time, for one unit and one more for each 41 residents of the shard,
-  `2 * (1 + ceil(residents / 41))` commands, 44,760 for a shard of 917,504 residents. A tenure whose capture
+  pool's slots, one write command and one read-back command, one at a time, for each run of up to 64 units on an
+  EBS volume, of one unit and one more for each 41 residents of the shard:
+  `2 * ceil((1 + ceil(residents / 41)) / 64)` commands, 700 for a shard of 917,504 residents, whose units the
+  recovery share of 64 MiB a second admits in 2.7 s. A tenure whose capture
   pass lets in at most half the region at the pace of its changes publishes ahead of its journal's bound while
   fills go on, where that pass can end ahead of the bound (`Duties::publish_ahead`), so behind its first
   publication such a shard stands in the first case; a tenure that restarted warm stands in the second until that

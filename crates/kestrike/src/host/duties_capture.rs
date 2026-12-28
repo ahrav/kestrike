@@ -147,6 +147,7 @@ pub(super) struct Capture {
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     pub(super) paced: Option<(u64, u64)>,
+    paid_from: Option<u64>,
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
@@ -400,6 +401,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             paced: None,
+            paid_from: None,
             #[cfg(test)]
             encoded_on: None,
         });
@@ -624,6 +626,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
                 capture.paced = None;
+                capture.paid_from = None;
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
@@ -668,9 +671,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if capture.publish_due {
             return Ok(());
         }
-        let read =
-            storage.with_suffix_counted(|log| (log.head(), log.headroom(), log.exit_reach()));
-        let (head, room, reach) = match read {
+        let read = storage.with_suffix_counted(|log| {
+            let at = (log.head(), log.paid());
+            (at, log.headroom(), log.payload_left(), log.exit_reach())
+        });
+        let ((head, paid), room, bytes, reach) = match read {
             Ok(read) => read,
             Err(CaptureError::Unavailable) => return Err(CaptureError::Unavailable),
             Err(_) => return Ok(()),
@@ -679,28 +684,40 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(());
         };
         let (from_us, from_head) = *capture.paced.get_or_insert((now, head));
-        let let_in = match capture.measured {
-            Some((unit_us, beside_us)) => {
+        let from_paid = *capture.paid_from.get_or_insert(paid);
+        let (let_in, lead) = match capture.measured {
+            Some((run_us, beside_us)) => {
                 let units = (storage.members() as u64)
                     .div_ceil(UNIT_ENTRIES)
                     .saturating_add(1);
-                let written_us = u128::from(units).saturating_mul(u128::from(unit_us));
+                let run = capture.policy.run_units().min(owner.pass_run()).max(1);
+                let runs = units.div_ceil(u64::from(run));
+                let written_us = u128::from(runs).saturating_mul(u128::from(run_us));
                 let pass_us = u128::from(beside_us).saturating_add(written_us);
-                let blocks = u128::from(head.saturating_sub(from_head));
                 let spent_us = u128::from(now.saturating_sub(from_us)).max(1);
-                u64::try_from(pass_us.saturating_mul(blocks).div_ceil(spent_us)).unwrap_or(u64::MAX)
+                let let_in = |since: u64| {
+                    let came = pass_us.saturating_mul(u128::from(since));
+                    u64::try_from(came.div_ceil(spent_us)).unwrap_or(u64::MAX)
+                };
+                let blocks = let_in(head.saturating_sub(from_head));
+                ((blocks, let_in(paid.saturating_sub(from_paid))), 0)
             }
-            None if short > 0 => short,
-            None => u64::MAX,
+            None if short > 0 => ((0, 0), short),
+            None => ((0, 0), u64::MAX),
         };
-        if capture.measured.is_some() && (let_in > reach || let_in > left) {
+        if let_in.0 > reach || let_in.0 > left || let_in.1 > bytes {
             return Ok(());
         }
         let behind = (self.own_cut(owner)).map(|cut| head.saturating_add(left).saturating_sub(cut));
         let unpublished = self.read.is_some() && behind.is_none();
         let owed = short > 0 || unpublished || behind.is_some_and(|behind| behind > reach);
         let spare = short > 0 || matches!(&self.possible, Set::Here(set) if set.spare_slot());
-        if owed && spare && left <= self.bounds.margin.saturating_add(let_in) {
+        let ends = (
+            left.saturating_sub(let_in.0),
+            bytes.saturating_sub(let_in.1),
+        );
+        let left = crate::storage::SuffixLog::left(ends);
+        if owed && spare && left <= self.bounds.margin.saturating_add(lead) {
             self.counts().publish_due = true;
         }
         Ok(())
@@ -1042,7 +1059,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     match unequal {
                         Some(unit) => again(&mut retries, Unit::Rewrite(unit, end)),
                         None if end >= units => {
-                            self.counts().proved = Some((now, u64::from(units)));
+                            let run = self.counts().policy.run_units().min(owner.pass_run());
+                            let runs = u64::from(units.div_ceil(run.max(1)));
+                            self.counts().proved = Some((now, runs));
                             return Pass::Proving { counter, staged };
                         }
                         None => Some(Unit::Write(end)),
@@ -1247,10 +1266,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(_) => capture.policy.finished(),
         }
         let spent = std::mem::take(&mut capture.spent);
-        if let (Some(from), Some((proved, units))) = (capture.units_from, capture.proved.take()) {
+        if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
-            capture.measured = Some((written.div_ceil(units.max(1)), beside));
+            capture.measured = Some((written.div_ceil(runs.max(1)), beside));
         }
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {
             if cold && spent {

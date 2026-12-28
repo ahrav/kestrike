@@ -484,11 +484,22 @@ impl SuffixLog {
     pub fn handoff_due(&self, margin: u64) -> bool {
         self.open.is_some_and(|(_, j)| {
             let bound = self.exhausted(j);
-            let ahead = margin.saturating_mul(room() as u64);
-            self.head.saturating_add(margin) >= bound
-                || self.paid.saturating_add(ahead) >= payload_cap()
+            let blocks = bound.saturating_sub(self.head);
+            Self::left((blocks, self.payload_left())) <= margin
                 || (self.capacity.saturating_add(margin) >= bound && self.publication_due(margin))
         })
+    }
+
+    pub fn left((blocks, bytes): (u64, u64)) -> u64 {
+        blocks.min(bytes.div_ceil(room() as u64))
+    }
+
+    pub fn paid(&self) -> u64 {
+        self.paid
+    }
+
+    pub fn payload_left(&self) -> u64 {
+        payload_cap().saturating_sub(self.paid)
     }
 
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.

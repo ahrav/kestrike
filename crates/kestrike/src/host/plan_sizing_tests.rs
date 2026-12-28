@@ -607,11 +607,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ROLL_LEAST_US / 1_000_000
     ));
     let residents = [4_096_u64, 131_072, 917_504];
-    let commands = residents.map(|residents| 2 * (1 + residents.div_ceil(UNIT_ENTRIES)));
+    let units = residents.map(|residents| 1 + residents.div_ceil(UNIT_ENTRIES));
+    let run = 262_144 / 4_096;
+    let commands = units.map(|units| 2 * units.div_ceil(run));
     page.states(&format!(
-        "A pass writes one unit and one more for each {UNIT_ENTRIES} residents, two device commands a unit, one \
-         at a time: {} commands for {} residents, {} for {} and {} for {}, which at 1 ms a command are 0.2, \
-         6.4 and 44.8 seconds.",
+        "A pass writes one unit and one more for each {UNIT_ENTRIES} residents and reads each back, one command \
+         at a time, in commands of up to {run} units on an EBS volume: {} commands for {} residents, {} for {} \
+         and {} for {}. The recovery share of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 \
+         seconds, beside the walk of the pool's slots.",
         grouped(commands[0]),
         grouped(residents[0]),
         grouped(commands[1]),
@@ -619,10 +622,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(commands[2]),
         grouped(residents[2])
     ));
+    assert_eq!(commands, [4, 100, 700]);
+    let share = 64 << 20;
     assert_eq!(
-        commands.map(|commands| (commands + 50) / 100),
-        [2, 64, 448],
-        "tenths of a second at 1 ms a command"
+        units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share),
+        [0, 4, 27],
+        "tenths of a second for the units written and read back at 64 MiB a second"
     );
     page.states(&format!(
         "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \

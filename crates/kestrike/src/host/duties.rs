@@ -1759,6 +1759,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if !self.roll_active() {
             self.step_at = 0;
+            #[cfg(test)]
+            if self.margin_only {
+                return;
+            }
+            if self.rolling.is_some() {
+                self.view_at = 0;
+            }
         }
     }
 

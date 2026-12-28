@@ -262,11 +262,14 @@ The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
 
 The end of a tenure takes the time of one checkpoint pass or of none. A pass
-writes one unit and one more for each 41 residents, two device commands a
-unit, one at a time: 202 commands for 4,096 residents, 6,396 for 131,072 and
-44,760 for 917,504, which at 1 ms a command are 0.2, 6.4 and 44.8 seconds. A
-tenure publishes a checkpoint ahead of its last block while PUTs go on, by
-the changes that such a pass lets in at the measured time of its units, and
+writes one unit and one more for each 41 residents and reads each back, one
+command at a time, in commands of up to 64 units on an EBS volume: 4 commands
+for 4,096 residents, 100 for 131,072 and 700 for 917,504. The recovery share
+of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 seconds,
+beside the walk of the pool's slots. A
+tenure publishes a checkpoint ahead of the end that comes first, its last
+block or its records' bytes, while PUTs go on, by
+the changes that such a pass lets in at the measured time of its commands, and
 its roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
