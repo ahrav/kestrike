@@ -419,6 +419,11 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "recover" and cut == 0 and recovered.size() == 1 and not(damage) and session == 4"#),
     ("endedRingRaisesNothing", &[ENDED_BEHIND_A_RAISE],
      r#"ev == "publish" and ring == "ended" and stray.size() == 1 and cut == 4 and start == 1 and capacity == 4"#),
+    ("lateWriteOverATurnedRegion",
+     &[TURNED, NEAR_WRAP, &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", "lose", LOAD_LATE, LAND, "raiseEnd",
+                            "openSuffix", "lose", "recover"]],
+     concat!(r#"ev == "recover" and session == 6 and replaced == 0 and not(damage) and recovered.size() == 1 "#,
+             "and recovered.forall(r => r.id == 3)")),
 ];
 
 /// Each mutant removes one gate of a second use, or the premise under it, and a late landing replaces a block at
