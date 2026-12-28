@@ -1325,53 +1325,37 @@ fn other_owner_slip(
                 of the host's bindings";
     let own = arguments.record();
     let (cause, remedy) = match record {
-        OtherRecord::Running => (
-            format!(
-                "{other} is of the running boot of this instance and names the PCI address \
-                 {bdf}, where a device of this command stands: a record of the running boot \
-                 holds the device at its address, where its owner bound a device in this boot"
-            ),
-            format!(
-                "where the binding meant belongs to another directory, give that one as \
-                 --state-dir; otherwise that owner's release, with the directories as its bind \
-                 named them, ends that binding and removes that record, and its operator rules \
-                 on it; {kept}"
-            ),
-        ),
-        OtherRecord::Bound { at } => (
-            format!(
-                "{other} is of the running boot of this instance and names, at {at}, the serial \
-                 of the controller or the ID of the ENI that the record {own} of this release \
-                 names at {bdf}: its owner bound that device in this boot, and this release's \
-                 record is of an earlier boot and owes no restore"
-            ),
-            format!(
-                "leave the record {own} in place and stop no serving owner for it: that \
-                 owner's next release ends its binding and removes its record, behind which \
-                 this release clears; where the device belongs to this directory, that owner's \
-                 operator rules on its record; {kept}"
-            ),
-        ),
-        OtherRecord::Named { boot, at } => {
-            let binds = matches!(arguments.action, Action::Bind(_));
-            let names = match (binds, &arguments.volume, &arguments.eni) {
-                (true, Some(_), None) => "the serial of this command's controller",
-                (true, None, Some(_)) => "the ID of this command's ENI",
-                _ => "the serial of this command's controller or the ID of its ENI",
+        OtherRecord::Running => {
+            let stands = match arguments.action {
+                Action::Bind(_) => "where a device of this command stands".to_owned(),
+                _ => format!("which the record {own} of this release names as well"),
             };
-            let placed = match binds {
-                true => format!("the device at {bdf}, which that record names at {at}"),
-                false => format!(
-                    "which the record {own} of this release places at {bdf} and that record at \
-                     {at}"
+            (
+                format!(
+                    "{other} is of the running boot of this instance and names the PCI address \
+                     {bdf}, {stands}: a record of the running boot holds the device at its \
+                     address, where its owner bound a device in this boot"
                 ),
+                format!(
+                    "where the binding meant belongs to another directory, give that one as \
+                     --state-dir; otherwise that owner's release, with the directories as its \
+                     bind named them, ends that binding and removes that record, and its \
+                     operator rules on it; {kept}"
+                ),
+            )
+        }
+        OtherRecord::Named { boot, at } => {
+            let names = match (&arguments.volume, &arguments.eni) {
+                (Some(_), None) => "the serial of this command's controller",
+                (None, Some(_)) => "the ID of this command's ENI",
+                _ => "the serial of this command's controller or the ID of its ENI",
             };
             (
                 format!(
                     "{other} is of the earlier boot {boot} of this instance and names {names}, \
-                     {placed}: a record of an \
-                     earlier boot holds the device that carries its serial or its ENI ID, at \
-                     whatever address that device stands"
+                     the device at {bdf}, which that record names at {at}: a record of an \
+                     earlier boot holds against a bind the device that carries its serial or \
+                     its ENI ID, at whatever address that device stands"
                 ),
                 format!(
                     "where the binding meant belongs to another directory, give that one as \
@@ -1393,7 +1377,7 @@ fn other_owner_slip(
                 "a function at that address can be the device that record names, so restore \
                  nothing by hand; where that record's volume or ENI stands at another address, \
                  that owner's bind with --earlier-boot replaces that record, behind which this \
-                 release passes; where this release's volume was detached and the controller's \
+                 check passes; where this release's volume was detached and the controller's \
                  address is empty, run this release with --volume and --detached; {kept}, who \
                  rules on a reboot of the instance, behind which each of the two records is of \
                  an earlier boot and holds its device by serial and ENI ID alone"
@@ -6535,34 +6519,14 @@ mod tests {
             lines[1].contains("and names the ID of this command's ENI, the device at"),
             "{lines:#?}"
         );
-        let freeing = release_request(&["--other-state-dir", "/run/b"]);
-        let lines = bind_lines(&refused(named()), &freeing, None);
+        let release = release_request(&["--other-state-dir", "/run/b"]);
+        let lines = bind_lines(&refused(OtherRecord::Running), &release, None);
         assert!(
             lines[1].contains(
-                "and names the serial of this command's controller or the ID of its ENI, which \
-                 the record /run/kb/mappings of this release places at 0000:00:1f.0 and that \
-                 record at 0000:00:1d.0: a record of an earlier boot"
+                "and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
+                 this release names as well: a record of the running boot"
             ),
             "{lines:#?}"
-        );
-        let release = release_request(&["--other-state-dir", "/run/b"]);
-        let at = "0000:00:1d.0".to_owned();
-        assert_slip(
-            &bind_lines(&refused(OtherRecord::Bound { at }), &release, None),
-            first,
-            &[
-                other,
-                "is of the running boot of this instance and names, at 0000:00:1d.0, the serial \
-                 of the controller or the ID of the ENI that the record /run/kb/mappings of \
-                 this release names at 0000:00:1f.0: its owner bound that device in this boot, \
-                 and this release's record is of an earlier boot and owes no restore",
-            ],
-            &[
-                "leave the record /run/kb/mappings in place and stop no serving owner for it: \
-                 that owner's next release ends its binding and removes its record, behind \
-                 which this release clears",
-                kept,
-            ],
         );
         let lines = bind_lines(
             &refused(OtherRecord::Unheld { boot: boot() }),
@@ -6585,7 +6549,7 @@ mod tests {
             &[
                 "restore nothing by hand; where that record's volume or ENI stands at another \
                  address, that owner's bind with --earlier-boot replaces that record, behind \
-                 which this release passes; where this release's volume was detached and the \
+                 which this check passes; where this release's volume was detached and the \
                  controller's address is empty, run this release with --volume and --detached",
                 kept,
                 "who rules on a reboot of the instance",

@@ -8594,9 +8594,9 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
         Ended::OtherOwner(
             BDF.to_owned(),
             other.state_dir.clone(),
-            OtherRecord::Bound { at: BDF.to_owned() }
+            OtherRecord::Running
         ),
-        "the other owner's record names the controller"
+        "the other owner's record names the controller at its address"
     );
     assert_eq!(
         ended(binder.release_kept(&[]).0),
@@ -8713,11 +8713,9 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
         Ended::OtherOwner(
             ENI_BDF.to_owned(),
             peer.state_dir.clone(),
-            OtherRecord::Bound {
-                at: ENI_BDF.to_owned()
-            }
+            OtherRecord::Running
         ),
-        "the peer's record of the running boot names the ENI's ID"
+        "the peer's record of the running boot names the ENI at its address"
     );
     assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
@@ -8729,6 +8727,12 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
         "the peer's record of the earlier boot names the ENI's ID"
     );
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    let bound = bind_beside(&owner, (false, true), &beside);
+    assert!(
+        matches!(&bound, Err(BindError::OtherOwner { bdf, record: OtherRecord::Named { at, .. }, .. })
+            if bdf == ENI_BDF && at == ENI_BDF),
+        "a bind of the ENI that the peer's record of the earlier boot names: {bound:?}"
+    );
     put_back(&owner, &record);
     let unformed: fn(&mut Mappings) = |record| record.boot = "an-earlier-boot".to_owned();
     let elsewhere: fn(&mut Mappings) = |record| {
