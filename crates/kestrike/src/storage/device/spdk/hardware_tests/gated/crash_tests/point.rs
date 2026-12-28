@@ -1175,8 +1175,8 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
 ///
 /// On a tenure whose serving authority reads the boot clock, the first two stalls make the owner's Report
 /// due, and the turn that submits it syncs the line of the fill's next write: the third stall holds that
-/// turn past the Report's deadline with the Report outstanding, the serving window closes and the fill ends
-/// refused.
+/// turn past the Report's deadline with the Report outstanding. A late Report leaves the serving window open
+/// until its own end.
 ///
 /// The fixture's tenure reads the paced clock ([`Paced`]) for its serving authority. Each stall advances that
 /// clock by at most its pace, so no Report is held past its deadline on it. The case asserts that three
