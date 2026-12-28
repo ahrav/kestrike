@@ -1428,6 +1428,28 @@ fn a_failed_network_step_keeps_the_record_for_a_retry() {
     );
 }
 
+#[test]
+fn a_release_over_a_record_of_format_5_restores_each_recorded_device_and_removes_the_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let written = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new()).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    let text = fs::read_to_string(&record).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("the writer's format line");
+    let marked = format!("format=5\n{rest}nvme.mark=4711\neni.mark=4712\n");
+    fs::write(&record, marked).unwrap();
+    let read = Mappings::read(&record).unwrap();
+    assert_eq!((&read.nvme, &read.eni), (&written.nvme, &written.eni));
+    assert!(read.marks.nvme.is_some() && read.marks.eni.is_some());
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("vfio-pci"));
+    binder.release(&[]).unwrap();
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+    assert!(!record.exists());
+}
+
 /// Release waits through settling intervals for the ENI's device to return under its MAC before restoring its network state.
 #[test]
 fn release_waits_for_the_eni_device_to_return() {
@@ -7016,19 +7038,7 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
 /// release's route read prints, where the bind's captures listed no route
 /// of another device.
 fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
-    let fixture = Fixture::new(4096);
-    let binder = new_binder(&fixture);
-    let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert(
-        SHOW_ADDR.into(),
-        Some(ens6_listing(&[
-            fake_links::ens6_address(),
-            Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255"),
-        ])),
-    );
-    outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
-    drop(outputs);
-    bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    let (_fixture, binder) = bound_beside_a_second_address(routes);
     if !host.is_empty() {
         let mut outputs = binder.kernel.outputs.borrow_mut();
         outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
@@ -7044,6 +7054,25 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
         .zip(ends)
         .map(|(start, end)| runs[*start..end].to_vec())
         .collect()
+}
+
+/// The bind of [`released_processes`]: the fixture's ENI bound over `routes` as its IPv4 route listing and
+/// the second address, with the fixture that holds its record.
+fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let mut outputs = binder.kernel.outputs.borrow_mut();
+    outputs.insert(
+        SHOW_ADDR.into(),
+        Some(ens6_listing(&[
+            fake_links::ens6_address(),
+            Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255"),
+        ])),
+    );
+    outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
+    drop(outputs);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    (fixture, binder)
 }
 
 /// The first route command, among the commands each `ip` process read, whose
@@ -7202,28 +7231,36 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
     );
 }
 
-/// The same hazard through a type of service that is hexadecimal digits
-/// alone. `ip` reads `c` in base 16 where the host's table holds no such
-/// name, so between two routes at `tos bulk` it leaves the number 12 behind
-/// the kept name, and the second `bulk` starts a process of its own.
+/// A type of service that is hexadecimal digits alone, where the host's
+/// table holds no such name. `ip` reads `c` in base 16 there and never
+/// prints one so: it prints a name, or `0x` and two digits. A record that
+/// holds `tos c` between two routes at `tos bulk` therefore comes from no
+/// bind of this tool, and a release refuses it ahead of any command: it
+/// starts no `ip` program, feeds none a command and writes no driver file,
+/// and the record stays byte for byte. The hazard of a number between two
+/// routes under one name stays with the case below, which replays `0x0c`
+/// between two routes at `tos bulk`.
 #[test]
-fn a_named_type_of_service_replayed_after_a_bare_hexadecimal_one_keeps_its_own_number() {
+fn a_record_with_an_unnamed_bare_hexadecimal_type_of_service_is_refused_ahead_of_any_command() {
     let [first, second] = TWO_PREFIX_ROUTES;
-    let processes = released_processes(&format!(
+    let (fixture, binder) = bound_beside_a_second_address(&format!(
         "{first}\n10.0.2.0/24 tos bulk scope link\n10.0.4.0/24 tos c scope link\n\
          10.0.5.0/24 tos bulk scope link\n{second}\n"
     ));
-    let split = processes.iter().any(|commands| {
-        (commands.first()).is_some_and(|command| command.contains("10.0.5.0/24 tos bulk"))
-    });
-    assert!(
-        split,
-        "the second `tos bulk` opens a process: {processes:#?}"
-    );
-    let misread = first_misread_name(&processes);
-    assert!(
-        misread.is_none(),
-        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    let record = fs::read(mappings_path(&fixture.state_dir())).unwrap();
+    let started = binder.kernel.starts.borrow().len();
+    binder.kernel.runs.borrow_mut().clear();
+    binder.kernel.processes.borrow_mut().clear();
+    binder.kernel.writes.borrow_mut().clear();
+    let answer = binder.release(&[]).map_err(|error| error.to_string());
+    assert_eq!(answer, Err("Mappings(Format(\"eni.routes\"))".to_owned()));
+    assert_eq!(*binder.kernel.runs.borrow(), Vec::<String>::new());
+    assert_eq!(binder.kernel.processes.borrow().len(), 0);
+    assert_eq!(binder.kernel.starts.borrow().len(), started);
+    assert!(binder.kernel.writes.borrow().is_empty());
+    assert_eq!(
+        fs::read(mappings_path(&fixture.state_dir())).unwrap(),
+        record
     );
 }
 
