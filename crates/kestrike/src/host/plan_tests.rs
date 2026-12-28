@@ -7179,7 +7179,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_055_339_953);
+    assert_eq!(most.budgets(), 3_055_339_969);
     let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
     let start = plan.allowance() as u64;

@@ -259,7 +259,8 @@ the engine budget prints the charge it asked as `requested`, and that count
 is exact to the byte for the build that printed it. A later build can charge
 the same sizing more: two builds of 27 and 28 December 2026 moved the charge
 that the plan's cases hold for one sizing from 268,438,792 to 268,438,800
-and to 268,438,816 bytes, by 8 and by 16 bytes. An owner whose file states
+and to 268,438,816 bytes, by 8 and by 16 bytes, and a third
+took the 16 bytes off again. An owner whose file states
 the least value of the build before such a move is refused at its next
 start, which ends with status 2, and its supervisor starts it no more. Leave
 1,048,576 bytes above the printed count: that holds 65,536 moves of 16
