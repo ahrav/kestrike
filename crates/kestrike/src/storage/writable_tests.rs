@@ -1786,6 +1786,165 @@ fn verified_inputs_store_the_record_the_encoder_builds_wherever_chunk_ends_fall(
     }
 }
 
+/// The caller keeps the returned `ReadResponse` buffers alive until the lent writes complete.
+fn lend_all<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    payload: &[u8],
+    first: usize,
+) -> Vec<super::device::Buffer<'a>> {
+    let crc = Crc32c::detect();
+    let mut out = Vec::with_capacity(16);
+    let mut lent = Vec::new();
+    let mut at = 0;
+    while at < payload.len() {
+        let len = if at == 0 { first } else { CHUNK as usize }.min(payload.len() - at);
+        let fragment = &payload[at..at + len];
+        let mut buffer = buffers
+            .acquire(super::device::PoolKind::ReadResponse)
+            .unwrap();
+        buffer.bytes_mut()[IO_UNIT..IO_UNIT + len].copy_from_slice(fragment);
+        let range = buffer.source(IO_UNIT..IO_UNIT + len).unwrap();
+        let mut piece = range.hold().unwrap();
+        for round in 0.. {
+            assert!(round < 64, "the fill takes the fragment at {at}");
+            let checksum = crc.checksum(fragment);
+            match fill.lend(&mut dev.volume, piece, checksum, &mut ample_io()) {
+                Ok(()) => break,
+                Err((held, ReceiveError::TableFull | ReceiveError::PoolExhausted)) => piece = held,
+                Err((_, error)) => panic!("lend refused {error:?} at {at}"),
+            }
+            step(&mut dev.volume, &dev.control, &mut out);
+            out.clear();
+        }
+        lent.push(buffer);
+        at += len;
+    }
+    super::volume_fixture::receive_all(fill, &mut dev.volume, &dev.control, &[], 1);
+    lent
+}
+
+/// The 8_076-byte payload fills the first fragment exactly; 8_077 leaves one byte for the second. With its header, the 32_640-byte payload ends exactly at a segment boundary.
+#[test]
+fn a_lent_record_is_the_record_the_encoder_builds_for_every_cut_of_the_payload() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let lengths = [
+        1,
+        SMALL,
+        8_076,
+        8_077,
+        8_192,
+        15_743,
+        32_640,
+        2 * BUFFER as usize + 6000,
+    ];
+    assert_eq!(
+        (first_chunk_end(8_076), 32_640 + header_bytes(32_640, CHUNK)),
+        (8_076, 2 * u64::from(BUFFER)),
+        "premise: one row is exactly the first fragment and one record ends at a segment's end"
+    );
+    for (n, &len) in lengths.iter().enumerate() {
+        let k = key(n as u8 + 1);
+        let payload = bytes(len, 70 + n as u64);
+        let mut fill = reserve(&storage, &k, 0, len).unwrap();
+        let first = first_chunk_end(len).min(len);
+        assert_eq!(fill.lends(&dev.volume), Some(first), "len {len}");
+        let lent = lend_all(&mut dev, &buffers, &mut fill, &payload, first);
+        settle(&mut dev.volume, &dev.control);
+        assert!(fill.is_ready(&dev.volume), "len {len}");
+        assert_eq!(
+            first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+            None,
+            "len {len}"
+        );
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert!(dev.read(&lease) == payload, "len {len}");
+        drop((lease, lent));
+        retire_all(&storage, &[k]);
+    }
+}
+
+#[test]
+fn lend_returns_a_piece_off_the_cut_and_a_piece_for_an_object_of_several_extents() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 20_000;
+    let payload = bytes(len, 90);
+    let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let crc = Crc32c::detect();
+    let mut buffer = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    buffer.bytes_mut()[IO_UNIT..IO_UNIT + first].copy_from_slice(&payload[..first]);
+    for (received, off) in [
+        (0, first - 1),
+        (first, 4096),
+        (first, CHUNK as usize + 4096),
+    ] {
+        if received > 0 && fill.received() == 0 {
+            let piece = buffer.source(IO_UNIT..IO_UNIT + first).unwrap();
+            let checksum = crc.checksum(&payload[..first]);
+            let lent = fill.lend(
+                &mut dev.volume,
+                piece.hold().unwrap(),
+                checksum,
+                &mut ample_io(),
+            );
+            assert!(lent.is_ok(), "the first fragment");
+        }
+        let piece = buffer
+            .source(IO_UNIT..IO_UNIT + off)
+            .unwrap()
+            .hold()
+            .unwrap();
+        let identity = piece.identity();
+        let Err((held, refusal)) = fill.lend(&mut dev.volume, piece, 0, &mut ample_io()) else {
+            panic!("a piece of {off} bytes at {received} is off the cut");
+        };
+        assert_eq!(
+            (refusal, held.identity(), fill.received()),
+            (ReceiveError::LengthExceeded, identity, received as u64),
+            "a piece of {off} bytes at {received}"
+        );
+        assert!(
+            buffer.device_held(),
+            "the returned piece counts its reference"
+        );
+        drop(held);
+        assert!(!buffer.device_held());
+    }
+    fill.abort();
+    let several = two_extents(CHUNK as u32);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&several, &buffers);
+    let admitted = admit(&several, 4, TWO_EXTENT_BODY);
+    let mut fill = begin(&several, &key(2))
+        .unwrap()
+        .reserve_storage(
+            admitted,
+            Some(4),
+            Some(TWO_EXTENT_BODY),
+            TRIES,
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(fill.lends(&dev.volume), None);
+    let buffer = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    let piece = buffer.source(IO_UNIT..3 * IO_UNIT).unwrap().hold().unwrap();
+    let refused = fill.lend(&mut dev.volume, piece, 0, &mut ample_io());
+    assert!(matches!(refused, Err((_, ReceiveError::LengthExceeded))));
+    fill.abort();
+}
+
 /// A submit the device refuses at a segment's end ends a verified input there: the call returns the bytes before the segment end, and the bytes after it, which the input's crc32c also covers, then arrive through `receive`.
 /// The device still holds the record the header encoder builds, both when the bytes the call took are the longer part of the input and when they are the shorter.
 #[test]
