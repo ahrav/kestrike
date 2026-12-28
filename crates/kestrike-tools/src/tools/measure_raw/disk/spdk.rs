@@ -198,13 +198,13 @@ impl Seat {
         })
     }
 
-    fn bind(&mut self, asked: &Spdk, interrupt: &Interrupt) -> Result<(), (Answer, String)> {
+    fn bind(&mut self, asked: &Spdk, ended: &dyn Fn() -> bool) -> Result<(), (Answer, String)> {
         let cutoff = Instant::now() + asked.settle;
         loop {
             self.asks += 1;
             let bound = self.bind_once(asked);
             let in_use = matches!(bound, Err((Answer::InUse, _)));
-            if !in_use || Instant::now() >= cutoff || interrupt.recorded().is_some() {
+            if !in_use || Instant::now() >= cutoff || ended() {
                 return bound;
             }
             thread::sleep(ASK_AGAIN);
@@ -352,14 +352,14 @@ impl<'c> Seats<'c> {
         Ok(count("free_hugepages")?.saturating_sub(count("resv_hugepages")?))
     }
 
-    fn bind(&mut self, drives: &mut [Drive]) -> Result<(), Stop> {
+    fn bind(&mut self, drives: &mut [Drive], ended: &dyn Fn() -> bool) -> Result<(), Stop> {
         for at in 0..self.seats.len() {
             if self.seats[at].bound {
                 continue;
             }
             drives[at].let_go();
             self.seats[at].bound = true;
-            let bound = self.seats[at].bind(self.asked, self.interrupt);
+            let bound = self.seats[at].bind(self.asked, ended);
             let Err((answer, reason)) = bound else {
                 continue;
             };
@@ -386,14 +386,14 @@ impl<'c> Seats<'c> {
         fio: &str,
         jobs: &[Job],
         buffers: u64,
-        allowed: impl FnOnce() -> Result<(Duration, String), String>,
+        allowed: impl Fn() -> Result<(Duration, String), String>,
     ) -> Result<Vec<Group>, Stop> {
         let memory_mib = buffers.div_ceil(MIB).saturating_add(MEMORY_SPARE_MIB);
         let (needed, free) = (memory_mib.div_ceil(PAGE_MIB), self.free_pages()?);
         if free < needed {
             return Err(Stop::Pages { needed, free });
         }
-        self.bind(drives)?;
+        self.bind(drives, &|| allowed().is_err())?;
         let engine = Engine::Spdk { memory_mib };
         let plugin = format!("LD_PRELOAD={}", self.asked.plugin);
         let mut arguments = vec![plugin, fio.to_owned(), "--output-format=json+".to_owned()];
