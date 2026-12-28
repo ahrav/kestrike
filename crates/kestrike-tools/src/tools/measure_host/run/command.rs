@@ -21,7 +21,7 @@ use crate::tools::measure_raw;
 const FILE_MAX_BYTES: u64 = 1 << 26;
 const IMAGE_MAX_BYTES: u64 = 1 << 30;
 const BEHIND_BYTES: u64 = 4096;
-const PAIRS_LEAST: u64 = 10;
+const PAIRS_LEAST: u64 = 2;
 const PAIRS_MOST: u64 = 1_000;
 const BURST_S: u64 = 20;
 const FLAGS: [&str; 12] = [
@@ -53,10 +53,11 @@ Several drives, and a sweep of an earlier boot, take their ceiling from a raw po
 CPUS are an owner's own processors, two or more below 128, and --raw-cpus those of the raw queues. PATH of
 --measure is kestrike-measure, built from COMMIT; --wc-manifest and --shape are its write-combining manifest
 and shape record. On a host with no IOMMU set KESTRIKE_ALLOW_NO_IOMMU=1 for this command, as the measure asks.
-N is ten or more and stands in the series ahead of the first run. The raw side runs first in odd pairs and the
-cache first in even ones. The condition is the ceiling's: it is made whole once, and its last step again ahead
-of each side. A side is released 60 seconds behind the end of that step. --burst-s, 5 or more and 20 where
-unset, is what both sides leave out of a saturation's count.
+N stands in the series ahead of the first run: ten or more, or two to nine for a trial, which share refuses
+as count. The raw side runs first in odd pairs and the cache first in even ones. The condition is the
+ceiling's: it is made whole once, and its last step again ahead of each side. A side is released 60 seconds
+behind the end of that step. --burst-s, 5 or more and 20 where unset, is what both sides leave out of a
+saturation's count.
 The cache's side is the measure's short run, load to saturation, of the class characterization with the edges
 compare. Its workload is KIND's with a rate of half or nine tenths of the ceiling, as many requests in flight
 as the ceiling took or the shape's read operations where those are fewer, and a population that the volume and

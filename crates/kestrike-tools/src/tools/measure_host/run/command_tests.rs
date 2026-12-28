@@ -20,7 +20,7 @@ fn a_call_reads_and_a_faulty_one_is_refused_by_its_reason() {
     let call = read(CALL).expect("a call");
     assert_eq!((call.pairs, call.burst_s, call.drives.len()), (10, 20, 1));
     for (from, to, reason) in [
-        ("--pairs 10", "--pairs 9", "--pairs takes 10"),
+        ("--pairs 10", "--pairs 1", "--pairs takes 2"),
         ("--pairs 10", "--pairs 10 --burst-s 4", "--burst-s takes 5"),
         ("--ceiling /c", "", "takes one --ceiling"),
         ("--metric hit", "--metric hits", "--metric takes"),
