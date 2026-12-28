@@ -406,3 +406,15 @@ fn a_pass_that_hands_over_nothing_is_held_at_no_tick() {
         "the next pass counts its five intervals from its own first hand-over"
     );
 }
+
+/// A charge at a tick below the pass's first hand-over, with the widest interval, bytes and ticks: the ticks left
+/// at the group's first charge pass `u64::MAX`, and their product with the group's bytes passes `u128::MAX`. The
+/// wait saturates and the pace holds the next write. A product that wraps or unwinds fails here.
+#[test]
+fn a_charge_below_the_first_hand_over_with_the_widest_values_holds_the_next_write() {
+    let largest = u64::MAX - RESERVE;
+    let mut share = IoShare::of(host(u64::MAX, u64::MAX, 1), largest).unwrap();
+    share.pace(u64::MAX, Some((u64::MAX, u64::MAX)));
+    assert!(share.admit(0, largest, IoClass::Bulk));
+    assert!(!share.paced(1) && !share.paced(u64::MAX / 2));
+}

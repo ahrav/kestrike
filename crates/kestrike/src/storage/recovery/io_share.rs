@@ -214,7 +214,7 @@ impl IoShare {
         };
         let over = (u128::from(spread.over) + u128::from(spread.at)).saturating_sub(tick.into());
         let left = u128::from(spread.left) + u128::from(group);
-        u128::from(now.saturating_sub(tick)) >= over * u128::from(group) / left
+        u128::from(now.saturating_sub(tick)) >= over.saturating_mul(group.into()) / left
     }
 
     /// Subtracts `bytes` from the recorded spread's bytes left and adds them to the open group. A charge at a tick
