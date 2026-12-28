@@ -1092,8 +1092,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let due = self.counts().policy.unit_due(nanos(now), 0);
                 if due && owner.unit_share_holds(count) {
                     let possible = self.here();
-                    let staging = storage.submit_capture_unit(counter, || {
-                        owner.stage_unit_run(possible, &mut staged, (at, count))
+                    let staging = storage.hold_capture(counter).and_then(|()| {
+                        storage.submit_capture_unit(counter, || {
+                            owner.stage_unit_run(possible, &mut staged, (at, count))
+                        })
                     });
                     match staging {
                         Ok(Ok(())) => {

@@ -722,6 +722,14 @@ impl<P: Platform> Storage<P> {
             }
         }
     }
+    pub fn hold_capture(&self, counter: u32) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        let mut capture = pool.capture_lock_counted()?;
+        capture.check_counter(counter)?;
+        capture.submission_allowed()?;
+        capture.suffix.hold(true);
+        Ok(())
+    }
     /// The proof that pass `counter`'s cut may publish as a checkpoint of `tenure`, taken under the `capture` mutex and returned with the mutex released, so the Publish's store round trip holds no membership change. `tenure` is the shard and session of the tenure this storage serves, as the caller holds them: the proof carries them, and a Publish takes the proof only for a stage of that shard and session. A returned proof requires the tenure's suffix, so every later logical membership change is recorded once the log opens and refused until then; the caller mints the proof directly before its Publish.
     ///
     /// # Errors

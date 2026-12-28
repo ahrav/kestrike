@@ -3161,6 +3161,53 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
     assert_eq!(fetched, Some((Fetched::Complete, object)));
 }
 
+#[test]
+fn under_a_store_of_ten_milliseconds_a_put_behind_a_fresh_tenure_s_first_unit_write_is_refused_and_the_log_opens_inside_a_second()
+ {
+    const OFFERED: u64 = 750;
+    const SECOND: u64 = 1_000_000 / ROUND_US;
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
+    let (mut upload, mut first, mut second) = (None, None, None);
+    let (mut rounds, mut opened_at) = (0_u64, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let open = round.storage.with_suffix(|log| log.is_open()) == Ok(true);
+        if open {
+            opened_at.get_or_insert(rounds);
+        }
+        let client = &mut round.clients[0];
+        if rounds >= OFFERED && first.is_none() {
+            (first, _) = put(client, &mut upload, (key, 0), &object, round.now);
+        } else if open && first.is_some() && second.is_none() {
+            (second, _) = put(client, &mut upload, (key, 1), &object, round.now);
+        }
+        if second.is_some() || rounds == 10 * SECOND {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        store_us: 10_000,
+        ..LAB
+    };
+    let fresh = (Role::Fresh, &volume);
+    let serving = (1, Some(stepping));
+    let (exit, warm) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    assert_eq!((exit, warm), (Exit::Stopped, false));
+    assert_eq!(
+        first,
+        Some(UploadOutcome::Failed(Status::ObjectPressure)),
+        "the PUT offered at round {OFFERED}, behind the first pass's unit write, is refused"
+    );
+    assert!(
+        opened_at.is_some_and(|at| at < SECOND),
+        "the log opens inside a second of the fixture's clock, where the time ceiling is sixty: {opened_at:?}"
+    );
+    assert_eq!(second, Some(UploadOutcome::Published));
+}
+
 /// A tenure of the lab configuration takes the changes its delta region holds and no more, and a restart behind
 /// its bound opens warm on its objects and takes a PUT again.
 /// With the suffix log idle and its head durable the power is cut,
