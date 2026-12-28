@@ -10821,7 +10821,11 @@ fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
         let row = format!("{root}{probe}{call}");
         let place = format!("{}/{place}", super::CRATE);
         assert_eq!(stop, Some(line_of_stop(&place, super::MADE)), "{row}");
-        assert_eq!((production, excluded), (vec![HELD.to_owned()], vec![]), "{row}");
+        assert_eq!(
+            (production, excluded),
+            (vec![HELD.to_owned()], vec![]),
+            "{row}"
+        );
         let refused = format!("{}/sub/mod.rs:{}: {MACRO_TOKENS}", super::CRATE, line(call));
         assert!(refusals.contains(&refused), "{row}: {refusals:?}");
     }
@@ -10843,7 +10847,11 @@ fn the_wrapping_macros_name_at_another_place_stops_the_classification() {
         let module = format!("#[cfg(test)]\nmod held;\n{call}{named}");
         let stop = line_of_stop(&format!("{}/{place}", super::CRATE), super::NAMED);
         let expected = (vec![HELD.to_owned()], vec![], vec![], Some(stop));
-        assert_eq!(wrapping(WRAPPER, &module, probe), expected, "{named}{probe}");
+        assert_eq!(
+            wrapping(WRAPPER, &module, probe),
+            expected,
+            "{named}{probe}"
+        );
     }
 }
 
@@ -10868,9 +10876,17 @@ fn a_loom_model_source_is_found_beside_a_wrapped_declaration() {
         (&undefined, with(beside), false),
         (&no_cfg, with(beside), false),
         (&root, with(&format!("{beside}{WRAPPER}")), false),
-        (&root, with(&format!("{beside}use super::other as test_module;\n")), false),
+        (
+            &root,
+            with(&format!("{beside}use super::other as test_module;\n")),
+            false,
+        ),
         (&root, with("test_module! { mod probe; }\n"), false),
-        (&root, with("#[cfg(test)]\nother_module! { mod probe; }\n"), false),
+        (
+            &root,
+            with("#[cfg(test)]\nother_module! { mod probe; }\n"),
+            false,
+        ),
     ];
     for (at, (tree, storage, stands)) in rows.into_iter().enumerate() {
         let read = reader(vec![(TREE, text(tree.clone())), (STORAGE, text(storage))]);
