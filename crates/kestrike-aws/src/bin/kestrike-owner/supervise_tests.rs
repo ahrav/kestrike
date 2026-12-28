@@ -765,17 +765,17 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
 /// command nor a request of the unit nor a wait, for a command line of another form, with the usage text;
 /// for a `start` whose bind program is no absolute path, the same; for a `start` or a `stop` whose FILE
 /// is a configuration that loads and is no `<i>.conf` of the unit's directory, by its place or by its
-/// ending, `owner.bak` and `owner` in that directory among them, or whose stem holds a
-/// letter no unit's name takes, with the line that says so; for a configuration that does not open, with
-/// the loader's own cause for that; and for a configuration that is refused, one
-/// whose key file stands under the kill file's name in its state directory among them, with the loader's
-/// refusal. A first word that is none of the four is no word of the exercise. A `start` that ran its bind
-/// command ahead of these would bind a volume for a unit it then refuses to name. No refused word writes:
-/// the three hosts' configuration and state directories read behind the last row as they read ahead of
-/// the first. The usage text ends
-/// with the six statuses as the case states them, and the two values of the module that restate the unit
-/// file stand beside its lines: the directory of the configuration its `ExecStart` reads, and a bound of
-/// `stop` of twice its stop timeout and ten seconds.
+/// ending, `owner.bak` and `owner` in that directory among them, or whose stem holds a letter no unit's
+/// name takes, with the line that says so; for a configuration that does not open, with the loader's own
+/// cause for that; and for a configuration that is refused, one whose key file stands under the kill
+/// file's name in its state directory among them, with the loader's refusal. A first word that is none of
+/// the four is no word of the exercise. A `start` that ran its bind command ahead of these would bind a
+/// volume for a unit it then refuses to name. No refused word writes: the three hosts' configuration and
+/// state directories read behind the last row as they read ahead of the first. The usage text ends with
+/// the six statuses as the case states them, and holds the count of looks of `stop` as the module's
+/// constant has it; the two values of the module that restate the unit file stand beside its lines: the
+/// directory of the configuration its `ExecStart` reads, and a bound of `stop` of twice its stop timeout
+/// and ten seconds.
 #[test]
 fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_with_status_2_and_runs_nothing()
  {
@@ -798,6 +798,8 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
     let read = format!(" --config {}/%i.conf\n", exercise::UNITS);
     assert_eq!(UNIT.matches(&read).count(), 1, "{read}");
     assert_eq!(UNIT.matches("\nTimeoutStopSec=40\n").count(), 1);
+    let looks = format!(" in {} looks a quarter", exercise::STOP_LOOKS);
+    assert_eq!(usage.matches(&looks).count(), 1, "{looks}");
     assert_eq!(u64::from(exercise::STOP_LOOKS) * 250, (2 * 40 + 10) * 1000);
     let spaced = files.join("owner 1.conf");
     std::fs::copy(config, &spaced).expect("a second name of the configuration");
