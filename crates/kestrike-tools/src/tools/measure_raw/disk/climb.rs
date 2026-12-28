@@ -37,11 +37,13 @@ pub(super) fn rises(from: u64, to: u64) -> bool {
     u128::from(to) * 100 >= u128::from(from) * RISE_PERCENT
 }
 
-/// `whole(from, to)` tells whether `to` queues take both parities of the drive's queues, and more of
-/// its queues than `from` where it has more. It returns `true` for a width that no rung has measured.
+/// `adds(from, to)` tells whether `to` queues take more of the drive's queues than `from`, and
+/// `whole(from, to)` whether they also take both parities. Each returns `true` where no rung has
+/// measured the width `to`.
 pub(super) fn climbed<E>(
     limits: impl Into<ClimbLimits>,
     whole: impl Fn(u64, u64) -> bool,
+    adds: impl Fn(u64, u64) -> bool,
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
     let limits = limits.into();
@@ -79,7 +81,8 @@ pub(super) fn climbed<E>(
             }
             flat = if rises(last, wider) { 0 } else { flat + 1 };
             (most, last) = (most.max(wider), wider);
-            if whole(queues, more) || (flat >= 2 && !whole(queues, limits.queues)) {
+            let tried = adds(queues, more) || !adds(queues, limits.queues);
+            if whole(queues, more) || (flat >= 2 && tried && !whole(queues, limits.queues)) {
                 break;
             }
         }

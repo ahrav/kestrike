@@ -728,19 +728,24 @@ impl Command<'_> {
             Road::Kernel => ClimbLimits::from(processors),
             Road::Spdk => self.seats()?.limits(processors),
         };
-        let used = |queues: u64| match road {
-            Road::Kernel => Some(mapped.iter().take(queues as usize).copied().collect()),
-            Road::Spdk => given.borrow().get(&queues).cloned(),
+        let used = |queues: u64| -> Option<BTreeSet<u64>> {
+            match road {
+                Road::Kernel => Some(mapped.iter().take(queues as usize).copied().collect()),
+                Road::Spdk => given.borrow().get(&queues).cloned(),
+            }
         };
-        let all = used(limits.queues).map(|all: BTreeSet<u64>| all.len());
+        let adds = |from: u64, to: u64| match (used(from), used(to)) {
+            (Some(held), Some(tried)) => tried.len() > held.len(),
+            _ => true,
+        };
         let whole = |from: u64, to: u64| {
-            let (Some(held), Some(tried)) = (used(from), used(to)) else {
+            let Some(tried) = used(to) else {
                 return true;
             };
             let both = [0, 1].map(|half| tried.iter().any(|queue| queue % 2 == half));
-            both == [true; 2] && (tried.len() > held.len() || Some(held.len()) == all)
+            both == [true; 2] && adds(from, to)
         };
-        let bound = climbed(limits, whole, |depth, queues| {
+        let bound = climbed(limits, whole, adds, |depth, queues| {
             let rate = self.again(climb, (depth, queues))?;
             let ids = climb
                 .rungs
