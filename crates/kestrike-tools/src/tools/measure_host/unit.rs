@@ -18,7 +18,7 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: &str = "class seed tools_sha256 shape clock compare journal";
+const ALIKE: &str = "phases class seed tools_sha256 shape clock compare journal";
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
 const TEXT_MAX_BYTES: u64 = 1 << 20;
@@ -237,6 +237,7 @@ pub(super) struct Unit {
     pub(super) cpu: u64,
     pub(super) generator_ppm: u128,
     pub(super) saturation: [u128; 2],
+    pub(super) short: bool,
 }
 
 impl Unit {
@@ -266,12 +267,16 @@ impl Unit {
             return Err(format!("{RECORD} reads exit {exit}{failed}").into());
         }
         record.text("kernel_read", "text", |_| true)?;
-        if record.member("phases").is_ok() {
-            let five = PHASES.map(|phase| text(phase.word()));
+        let five = PHASES.map(|phase| text(phase.word()));
+        let phases = record.member("phases");
+        let short = matches!(phases, Ok(Value::Array(held)) if *held == five[..3]);
+        if phases.is_ok() && !short {
             record.holds("phases", Value::Array(five.into()), "unlike")?;
         }
-        if record.number("measures")? == 0 {
-            return Err(format!("{RECORD} reads exit 0 with no judged line").into());
+        let measures = record.number("measures")?;
+        if (measures == 0) != short {
+            let why = "reads exit 0 with a count of judged lines that its phases do not give";
+            return Err(format!("{RECORD} {why}: {measures}").into());
         }
         record.holds("workload_sha256", text(workload.sha256()), "unlike")?;
         record.holds("kind", text(workload.kind()), "unlike")?;
@@ -313,6 +318,7 @@ impl Unit {
             cpu: cpus.number("owner")?,
             generator_ppm,
             saturation,
+            short,
         })
     }
 

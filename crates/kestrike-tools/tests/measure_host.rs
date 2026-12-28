@@ -558,7 +558,7 @@ fn cells<const N: usize>(row: &str) -> [&str; N] {
     cells.try_into().expect("a row of the table")
 }
 
-const PREFLIGHT: &str = r#"missing | cell-record | measures | 0 | no judged line
+const PREFLIGHT: &str = r#"missing | cell-record | measures | 0 | that its phases do not give: 0
 missing | cell-record | measures | "8" | no whole number as the member measures
 missing | cell-record | generator | "9" for 249999 | no whole number as the member share_ppm
 missing | cell-record | cycle | "3" | as the member cycle
@@ -575,7 +575,9 @@ missing | cell-record | shape | "g for "4 | no SHA-256 as the member sha256
 missing | cell-record | compare | 7 | another form of clock, compare
 missing | cell-record | journal | ["closed"] | another form of clock, compare
 missing | cell-record | phases | "five" | as the member phases
-unlike | cell-record | phases | ["load","steady","saturation"] | reads phases ["load", "steady", "saturation"] and not ["load"
+missing | cell-record | phases | ["load","steady","saturation"] | that its phases do not give: 8
+unlike | cell-record | phases | ["load","steady"] | reads phases ["load", "steady"] and not ["load"
+unlike | cell-record | phases | ["steady","load","saturation"] | reads phases ["steady", "load", "saturation"] and not ["load"
 unlike | cell-record | phases | [] | reads phases [] and not ["load"
 missing | cell-identity | namespace | "nvme 2n1" | no name of letters and digits
 missing | cell-identity | namespace | "" | no name of letters and digits
@@ -796,6 +798,94 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
             case.units[1].record.retain(|(name, _)| *name != key);
         });
     }
+}
+
+fn short(unit: &mut Unit) {
+    let restart = "{\"phase\":\"restart\"";
+    let ahead = unit.samples.split_once(restart).expect("a restart").0;
+    unit.samples = ahead.to_owned();
+    let three = "[\"load\",\"steady\",\"saturation\"]";
+    set(&mut unit.record, "phases", three);
+    set(&mut unit.record, "measures", "0");
+}
+
+#[test]
+fn runs_that_ended_behind_their_saturation_give_the_figures_of_whole_ones_and_no_later_phase() {
+    let mut whole = Case::new();
+    whole.write();
+    let (code, lines, _, _) = whole.run();
+    assert_eq!((code, lines.lines().count()), (Some(0), 20));
+    let mut case = Case::new();
+    case.units.iter_mut().for_each(short);
+    case.write();
+    let (code, out, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(out, lines);
+    let text = |text: &str| Value::Text(text.to_owned());
+    let phases = ["load", "steady", "saturation"].map(text);
+    assert_eq!(*at(&record, "run_phases"), Value::Array(phases.into()));
+    let none = "rows count for no measure";
+    let notes = [
+        format!("phase load: 0 refused and 0 error {none}"),
+        format!("phase steady: 1 refused and 0 error {none}"),
+        format!("phase saturation: 1 refused and 0 error {none}"),
+    ];
+    let notes = notes.map(Value::Text);
+    assert_eq!(*at(&record, "owners.1.notes"), Value::Array(notes.into()));
+    assert_eq!(*at(&record, "owners.1.measures"), Value::Array(Vec::new()));
+}
+
+#[test]
+fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
+    refused("unlike", SECOND, "vol0a1 in phases", |case| {
+        short(&mut case.units[1]);
+    });
+    let three = "it holds other phases than its record";
+    for (reason, from, to) in [
+        ("1 of the gets of phase steady", "\"hit\"", "\"mismatched\""),
+        ("of the tape", "\"get\",4,", "\"get\",5,"),
+        ("phase load holds a fill", "\"acked\"", "\"refused\""),
+        (
+            "phase saturation ends",
+            "\"end_us\":9100357",
+            "\"end_us\":9100358",
+        ),
+        (
+            "workload_sha256",
+            "\"workload_sha256\":\"",
+            "\"workload_sha256\":\"0",
+        ),
+    ] {
+        refused("judge", SECOND, reason, |case| {
+            case.units.iter_mut().for_each(short);
+            let samples = changed(&case.units[1].samples, from, to);
+            case.units[1].samples = match reason {
+                "workload_sha256" => {
+                    let (ahead, behind) = samples.split_once("\",\"run\"").expect("a digest");
+                    format!("{}\",\"run\"{behind}", &ahead[..ahead.len() - 1])
+                }
+                _ => samples,
+            };
+        });
+    }
+    refused("judge", SECOND, three, |case| {
+        case.units.iter_mut().for_each(short);
+        case.units[1].samples = shifted(&samples("ebs"), 357);
+    });
+    refused("judge", SECOND, three, |case| {
+        case.units.iter_mut().for_each(short);
+        let samples = &case.units[1].samples;
+        let ahead = samples
+            .split_once("{\"phase\":\"saturation\"")
+            .expect("a phase")
+            .0;
+        case.units[1].samples = ahead.to_owned();
+    });
+    refused("judge", SECOND, "lacks the phase restart", |case| {
+        short(&mut case.units[1]);
+        set(&mut case.units[1].record, "phases", FIVE);
+        set(&mut case.units[1].record, "measures", "8");
+    });
 }
 
 #[test]

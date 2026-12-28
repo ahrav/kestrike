@@ -45,13 +45,14 @@ of saturation alone, 1 to 1000000 and 250000 where unset.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N (no unit); a directory, file or member that is absent, not
                  read, a link or of no known form; an exit other than 0, which is read ahead of the kind,
-                 the generator and the samples; an exit of 0 beside a failure or with no judged line
+                 the generator and the samples; an exit of 0 beside a failure or, for five phases, with
+                 no judged line
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
-  unlike         a form other than 1; another kind, workload digest or drive span than FILE's; other phases
-                 than a whole run's five; units that differ in class, seed, tools digest, shape, clock,
-                 compare or journal
+  unlike         a form other than 1; another kind, workload digest or drive span than FILE's; phases other
+                 than the five or the first three; or units that differ in phases, class, seed, tools
+                 digest, shape, clock, compare or journal
   generator      a null generator, one whose share its members do not give, one of another saturation
                  than the samples', or a share at or above PPM
   judge          a samples file of another digest, run or seed than its record's; one that the reader, the
