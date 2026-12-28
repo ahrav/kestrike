@@ -59,13 +59,14 @@
 //! bring-up, an input that is refused fails the case as the module's other client cases fail theirs,
 //! with no port to stop.
 //!
-//! The handler stands for the load alone. A `SIGTERM` that arrives behind the load's end, a second one
-//! among them, meets the action the process started with, by default its end; a `SIGKILL` ends it at any
-//! point, and so does an end the handler cannot serve. Such an end is a kill of a process that holds a
-//! card's queues: the card can go on writing into memory that was the process's and can send such memory
-//! to the other host. So `fill` runs on a host that carries no other measured owner, no other job and no
-//! process whose memory matters, and no counted run is taken on that host behind such an end ahead of a
-//! boot.
+//! The handler stands from the case's start to the load's end: a `SIGTERM` during the bring-up or the
+//! opening of the session ends the load ahead of its first PUT, behind the same close and stop. A
+//! `SIGTERM` that arrives behind the load's end, a second one among them, meets the action the process
+//! started with, by default its end; a `SIGKILL` ends it at any point, and so does an end the handler
+//! cannot serve. Such an end is a kill of a process that holds a card's queues: the card can go on
+//! writing into memory that was the process's and can send such memory to the other host. So `fill` runs
+//! on a host that carries no other measured owner, no other job and no process whose memory matters, and
+//! no counted run is taken on that host behind such an end ahead of a boot.
 //!
 //! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
 //! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
@@ -729,16 +730,25 @@ fn carried_client<'m, D: Datagrams<'m>>(
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS and the KESTRIKE_EXERCISE_* values of the module's text"]
 fn fill() {
+    // The handler stands from here to the load's end, so a `SIGTERM` during the bring-up or the opening of
+    // the session ends the load ahead of its first PUT; behind the load the signal's earlier action is back.
+    let handler = Serving::installed_on(libc::SIGTERM).expect("SIGTERM accepts the handler");
     let load = stated();
     let (mappings, lock) = mappings();
     eprintln!("fill: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
     served_alone(&mappings, lock, (CLIENT_PORT, &owner), move |dataplane| {
-        fill_the_keys(dataplane, &load)
+        fill_the_keys(dataplane, &load, handler)
     });
 }
 
-fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, load: &Load) -> EnaPort<'e> {
+/// The body of `fill` over the bound port, with the case's `handler` of `SIGTERM`, which it drops behind
+/// the load, or ahead of the port's stop where no session opened.
+fn fill_the_keys<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    load: &Load,
+    handler: Serving,
+) -> EnaPort<'e> {
     let Dataplane {
         transport: burst,
         view,
@@ -749,8 +759,6 @@ fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, load: &Load) ->
     let releases = Releases::new(4, &mut budget).unwrap();
     let sources = super::super::memory::sources(arena, SOURCES, &mut budget).unwrap();
     let mut pump = Wall::new();
-    // The handler stands for the load alone: behind the load's end the signal's earlier action is back.
-    let handler = Serving::installed_on(libc::SIGTERM).expect("SIGTERM accepts the handler");
     let mut stopped = None;
     let mut stop = |burst: Burst<'_, EnaPort<'e>>| {
         let port = stopped.insert(burst.into_port());
@@ -771,6 +779,7 @@ fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, load: &Load) ->
         }
         // No session opened: the transport comes back, and the port is stopped as at a load's end.
         Err(burst) => {
+            drop(handler);
             let unopened = Err("fill: no session opened".to_owned());
             closed(&unopened, Serving::asked(), stop(*burst))
         }
