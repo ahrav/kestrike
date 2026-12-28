@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 90 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1385,16 +1385,16 @@ one page together: step F1 reads every shard of the zone.
     or without one. The loop counts the wait of an end on each such refusal whose age stays inside the silent window,
     also on a report whose spacing it did not measure or that came later than the spacing it admits, and such a report
     sends no end: the guide linked above names those spacings. One host is excepted from the fence's end, the next
-    standby on its way in: the census names it for the shard in the named standby's stead, the loop attached it, and
-    the shard record does not name it yet. The fence keeps that host's attach while the owner's host reads `Live` and
-    the named standby has yielded the slot, which it has where its refusal carries no age inside the silent window or
-    the volume's listing omits its instance (`fence_ends` in `crates/kestrike/src/failover/zone_loop/plan.rs`, which
-    the plan and the end's own check both ask). The shard's row then reads
+    standby on its way in: the census names it for the shard in the named standby's stead, the volume record holds
+    its attach, requested or not, and the shard record does not name it yet. The fence keeps that host's attach on
+    every survey whose whole listing of the volume omits the named standby's instance, and on a survey that reads
+    the owner's host `Live` and holds no refusal of the standby with an age inside the silent window (`fence_ends` in `crates/kestrike/src/failover/zone_loop/plan.rs`, which
+    the plan and the end's own check both ask). Beside an owner whose host reads `Live` the shard's row then reads
     `Enrolling` with that host; detach nothing of it, since its enrollment, once it completes, ends this reading.
     Where the owner's host reads lost or unknown, no step designates that host: the row reads `OwnerUnknown`,
     `Enrolling` with the named standby where the volume's listing omits that standby's instance, or `NoCandidate` with
-    `MoveBound` at the shard's move bound. The fence then ends the host's attach with the others, on a refusal of a fresh age while the owner's entry reads live and on the refusal
-    alone behind the owner's ended entry, so the named standby's takeover follows. The
+    `MoveBound` at the shard's move bound. While a whole listing omits the standby's instance the fence keeps the host's attach there too: the standby's attach request is the way on. Once a whole listing shows the standby's instance, the host's attach is eligible for the fence's end with the others, on a refusal of a fresh age while the owner's entry reads live and on the refusal
+    alone behind the owner's ended entry; an unread listing, a volume that reads impaired or an owner that serves anew stops that end. The
     causes that follow are read under a nomination. One of these holds the end: the listing shows the host's instance
     and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory
     row names another host's instance, listed or not; the named standby does not read `Live`, since its last report is

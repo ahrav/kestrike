@@ -1000,9 +1000,9 @@ pub(crate) fn fence_ends(
     let spared = || {
         let owner = |seen: &HostView| seen.entry.host == record.owner;
         let live = |seen: &HostView| owner(seen) && seen.verdict == HostEvidence::Live;
-        let holds = nominated(bounds, view, records, record.owner, elapsed_us)
-            && omits(zone, record, view.entry.host) != Some(true);
-        zone.hosts.iter().any(live) && !holds
+        omits(zone, record, view.entry.host) == Some(true)
+            || zone.hosts.iter().any(live)
+                && !nominated(bounds, view, records, record.owner, elapsed_us)
     };
     nominated(bounds, view, records, host, elapsed_us)
         && !(displaced(zone, records, slot, silent) == Some(host) && spared())
@@ -1823,8 +1823,7 @@ impl<'a> Zone<'a> {
         }
         let named = record.standby == Some(host) && records.active.enrolled(host).is_some();
         // LISTED-STANDBY: beside a live owner, the slot's clock fails an enrolled named standby that a whole
-        // listing omits. Behind a lost owner, and while its report holds the entry of a takeover that waits
-        // for its fence, that standby keeps its attach requests and the fence.
+        // listing omits.
         let taking = self.taking.contains(&record.shard);
         let failed_us = self.slots.failed_us(record.shard, host).unwrap_or(0);
         let since_us = self.now_us.saturating_sub(failed_us);

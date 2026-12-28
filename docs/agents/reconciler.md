@@ -986,10 +986,10 @@ not counted, so neither figure is a deadline for the write.
 Behind the owner's ended entry the end of another displaced host needs the
 standby's refusal alone, with an age or without one, in a report that names
 its host the standby and whose gap the loop measured. One host is excepted:
-the host that the census names in the standby's stead keeps its attach on a
-survey that reads the owner's host `Live` and on which the standby has
-yielded the slot, by a refusal with no age inside the silent window or by a
-whole listing of the volume that omits its instance (`fence_ends` in
+the host that the census names in the standby's stead keeps its attach on
+every survey whose whole listing of the volume omits the standby's instance,
+and on a survey that reads the owner's host `Live` and holds no refusal of
+the standby with an age inside the silent window (`fence_ends` in
 `crates/kestrike/src/failover/zone_loop/plan.rs`). An agent of a build
 that seals the age always leaves that bound alone on an owner's end: an owner
 that is heard again can then be ended until the counted age passes the silent
