@@ -73,11 +73,15 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// campaign's own `campaign` member holds, and a campaign it judges under the records' policy has
 /// every block's order seeded with that id. Where the campaign's policy pin names a version above
 /// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
-/// the field and the projected stratum of the cell key its `target` names, where that key passes the
-/// test [`cited`] applies to those three words of a cited cell's key. For such a campaign [`cited`]
-/// also resolves the target only where the cited receipt's entry for the cell holds one of the four
-/// evidence kinds and the key names the receipt's campaign as a nonempty text; those three words
-/// are all that the id takes from the target. The pin decides the id's form, whatever policy
+/// the field and the projected stratum of the cell key its `target` names, where that key names a
+/// term: the test [`cited`] applies to the form of those three words of a cited cell's key. Those
+/// three words are all that the id takes from the target, and the id takes them whether or not the
+/// target resolves. For such a campaign [`cited`] resolves the target on further conditions, which
+/// give the id nothing: the cited receipt's entry for the cell holds one of the four evidence
+/// kinds, the key names the receipt's campaign as a nonempty text, and the frame of `records`
+/// measures the key's field under the key's class, by `comparison.row_classes` and by the rule
+/// that no warm-only field is cited under the cold class. The pin decides the id's form, whatever
+/// policy
 /// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
 /// which strata are phases can change it. A pin whose version differs from the one the policy record
 /// at the campaign's commit states is a reason of the receipt, and so is a pin above
@@ -703,7 +707,9 @@ fn report_with(
                 }
             };
             if revision_contrast {
-                let (target, problem) = match cited(get("target"), targeted)? {
+                let row_classes = index(definition, "comparison", "row_classes")?;
+                let (target, problem) = match cited(get("target"), targeted.then_some(row_classes))?
+                {
                     Ok(target) => (Value::Object(target), None),
                     Err(problem) => (Value::Null, Some(problem)),
                 };

@@ -17,7 +17,7 @@ use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::comparison_support::{
     AA_DERIVED, BASE, Comparison, DRIFT_DERIVED, HORIZON, IDLE, PATCH, TARGET, WARM,
     assert_withheld, cited_receipt, entry, parsed as literal, passing_gate, run_report,
-    scored_campaign,
+    scored_campaign, words_of,
 };
 use crate::measurement_frame::report_support::{
     Seams, at, at_mut, held, manifest, supported, word,
@@ -1541,6 +1541,14 @@ fn no_judged_entry(cell: &str) -> String {
     format!("the target receipt holds no judged entry for cell {cell}")
 }
 
+/// A revision contrast of `records` built to cite `cell`, over the regressing blocks of
+/// [`Comparison::full`] on [`WARM`].
+fn citing(records: &Records, cell: &str) -> Comparison {
+    let mut campaign = Comparison::with(records, "revision", BASE, PATCH, Some(cell));
+    campaign.full(&number(regressing), WARM);
+    campaign
+}
+
 /// Under a policy pin above [`LAST_TARGETLESS`], a target whose key and receipt pass the other
 /// checks resolves on an entry that holds a listed verdict and a listed evidence kind, and on no
 /// other entry of the same receipt.
@@ -1565,7 +1573,9 @@ fn no_judged_entry(cell: &str) -> String {
 /// `unrun` does not. That rejects a test of the entry's whole member set, a kind test that takes
 /// any text, a kind test that replaces the verdict's and a test that takes `inconclusive` alone.
 /// Under the first two keys, an entry of a listed verdict and kind resolves as well, which rejects
-/// a test of the key's field or of the key's kind against the frame that stands beside the entry's.
+/// a test of the key's field against the frame's fields and stages, or of the key's kind against
+/// the kinds its term admits, that stands beside the entry's. These rows exercise the tests of the
+/// entry's verdict and kind.
 #[test]
 fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     let (records, log) = scored(None, &[&warm_idle()]);
@@ -1609,11 +1619,6 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
         json::line(at(at(&cited_receipt(), "cells"), &TARGET)),
         "the support's judged entry is the one a report writes"
     );
-    let citing = |cell: &str| {
-        let mut campaign = Comparison::with(&records, "revision", BASE, PATCH, Some(cell));
-        campaign.full(&number(regressing), WARM);
-        campaign
-    };
     let outcome = |campaign: &mut Comparison, cited: &Value, cell: &str| {
         campaign.cite(Some(cited));
         target_mut(campaign).insert("cell", word(cell));
@@ -1637,7 +1642,10 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     for (field, kind, resolves) in pairs {
         let cell = key_of(field, kind);
         let name = format!("the report's entry for {field} with {kind} evidence");
-        found.push((name.clone(), outcome(&mut citing(&cell), &held, &cell)));
+        found.push((
+            name.clone(),
+            outcome(&mut citing(&records, &cell), &held, &cell),
+        ));
         expected.push((name, outcome_of(&cell, resolves)));
     }
     let judged = r#"{"evidence": "hardware", "verdict": "inconclusive"}"#;
@@ -1646,11 +1654,14 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
         let mut copy = held.clone();
         object(at_mut(&mut copy, "cells")).insert(cell.as_str(), literal(judged));
         let name = format!("{judged} under the key of {field} with {kind} evidence");
-        found.push((name.clone(), outcome(&mut citing(&cell), &copy, &cell)));
+        found.push((
+            name.clone(),
+            outcome(&mut citing(&records, &cell), &copy, &cell),
+        ));
         expected.push((name, outcome_of(&cell, true)));
     }
     let cell = key_of("rto", "hardware");
-    let mut campaign = citing(&cell);
+    let mut campaign = citing(&records, &cell);
     let entries = [
         (r#"{"evidence": "model", "verdict": "inconclusive"}"#, true),
         (
@@ -1672,6 +1683,153 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
         expected.push((entry.to_owned(), outcome_of(&cell, resolves)));
     }
     assert_eq!(found, expected);
+}
+
+/// `ticket_citing` cites `cell` of `receipt` in `campaign`, reports the campaign under `records`
+/// and `log` and returns what its ticket holds: whether the target is the citation of `cell`, with
+/// `None` for a null target, then the bound verdict and the reasons. It requires the `rto` member of
+/// the campaign's blocks to regress and the receipt to hold no reason on the campaign's id, and
+/// names `row` where either fails.
+fn ticket_citing(
+    campaign: &mut Comparison,
+    receipt: &Value,
+    cell: &str,
+    (records, log): (&Records, &Value),
+    row: &str,
+) -> (Option<bool>, String, Vec<String>) {
+    campaign.cite(Some(receipt));
+    target_mut(campaign).insert("cell", word(cell));
+    let judged = report(campaign, records, log);
+    let ticket = ticket_of(&judged);
+    assert_eq!(
+        string(at(at(ticket, "members"), "warm-takeover/idle/rto")),
+        "UNACCEPTABLE_REGRESSION",
+        "{row}: the rto member of the blocks"
+    );
+    assert_eq!(
+        id_reasons(&judged),
+        Vec::<String>::new(),
+        "{row}: the reasons on the campaign's id"
+    );
+    let target = match at(ticket, "target") {
+        Value::Null => None,
+        target => Some(string(at(target, "cell")) == cell),
+    };
+    (target, string(at(ticket, "verdict")), reasons_of(ticket))
+}
+
+/// Under a policy pin above [`LAST_TARGETLESS`], a target whose key, entry and campaign pass the
+/// other checks resolves only where the citing frame measures the key's field under the key's
+/// class.
+///
+/// One report writes the cells, each with hardware evidence at the stratum `recovery`, and every
+/// entry holds the kind `hardware` and the verdict `inconclusive`. A campaign built for each key
+/// over regressing blocks then cites that key in the whole receipt. The rows exercise the frame's
+/// `comparison.row_classes` for the field it lists under each class and for a field and a stage it
+/// does not list, and the warm-only fields under the cold class. A refused target is null: the
+/// ticket is undecided and names the key as no cell identity. A resolved target is the citation of
+/// the key the campaign named, and the ticket reads the regression of the blocks.
+///
+/// Each refused key is cited twice more. In a copy of the receipt that names another campaign the
+/// ticket reads the sentence of the campaign's comparison and not the identity's, so the class's
+/// test stands behind that comparison. Under records whose policy states version 6, a fresh
+/// campaign resolves the same key in the original receipt, so the test belongs to a later pin.
+#[test]
+fn a_target_resolves_under_a_class_the_frame_measures_its_field_with_alone() {
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut judged = Comparison::new(&records);
+    // The field or stage, the class, and whether a target under a pin above 6 resolves there.
+    let rows = [
+        ("cold_refill", "warm-takeover", false),
+        ("cold_refill", "same-host-restart", false),
+        ("cold_refill", "volume-loss-control", true),
+        ("rto", "volume-loss-control", true),
+        ("detection", "warm-takeover", true),
+        ("retained_hit_recovery", "volume-loss-control", false),
+        ("held_capacity", "volume-loss-control", false),
+    ];
+    for (field, class, _) in rows {
+        let placed = [("class", word(class)), ("stratum", word("recovery"))];
+        judged.cell(field, "hardware", "h1", None, &placed);
+    }
+    let held = report(&mut judged, &records, &log);
+    let cells = members(at(&held, "cells"));
+    assert_eq!(cells.len(), rows.len(), "each cell has an entry of its own");
+    let mut keys = HashMap::new();
+    for (key, entry) in cells.iter() {
+        let key = key.to_string();
+        assert_eq!(
+            (at(entry, "evidence"), at(entry, "verdict")),
+            (&word("hardware"), &word("inconclusive")),
+            "{key}"
+        );
+        let [class, field, stratum] = words_of(&key).map(|part| part.to_string());
+        keys.insert((class, field, stratum), key);
+    }
+    assert_eq!(keys.len(), rows.len(), "each key names a term of its own");
+    let version = |campaign: &Comparison| at(at(&campaign.value, "policy"), "version").clone();
+    let whole = |version: u64| Value::Integer(Integer::from(version));
+    let sixth = |policy: &mut Value| {
+        object(policy).insert("version", whole(6));
+    };
+    let (six, six_log) = scored(Some(&sixth), &[&warm_idle()]);
+    let other = format!("measure-{}", "1".repeat(16));
+    let (mut found, mut expected, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+    for (field, class, resolves) in rows {
+        let row = format!("{field} under {class}");
+        let triple = (class.to_owned(), field.to_owned(), "recovery".to_owned());
+        let cell = keys
+            .get(&triple)
+            .unwrap_or_else(|| panic!("{row}: the report wrote no such key"))
+            .clone();
+        let unnamed = format!("the target cell {cell} is no cell identity");
+        let mut campaign = citing(&records, &cell);
+        assert_eq!(version(&campaign), whole(7), "{row}: the campaign's pin");
+        let (target, verdict, reasons) =
+            ticket_citing(&mut campaign, &held, &cell, (&records, &log), &row);
+        found.push((row.clone(), target, verdict, reasons.contains(&unnamed)));
+        expected.push(if resolves {
+            let verdict = "UNACCEPTABLE_REGRESSION".to_owned();
+            (row, Some(true), verdict, false)
+        } else {
+            refused.push((row.clone(), cell, unnamed, campaign));
+            (row, None, "INCONCLUSIVE".to_owned(), true)
+        });
+    }
+    assert_eq!(found, expected);
+    for (row, cell, unnamed, mut campaign) in refused {
+        let arm = format!("{row}, in a receipt of another campaign");
+        let own = string(
+            identity_values(&Text::from(cell.as_str()))
+                .get("campaign")
+                .expect("a cell key holds every identity value"),
+        );
+        let mismatch = format!("the target cell names campaign {own}, not the receipt's {other}");
+        let mut copy = held.clone();
+        object(&mut copy).insert("campaign", word(&other));
+        let (target, verdict, reasons) =
+            ticket_citing(&mut campaign, &copy, &cell, (&records, &log), &arm);
+        assert_eq!(
+            (
+                target,
+                verdict.as_str(),
+                reasons.contains(&mismatch),
+                reasons.contains(&unnamed)
+            ),
+            (None, "INCONCLUSIVE", true, false),
+            "{arm}"
+        );
+        let arm = format!("{row}, cited under a pin of 6");
+        let mut earlier = citing(&six, &cell);
+        assert_eq!(version(&earlier), whole(6), "{arm}: the campaign's pin");
+        let (target, verdict, reasons) =
+            ticket_citing(&mut earlier, &held, &cell, (&six, &six_log), &arm);
+        assert_eq!(
+            (target, verdict.as_str(), reasons.contains(&unnamed)),
+            (Some(true), "UNACCEPTABLE_REGRESSION", false),
+            "{arm}"
+        );
+    }
 }
 
 fn cited_target(cls: &str, field: &str, stratum: &str) -> Value {
@@ -2164,7 +2322,8 @@ fn policy_at(version: u64) -> (Records, Value) {
     build(None, None, Some(&edit), true)
 }
 
-/// The id takes the target, and a citation its two further conditions, under every policy pin above
+/// The id takes the target, and a citation the conditions on the entry's kind and on the key's
+/// campaign, under every policy pin above
 /// [`LAST_TARGETLESS`] and under none at or below it. A campaign whose own pin is 5 derives the
 /// seven-part id though it cites a target, and one whose own pin is 8 the ten-part id: each is
 /// judged under its own records, resolves its target and holds no reason on its id. That rejects a
