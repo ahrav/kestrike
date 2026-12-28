@@ -242,14 +242,19 @@ pub unsafe trait Native {
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
 
     /// `spdk_nvme_qpair_reap_completions`, which the crate's tenth native patch adds: the completion poll of
-    /// [`process_completions`](Self::process_completions) with no ring of the submission doorbell. Each entry
-    /// written since the last ring stays unrung, one that the poll itself writes for a retry among them, until
-    /// the next `process_completions`.
+    /// [`process_completions`](Self::process_completions) that releases no submission on an I/O queue pair made
+    /// with delayed submission, live through the call and polled by one thread, whose callbacks neither free
+    /// the pair nor poll it again. It writes the completion queue's head doorbell as any poll does and no
+    /// submission doorbell: each entry written since the last ring stays unrung until the next
+    /// `process_completions`, one that the poll itself writes again for a completion the library retries among
+    /// them. Every connect of the shipped driver sets the transport's retry count to 0, so the library writes no
+    /// command again on a controller the product connects.
     ///
     /// # Safety
     ///
-    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`, and no completion callback
-    /// the poll runs frees `qpair`.
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`. `qpair` stays live through
+    /// the call and is polled by this thread alone, and no completion callback the poll runs frees `qpair` or
+    /// polls it again.
     unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
 
     /// `spdk_nvme_ctrlr_is_failed`.

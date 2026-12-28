@@ -929,7 +929,7 @@ fn an_nvme_archive_that_defines_no_reaping_poll_is_refused_by_its_patch_and_pref
     let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_qpair_reap_completions, so the \
                  install under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0010-nvme-reap-completions-with-no-submission-doorbell.patch \
-                 and each completion poll it holds rings the submission doorbell; rebuild it with \
+                 and the completion poll that leaves delayed submissions unrung; rebuild it with \
                  crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
                  prefix";
     let unpatched = qpair("spdk_nvme_qpair_process_completions T 1ae0 1b8\n");

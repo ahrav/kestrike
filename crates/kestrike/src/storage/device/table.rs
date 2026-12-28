@@ -662,7 +662,8 @@ pub(crate) fn check_reserve(
     Ok(())
 }
 
-/// The body of [`CommandTable::poll`] and [`CommandTable::poll_arrived`], which differ in the driver's pick alone.
+/// The body of [`CommandTable::poll`] and [`CommandTable::poll_arrived`], which differ in the driver's pick and
+/// in their result: the report for the first, and the report with the pick's count for the second.
 ///
 /// `$pick` names the pick of [`Disk`] the poll makes. `$none` stands for that pick's answer where the poll makes no
 /// pick: where the table's admission no longer reaches the driver, so the poll hands over the stopped table's
@@ -670,9 +671,9 @@ pub(crate) fn check_reserve(
 /// is 0. `$answer` is the poll's result, an expression over the report, bound to `$report`, and the pick's answer,
 /// bound to `$taken`.
 ///
-/// The body is a macro and no function generic over the pick: the ordinary poll then compiles to the instructions
-/// it had before the second poll existed. Behind a generic helper its callers inline differently, in functions
-/// that no line of the change touches.
+/// The body is a macro and no function generic over the pick, so the ordinary poll's source expands to the
+/// statements it held as a function of its own. Whether a build then gives the ordinary poll the same
+/// instructions is a property of that build, which a compare of two builds shows for those two alone.
 macro_rules! poll_through {
     ($table:ident, $out:ident, $pick:ident, $none:expr, |$report:ident, $taken:ident| $answer:expr) => {{
         if !custody::reaches_driver($table.admission) {

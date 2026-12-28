@@ -2919,7 +2919,8 @@ impl<N: Native> SpdkDisk<'_, N> {
 }
 
 /// The body of the driver's two picks, [`Disk::pick_completions`] and [`Disk::pick_arrived`], which differ in
-/// their native completion poll of an I/O qpair alone.
+/// their native completion poll of an I/O qpair and in their result: nothing for the first, and for the second
+/// the sum of the counts its polls returned.
 ///
 /// The pick submits the reads the driver holds and delivers certified terminals. Where commands then await
 /// terminals, it goes once through the queue pairs, from the pair whose turn it is: for each pair with a command
@@ -2929,10 +2930,9 @@ impl<N: Native> SpdkDisk<'_, N> {
 /// makes no poll, and `$answer` its result behind each poll, an expression over the result ahead of that poll,
 /// bound to `$taken`, and the poll's own result, bound to `$rc`.
 ///
-/// The body is a macro and no function generic over the poll. In a release build that holds the ordinary pick
-/// alone, it compiles to the instructions it had before the second pick existed. In one that holds both picks
-/// the compiler keeps `submit_held`, which both call, as a function of its own, and the ordinary pick calls it
-/// where it held that function's body inline.
+/// The body is a macro and no function generic over the poll, so the ordinary pick's source expands to the
+/// statements it held as a function of its own. Whether a build then gives the ordinary pick the same
+/// instructions is a property of that build, which a compare of two builds shows for those two alone.
 macro_rules! pick_through {
     ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$taken:ident, $rc:ident| $answer:expr) => {{
         $disk.drained = false;
@@ -3013,7 +3013,7 @@ macro_rules! pick_through {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
-// I13: `pick_arrived` is the same pick over the library's reaping poll, which writes no submission doorbell, so it reports under the rules above and leaves each entry a submit or a retry wrote unrung until the next `pick_completions`.
+// I13: `pick_arrived` is the same pick over the library's reaping poll, which writes no submission doorbell of the driver's queue pairs, each made with delayed submission, so it reports under the rules above and leaves each entry a submit wrote unrung until the next `pick_completions`. An entry the library wrote again for a completion it retried would stay unrung as well; the connect sets the transport's retry count to 0, so the library writes none.
 unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -3217,13 +3217,18 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         pick_through!(self, sink, process_completions, (), |taken, rc| ())
     }
 
-    /// The driver's pick (`pick_through`) over `spdk_nvme_qpair_reap_completions`, which reaps and rings
-    /// nothing: an entry a submit wrote since the last `pick_completions` stays unrung, and so does one the
-    /// library writes inside the poll for a completion it retries (I13). On a device of kind `nvme` it sends the
-    /// reads the driver held to their pair, as the ordinary pick does, and rings none of them. Certification, the
-    /// failure flag, a staged controller event and `drained` are the ordinary pick's. The count is the sum of its
-    /// polls' own, so polls of retries alone count them and deliver nothing; a pick that made no poll counts 0,
-    /// and a poll that returned an error adds 0.
+    /// The driver's pick (`pick_through`) over `spdk_nvme_qpair_reap_completions`, which releases no submission
+    /// on the driver's I/O queue pairs: each is made with delayed submission, stays live until the driver's
+    /// proven stop and is polled by this thread alone, and the driver's callbacks neither free a pair nor poll
+    /// one. The poll writes the completion queue's head doorbell as any poll does and no submission doorbell:
+    /// an entry a submit wrote since the last `pick_completions` stays unrung (I13), and so would one the
+    /// library wrote again inside the poll for a completion it retried. The driver's connect sets the
+    /// transport's retry count to 0 (`connect_locked`), so the library writes no command again on a controller
+    /// this driver connects. On a device of kind `nvme` the pick sends the reads the driver held to their pair,
+    /// as the ordinary pick does, and rings none of them. Certification, the failure flag, a staged controller
+    /// event and `drained` are the ordinary pick's. The count is the sum of the counts its polls returned, the
+    /// entries they took from the completion queues: a pick that made no poll counts 0, a poll that returned an
+    /// error adds 0, and a terminal that an earlier pick took and this one delivers adds nothing.
     fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
         pick_through!(self, sink, reap_completions, 0, |taken, rc| taken
             + usize::try_from(rc).unwrap_or(0))

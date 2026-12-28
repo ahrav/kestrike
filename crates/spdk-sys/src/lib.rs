@@ -332,15 +332,24 @@ pub use bindings::*;
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
-    /// `spdk_nvme_qpair_process_completions` with no ring of the submission doorbell: the poll reaps the
-    /// completion queue and runs the callbacks, and a queue pair made with `delay_cmd_submit` keeps every entry
-    /// written since the last ring unrung, one the poll writes for a retry among them, until the next call of
-    /// `spdk_nvme_qpair_process_completions`.
+    /// The completion poll of `spdk_nvme_qpair_process_completions` that releases no submission on an I/O queue
+    /// pair made with delayed submission (`delay_cmd_submit`), live through the call and polled by one thread,
+    /// whose callbacks neither free the pair nor poll it again. The poll reaps the completion queue, runs the
+    /// callbacks and writes the completion queue's head doorbell as any poll does, and it writes no submission
+    /// doorbell: every entry written since the last ring stays unrung until the next call of
+    /// `spdk_nvme_qpair_process_completions`, one the poll writes again for a completion the library retries
+    /// among them. The library retries under a controller's `transport_retry_count`, and every connect of the
+    /// shipped driver sets that count to 0, so on a controller the product connects no poll writes a command
+    /// again. On a queue pair made without delayed submission each submit rings its own entry, a retry's
+    /// inside this call among them, and the call does what `spdk_nvme_qpair_process_completions` does.
     ///
     /// # Safety
     ///
-    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`, and no completion callback
-    /// the poll runs frees `qpair`: the call writes the queue pair behind its poll.
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`. `qpair` stays live through
+    /// the call and is polled by one thread, and no completion callback the poll runs frees `qpair` or polls it
+    /// again: the call sets a bit on the queue pair ahead of its poll and clears it behind, a write to freed
+    /// memory where a callback freed the pair, and a call inside a callback clears the bit of the call around
+    /// it.
     pub fn spdk_nvme_qpair_reap_completions(
         qpair: *mut spdk_nvme_qpair,
         max_completions: u32,

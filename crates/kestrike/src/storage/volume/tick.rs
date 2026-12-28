@@ -68,7 +68,7 @@ pub(crate) struct Taken {
     pub(crate) terminals: u32,
     /// Whether the call left a terminal it took unapplied, or a read in the ready set, with arrived bytes to verify or a decided outcome to deliver. A call whose output keeps two spare slots through its last pass leaves neither.
     pub(crate) waiting: bool,
-    /// The completions the call's pick took from the device ([`Disk::pick_arrived`]), of any kind: one that matched no command and one the driver's layer answered with a retry count here and in no terminal. 0 where the device's queue held none or the call made no pick.
+    /// The entries the call's pick took from the device's queue, as [`Disk::pick_arrived`] counts them: an entry that matched no command and one that ended no command, such as one the driver's layer answered by writing its command again, count here and in no terminal. 0 where the call made no pick or the queue held no entry, and a poll of the driver that failed adds nothing. The shipped SPDK driver connects with a transport retry count of 0, so its layer writes no command again.
     pub(crate) reaped: usize,
 }
 
@@ -151,8 +151,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Takes the terminals the device hands over, applies each, verifies what is verifiable of the reads that arrived and delivers the outcomes, and releases no submission.
     ///
-    /// The soak's deadline collection is its one caller: behind a poll at or past a read's deadline it takes what stood ready at the device and judges its reads with no device work begun in between.
-    /// The call makes one pick, of at most `terminal_burst` terminals, through the table's reaping poll ([`CommandTable::poll_arrived`]): the driver's [`pick_arrived`](Disk::pick_arrived) reaps the device's completions and releases no command the driver holds written and not yet released, one that the poll ahead of the call submitted among them. The call applies each terminal it took while the output has two spare slots.
+    /// The soak's deadline collection is its one caller: behind a poll at or past a read's deadline, and behind the close's poll ahead of its cancels, the soak calls it a bounded number of times and then judges its reads, and no call releases a submission. The calls can end at their bound with a completion still posted at the device (`collect_ready` of `crates/kestrike/src/soak/mod.rs`).
+    /// The call makes one pick where its output has two spare slots, of at most `terminal_burst` terminals, through the table's reaping poll ([`CommandTable::poll_arrived`]): the driver's [`pick_arrived`](Disk::pick_arrived) reaps the device's completions and releases no command the driver holds written and not yet released, one that the poll ahead of the call submitted among them. The call applies each terminal it took while the output has two spare slots.
     /// It then serves the reads with a submit quota of zero, pass after pass, until the ready set is empty, the output has fewer than two spare slots, or a pass pushed no event and folded no byte; each earlier pass pushed an event or folded a byte, and both are finite.
     /// It is no bounded tick: one call folds every arrived byte, at the most `read_ops * (1 + read_ahead)` read-response buffers, so the owner's turn does not call it.
     ///

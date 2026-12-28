@@ -1464,19 +1464,29 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// releases a submission: a take's pick reaps the device's completions and leaves each command the driver
     /// holds written and not yet released as it stands, one the poll wrote among them.
     ///
-    /// The taking ends at the first idle take, or once the ledger holds no read, where no verdict is left for a
-    /// take to change. A take is idle where its pick took no completion from the device, of a command or of none,
-    /// it applied no terminal, and it left no completion it took waiting. The takes number at most the command
-    /// slots the table holds occupied behind the poll, attached and abandoned alike, and one: no take submits a
-    /// command, so no slot yields a second terminal.
+    /// The taking has three exits: an idle take, an empty ledger, where no verdict is left for a take to change,
+    /// and the bound. A take is idle where its pick took no entry from the device's queue, of a command or of
+    /// none, it applied no terminal, and it left no completion it took waiting. The takes number at most the
+    /// command slots the table holds occupied behind the poll, attached and abandoned alike, and one. That bound
+    /// counts terminals and no entries of the device's queue. No take submits a command, so no slot yields a
+    /// second terminal: where each take ends a command, as many takes as the table held commands end them all,
+    /// and the one further take leaves room for a single take that ends no command. A take spends one of the
+    /// bound however many entries its pick takes, and a take whose pick takes only entries that end no command
+    /// spends one and ends none: a completion that matches no command, a child of a command that the namespace
+    /// splits, and a completion that the driver's layer answers by writing its command again, which the shipped
+    /// driver's connect rules out with a transport retry count of 0. Two such takes can end the taking at its
+    /// bound while a command's completion stands posted, and a namespace that splits commands at its optimal
+    /// I/O boundary is a sound device that can bring the taking there.
     ///
     /// The judgment reads the clock behind the last take. A read that stands with no verdict and is due at that
     /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command
-    /// waits for a grant or for a command slot, and one whose command the poll wrote, which no take released. The
+    /// waits for a grant or for a command slot, one whose command the poll wrote, which no take released, and
+    /// one whose completion stood posted where the taking ended at its bound; at the close a read that is not
+    /// due is cancelled there with its bytes unchecked, which records no failure. The
     /// soak holds no time of a completion's arrival: a completion the device hands over while the soak takes is
-    /// credited whenever it arrived, and one that first stands ready behind the idle take is not asked for. A
-    /// driver whose reaping pick hands nothing over while a completion waits, as the default of
-    /// [`Disk::pick_arrived`] does, ends the taking as an idle device does.
+    /// credited whenever it arrived, and one that first stands ready behind the last take is not asked for. A
+    /// driver whose reaping pick takes no entry from its device while a completion waits, as the default of
+    /// [`Disk::pick_arrived`] does, leaves each take idle and ends the taking as an idle device does.
     ///
     /// The grants the takes held back follow the judgment, each to a read the ledger still holds and the judgment
     /// did not end Stalled, except where `whole` is set: the close cancels its reads next, and a grant there would
@@ -1895,7 +1905,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
-    /// Before it requests read cancellation, `close` polls, takes what the device hands over until a take is idle, and judges the reads at the clock it reads behind the last take ([`collect_ready`](Self::collect_ready)): a read whose bytes had arrived is compared and not cancelled, a read past its deadline at that reading ends Stalled, and the cancels then go to every read the ledger still holds. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
+    /// Before it requests read cancellation, `close` polls, takes what the device hands over until a take is idle, the ledger holds no read or the takes reach their bound, and judges the reads at the clock it reads behind the last take ([`collect_ready`](Self::collect_ready)): a read whose bytes the poll or a take took is compared and not cancelled, a read past its deadline at that reading ends Stalled, and the cancels then go to every read the ledger still holds, one whose completion stood posted where the taking ended at its bound among them, whose bytes stay unchecked. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.

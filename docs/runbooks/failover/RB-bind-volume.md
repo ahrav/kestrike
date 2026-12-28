@@ -2907,8 +2907,15 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   command and advances no fill, and a take reaps the device's completions through a pick that leaves each
   command written and not yet released to the device as it stands, one the poll wrote among them. A take is
   idle where it takes no completion from the device, applies none and leaves no read it took waiting for its
-  check. The soak makes at most one take more than the commands the volume held behind the poll, the
-  cancelled ones among them, and it judges at the first idle take, or once no read is left to judge. The
+  check. The taking has three exits: an idle take, a ledger with no read left to judge, and a bound. The
+  bound: the soak makes at most one take more than the commands the volume held behind the poll, the
+  cancelled ones among them. A take spends one of that bound however many completions it takes, and a take
+  that takes only completions which end no command spends one and ends none: a completion of no command, one
+  part of a command that the driver's library split at the namespace's optimal I/O boundary, and a completion
+  that the library answers by writing its command again, which it does on no controller the shipped driver
+  connects, since that connect asks for no retry. The bound leaves room for one such take, so two of them can
+  end the taking while a read's completion still stands posted at the device, and a namespace that splits
+  commands at its optimal I/O boundary is a sound device that can bring a run there. The
   judgment reads the clock behind the last take: a read that then has no verdict and has reached its 30
   seconds fails the run `Stalled`. A record that takes two commands ends `Stalled` there where its second
   command still waited for the soak to give it, and so do a read that waited for a free command and a read
@@ -2916,9 +2923,12 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   ahead of its cancels, a read of the workload that is still out as a read of the read-back. The receipt
   witnesses a verdict by the end of the deadline collection and no time of arrival: the soak holds no time at
   which a completion arrived, and a completion handed over while it takes is credited though it may have
-  arrived behind the 30 seconds. A driver that hands nothing over while a completion waits ends the taking as
-  an idle device does: the read then fails `Stalled` though it stood ready, or the close cancels it with its
-  bytes unchecked, and the printed lines cannot tell such a read from a real stall. `Stalled` keeps its act
+  arrived behind the 30 seconds. Two things leave at the device a completion that stood posted while the soak
+  took: a taking that ends at its bound, and a driver whose take is idle while a completion waits, one that
+  takes no completion from the device, applies none and leaves none waiting, which ends the taking as an idle
+  device does. The read then fails `Stalled` though its completion stood posted, or the close cancels it with
+  its bytes unchecked, which records no failure, and the printed lines cannot tell such a read from a real
+  stall. `Stalled` keeps its act
   either way: keep the volume, start no run and escalate to `{escalation_owner}`. The patience ends
   the wait for a read that does not come, and the read-back submits no read behind
   it.

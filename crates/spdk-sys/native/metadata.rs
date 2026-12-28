@@ -456,7 +456,7 @@ pub fn check_reap_completions(archive: &Path, prefix: &[u8], symbols: &str) -> R
     let lacking = (
         "spdk_nvme_qpair_reap_completions",
         REAP_PATCH,
-        "each completion poll it holds rings the submission doorbell",
+        "the completion poll that leaves delayed submissions unrung",
     );
     defined(archive, prefix, symbols, lacking)
 }
