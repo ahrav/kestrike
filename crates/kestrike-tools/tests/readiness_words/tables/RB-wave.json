@@ -3086,7 +3086,7 @@
   {"case": "a_committed_command_carries_an_order_and_a_copy_reads_its_first_answer", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "    pub fn floor(&mut self, floor: Order) {"}, {"before": "\n    }\n"}], "in": ["if (self.decided.as_ref()).is_none_or(|held| floor.over(held)) {"]},
   {"case": "a_committed_command_carries_an_order_and_a_copy_reads_its_first_answer", "document": "crates/kestrike/src/failover/zone_loop/deploy.rs", "region": [{"after": "pub fn command("}, {"before": "\n    }\n"}], "in": ["if let Some(order_started_s) = sent.filter(|&sent| sent > phase_started_s) {"]},
   {"case": "a_committed_command_carries_an_order_and_a_copy_reads_its_first_answer", "document": "crates/kestrike/src/failover/zone_loop/deploy.rs", "region": [{"after": "pub fn rebuild_deploy("}, {"before": "\n    }\n"}], "in": ["let bare = !deploy.gate.seeded() && handed.is_empty();", "deploy.gate.floor(Order::of(deploy.first_s, 0));"]},
-  {"case": "a_committed_wave_names_the_budget_of_rows_under_a_hold_and_behind_an_abandon", "document": "docs/runbooks/failover/RB-wave.md", "region": [{"row": "Revision"}], "equals": "197"},
+  {"case": "a_committed_wave_names_the_budget_of_rows_under_a_hold_and_behind_an_abandon", "document": "docs/runbooks/failover/RB-wave.md", "region": [{"row": "Revision"}], "equals": "198"},
   {"case": "a_committed_wave_names_the_budget_of_rows_under_a_hold_and_behind_an_abandon",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "4", "field": "Action"}],
@@ -3328,9 +3328,10 @@
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"after": "### The code at step 1\n"}, {"before": "\n### "}, {"after": "- **Action:** "}, {"before": "\n- **"}, {"flat": true}],
    "in": ["The gate restarts a host and changes no owner file, so a host restarted with its file unchanged ends its start as a fault at the vetting of the volume record.",
-          "A volume record in which a standby's pair states its limits is stored in format 5 and stays in it under every write that keeps the pair, and the gate's comparison refuses a target that reads volume formats 2 to 4 only while a reported build declares writes of format 5 (`rollout::compatible`)."]},
+          "A volume record in which a standby's pair states its limits is stored in format 5 and stays in it under every write that keeps the pair, and the gate's comparison refuses a target that reads volume formats 2 to 4 only while a reported build declares writes of format 5 (`rollout::compatible`).",
+          "A standby that a build of this revision starts on an `ebs` volume states its limits, as it enrolls or in its first view period over a pair that is already enrolled, so the first such standby of a volume moves its record to format 5."]},
   {"case": "a_committed_wave_stops_at_a_stored_volume_record_of_format_5_that_its_target_does_not_read",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"row": "Revision"}],
-   "equals": "197"}
+   "equals": "198"}
 ]}
