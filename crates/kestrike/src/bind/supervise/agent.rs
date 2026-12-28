@@ -16,7 +16,7 @@
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
-//! - LOCAL-ALONE: the agent is given the statuses the shell took from the volume's cell and nothing else: no
+//! - LOCAL-ALONE: the agent is given what the shell took from the volume's cell (COUNT-ONCE) and no more: no
 //!   sync, no heartbeat and no probe message, an untrusted detector clock and the unavailable host sample.
 //!   Its detector bounds are valid constants ([`WATCH`]) that no peer exercises, since an agent with no sync
 //!   tracks no host. So a report of this agent reads its detector 0 of 0, its producer gauge unavailable and
@@ -28,6 +28,11 @@
 //!   both slots of the cell reach the agent in one turn, a status of an incarnation ahead of the final
 //!   status that follows it. The shell is the cell's one taker, and a status reaches the agent by this take
 //!   alone, so the agent's order of incarnations orders every status of the supervised volume.
+//! - COUNT-ONCE: the turn that builds the agent's inputs takes the cell's count of the status frames the
+//!   shell refused for their link version (`StatusCell::take_other_version`) and hands it over. The take
+//!   empties the count, so the agent sums each such frame once, and a report states the sum since its
+//!   writer's boot. A call that returns behind its first take leaves the count in the cell for the next
+//!   turn that builds inputs, and a count handed where no seal is due stands in the next report.
 //! - DUE-TURN: a call of [`Sealer::turn`] gives the agent a turn where its takes gave a status, or where
 //!   the time has come that the agent's last turn named for its next work, a due seal among it
 //!   (`Outputs::deadline` of `host::agent`), or where that turn named no time. Every other call returns
@@ -219,7 +224,7 @@ impl Sealer {
 
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
     /// (TWO-TAKES) and, where they gave a status or the agent has work due (DUE-TURN), the agent's turn over
-    /// what they gave, each count of attempts summed (ATTEMPTS-SINCE-BOOT), and the install of a report the
+    /// what they gave and the cell's count (COUNT-ONCE, ATTEMPTS-SINCE-BOOT), and the install of a report the
     /// turn sealed as the report file of `state`
     /// (LATEST-INSTALLED).
     ///
@@ -244,6 +249,7 @@ impl Sealer {
         let inputs = Inputs {
             statuses: &taken,
             wall_us: wall_us(),
+            other_version_statuses: cell.take_other_version(),
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);

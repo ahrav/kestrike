@@ -3501,6 +3501,63 @@ fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() 
     );
 }
 
+/// A report states the statuses the shell refused for their link version, each once: two children in turn
+/// write frames of another link version around their `Starting` status, two and then one. The report
+/// sealed while the first child waits reads 2 in its host part, the report sealed behind the second child's
+/// frames reads 3, a later seal of the same writer boot reads 3 again, and the cell holds no count behind the
+/// supervision. A turn that handed the agent no count of the cell's would seal 0 throughout, and one that
+/// handed a count it left in the cell would seal more with each turn.
+#[test]
+fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
+    exact_child::run(
+        "bind::supervise::tests::a_report_counts_each_status_the_shell_refused_for_its_link_version_once",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-other-version");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("starting", starting(&stage, incarnation, ended))]
+            };
+            let read = OnceLock::new();
+            let acts = [
+                "f=later,f=starting,f=later,b,w=go,x=3",
+                "t,f=later,f=starting,b,i",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let counts = |count: u64| {
+                    move |report: &HostReport| report.host.other_version_statuses == Some(count)
+                };
+                let first = until("a report of the first child's two refused statuses", || {
+                    sealed(stage).filter(counts(2))
+                });
+                stage.make("go");
+                let second = until("a report of the three refused statuses", || {
+                    sealed(stage).filter(counts(3))
+                });
+                let behind = |report: &HostReport| report.sequence > second.sequence;
+                let later = until("a seal behind that report", || sealed(stage).filter(behind));
+                read.set((first, second, later)).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let starts = stage.starts();
+            let line = |began: &Began| {
+                format!(
+                    "kestrike-owner: supervise: a frame of incarnation {}'s status pipe is refused and \
+                     dropped: Version; the child's later frames of another link version are counted and not \
+                     said\n",
+                    began.incarnation
+                )
+            };
+            assert_eq!(said, [line(&starts[0]), line(&starts[1])].concat());
+            let (first, second, later) = read.into_inner().expect("the reports the script read");
+            assert_eq!(later.host.other_version_statuses, Some(3));
+            assert_eq!(first.writer, second.writer);
+            assert_eq!(second.writer, later.writer);
+            assert_eq!(cell.take_other_version(), 0);
+        },
+    );
+}
+
 /// Foreign bytes left at the report file's name ahead of a supervision change no line of the supervisor's
 /// record and no start: over a state directory whose report file holds bytes of another writer, the shell
 /// says nothing, its record and the labels of its starts are those of a supervision over a directory with
