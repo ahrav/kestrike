@@ -345,7 +345,7 @@ fn negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_fail
 /// A fuzz lane's receipt reads `fuzz.json` and `exit.txt` of the evidence. The doctest step stands
 /// behind the lane's seeds-only `fuzz.json` and behind the removal of a former `exit.txt`, so a
 /// failing doctest run in an evidence directory that an earlier attempt filled leaves neither that
-/// attempt's runs nor its exit status.
+/// attempt's runs nor its output nor its exit status.
 #[test]
 fn a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence() {
     let lane = Lane::new();
@@ -353,6 +353,7 @@ fn a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the
     let earlier = newlines(lane.read("evidence/fuzz.json"));
     assert!(earlier.contains("\"runs\": "), "{earlier}: {first:?}");
     assert!(lane.path("evidence/exit.txt").exists(), "{first:?}");
+    assert!(lane.path("evidence/run.txt").exists(), "{first:?}");
     let (step, _) = campaign(
         &lane,
         Answers {
@@ -374,6 +375,10 @@ fn a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the
     assert!(
         !lane.path("evidence/exit.txt").exists(),
         "the evidence keeps the exit of the earlier attempt: {step:?}"
+    );
+    assert!(
+        !lane.path("evidence/run.txt").exists(),
+        "the evidence keeps the output of the earlier attempt: {step:?}"
     );
 }
 
