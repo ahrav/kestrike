@@ -355,6 +355,13 @@ impl Unit {
             let fills = record.number("fills_in_flight")? > 0;
             record.known("fills_in_flight", "count above 0", fills)?;
         }
+        let pool = record.member("pool_bytes").unwrap_or(&Value::Null);
+        let pool = matches!(pool, Value::Null | Value::Integer(_));
+        record.known("pool_bytes", "whole number or null", pool)?;
+        if *record.member("concurrency").unwrap_or(&Value::Null) != Value::Null {
+            let slots = Value::Integer(workload.concurrency());
+            record.holds("concurrency", slots, "unlike")?;
+        }
         let selected = record.member("shape_selected").unwrap_or(&Value::Null);
         let selected = matches!(selected, Value::Null | Value::Bool(_));
         record.known("shape_selected", "boolean", selected)?;

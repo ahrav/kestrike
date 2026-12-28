@@ -27,6 +27,8 @@ const SHAPE: &str = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buff
 const MERGE: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs");
 const OPS: &str = include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs");
+const RECORD: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -520,15 +522,16 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
 
 #[test]
 fn a_row_that_ended_at_a_window_s_first_instant_counts_and_one_microsecond_ahead_does_not() {
-    for (end, bytes, hits, delivered) in
-        [("6000357", 3_153_920, 8, 9), ("6000356", 3_149_824, 7, 9)]
-    {
+    for (sent, bytes, hits, delivered) in [
+        ("6000004,6000357", 3_153_920, 8, 9),
+        ("6000004,6000356", 3_149_824, 7, 9),
+        ("6000357,6000637", 3_153_920, 8, 9),
+    ] {
         let mut case = Case::new();
-        let to = format!("6000004,{end}");
-        case.units[0].samples = changed(&case.units[0].samples, "6000004,6000284", &to);
+        case.units[0].samples = changed(&case.units[0].samples, "6000004,6000284", sent);
         case.write();
         let (code, _, err, record) = case.run();
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{end}");
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{sent}");
         numbers(
             &record,
             &[
@@ -536,6 +539,7 @@ fn a_row_that_ended_at_a_window_s_first_instant_counts_and_one_microsecond_ahead
                 ("phases.1.owners.0.bytes", bytes),
                 ("phases.1.latency.hits.count", hits),
                 ("delivered.requests", delivered),
+                ("delivered.ppm", 900_000),
             ],
         );
     }
@@ -704,6 +708,8 @@ missing | cell-record | journal | "half" | no word of its class as the member jo
 missing | cell-record | clock | 7 | no text of a clock as the member clock
 missing | cell-record | fills_in_flight | 0 | no count above 0 as the member fills_in_flight
 missing | cell-record | fills_in_flight | null | no whole number as the member fills_in_flight
+missing | cell-record | pool_bytes | 1.5 | no whole number or null as the member pool_bytes
+unlike | cell-record | concurrency | 3 | cell-record reads concurrency 3 and not 2
 missing | cell-record | clock | "unstated" | no text of a clock as the member clock
 missing | cell-record | phases | "five" | as the member phases
 missing | cell-record | phases | ["load","steady","saturation"] | no count of 0 as the member measures
@@ -1622,19 +1628,27 @@ fn a_record_of_the_kind_ebs_without_its_serving_clock_is_refused_and_one_of_nvme
 #[test]
 fn each_word_that_the_cell_writes_for_compare_and_journal_passes() {
     let (_, compares) = OPS
-        .split_once("Self::Whole => ")
+        .split_once("const RULE: &'static str = \"whole or edges\";")
+        .expect("the compare's rule");
+    let (_, compares) = compares
+        .split_once("fn word(self) -> &'static str {\n        match self {")
         .expect("the words of compare");
     let (compares, _) = compares.split_once("\n        }").expect("their end");
     let (_, journals) = MERGE
         .split_once("fn journaled(")
         .expect("the words of journal");
     let (journals, _) = journals.split_once(".contains").expect("their end");
+    let (_, written) = RECORD
+        .split_once("pub(crate) const JOURNAL: &str = ")
+        .expect("the word of journal that the cell writes");
+    let (written, _) = written.split_once(';').expect("its end");
     let words = |text: &str| -> Vec<String> {
         let words = text.split('"').skip(1).step_by(2);
         words.map(|word| format!("\"{word}\"")).collect()
     };
     let (compares, journals) = (words(compares), words(journals));
     assert_eq!((compares.len(), journals.len()), (2, 2));
+    assert!(journals.contains(&written.to_owned()), "{written}");
     for (key, word) in compares
         .iter()
         .map(|word| ("compare", word))
@@ -2037,7 +2051,7 @@ fn a_failed_write_exits_3_a_closed_output_exits_0_and_an_entry_at_the_record_exi
     assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
 }
 
-const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL, with a SERIAL of 1 to 20 printable characters or a volume ID
+const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL, with a SERIAL of 1 to 20 printable ASCII characters with no space and no =, or a volume ID
 --unit | =vol0a1 | --unit takes DIR=SERIAL
 --unit | made= | --unit takes DIR=SERIAL
 --unit | made=volé0a1 | --unit takes DIR=SERIAL
