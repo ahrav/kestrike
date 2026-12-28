@@ -385,7 +385,17 @@ fn the_configured_parts_reach_the_allocator_from_a_payload_of_48_gib() {
 
 #[test]
 fn validation_admits_one_part_or_eight_and_one_part_on_a_volume_that_joins() {
-    for (parts, write_join) in [(0, 0), (2, 0), (4, 0), (12, 0), (16, 0), (64, 0), (8, 4096)] {
+    let refused = [
+        (0, 0),
+        (2, 0),
+        (4, 0),
+        (12, 0),
+        (16, 0),
+        (32, 0),
+        (64, 0),
+        (8, 4096),
+    ];
+    for (parts, write_join) in refused {
         let mut config = config(UNITS, parts);
         config.volume.write_join = write_join;
         let refused = ConfigError::PayloadParts {

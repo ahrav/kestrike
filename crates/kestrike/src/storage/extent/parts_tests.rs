@@ -114,9 +114,21 @@ impl Model {
 
 /// A seeded history of reservations and returns that keeps 300 to 600 extents on a volume that asks for `asked`
 /// parts. Each placement lies in free units of one part, and the placeable count equals the model's. With `exact`,
-/// the index holds every run and each placement equals the model's.
+/// the index holds every run and each placement equals the model's. With `counted`, one step in four counts a
+/// record out or in at a drawn unit, so the placements follow the counts and only the invariants are held.
 fn history(units: u64, asked: u64, slots: usize, sizes: &[u32], steps: usize, seed: u64) {
-    let exact = index_capacity(slots) >= 1024;
+    counted_history(units, asked, slots, sizes, (steps, seed), false);
+}
+
+fn counted_history(
+    units: u64,
+    asked: u64,
+    slots: usize,
+    sizes: &[u32],
+    (steps, seed): (usize, u64),
+    counted: bool,
+) {
+    let exact = index_capacity(slots) >= 1024 && !counted;
     let mut tables = Tables::new(units, slots);
     let mut allocator = tables.parted(asked);
     let mut model = Model::new(units, asked);
@@ -128,6 +140,13 @@ fn history(units: u64, asked: u64, slots: usize, sizes: &[u32], steps: usize, se
             filling = false;
         } else if held.len() <= 300 {
             filling = true;
+        }
+        if counted && rng.below(4) == 0 {
+            let unit = rng.below(units);
+            match rng.below(3) {
+                0 => allocator.record_in(unit),
+                _ => allocator.record_out(unit),
+            }
         }
         let place = held.is_empty() || (filling && rng.below(4) != 0) || rng.below(4) == 0;
         if place {
@@ -155,8 +174,52 @@ fn history(units: u64, asked: u64, slots: usize, sizes: &[u32], steps: usize, se
             allocator.check(METADATA_UNITS);
         }
     }
-    assert_eq!(exact, allocator.drops() == 0, "premise: the index's drops");
+    let dropped = index_capacity(slots) < 1024;
+    assert_eq!(
+        dropped,
+        allocator.drops() != 0,
+        "premise: the index's drops"
+    );
     allocator.check(METADATA_UNITS);
+}
+
+/// The count is a choice alone: with counts raised and lowered at drawn units through a history, each placement
+/// still lies in free units of one part within its bound, and the placeable count and the tables' invariants
+/// hold, on an index that holds every run and on one that drops runs.
+#[test]
+fn histories_with_drawn_counts_keep_every_invariant() {
+    for seed in 1..=3 {
+        counted_history(UNITS, 8, 8192, &[2, 3, 4, 59], (6000, seed), true);
+        counted_history(UNEVEN_UNITS, 8, 64, &[2, 3, 4, 59], (6000, seed), true);
+        counted_history(1024 * GIB, 8, 8192, &[1, 7, 59, 600], (2000, seed), true);
+    }
+}
+
+/// 23 free runs of 59 units fill two leaves of their tree: five in part 0, where two records are out, fifteen
+/// in part 1, where one is out, and three in part 2, where none is. The lookup reads the tree's first leaf, the
+/// sixteen lowest starts, so the first record takes part 1's lowest run: the fewest out in that leaf, where
+/// part 2's runs stand in the second. Each further record takes a free run, the leaf is filled again from its
+/// neighbour as its keys leave from its middle, and the tables' invariants hold behind every one.
+#[test]
+fn the_choice_stays_in_the_leaf_that_is_read_and_the_leaf_refills_behind_it() {
+    let runs = |part: u64, count: u64| (0..count).map(move |run| (part * STRIDE + 100 * run, 59));
+    let free: Vec<(u64, u64)> = runs(0, 5).chain(runs(1, 15)).chain(runs(2, 3)).collect();
+    let mut tables = Tables::new(UNITS, 4096);
+    tables.parted(8);
+    let mut allocator = tables.restored(&held_around(UNITS, &free));
+    (0..2).for_each(|_| allocator.record_out(0));
+    allocator.record_out(STRIDE);
+    assert_eq!(reserve(&mut allocator, 59), Some(STRIDE));
+    allocator.check(METADATA_UNITS);
+    let mut taken = vec![STRIDE];
+    for _ in 1..free.len() {
+        taken.push(reserve(&mut allocator, 59).expect("a free run of 59 units"));
+        allocator.check(METADATA_UNITS);
+    }
+    taken.sort_unstable();
+    let starts: Vec<u64> = free.iter().map(|run| run.0).collect();
+    assert_eq!(taken, starts, "each run is taken once");
+    assert_eq!(reserve(&mut allocator, 59), None);
 }
 
 #[test]
@@ -612,6 +675,7 @@ fn the_count_of_records_out_stops_at_255_and_at_zero_and_one_part_counts_nothing
             snapshot(&allocator) == before,
             "one part counts no record in"
         );
+        assert_eq!(allocator.records_out(), [0; 8]);
     }
 }
 
@@ -664,7 +728,7 @@ fn address_order_and_several_parts_refuse_each_other() {
 fn a_part_count_other_than_one_and_eight_is_refused() {
     let mut tables = Tables::new(512 * GIB, 4096);
     tables.parted(1);
-    for count in [0, 12, 16, 64] {
+    for count in [0, 12, 16, 32, 64] {
         let text = refused(&mut tables, |allocator| allocator.place_in_parts(count));
         assert!(text.contains(&format!("takes no {count} parts")), "{text}");
     }

@@ -613,7 +613,6 @@ impl ExtentAllocator<'_> {
             tree,
             leaf,
             traced,
-            ..
         } = found;
         let node = &mut self.nodes[leaf as usize];
         if traced || node.0[0] != key {
