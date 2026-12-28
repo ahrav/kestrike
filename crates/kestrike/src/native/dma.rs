@@ -9,8 +9,9 @@
 //! ([`DmaObserved`]), through the port's own readers.
 
 use std::ffi::c_void;
+use std::fmt;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -46,6 +47,123 @@ pub struct DmaPolicy {
     pub allow_no_iommu: bool,
 }
 
+/// One of the two roads on which the kernel moves a huge page by itself, as
+/// [`frames_held`] found it where the host does not show it closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenRoad {
+    /// The kernel's contiguous memory areas (CMA) hold this many bytes
+    /// together. An allocation from an area moves whatever stands in the
+    /// range it takes.
+    ContiguousMemory { bytes: u64 },
+    /// `vm.enable_soft_offline` is 1: the kernel moves the content of a page
+    /// with many corrected memory errors.
+    SoftOffline,
+    /// The kernel does the same and has no switch for it.
+    UnswitchedSoftOffline,
+    /// The areas' size did not read, with the kind of that failure.
+    ContiguousMemoryUnread(io::ErrorKind),
+    /// The switch did not read, with the kind of that failure.
+    SoftOfflineUnread(io::ErrorKind),
+}
+
+impl fmt::Display for OpenRoad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let area =
+            "take numa_cma= off the kernel's command line, add cma=0 there and boot the host";
+        let switch = "set vm.enable_soft_offline=0";
+        let why = |error| match error {
+            io::ErrorKind::Other => {
+                "a mount covers its file, or that file or the mount table does not read whole"
+                    .to_owned()
+            }
+            io::ErrorKind::InvalidData => "its text is malformed or past its bound".to_owned(),
+            kind => format!("its read failed: {kind}"),
+        };
+        match *self {
+            Self::ContiguousMemory { bytes } => write!(f, "CmaTotal: {} kB: {area}", bytes / 1024),
+            Self::SoftOffline => write!(f, "vm.enable_soft_offline = 1: {switch}"),
+            Self::UnswitchedSoftOffline => write!(
+                f,
+                "a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and {switch}"
+            ),
+            Self::ContiguousMemoryUnread(error) => write!(
+                f,
+                "CmaTotal of /proc/meminfo gives no reading, since {}, and a start needs it at 0: {area}",
+                why(error)
+            ),
+            Self::SoftOfflineUnread(error) => write!(
+                f,
+                "vm.enable_soft_offline gives no reading, since {}, and a start needs it at 0: {switch}",
+                why(error)
+            ),
+        }
+    }
+}
+
+/// The one or two roads that [`frames_held`] refuses a host for. Its `Debug`
+/// form is its words, so a caller that prints a refused start by `{:?}`
+/// prints what stood on the host and the act that closes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct OpenRoads(pub OpenRoad, pub Option<OpenRoad>);
+
+impl fmt::Display for OpenRoads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(first, second) = self;
+        write!(
+            f,
+            "no IOMMU pins a huge page here, and the kernel may move one that a device addresses: {first}"
+        )?;
+        second.map_or(Ok(()), |road| write!(f, "; and {road}"))
+    }
+}
+
+impl fmt::Debug for OpenRoads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+/// FRAME-HELD: a start with no IOMMU gives a device a huge page's physical
+/// address only where the host shows that its kernel moves no huge page by
+/// itself. The registration reads that address once and nothing pins the
+/// page, so behind a move the device reads and writes memory of another
+/// owner. The rule asks for both of these and names each that does not hold:
+///
+/// - the kernel has no contiguous memory;
+/// - it offlines no page softly.
+///
+/// A reading that fails shows neither. Under every other posture the rule
+/// reads nothing and holds: with an IOMMU the container's mapping pins each
+/// page, and a posture that is neither is refused for its mode.
+///
+/// Outside the rule stand root's own acts: memory taken offline, a change of
+/// a control group's memory nodes, `move_pages`, and a road opened behind
+/// this read.
+pub(crate) fn frames_held(
+    port: &(impl DmaPort + ?Sized),
+    guest_iommu: Option<bool>,
+    vfio_no_iommu: Option<bool>,
+) -> Result<(), OpenRoads> {
+    if (guest_iommu, vfio_no_iommu) != (Some(false), Some(true)) {
+        return Ok(());
+    }
+    let contiguous = match port.contiguous_memory() {
+        Ok(0) => None,
+        Ok(bytes) => Some(OpenRoad::ContiguousMemory { bytes }),
+        Err(error) => Some(OpenRoad::ContiguousMemoryUnread(error.kind())),
+    };
+    let soft_offline = match port.soft_offline() {
+        Ok(Some(false)) => None,
+        Ok(Some(true)) => Some(OpenRoad::SoftOffline),
+        Ok(None) => Some(OpenRoad::UnswitchedSoftOffline),
+        Err(error) => Some(OpenRoad::SoftOfflineUnread(error.kind())),
+    };
+    match (contiguous, soft_offline) {
+        (None, None) => Ok(()),
+        (Some(road), other) | (other @ None, Some(road)) => Err(OpenRoads(road, other)),
+    }
+}
+
 /// What a start reads of the host's posture ahead of its environment: the
 /// two observations [`DmaMode::select`] takes beside the address mode, which
 /// only an initialized environment reports.
@@ -64,26 +182,35 @@ pub struct DmaObserved {
     /// open, other than as absent, or gives no byte. No mount is looked for
     /// over the parameter.
     pub vfio_no_iommu: Option<bool>,
+    /// The roads that [`frames_held`] refuses this host for under the two
+    /// observations above; `None` where the rule holds.
+    pub movable: Option<OpenRoads>,
 }
 
 impl DmaObserved {
     /// The two observations as `port` reads them, through the readers the
     /// registration's mode step calls.
     pub(crate) fn read(port: &impl DmaPort) -> Self {
+        let (guest_iommu, vfio_no_iommu) = (port.guest_iommu(), port.vfio_no_iommu());
         Self {
-            guest_iommu: port.guest_iommu(),
-            vfio_no_iommu: port.vfio_no_iommu(),
+            guest_iommu,
+            vfio_no_iommu,
+            movable: frames_held(port, guest_iommu, vfio_no_iommu).err(),
         }
     }
 
     /// Whether [`DmaMode::select`] admits a decided address mode, VA or PA,
     /// for these observations under `policy`. An unreadable IOMMU class
-    /// admits nothing, as at the registration's mode step. Where this is
+    /// admits nothing, as at the registration's mode step, and neither does a
+    /// host that [`frames_held`] refuses. Where this is
     /// `false` the registration refuses whichever mode the environment
     /// chooses. Where it is `true` the registration can still refuse: the
     /// rule admits one mode for the observations, and the environment
     /// chooses the effective one.
     pub(crate) fn admitted(self, policy: DmaPolicy) -> bool {
+        if self.movable.is_some() {
+            return false;
+        }
         self.guest_iommu.is_some_and(|guest_iommu| {
             [IovaMode::Va, IovaMode::Pa].into_iter().any(|iova| {
                 DmaMode::select(iova, guest_iommu, self.vfio_no_iommu, policy).is_some()
@@ -151,6 +278,10 @@ pub(crate) trait DmaPort {
     fn guest_iommu(&self) -> Option<bool>;
     /// Whether VFIO runs in no-IOMMU mode; `None` when the mode cannot be read.
     fn vfio_no_iommu(&self) -> Option<bool>;
+    /// [`Host::contiguous_memory`] of this host, which needs no environment.
+    fn contiguous_memory(&self) -> io::Result<u64>;
+    /// [`Host::soft_offline`] of this host, which needs no environment.
+    fn soft_offline(&self) -> io::Result<Option<bool>>;
     /// External memseg lists DPDK can still create.
     fn free_memseg_lists(&self) -> u32;
     /// The locked-memory ceiling for this process that an IOMMU mapping made
@@ -191,7 +322,7 @@ pub(crate) trait DmaPort {
 }
 
 /// The production [`DmaPort`]: the native calls of the initialized
-/// environment. Two of its readers need no environment and read no state of
+/// environment. Four of its readers need no environment and read no state of
 /// one, so a start calls them ahead of its environment's stage
 /// ([`DmaObserved::read`]). [`guest_iommu`](DmaPort::guest_iommu) reads the
 /// calling thread's mount table, by which no mount covers the kernel's
@@ -203,6 +334,9 @@ pub(crate) trait DmaPort {
 /// module parameter `enable_unsafe_noiommu_mode` ([`vfio_no_iommu_at`])
 /// and calls no function of the native libraries, so neither read of it,
 /// a start's ahead of its arena or the registration's, writes a log line.
+/// [`contiguous_memory`](DmaPort::contiguous_memory) and
+/// [`soft_offline`](DmaPort::soft_offline) read the kernel's own entries
+/// under `/proc`, each behind the same look at the mount table.
 /// The other calls into DPDK and SPDK need the initialized environment.
 pub(crate) struct NativeDma;
 
@@ -350,6 +484,14 @@ impl DmaPort for NativeDma {
 
     fn vfio_no_iommu(&self) -> Option<bool> {
         vfio_no_iommu_at(Path::new(VFIO_NO_IOMMU))
+    }
+
+    fn contiguous_memory(&self) -> io::Result<u64> {
+        Host::system().contiguous_memory()
+    }
+
+    fn soft_offline(&self) -> io::Result<Option<bool>> {
+        Host::system().soft_offline()
     }
 
     fn free_memseg_lists(&self) -> u32 {
@@ -868,6 +1010,27 @@ mod tests {
             _ => None,
         };
         assert_eq!(NativeDma.vfio_no_iommu(), dpdk);
+    }
+
+    /// The production port reads this host's own two settings: the areas' size as the text of `/proc/meminfo` states
+    /// it, and the switch as its entry reads. A port that answers a constant fails on a host of the other value.
+    #[test]
+    fn the_production_port_reads_the_host_s_contiguous_memory_and_its_soft_offline_switch() {
+        let meminfo = fs::read_to_string("/proc/meminfo").unwrap();
+        let line = meminfo
+            .lines()
+            .find_map(|line| line.strip_prefix("CmaTotal:"));
+        let kib = line.map_or(0, |line| {
+            line.trim().trim_end_matches(" kB").parse::<u64>().unwrap()
+        });
+        assert_eq!(NativeDma.contiguous_memory().unwrap(), kib * 1024);
+        let vm = std::path::Path::new("/proc/sys/vm");
+        let switch = match fs::read_to_string(vm.join("enable_soft_offline")) {
+            Ok(text) => Some(text.trim() == "1"),
+            Err(_) if vm.join("memory_failure_recovery").exists() => None,
+            Err(_) => Some(false),
+        };
+        assert_eq!(NativeDma.soft_offline().unwrap(), switch);
     }
 
     #[test]

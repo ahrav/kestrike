@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -34,7 +34,7 @@ survey that reads the shard down. Each later survey that reads it down adds the 
 it, served or down, and at most the fresh window. The clock keeps its count when the record changes its owner, and
 ends once 30 surveys that read the shard have read it served, with none between them that read it down. A shard that
 serves for less than that between two outages adds them up. A shard that serves for 30 such surveys inside each bound
-raises no page, however long that lasts. An owner that rolls with no standby named restarts 50 s or more apart
+raises no page, however long that lasts. An owner that rolls with no standby named restarts 50 s or more apart, or twice in 50 s behind failed writes of its metadata area
 ([How a tenure ends](../../sizing.md#how-a-tenure-ends)), so at a tick of 10 s no 30 served surveys stand between two
 of its restarts: each survey that reads the shard down inside a restart adds its tick to one count, and about 109
 such surveys, 90 minutes of rolls at the soonest, raise this page for a shard that served between them, on a shard
@@ -178,6 +178,20 @@ shard, and hears nothing of it while its clock stands still.
   `recovery CPUs: none apart from the owner's CPU <n>`: its thread is permitted one processor alone, so permit the
   unit a second processor. Where the line on the permitted processors goes on `none of the free ones lies below 128`,
   a processor stands free that no owner can run on: permit the unit a free processor below 128, or do the act of that line.
+  Read also whether the loop acts at all. Where `overran` reads true on the document of step 1 and on
+  the documents of the same run before it, the journal holds the line
+  `tick <n> took <d> us, longer than tick_us (<t> us)` for each of those ticks. `overran` and `<d>` hold the tick's
+  whole time, the seal included, so add `<i>`, `<v>`, `<s>` and `<w>` of each line, the times of the survey's reads
+  and watermark writes, and compare the sum with `<t>`.
+  Where the sum is `<t>` or more on each of those ticks, each tick's survey takes `tick_us` or longer and every step
+  of the loop is discarded: the
+  loop takes no shard over, replaces no standby and writes no end, whatever a row's state and blocker read. Where
+  the sum stays under `<t>`, the lines show a long tick alone: the rest of `<d>` is the tick's judgment and its
+  seal. No row
+  of the alarm catalog fires for a survey between `tick_us` and the window of `status-late`: this page and
+  `enrolling-past-stuck-bound` are what fires behind such a run, and neither names it. Open
+  [a late status of RB-control-plane](RB-control-plane.md#a-late-status) for that cause beside the line taken from
+  the table, which still names what the shard waits for once the loop acts again.
 - **Expected invariant:** one line fits.
 - **Timeout:** none.
 - **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked

@@ -143,16 +143,23 @@ pub(super) struct Probe {
     faults: Faults,
     hook: Hook,
     after: After,
+    clock: Rc<std::cell::Cell<Option<u64>>>,
+    cost_us: Rc<std::cell::Cell<u64>>,
 }
 
-impl Store for Probe {
-    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+impl Probe {
+    fn spend(&self) {
+        let past = |stood: u64| stood.saturating_add(self.cost_us.get());
+        self.clock.set(self.clock.get().map(past));
+    }
+
+    fn faulted(&mut self, key: &Key) -> Option<Result<Option<Item>, Unavailable>> {
         let faults = self.faults.borrow();
         if faults.dead || faults.unread == Some(*key) {
-            return Err(Unavailable);
+            return Some(Err(Unavailable));
         }
         if faults.absent == Some(*key) {
-            return Ok(None);
+            return Some(Ok(None));
         }
         drop(faults);
         let due = matches!(&self.faults.borrow().before, Some((at, _)) if at == key);
@@ -160,15 +167,44 @@ impl Store for Probe {
         if let Some((_, then)) = armed {
             then();
         }
+        None
+    }
+
+    fn lost(&mut self, key: &Key) -> bool {
+        let lost = self.faults.borrow_mut().lost.take_if(|lost| lost == key);
+        lost.is_some()
+    }
+}
+
+impl Store for Probe {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if let Some(read) = self.faulted(key) {
+            return read;
+        }
+        self.spend();
         self.inner.read(key)
     }
 
     fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
-        let lost = self.faults.borrow_mut().lost.take_if(|lost| lost == key);
-        match lost {
-            Some(_) => Err(ReadFailure::Lost),
-            None => self.read(key).map_err(|Unavailable| ReadFailure::Other),
+        match self.lost(key) {
+            true => Err(ReadFailure::Lost),
+            false => self.read(key).map_err(|Unavailable| ReadFailure::Other),
         }
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        self.spend();
+        let mut read = |key: &Key| {
+            if self.lost(key) {
+                return Err(ReadFailure::Lost);
+            }
+            let read = match self.faulted(key) {
+                Some(read) => read,
+                None => self.inner.read(key),
+            };
+            read.map_err(|Unavailable| ReadFailure::Other)
+        };
+        keys.iter().map(&mut read).collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {
@@ -189,6 +225,7 @@ impl Store for Probe {
         if let Some(arm) = self.faults.borrow_mut().effect(Site::Write(*key)) {
             self.store.schedule(arm);
         }
+        self.spend();
         let outcome = self.inner.write(key, write);
         if self.store.0.borrow().commit_count(key) > commits {
             self.early.borrow_mut().extend(early);
@@ -532,6 +569,8 @@ impl Cell {
             faults: faults.clone(),
             hook: hook.clone(),
             after: after.clone(),
+            clock: fixture.world.clock.clone(),
+            cost_us: fixture.world.cost_us.clone(),
         }
     }
 
@@ -592,6 +631,10 @@ impl Cell {
     }
 
     pub(super) fn actuate(&mut self, survey: &Survey) -> Vec<Outcome> {
+        self.try_actuate(survey).unwrap()
+    }
+
+    pub(super) fn try_actuate(&mut self, survey: &Survey) -> Result<Vec<Outcome>, Discard> {
         let gate = StandbyGate::qualified();
         let before = self.snapshot();
         self.breaks.extend(plan_breaks(survey));
@@ -633,7 +676,7 @@ impl Cell {
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks
             .extend(self.fixture.early.borrow_mut().drain(..));
-        outcomes.unwrap()
+        outcomes
     }
 
     pub(super) fn tick(&mut self) -> (Survey, Vec<Outcome>) {

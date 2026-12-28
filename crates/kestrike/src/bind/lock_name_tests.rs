@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::fixture::{Live, temp_base, tmpfs_or_temp_dir};
+use super::fixture::{Live, once_free, temp_base, tmpfs_or_temp_dir, would_block};
 use super::lock::{
     DIRECTORY_BYTE, DirectoryLockRefusal, LockNameRefusal, OwnerLock, alone_on, path_still_names,
 };
@@ -118,6 +118,43 @@ fn a_share_refuses_a_second_acquisition_behind_its_owner_lock_s_drop_and_its_loc
     );
 }
 
+#[test]
+fn a_take_asked_once_free_gets_the_lock_a_share_kept_behind_its_owner_lock_s_drop_at_a_later_ask() {
+    let dir = scratch("once-free");
+    let _live = Live::enter();
+    let holder = OwnerLock::acquire(&dir).unwrap();
+    let share = Cell::new(holder.share().ok());
+    drop(holder);
+    let asks = Cell::new(0u32);
+    let asked = |at: &Path| {
+        asks.set(asks.get() + 1);
+        let taken = OwnerLock::acquire(at);
+        drop(share.take());
+        taken
+    };
+    let taken = kind(once_free(|| asked(&dir), would_block));
+    let behind_the_share = asks.take();
+    let file = dir.join("a-file");
+    let written = fs::write(&file, "").is_ok();
+    let below_a_file = kind(once_free(|| asked(&file), would_block));
+    let at_another_error = asks.take();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (taken, behind_the_share >= 2),
+        (Ok(()), true),
+        "(the take behind the share's drop, an ask beside the share and one behind it): {behind_the_share} asks"
+    );
+    assert!(written, "premise: a regular file below the directory");
+    assert!(
+        below_a_file.is_err() && below_a_file != Err(io::ErrorKind::WouldBlock),
+        "premise: a lock below a regular file is refused with another kind: {below_a_file:?}"
+    );
+    assert_eq!(
+        at_another_error, 1,
+        "an error of another kind is the first ask's"
+    );
+}
+
 /// The duplicate shares the open file description of the descriptor that carries the directory's byte lock,
 /// as a descriptor inherited across `fork` does.
 #[test]
@@ -127,7 +164,7 @@ fn a_duplicate_of_the_directory_s_descriptor_refuses_no_acquisition_behind_the_o
     let holder = OwnerLock::acquire(&dir).unwrap();
     let copy = holder.held_copy();
     drop(holder);
-    let later = kind(OwnerLock::acquire(&dir));
+    let later = kind(super::fixture::acquired_once_free(&dir));
     let copied = copy.is_ok();
     drop(copy);
     let _ = fs::remove_dir_all(&dir);
@@ -333,7 +370,7 @@ fn a_flock_of_the_directory_and_the_owner_lock_refuse_each_other_in_neither_orde
     let flocked = first.try_lock().is_ok();
     let under = kind(OwnerLock::acquire(&dir));
     drop(first);
-    let holder = OwnerLock::acquire(&dir).unwrap();
+    let holder = super::fixture::acquired_once_free(&dir).unwrap();
     let second = File::open(&dir).unwrap();
     let beside = second.try_lock().is_ok();
     let byte = alone_on(&File::open(&dir).unwrap(), DIRECTORY_BYTE).ok();
