@@ -263,15 +263,22 @@ impl Shape {
     const RESERVATION_BIT: u64 = 1 << 33;
     const TIMED_OUT_BIT: u64 = 1 << 34;
     const HOLDS_SHIFT: u32 = 35;
+    const LIST_AT_SHIFT: u32 = 44;
 
     #[inline(always)]
-    fn with_holds(self, holds: u8) -> Self {
-        Self(self.0 | u64::from(holds) << Self::HOLDS_SHIFT)
+    fn with_list(self, holds: u8, at: u32) -> Self {
+        let at = u64::from(at / IO_UNIT as u32);
+        Self(self.0 | u64::from(holds) << Self::HOLDS_SHIFT | at << Self::LIST_AT_SHIFT)
     }
 
     #[inline(always)]
     fn holds(self) -> usize {
         (self.0 >> Self::HOLDS_SHIFT) as usize & LIST_HOLDS
+    }
+
+    #[inline(always)]
+    fn list_at(self) -> usize {
+        (self.0 >> Self::LIST_AT_SHIFT) as usize * IO_UNIT
     }
 
     #[inline(always)]
@@ -319,7 +326,7 @@ impl Shape {
 
     #[inline(always)]
     fn phase(self) -> Phase {
-        match self.0 >> Self::PHASE_SHIFT {
+        match self.0 >> Self::PHASE_SHIFT & 3 {
             0 => Phase::Reserved,
             1 => Phase::Accepted,
             _ => Phase::Detached,
@@ -328,7 +335,7 @@ impl Shape {
 
     #[inline(always)]
     fn with_phase(self, phase: Phase) -> Self {
-        let kept = self.0 & ((1 << Self::PHASE_SHIFT) - 1);
+        let kept = self.0 & !(3 << Self::PHASE_SHIFT);
         Self(kept | (phase as u64) << Self::PHASE_SHIFT)
     }
 }
@@ -565,7 +572,7 @@ struct Reservation<'t, 'a> {
     len: u32,
     buffer: Option<Buffer<'a>>,
     reservation: bool,
-    holds: u8,
+    list: (u8, u32),
 }
 
 impl<'a> Reservation<'_, 'a> {
@@ -588,7 +595,7 @@ impl<'a> Reservation<'_, 'a> {
                 buffer: buffer.into_storage(),
                 shape: Shape::new(self.op, self.len, phase)
                     .with_reservation(self.reservation)
-                    .with_holds(self.holds),
+                    .with_list(self.list.0, self.list.1),
             }),
         };
         *self.admission = admission;
@@ -949,8 +956,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         };
         let mut buffer = buffer;
         let count = holds.len();
-        let identities = buffer.capacity() - count * HOLD_BYTES;
-        let (places, _) = buffer.bytes_mut()[identities..].as_chunks_mut::<HOLD_BYTES>();
+        let identities = head as usize..head as usize + count * HOLD_BYTES;
+        let (places, _) = buffer.bytes_mut()[identities].as_chunks_mut::<HOLD_BYTES>();
         for (hold, place) in holds.iter().zip(places) {
             let (kind, index, incarnation) = hold.identity();
             place[..8].copy_from_slice(&incarnation.to_le_bytes());
@@ -970,9 +977,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let mut pieces = [whole; LIST_HOLDS + 2];
         let mut listed = 0;
         let lent = holds.iter().map(NicHold::memory);
-        let head = (head > 0).then(|| own(0, head));
-        let tail = (!tail.is_empty()).then(|| own(tail.start, tail.end - tail.start));
-        for piece in head.into_iter().chain(lent).chain(tail) {
+        let first = (head > 0).then(|| own(0, head));
+        let last = (!tail.is_empty()).then(|| own(tail.start, tail.end - tail.start));
+        for piece in first.into_iter().chain(lent).chain(last) {
             pieces[listed] = piece;
             listed += 1;
         }
@@ -988,7 +995,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             len: device.byte_len(),
             buffer: Some(buffer),
             reservation: false,
-            holds: count as u8,
+            list: (count as u8, head),
         };
         let kept = ManuallyDrop::new(std::mem::take(holds));
         // SAFETY: The reservation owns `buffer`, and `next_token` gives the free slot a fresh generation. Each `NicHold` keeps its buffer off the free stack and its handle's mutable view closed until the table returns the reference at the command's terminal event or a proven stop. `check_list` verifies that each piece's buffer offset and length are multiples of `IO_UNIT` and that the lengths sum to `device.byte_len()`.
@@ -1039,22 +1046,25 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.byte_len() > self.geometry.max_transfer() || holds.len() > LIST_HOLDS {
             return Err(Refusal::TooLong);
         }
-        let own = (buffer.capacity() - holds.len() * HOLD_BYTES) as u64;
-        if u64::from(head) > own || u64::from(tail.end) > own {
+        let room = match tail.is_empty() {
+            true => buffer.capacity() as u64,
+            false => u64::from(tail.start),
+        };
+        if u64::from(head) + (holds.len() * HOLD_BYTES) as u64 > room
+            || tail.end as usize > buffer.capacity()
+        {
             return Err(Refusal::SpanTooLong);
         }
         if holds.iter().any(|hold| !hold.belongs_to(self.pools)) {
             return Err(Refusal::ForeignArena);
         }
         let whole = |offset: u32, len: u32| offset.is_multiple_of(unit) && len.is_multiple_of(unit);
-        let behind = tail.is_empty() || tail.start >= head;
         let sum = holds.iter().try_fold(u64::from(head), |sum, hold| {
             let (offset, len) = hold.span();
             (whole(offset, len) && len > 0).then(|| sum + u64::from(len))
         });
         let sum = sum.map(|sum| sum + u64::from(tail.end.saturating_sub(tail.start)));
-        if !behind
-            || !whole(head, tail.start)
+        if !whole(head, tail.start)
             || !whole(tail.end, 0)
             || !device.byte_len().is_multiple_of(self.geometry.block_size())
             || sum != Some(u64::from(device.byte_len()))
@@ -1064,12 +1074,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         Ok(())
     }
 
-    fn return_list(pools: &Pools, buffer: &Buffer<'a>, count: usize) {
+    fn return_list(pools: &Pools, buffer: &Buffer<'a>, count: usize, at: usize) {
         if count == 0 {
             return;
         }
         let bytes = buffer.bytes();
-        let (places, _) = bytes[bytes.len() - count * HOLD_BYTES..].as_chunks::<HOLD_BYTES>();
+        let (places, _) = bytes[at..at + count * HOLD_BYTES].as_chunks::<HOLD_BYTES>();
         for place in places {
             let (words, _) = place.as_chunks::<4>();
             let &[low, high, index, kind] = words else {
@@ -1393,7 +1403,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             len,
             buffer: Some(buffer),
             reservation,
-            holds: 0,
+            list: (0, 0),
         };
         // SAFETY: the buffer moved into the reservation, so every reference to its bytes ended, and it leaves only as a refused buffer, or as storage custody that only the record's terminal event or a proven stop revives.
         // The table borrows the arena for `'a`, so the backing stays mapped. Data memory has the device range's length; reservation memory has the command's validated payload length and fits the checked Reservation buffer.
@@ -1660,7 +1670,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             return true;
         }
         let buffer = command.buffer.into_buffer(self.pools);
-        Self::return_list(self.pools, &buffer, command.shape.holds());
+        let (holds, at) = (command.shape.holds(), command.shape.list_at());
+        Self::return_list(self.pools, &buffer, holds, at);
         match (status.classify(len), op) {
             (Classification::Success, Operation::Read) => out.push(Terminal::Read {
                 token,
@@ -1784,7 +1795,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 })
             } else {
                 let buffer = buffer.into_buffer(pools);
-                Self::return_list(pools, &buffer, shape.holds());
+                Self::return_list(pools, &buffer, shape.holds(), shape.list_at());
                 place.write(Terminal::Quiesced { token, op, buffer })
             };
         }

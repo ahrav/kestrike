@@ -3215,8 +3215,25 @@ fn a_write_list_lands_in_piece_order_and_returns_its_references_at_the_terminal(
         control.device(3 * LEN as usize, LEN as usize) == expected,
         "a list whose buffer carries none of the command's bytes"
     );
+    let (fifth, e) = lent(&arena, 0xF6, 1);
+    let mut ending = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    ending.bytes_mut().fill(0x17);
+    holds.push(e);
+    let two = DeviceRange::new(4 * u64::from(LEN), 2 * 4096).unwrap();
+    let token = table
+        .submit_write_list(ending, 0, &mut holds, LEN - 4096..LEN, two)
+        .unwrap();
+    control.tick(1);
+    let ended = self::events(&mut table, 2);
+    assert!(matches!(ended[..], [Terminal::Written { token: t, .. }] if t == token));
+    let expected: Vec<u8> = [0xF6, 0x17].iter().flat_map(|&byte| [byte; 4096]).collect();
+    assert!(
+        control.device(4 * LEN as usize, 2 * 4096) == expected && !fifth.device_held(),
+        "a list whose tail is the buffer's last unit"
+    );
     conserved(&table, &arena);
-    drop((events, listed, first, second, third, fourth, holds, table));
+    drop((events, listed, ended, first, second, third, fourth, fifth));
+    drop((holds, table));
     assert!(arena.release().is_ok());
 }
 
@@ -3319,8 +3336,8 @@ fn a_refused_write_list_returns_its_buffer_and_leaves_every_reference_with_the_c
             unit.clone(),
             1,
             write,
-            (0, LEN - 4096..LEN),
-            two,
+            (4096, 4096..8192),
+            DeviceRange::new(0, 3 * 4096).unwrap(),
             Refusal::SpanTooLong,
         ),
         (
@@ -3330,7 +3347,7 @@ fn a_refused_write_list_returns_its_buffer_and_leaves_every_reference_with_the_c
             write,
             (8192, 4096..8192),
             block(0),
-            Refusal::Unaligned,
+            Refusal::SpanTooLong,
         ),
         (
             "a tail off a unit of the buffer",
