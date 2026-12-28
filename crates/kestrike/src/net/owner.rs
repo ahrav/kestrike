@@ -5465,6 +5465,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.replaced();
     }
 
+    pub(crate) fn lend_ahead(&mut self, ahead: bool) {
+        self.volume.lend_ahead(ahead);
+    }
+
     #[cfg(test)]
     pub(crate) fn lends_ahead(&self) -> bool {
         self.volume.lends_ahead()
