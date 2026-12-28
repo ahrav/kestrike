@@ -36,7 +36,7 @@
    "region": [{"step": "3", "field": "Action"}],
    "in": [
     "(the unit restarts by itself after 75 s)",
-    "The unit restarts by itself after 75 s; when it is stopped, start it once.",
+    "The unit restarts by itself after 75 s; when it is stopped, start it once, by the start rule above.",
     "this step's Deviation judges the two runs, with both runs' journal lines."
    ]
   },
@@ -82,7 +82,7 @@
     "the check prints one line on standard error and the process exits 126",
     "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
     "The tree holds AArch64 install records for the cores `neoverse-v1` (Graviton3) and `neoverse-v2` (Graviton4) alone",
-    "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2, 1 or 126 prints no line on standard output and names its cause on standard error",
+    "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2 or 126, or 1 on a failed clock, prints no line on standard output and names its cause on standard error",
     "`status=4/NOPERMISSION` or `status=126/n/a`"
    ]
   },
@@ -101,7 +101,7 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
    "in": [
-    "`failed`, behind exit 2, 3, 4 or 126, which the unit does not restart (`RestartPreventExitStatus=2 3 4 126`)",
+    "The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`).",
     "126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`",
     "This step has no repair for it and issues no start",
     "Where the unit reads `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record",
@@ -154,6 +154,66 @@
    ]
   },
   {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"flat": true}],
+   "in": [
+    "past it the service manager kills the run in the tick",
+    "the unit then reads `failed` with the result `timeout`",
+    "A stop that outlasts `TimeoutStopSec` leaves `State 'stop-sigterm' timed out. Killing.`, then `Main process exited, code=killed, status=9/KILL` and `Failed with result 'timeout'.`"
+   ]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "it reads `failed` after exit 2, 4 or 126 and after a stop that outlasted `TimeoutStopSec`, `inactive` after a stop whose run exits 0"
+   ],
+   "out": ["`inactive` after a stop,"]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": [
+    "on a unit that ended `failed`, as exit 2, 3, 4 or 126 leaves it and as a stop that outlasted `TimeoutStopSec` does",
+    "Behind such a stop the service manager kills the run, the journal reads `Main process exited, code=killed, status=9/KILL` and `Failed with result 'timeout'.`, and step 3 takes its branch for a death by a signal."
+   ]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}],
+   "in": [
+    "`Main process exited, code=killed` or `code=dumped`: a death by a signal, row 8.",
+    "| 8 | `ExecMainCode=1` with another `ExecMainStatus`, or an `ExecMainCode` of 2 or 3 |"
+   ]
+  },
+  {
+   "case": "a_restart_by_hand_of_the_reconciler_unit_is_held_against_the_window_of_a_late_status",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "### The status-absent window"}],
+   "in": [
+    "A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table ends inside 1.5 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's.",
+    "Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit."
+   ]
+  },
+  {
+   "case": "a_restart_by_hand_of_the_reconciler_unit_is_held_against_the_window_of_a_late_status",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Credential read"}],
+   "in": [
+    "an open ends inside 1.5 s, the first call's wait of 500 ms and the second call's deadline of 1 s"
+   ]
+  },
+  {
+   "case": "a_restart_by_hand_of_the_reconciler_unit_is_held_against_the_window_of_a_late_status",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [{"member": ["rows", {"id": "status-late"}, "window", "us"]}],
+   "equals": 20000000
+  },
+  {
    "case": "the_reconciler_unit_starts_the_run_command_as_the_user_and_over_the_files_the_guide_names",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
    "region": [],
@@ -169,6 +229,231 @@
    "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
    "in": [
     "`crates/kestrike-reconciler/kestrike-reconciler.service` runs `run` as the user `kestrike-reconciler` with the configuration at `/etc/kestrike-reconciler/config.json`, whose `state` names `/var/lib/kestrike-reconciler`"
+   ]
+  },
+  {
+   "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nRestartSec=75\n"]
+  },
+  {
+   "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",
+   "document": "crates/kestrike/src/failover/zone_loop/config.rs",
+   "region": [],
+   "in": [
+    "pub const TICK_US: u64 = 10_000_000;",
+    "pub const DETACH_SETTLE_US: u64 = 300_000_000;",
+    "pub const FENCE_PERIODS: u64 = 3;",
+    "pub const STANDBY_WAIT_US: u64 = 63_000_000;"
+   ]
+  },
+  {
+   "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": [
+    "two settle periods and two ticks behind its detach, 620 s at the default",
+    "`detach_settle_us` of 300 s and `tick_us` of 10 s",
+    "makes a takeover up to 695 s later: those 620 s and the",
+    "unit's `RestartSec` of 75 s",
+    "every run ends inside about 620 s marks no",
+    "to `fence_us`, 900 s, and to `unserved_us`, 1,083 s"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [{"after": "\n[Service]\n"}, {"before": "\n[Install]\n"}],
+   "in": ["\nLimitCORE=1\n"],
+   "out": ["\nEnvironment=", "\nEnvironmentFile=", "\nPassEnvironment="]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/run.rs",
+   "region": [],
+   "in": ["std::env::var_os(status::INVOCATION)"],
+   "count": {"std::env::": 1}
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/status.rs",
+   "region": [],
+   "in": ["pub const INVOCATION: &str = \"INVOCATION_ID\";"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
+   "in": [
+    "The unit sets `LimitCORE=1`.",
+    "A dump of the run holds the report key and the planned-request key of every host the directory lists, the key that seals its status and the instance role's credentials, as the run's memory holds them.",
+    "where the host's core pattern pipes to a collector, the kernel ignores a limit of zero (core(5))",
+    "while under 1 byte the kernel aborts the dump ahead of the collector's start",
+    "Under zero `systemd-coredump` of systemd 252 keeps no core file and records the run's environment, command line and mappings in the journal.",
+    "the unit file names no `Environment=` and no `EnvironmentFile=`, the service's sources read one variable, `INVOCATION_ID`",
+    "left no entry of the collector in 9 deaths of 9, and the journal's line of its end read `code=killed`; under `LimitCORE=0` each of 9 left an entry with no core file, and the line read `code=dumped`.",
+    "The program sets the same limit for itself first in `main`, ahead of its read of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by hand hold it whatever limit their shell holds, and so does a `run` under a unit whose limit a drop-in raised.",
+    "`ulimit -c 1` of Bash 5.2 sets 1,024 bytes, and 512 in its POSIX mode, where `prlimit --core=1:1` sets 1 byte (one run each on that host).",
+    "Where the hard limit is zero and the process may not raise it, as under a drop-in's `LimitCORE=0`, the limit stays zero, under which the kernel writes no core file and still starts a collector.",
+    "A dump for a diagnosis therefore takes a privileged change of the running process's limit (prlimit(2)), which no run here made",
+    "A dump that a host holds of this service stays on that host and is sent to nobody."
+   ],
+   "out": ["an operator raises the limit by a drop-in of the unit"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Exit codes"}],
+   "in": ["the core limit failed to set, the signal handlers failed to install"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/main.rs",
+   "region": [{"after": "fn main() -> ExitCode {\n"}, {"before": "std::env::args_os()"}],
+   "in": ["if let Err(error) = kestrike::soak::core_bounded() {\n        cli::report(format_args!(\"core limit: {error}\"));\n        return ExitCode::from(cli::EXIT_OPEN);"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike/src/soak/acceptance.rs",
+   "region": [{"after": "pub fn core_bounded() -> std::io::Result<()> {"}],
+   "in": ["rlim_cur: 1,\n        rlim_max: 1,", "libc::setrlimit(libc::RLIMIT_CORE, &raw const bound)", "0 if held.rlim_max == 0 => Ok(()),"]
+  },
+  {
+   "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
+   "document": "docs/client-host.md",
+   "region": [],
+   "in": ["\n[Service]\nType=notify\nUser=root\nLimitMEMLOCK=infinity\nLimitCORE=1\nTimeoutStopSec=180\nExecStart=/usr/local/bin/kestrike-client serve "],
+   "count": {"\nLimitCORE=": 1}
+  },
+  {
+   "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
+   "document": "docs/client-host.md",
+   "region": [{"section": "## The unit"}],
+   "in": [
+    "The unit sets `LimitCORE=1`: `serve` holds the principal's key of `--key-file`, and a dump of the process holds that key.",
+    "where the host's core pattern pipes to a collector, the kernel starts the collector under a limit of zero and aborts the dump ahead of that start under 1 byte",
+    "A start sets the same limit for itself ahead of its read of the key file, so a `serve` started by hand, or by a unit that lacks the line, holds it too.",
+    "A dump that a host holds of this process stays on that host and is sent to nobody."
+   ]
+  },
+  {
+   "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
+   "document": "crates/kestrike/src/native/hosted.rs",
+   "region": [{"after": "Step::Start(kind, words) => {"}, {"before": "crate::soak::limits_as_errors()"}],
+   "in": ["if let Err(error) = crate::soak::core_bounded() {\n                return refused(format_args!(\"the core limit: {error}\"));"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"after": "Any other exit status, or a death by a signal"}],
+   "in": [
+    "Where the journal's `Main process exited` line of that run reads `code=dumped`, the kernel made a core dump of the run, as it does where a drop-in set the unit's core limit of 1 byte (`LimitCORE=1`) to zero, which the program keeps, where a privileged act raised the running process's limit, or where a build that sets no limit of its own ran under a unit file that sets none",
+    "a dump holds the directory's keys, the key that seals the status and the role's credentials, so leave what the host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`."
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "It bounds a core at 1 byte (`LimitCORE=1`): where a signal ended the run and the journal's `Main process exited` line reads `code=dumped`, [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s branch for a death by a signal says what stays on the host."
+   ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nStandardOutput=journal\n", "\nStandardError=inherit\n"]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "crates/kestrike-reconciler/src/run.rs",
+   "region": [],
+   "in": [
+    "let _ = writeln!(std::io::stdout(), \"{}\", status::schema_line());",
+    "let _ = writeln!(std::io::stdout(), \"{}\", status::line(status, &context));"
+   ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "crates/kestrike-reconciler/src/cli.rs",
+   "region": [],
+   "in": ["let _ = writeln!(std::io::stderr(), \"kestrike-reconciler: {message}\");"]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "### Tick timing"}],
+   "in": [
+    "A stream that refuses a line stalls nothing: the run drops the line and goes on ([Commands](#commands)).",
+    "Under the unit both streams are one stream to the journal service, and a stop of `systemd-journald.service` ends that stream until the unit's next start, where a restart of the journal service keeps it (`systemd-journald.service(8)`).",
+    "From the stream's end the journal holds no line of the run, a status line, a failed read's line and an `admitted` line alike, while each tick still publishes its `status.json` and `status.sealed`, and no alarm row reads the journal.",
+    "The sign is a `tick` of `status.json` that rises under one `InvocationID` while the journal's last line of the unit stays the same line.",
+    "A restart of the unit gives the next run a new stream."
+   ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading the reconciler status"}],
+   "in": [
+    "A run prints a status line behind each publish and nowhere else ([the reconciler guide](../../agents/reconciler.md#status-output)), it drops a status line that its standard output refuses, and a publish replaces the name `status.json` by the rename of a file the run created.",
+    "and a running unit whose stream took no status line, which reads the same in the journal. A run whose stream ended behind its first status line passes the match, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s branch for a running unit that prints no line reads its rising `tick` beside the journal's silence."
+   ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "The unit runs but prints no line: a reader stopped draining its output, a tick is still running its reads, or the unit's stream refuses its lines; read the journal's last overrun line, then take step 3's branch for a running unit that prints no line."
+   ],
+   "out": ["a reader stopped draining its output, or a tick is still running its reads;"]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"after": "A running unit that prints no line (step 1)"}],
+   "in": [
+    "where the journal holds no status line of the later tick, that line did not reach the journal: a run drops each line that its stream refuses and publishes on, as behind a stop of the journal service, which ends a unit's stream until the unit's next start ([the reconciler guide](../../agents/reconciler.md#tick-timing)).",
+    "Behind a stream's end every later line of the run is dropped the same way, a failed read's line among them, so the journal's silence shows no sound source.",
+    "Escalate to `{escalation_owner}` with the readings and the time of the journal's last line of the unit; a restart of the unit gives the next run a new stream, and this branch gives none. Leave the unit running."
+   ],
+   "out": ["where the journal holds no status line of the later tick, escalate to `{escalation_owner}` with the readings."]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "Where that proof prints no status line, make no read of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the Verification row, whatever the program's line in the journal reads."
+   ]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"after": "A running unit that prints no line (step 1)"}, {"before": "Read two ages at one moment"}],
+   "in": [
+    "This branch reads `status.json` by step 1's rule, on what the journal proves of the file.",
+    "Where the journal of the running invocation holds a status line, the run has published, and each publish puts a file that the run created under the name: `observed_at_us` and `tick` below are then that run's own, also where the journal fell silent behind the line.",
+    "Where that journal holds no status line, as ahead of a long first tick's publish and under a stream that refused from the unit's start, which read alike, nothing proves whose file stands under the name: make neither read of `status.json`, read the age of the journal's last line alone",
+    "A status line then is the proof, and step 1's Action reads the unit from there.",
+    "No line then, behind two replies that read `active` under one `InvocationID`: record the cause as unknown, leave the unit running and escalate to `{escalation_owner}` with both replies, what both matches printed, that age, `tick_us` and the interval."
+   ]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Evidence"}],
+   "in": ["where the invocation's journal holds no status line, what both matches printed in the place of the document's readings."]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading the reconciler status"}],
+   "in": [
+    "Where the match prints no line, the journal holds no proof that the run has published, and the name can hold what stood there before the run: an earlier run's document, or a file that no run published."
    ]
   }
  ]

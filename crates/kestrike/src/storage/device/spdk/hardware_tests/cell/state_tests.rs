@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use super::owner_tests::{Scratch, own_uid, staged_mode};
 use super::state::{
     TEXT_LIMIT, aside, cleared, cleared_by, lock_file, lock_path, locked_by, made_private,
-    made_private_by, private_dir, publish, read, read_bounded, remove, staging,
+    made_private_by, private_dir, publish, read, read_bounded, remove, staging, unfollowed,
 };
 
 /// A publish replaces a regular file and a read returns the last bytes; a directory and a link are refused by both, a FIFO's read returns an error at once, and no staged file stays behind.
@@ -52,6 +52,52 @@ fn a_file_is_published_whole_and_an_entry_of_another_kind_is_refused() {
         .collect();
     left.sort();
     assert_eq!(left, ["fifo", "link", "long", "taken", "target"]);
+}
+
+#[test]
+fn a_read_of_a_fifo_pins_it_and_a_writer_that_waits_for_a_reader_keeps_waiting() {
+    use std::io::Read;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let fifo = dir.join("fifo");
+    let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    let (opened, done) = std::sync::mpsc::channel();
+    let at = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        let end = std::fs::OpenOptions::new().write(true).open(at);
+        let _ = opened.send(());
+        end.map(drop)
+    });
+    let mut released = Vec::new();
+    for round in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(read(dir, "fifo").is_err(), "round {round}");
+        let mut pin = unfollowed(dir, "fifo").unwrap().expect("the entry stands");
+        let kind = pin.metadata().unwrap().file_type().is_fifo();
+        let unread = pin.read(&mut [0; 1]).map_err(|error| error.raw_os_error());
+        assert_eq!(
+            (kind, unread),
+            (true, Err(Some(libc::EBADF))),
+            "round {round}"
+        );
+        if done.try_recv().is_ok() {
+            released.push(round);
+        }
+    }
+    let reader = (std::fs::OpenOptions::new().read(true))
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    writer.join().unwrap().unwrap();
+    drop(reader);
+    assert_eq!(
+        released,
+        Vec::<i32>::new(),
+        "the rounds behind which the writer's open had returned: an open of the FIFO for reading returns it"
+    );
 }
 
 /// `private_dir` returns `Ok(false)` for a missing path and `Ok(true)` for a mode-0700 directory owned by the supplied UID. It reports `InvalidData` for an owner or mode mismatch or a symlink at the path.
@@ -715,7 +761,7 @@ fn an_install_links_the_file_it_wrote_whatever_arrives_at_the_staging_name() {
         };
         PLACING.set(Some(Box::new(arrive)));
         let installed = match held {
-            true => lodged_held(dir, "record", b"one\n"),
+            true => lodged_held(dir, "record", b"one\n").map_err(|unlodged| unlodged.error),
             false => lodged(dir, "record", b"one\n"),
         };
         assert!(PLACING.take().is_none(), "premise: the file arrived");
@@ -800,8 +846,23 @@ fn a_removal_that_returns_another_writer_s_file_and_fails_its_sync_reports_both(
         TAKING.set(Some(Box::new(arrive)));
         let failed = (RecordStep::DirectorySync, Scripted::Errno(errno));
         let remove = || remove_read(dir, "record", 8, |_| true);
+        let returned = {
+            let (record, arrived) = (record.clone(), arrived.clone());
+            move |step: RecordStep| {
+                if step == RecordStep::DirectorySync {
+                    let stands = std::fs::symlink_metadata(&record).ok();
+                    let stands = stands.map(|_| inode(&record));
+                    assert!(stands.is_some(), "the sync finds the name empty");
+                    assert_eq!(
+                        stands,
+                        arrived.get(),
+                        "the other writer's file, at its name"
+                    );
+                }
+            }
+        };
         let (removed, reached) =
-            super::owner_tests::scripted(vec![failed], Box::new(|_| {}), remove);
+            super::owner_tests::scripted(vec![failed], Box::new(returned), remove);
         assert!(TAKING.take().is_none(), "premise: the file arrived");
         assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
         let refused = removed.unwrap_err();
@@ -1092,7 +1153,6 @@ fn outside_the_start_form(path: &str) -> bool {
             | "holds_tests/gone.rs"
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"
-            | "returned_tests/act.rs"
     ) || path.starts_with("binding/")
 }
 
@@ -1368,4 +1428,47 @@ fn a_file_rewritten_in_place_between_a_removal_s_read_and_its_take_stays_at_the_
     assert_eq!(names(dir), ["record"]);
     assert!(remove_read(dir, "record", 16, |held| held == b"two\ntail\n").unwrap());
     assert_eq!(names(dir), [""; 0]);
+}
+
+#[test]
+fn a_held_install_that_fails_ahead_of_its_link_says_so_and_the_first_one_s_file_stays() {
+    use super::state::{REFUSED, lodged_held, own, remove_own};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert!(lodged_held(dir, "record", b"one\n").unwrap());
+    let first = inode(&dir.join("record"));
+
+    REFUSED.set(Some(libc::ENOSPC));
+    let second = lodged_held(dir, "record", b"two\n").unwrap_err();
+    assert!(
+        REFUSED.take().is_none(),
+        "premise: the second install was refused"
+    );
+    assert_eq!(
+        (second.linked, second.error.raw_os_error()),
+        (false, Some(libc::ENOSPC)),
+        "the call made no link"
+    );
+    assert!(
+        own(dir, "record").unwrap(),
+        "the first install is still held"
+    );
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+    assert_eq!(inode(&dir.join("record")), first, "by its inode");
+
+    use super::binding::{RecordStep, Scripted};
+    let other = Scratch::new();
+    let dir = other.path();
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let install = || lodged_held(dir, "record", b"one\n");
+    let (linked, _) = super::owner_tests::scripted(unsynced, Box::new(|_| {}), install);
+    let linked = linked.unwrap_err();
+    assert_eq!(
+        (linked.linked, linked.error.raw_os_error()),
+        (true, Some(libc::EIO)),
+        "the call linked its file ahead of the failed sync"
+    );
+    assert!(own(dir, "record").unwrap(), "and holds it for its removal");
+    remove_own(dir, "record").unwrap();
+    assert_eq!(names(dir), Vec::<String>::new());
 }

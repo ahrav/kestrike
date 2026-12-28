@@ -2335,8 +2335,8 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     let crc = Crc32c::detect();
     let ours = encode(crc, checkpoint(5), &entries(60), u32::MAX).unwrap();
     let longer = encode(crc, checkpoint(5), &entries(100), u32::MAX).unwrap();
-    // Entry 1's first extent overlaps entry 0's and its second stays its own, so the checkpoint's entries still cover
-    // 120 of the 121 available units. Only `Overlap` rejects the checkpoint's entries.
+    // Entries 0 and 1 share their first extent, so the checkpoint's extents total 120 of the 121 available units and
+    // cover 119 distinct units. Only `Overlap` rejects the checkpoint's entries.
     let mut overlapping = entries(60);
     overlapping[1].extents[0] = overlapping[0].extents[0];
     let overlapped = encode(crc, checkpoint(5), &overlapping, u32::MAX).unwrap();
@@ -2631,9 +2631,10 @@ fn crossing_at(unit: usize) -> CaptureEntry {
 }
 
 /// A torn unit cuts an entry whose later rows decode on the next unit; the suffix removes that entry and reuses its
-/// unit for a new entry. The capacity holds exactly the decoded rows, so the load is warm: the cut entry's decoded
-/// rows count toward the slot's unit total. The intact entries and the new entry form the final set and fit the same
-/// capacity.
+/// unit for a new entry. At a capacity of exactly the decoded rows the load is warm: the intact entries and the new
+/// entry form the final set and fit. With the removal alone and a capacity one unit below the decoded rows, the slot's
+/// own rule refuses `Units` with the cause `Limit` while the final set fits: the cut entry's decoded row counts toward
+/// the slot's unit total.
 #[test]
 fn a_cut_entry_whose_unit_the_suffix_reuses_leaves_the_final_set_within_the_capacity() {
     let crc = Crc32c::detect();
@@ -2643,6 +2644,10 @@ fn a_cut_entry_whose_unit_the_suffix_reuses_leaves_the_final_set_within_the_capa
     let decoded = super::checkpoint::rows(&entries(60)) - rows;
     let exact = super::LoadLimits {
         reserve_units: limits().payload_end - decoded,
+        ..limits()
+    };
+    let short = super::LoadLimits {
+        reserve_units: limits().payload_end - decoded + 1,
         ..limits()
     };
     let cut = crossing();
@@ -2667,7 +2672,45 @@ fn a_cut_entry_whose_unit_the_suffix_reuses_leaves_the_final_set_within_the_capa
         Some(&[1][..])
     );
     assert_eq!(load.verdict, Ok(()), "the final set fits");
-    assert_eq!(load.load(), super::GuardedLoad::Warm(canonical(kept)));
+    assert_eq!(
+        load.load(),
+        super::GuardedLoad::Warm(canonical(kept.clone()))
+    );
+
+    let ahead: usize = (entries(60).iter())
+        .take_while(|entry| **entry != cut)
+        .map(|entry| entry.extents.len())
+        .sum();
+    assert_eq!(
+        (ahead + cut.extents.len()) as u64 - rows,
+        1,
+        "premise: one row of the cut entry decodes behind the torn unit"
+    );
+    let mut fed = Fed::with_suffix(units.len(), &records[..1], short);
+    for (at, unit) in units.iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    let load = fed.finish();
+    kept.pop();
+    let final_units: u64 = (kept.iter()).map(|entry| entry.extents.len() as u64).sum();
+    assert_eq!(
+        (final_units + 1, final_units < decoded),
+        (decoded, true),
+        "premise: the intact entries hold one unit less than the decoded rows and fit the capacity"
+    );
+    assert_eq!(
+        load.damage.as_ref().map(|damage| &damage.failed[..]),
+        Some(&[1][..])
+    );
+    assert_eq!(
+        (load.verdict, load.cause, load.refused_by_final_set()),
+        (
+            Err(super::LoadRefusal::Units),
+            Some(super::LoadCause::Limit),
+            false
+        ),
+        "the cut entry's decoded row counts toward the slot's units"
+    );
 }
 
 /// An entry that crosses a window edge reaches its destination as a chunk the owner stitched, which no window job
@@ -3117,7 +3160,8 @@ fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
 
 /// Setting the reserved byte of unit 1's last row to 1 fails unit 1's content check. When units 1 and 2 land in
 /// one window, the load keeps only unit 2's entries warm. With both units intact the guard refuses the load
-/// because each entry of unit 2 names the slot and the extents of an entry of unit 1.
+/// because each entry of unit 2 names the slot of an entry of unit 1. The two also share their extents, which the
+/// guard tests later.
 #[test]
 fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() {
     let mut entries = two_full_units();

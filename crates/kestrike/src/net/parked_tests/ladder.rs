@@ -19,7 +19,7 @@
 use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, GAP_WAIT_US, Outcome, Releases};
 use crate::net::fetch_tests::{SESSION, limited};
 use crate::net::frame::{Header, Kind, Status};
-use crate::net::serve::{Manifest, header, manifest_header};
+use crate::net::serve::{Manifest, READ_ANSWER_US, header, manifest_header};
 use crate::net::session::Admitted;
 use crate::storage::EngineBudget;
 
@@ -472,6 +472,13 @@ fn the_ladder_check_names_the_value_under_its_low_end_and_the_defaults_pass() {
         }
         .check_ladder()
     };
+    let few = |found, retry_us, least| {
+        Err(FetchLadderError::Attempts {
+            found,
+            retry_us,
+            least,
+        })
+    };
     assert_eq!(
         (FetchConfig::DEFAULT_RETRY_US, FetchConfig::DEFAULT_ATTEMPTS),
         (3_000, 30)
@@ -488,7 +495,21 @@ fn the_ladder_check_names_the_value_under_its_low_end_and_the_defaults_pass() {
         ladder(FetchConfig::DEFAULT_RETRY_US, FetchConfig::DEFAULT_ATTEMPTS),
         Ok(())
     );
-    assert_eq!(ladder(1_000, 3), Ok(()));
+    // At 1,000 us, the last of 14 resends falls due at 95 ms and the last of 15 at 103 ms; the floor is 101 ms.
+    assert_eq!(ladder(1_000, 3), few(3, 1_000, 15));
+    assert_eq!(ladder(1_000, 14), few(14, 1_000, 15));
+    assert_eq!(ladder(1_000, 15), Ok(()));
+    // At 3,000 us, the last of 6 resends falls due at 93 ms and the last of 7 at 117 ms; the floor is 103 ms.
+    assert_eq!(ladder(3_000, 0), few(0, 3_000, 7));
+    assert_eq!(ladder(3_000, 6), few(6, 3_000, 7));
+    assert_eq!(ladder(3_000, 7), Ok(()));
+    // The last of three resends falls due at `7 * retry_us`: 4 us below the floor at 16,666 us and 2 us above it at 16,667 us.
+    assert_eq!(ladder(16_666, 3), few(3, 16_666, 4));
+    assert_eq!(ladder(16_667, 3), Ok(()));
+    // At 50,000 us, the last of 2 resends falls due at the 150 ms floor; `MIN_ATTEMPTS` requires 3.
+    assert_eq!(ladder(50_000, 2), few(2, 50_000, 3));
+    assert_eq!(ladder(u64::MAX, 2), few(2, u64::MAX, 3));
+    assert_eq!(ladder(u64::MAX, 3), Ok(()));
     assert_eq!(ladder(u64::MAX, u32::MAX), Ok(()));
     assert_eq!(
         ladder(999, 3),
@@ -496,16 +517,27 @@ fn the_ladder_check_names_the_value_under_its_low_end_and_the_defaults_pass() {
     );
     assert_eq!(ladder(0, 30), Err(FetchLadderError::RetryUs { found: 0 }));
     assert_eq!(
-        ladder(1_000, 2),
-        Err(FetchLadderError::Attempts { found: 2 })
-    );
-    assert_eq!(
-        ladder(3_000, 0),
-        Err(FetchLadderError::Attempts { found: 0 })
-    );
-    assert_eq!(
         ladder(999, 2),
         Err(FetchLadderError::RetryUs { found: 999 }),
         "the retry time is named first"
     );
+}
+
+#[test]
+fn the_least_resends_of_a_retry_time_are_the_fewest_whose_last_resend_meets_the_owners_answer() {
+    let last = |retry_us: u64, attempts: u32| -> u64 {
+        (0..attempts).map(|resend| retry_us << resend.min(3)).sum()
+    };
+    for retry_us in 1..=60_000 {
+        let least = FetchConfig::least_attempts(retry_us);
+        let floor = READ_ANSWER_US + retry_us;
+        assert!(
+            last(retry_us, least) >= floor
+                && (least == 3 || last(retry_us, least - 1) < floor)
+                && least >= 3,
+            "{least} resends at {retry_us} us"
+        );
+    }
+    assert_eq!(READ_ANSWER_US, 100_000);
+    assert_eq!(FetchConfig::least_attempts(0), u32::MAX);
 }

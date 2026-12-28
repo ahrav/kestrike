@@ -10,9 +10,6 @@
 //!   information, a sector size that does not divide 4 KiB or an optimal
 //!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
-//!   and, once `confirm_host_id` and then `namespace_unchanged` pass, allocates
-//!   one I/O qpair sized so every accepted command, split at the namespace's
-//!   boundary, fits SPDK's trackers and request pool.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
 //!   range past the capacity or the transfer limit, once the driver is
 //!   gone or stopping, and `NotVerified` while no verified arena range is
@@ -22,9 +19,6 @@
 //!   do not encode it; a buffer outside the installed range is
 //!   `InvalidRange`. SPDK's `-ENOMEM` is `QueueFull`, `-ENXIO` latches
 //!   `DeviceGone`, any other error is `InvalidRange`; 0 is accepted custody.
-//!   An accepted submit writes its queue entry, and the next completion poll
-//!   rings the submission doorbell once for all entries written since the
-//!   previous ring.
 //! - Native callbacks write terminals into preallocated staging records. A
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
@@ -115,6 +109,8 @@ mod native;
 mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
+#[cfg(test)]
+mod pairs_tests;
 #[cfg(any(test, feature = "measure"))]
 mod quiet;
 #[cfg(test)]
@@ -152,7 +148,7 @@ pub(crate) use attach_tests::{
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
-pub(crate) use connect_tests::isolated;
+pub(crate) use connect_tests::{isolated, scripted_park};
 #[cfg(any(test, kestrike_lab))]
 pub use disk::BoundClaim;
 #[cfg(test)]

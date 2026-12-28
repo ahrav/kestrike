@@ -51,10 +51,10 @@ use std::path::Path;
 use super::behind_open::Opened;
 use super::canonical_number;
 use super::eni::{
-    Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
+    Eni, NetState, format_mac, is_eni_id, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
 use super::held_directory::{HeldDirectory, reopened_regular};
-use super::host::{STATUS_BYTES, serial_of};
+use super::host::{STATUS_BYTES, serial_of, volume_id_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
@@ -133,6 +133,7 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
 
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents: `whole`
 /// takes the record name (the staging name stripped of [`STAGING_SUFFIX`]) and the opened staging file.
+#[derive(Clone, Copy)]
 pub(crate) struct Family<'a> {
     pub(crate) names: &'a dyn Fn(&[u8]) -> bool,
     /// The longest whole record, in bytes.
@@ -235,7 +236,8 @@ pub(crate) fn sweep_at(
 /// `swept` lists `directory` once and acts on each name that [`staged_record`] maps to a record `families`
 /// recognize as they stand or in ASCII lowercase. It reports `Keeping::Spelling` unless the first matching family
 /// recognizes the record bytes as they stand and stripping [`STAGING_SUFFIX`] from the name yields them; for an
-/// exact match it delegates removal to [`removed_staging`]. It reports each retained
+/// exact match it delegates removal to [`removed_staging`]. For each removed entry, `swept` reports the entry's
+/// name, the pinned file's owner UID and the pinned file's length in bytes. It reports each retained
 /// recognized entry and each failed listing, unlink or sync. One directory sync follows the last unlink.
 ///
 /// Where the listing holds a candidate, `swept` reads the kernel's overflow UID and retains each entry whose UID
@@ -271,7 +273,10 @@ pub(crate) fn swept(
             false => Err(Keeping::Spelling),
         };
         match judged {
-            Ok(()) => removed = true,
+            Ok(bytes) => {
+                removed = true;
+                kept.push(KeptStaging(Kept::Removed(name, owner, bytes)));
+            }
             Err(cause) => kept.push(KeptStaging(Kept::Entry(name, cause))),
         }
     }
@@ -288,14 +293,28 @@ fn matched<'n, 'f>(
     families: &'f [Family<'f>],
 ) -> Option<(&'n [u8], &'f Family<'f>, bool)> {
     let record = staged_record(name)?;
-    let folded = record.to_ascii_lowercase();
-    families.iter().find_map(
-        |family| match ((family.names)(record), (family.names)(&folded)) {
-            (true, _) => Some((record, family, true)),
-            (false, true) => Some((record, family, false)),
-            (false, false) => None,
-        },
-    )
+    families
+        .iter()
+        .find_map(|family| spelled(record, family.names).map(|exact| (record, family, exact)))
+}
+
+fn spelled(record: &[u8], names: &dyn Fn(&[u8]) -> bool) -> Option<bool> {
+    match (names(record), names(&record.to_ascii_lowercase())) {
+        (true, _) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    }
+}
+
+pub(crate) fn staging_name(name: &[u8], records: &dyn Fn(&[u8]) -> bool) -> bool {
+    staged_record(name).is_some_and(|record| spelled(record, records).is_some())
+}
+
+pub(crate) fn staging_names(
+    directory: &HeldDirectory,
+    records: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<Vec<OsString>> {
+    directory.names_where(|name| staging_name(name, records))
 }
 
 /// `removed_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and attempts to unlink `name` when the pinned
@@ -303,12 +322,37 @@ fn matched<'n, 'f>(
 /// read-only open of the pinned file's `/proc/thread-self/fd` path, passes `family.whole`, and `name` still links
 /// it. `removed_staging` opens the pinned file for reading only after confirming its regular-file type, owner,
 /// single link, and size in `1..=family.bound`. It retains a file whose UID equals `overflow`.
+/// `removed_staging` also retains a file when `family.whole` returns an error carrying [`Foreign`]. After a
+/// successful unlink, `removed_staging` returns the pinned file's length in bytes.
 fn removed_staging(
     directory: &HeldDirectory,
     (name, record): (&OsStr, &[u8]),
     (owner, overflow): (u32, u32),
     family: &Family<'_>,
-) -> Result<(), Keeping> {
+) -> Result<u64, Keeping> {
+    let (pinned, meta) = pinned_own(directory, name, (owner, overflow))?;
+    if meta.len() > family.bound {
+        return Err(Keeping::Bound(meta.len()));
+    }
+    if meta.len() > 0 {
+        let file =
+            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
+        let proved = (family.whole)(record, &file).map_err(|error| match Foreign::of(&error) {
+            Some(cause) => Keeping::Foreign(cause),
+            None => Keeping::Unexamined(error),
+        })?;
+        if !proved {
+            return Err(Keeping::Unproved);
+        }
+    }
+    unlinked(directory, name, &pinned).map(|()| meta.len())
+}
+
+fn pinned_own(
+    directory: &HeldDirectory,
+    name: &OsStr,
+    (owner, overflow): (u32, u32),
+) -> Result<(File, fs::Metadata), Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let pinned = directory.placed(name).map_err(Keeping::Unopened)?;
     let meta = pinned.metadata().map_err(Keeping::Unexamined)?;
@@ -334,30 +378,29 @@ fn removed_staging(
     if meta.nlink() != 1 {
         return Err(Keeping::Linked(meta.nlink()));
     }
-    if meta.len() > family.bound {
-        return Err(Keeping::Bound(meta.len()));
-    }
-    if meta.len() > 0 {
-        let file =
-            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
-        if !(family.whole)(record, &file).map_err(Keeping::Unexamined)? {
-            return Err(Keeping::Unproved);
-        }
-    }
-    match directory.links(name, &pinned) {
+    Ok((pinned, meta))
+}
+
+fn unlinked(directory: &HeldDirectory, name: &OsStr, pinned: &File) -> Result<(), Keeping> {
+    match directory.links(name, pinned) {
         Ok(true) => step(RecordStep::Unlink, || directory.unlink(name)).map_err(Keeping::Unlinked),
         Ok(false) => Err(Keeping::Replaced),
         Err(error) => Err(Keeping::Unexamined(error)),
     }
 }
 
-/// The staging sweep reports either a recognized entry it kept or a sweep-level failure.
+/// A `KeptStaging` is one line of a staging sweep's report: a recognized entry the sweep kept, an entry the
+/// sweep removed, or a sweep-level failure.
 #[derive(Debug)]
 pub struct KeptStaging(Kept);
 
 #[derive(Debug)]
 enum Kept {
     Entry(OsString, Keeping),
+    /// `Removed` holds the entry's name, the pinned file's owner UID and the pinned file's length in bytes.
+    /// The sweep unlinked a regular file with one hard link. The file was empty or passed its family's
+    /// `whole` check.
+    Removed(OsString, u32, u64),
     Sweep(Failure),
 }
 
@@ -369,6 +412,9 @@ enum Keeping {
     Linked(u64),
     Bound(u64),
     Unproved,
+    Foreign(Foreign),
+    Bytes(u64),
+    Live,
     Replaced,
     Unopened(io::Error),
     Unexamined(io::Error),
@@ -383,6 +429,17 @@ enum Failure {
 }
 
 impl KeptStaging {
+    /// `parted` returns two vectors: the lines of removed entries, then every other line. Each vector keeps
+    /// the order of `report`. A caller that refuses when the sweep keeps an entry prints the first vector and
+    /// refuses when the second vector is nonempty.
+    pub fn parted(report: Vec<Self>) -> (Vec<Self>, Vec<Self>) {
+        report.into_iter().partition(Self::removed)
+    }
+
+    pub fn removed(&self) -> bool {
+        matches!(self.0, Kept::Removed(..))
+    }
+
     /// If any entry satisfies `misplaced()`, `joined` formats every entry with an empty `act`.
     pub fn joined(kept: &[Self], directory: &Path, act: &str) -> String {
         let act = match kept.iter().any(Self::misplaced) {
@@ -408,7 +465,9 @@ impl KeptStaging {
 
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
     /// failure of the sweep uses [`KeptStaging`]'s display format.
-    /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`.
+    /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`. For a removed
+    /// entry, the display reads `removed the staging entry "<name>" in <directory>: <proof>`. Both forms escape
+    /// each byte of `directory` outside printable ASCII.
     pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
         Located {
             kept: self,
@@ -420,7 +479,7 @@ impl KeptStaging {
     pub fn entry(&self) -> Option<&OsStr> {
         match &self.0 {
             Kept::Entry(name, _) => Some(name),
-            Kept::Sweep(_) => None,
+            Kept::Removed(..) | Kept::Sweep(_) => None,
         }
     }
 
@@ -433,7 +492,21 @@ impl KeptStaging {
         };
         match &self.0 {
             Kept::Entry(_, cause) => step(cause),
+            Kept::Removed(..) => false,
             Kept::Sweep(_) => true,
+        }
+    }
+}
+
+struct Proof(u32, u64);
+
+impl std::fmt::Display for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(user, bytes) = self;
+        write!(f, "a file of user {user} with one name, ")?;
+        match bytes {
+            0 => f.write_str("empty"),
+            _ => write!(f, "{bytes} bytes that its record's proof accepts"),
         }
     }
 }
@@ -442,6 +515,10 @@ impl std::fmt::Display for KeptStaging {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (name, cause) = match &self.0 {
             Kept::Entry(name, cause) => (name, cause),
+            Kept::Removed(name, user, bytes) => {
+                let proof = Proof(*user, *bytes);
+                return write!(f, "removed the staging entry {name:?}: {proof}");
+            }
             Kept::Sweep(Failure::Listing(error)) => {
                 return write!(f, "the staging sweep listed no entry: {error}");
             }
@@ -468,6 +545,12 @@ impl std::fmt::Display for Keeping {
             Self::Linked(names) => write!(f, "a file of {names} names"),
             Self::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
             Self::Unproved => f.write_str("bytes its record's proof refuses"),
+            Self::Foreign(cause) => write!(f, "{cause}"),
+            Self::Bytes(bytes) => write!(
+                f,
+                "a file of {bytes} bytes, where the write removes an empty file alone"
+            ),
+            Self::Live => f.write_str("an empty file that a write in progress holds locked"),
             Self::Replaced => f.write_str("its name links another file than the one opened"),
             Self::Unopened(error) => write!(f, "its open failed: {error}"),
             Self::Unexamined(error) => write!(f, "its read failed: {error}"),
@@ -484,7 +567,7 @@ struct Located<'a> {
 
 impl std::fmt::Display for Located<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (directory, act) = (self.directory.display(), self.act);
+        let (directory, act) = (super::binder::escaped_path(self.directory), self.act);
         match &self.kept.0 {
             Kept::Entry(name, cause) => {
                 write!(f, "kept the staging entry {name:?} in {directory}: {cause}")?;
@@ -492,6 +575,13 @@ impl std::fmt::Display for Located<'_> {
                     true => Ok(()),
                     false => write!(f, "; {act}"),
                 }
+            }
+            Kept::Removed(name, user, bytes) => {
+                let proof = Proof(*user, *bytes);
+                write!(
+                    f,
+                    "removed the staging entry {name:?} in {directory}: {proof}"
+                )
             }
             Kept::Sweep(_) => self.kept.fmt(f),
         }
@@ -676,6 +766,33 @@ impl std::fmt::Display for Unconfirmed {
 
 impl std::error::Error for Unconfirmed {}
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Foreign {
+    Volume,
+    Eni,
+    Controller,
+}
+
+impl Foreign {
+    fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
+    }
+}
+
+impl std::fmt::Display for Foreign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Volume => "a whole record of another volume than the record beside it",
+            Self::Eni => "a whole record of another ENI than the record beside it",
+            Self::Controller => {
+                "a whole record with a volume beside a record with none, or with none beside a record with one"
+            }
+        })
+    }
+}
+
+impl std::error::Error for Foreign {}
+
 #[derive(Debug)]
 pub(crate) struct Unsynced(io::Error, bool);
 
@@ -756,6 +873,9 @@ thread_local! {
     /// A case scripts the errno of the next unlink of the staging file that the same cleanup makes on this
     /// thread: the unlink fails with it ahead of the call, so the staging file stands.
     pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A case sets `SAMPLED` to act once in the path writer's clearing, between its read of the leftover's
+    /// length on the pin and its attempt to lock the leftover.
+    pub(crate) static SAMPLED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn occupied(displaced: &OsStr) -> String {
@@ -1013,14 +1133,104 @@ impl Mappings {
     };
 
     fn staged_whole(_: &[u8], file: &File) -> io::Result<bool> {
+        Self::staged(file).map(|staged| staged.is_some())
+    }
+
+    /// `staged` classifies a staged `mappings` file by [`FAMILY`](Self::FAMILY)'s proof. It returns `None`
+    /// when the proof refuses the bytes, `Some(None)` for a first line `format=<n>` with `n` below
+    /// [`FORMAT_VERSION`], and `Some(Some(record))` for a file of `FORMAT_VERSION` that [`Self::parse`] accepts.
+    fn staged(file: &File) -> io::Result<Option<Option<Self>>> {
         let bytes = Self::read_opened(file, MAPPINGS_BYTES, |_| true)?;
         Ok(match Self::stated_format(&bytes) {
-            Some(FORMAT_VERSION) => {
-                std::str::from_utf8(&bytes).is_ok_and(|text| Self::parse(text).is_ok())
-            }
-            Some(version) => (1..FORMAT_VERSION).contains(&version),
-            None => false,
+            Some(FORMAT_VERSION) => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| Self::parse(text).ok())
+                .map(Some),
+            Some(version) if (1..FORMAT_VERSION).contains(&version) => Some(None),
+            _ => None,
         })
+    }
+
+    /// OWN-VOLUME: `staged_beside` is the owner lock's proof for a staged `mappings` file. It accepts what
+    /// [`FAMILY`](Self::FAMILY)'s proof accepts, with one added condition for a staged record of
+    /// [`FORMAT_VERSION`]: the `mappings` entry of `directory` is absent, or is a witness whose volume equals
+    /// the staged volume, or whose ENI equals the staged ENI when both records name only an ENI. A witness
+    /// is a regular file on the directory's mount that `owner` or root owns and that neither its group nor
+    /// others can write. The proof checks file type, mount, ownership, and mode on the same descriptor it uses
+    /// to decode the witness. A witness volume ID must use the `vol-` form. A cut write stages the directory's
+    /// own record, so the sweep keeps a complete staged record beside every other `mappings` entry.
+    ///
+    /// # Errors
+    ///
+    /// `staged_beside` returns `InvalidData` carrying [`Foreign`] when the witness names another volume or
+    /// ENI. When an existing `mappings` entry fails a witness check, `staged_beside` returns `InvalidData`
+    /// naming the cause. It propagates the read errors of the staged file.
+    pub(super) fn staged_beside(
+        directory: &HeldDirectory,
+        owner: u32,
+        file: &File,
+    ) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let staged = match Self::staged(file)? {
+            None => return Ok(false),
+            Some(None) => return Ok(true),
+            Some(Some(staged)) => staged,
+        };
+        let unread = |error: MappingsError| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the record beside it does not read: {error:?}"),
+            )
+        };
+        let opened = match directory.regular_placed(OsStr::new(MAPPINGS_NAME), false) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(placed) if super::Misplaced::of(&placed).is_some() => return Err(placed),
+            opened => opened.map_err(|error| unread(MappingsError::Io(error)))?,
+        };
+        let no_witness = |why: String| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the record beside it is no witness: {why}"),
+            )
+        };
+        let mut refused = None;
+        let bytes = Self::read_opened(&opened, MAPPINGS_BYTES, |entry| {
+            let admitted = (entry.uid() == owner || entry.uid() == 0) && entry.mode() & 0o022 == 0;
+            refused = (!admitted).then(|| (entry.uid(), entry.mode() & 0o7777));
+            admitted
+        });
+        if let Some((user, mode)) = refused {
+            return Err(no_witness(format!(
+                "it is user {user}'s, with mode {mode:04o}, where user {owner} or root is to own it and no \
+                 other user is to write it"
+            )));
+        }
+        let (beside, _) = bytes
+            .map_err(MappingsError::Io)
+            .and_then(Self::decoded)
+            .map_err(unread)?;
+        let volume = |record: &Self| record.nvme.as_ref().map(|nvme| nvme.volume.clone());
+        let interface = |record: &Self| record.eni.as_ref().map(|bound| bound.eni.id.clone());
+        let cause = match (volume(&staged), volume(&beside)) {
+            (Some(staged), Some(beside)) => {
+                if volume_id_of(&beside).as_ref() != Some(&beside) {
+                    return Err(no_witness(format!("it names no volume ID: {beside:?}")));
+                }
+                (staged != beside).then_some(Foreign::Volume)
+            }
+            (None, None) => {
+                let beside = interface(&beside).unwrap_or_default();
+                if !is_eni_id(&beside) {
+                    return Err(no_witness(format!("it names no ENI ID: {beside:?}")));
+                }
+                (interface(&staged) != Some(beside)).then_some(Foreign::Eni)
+            }
+            _ => Some(Foreign::Controller),
+        };
+        match cause {
+            None => Ok(true),
+            Some(cause) => Err(io::Error::new(io::ErrorKind::InvalidData, cause)),
+        }
     }
 
     /// `stated_format` returns `n` when the first line of `bytes` is `format=<n>` and ends with a line feed.
@@ -1136,9 +1346,7 @@ impl Mappings {
     /// failure before the rename leaves `path` unchanged.
     /// The write stages the bytes in an unnamed file of `path`'s directory
     /// and links that file at the staging name `path` plus `.tmp` once it
-    /// is synced. If any entry occupies the staging name, the link fails
-    /// with `AlreadyExists`. The error identifies the staging name; both
-    /// the entry and `path` remain unchanged. If the file system rejects
+    /// is synced. If the file system rejects
     /// `O_TMPFILE`, the write fails with an error identifying `O_TMPFILE`
     /// as the cause. On failure after the link, cleanup unlinks the
     /// staging name if a second lookup still finds the write's file there.
@@ -1262,15 +1470,90 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// If [`check_record_name`] rejects the name, `write_kept` returns `InvalidInput`. An entry at the staging name
-    /// causes `write_kept` to return `AlreadyExists` for that name.
+    /// If [`check_record_name`] rejects the name, `write_kept` returns `InvalidInput`.
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, false, None)
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
+        Self::cleared(&directory, name, parent)?;
+        Self::kept_in(directory, name, bytes, false, None)
+    }
+
+    fn cleared(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        shown: &Path,
+    ) -> io::Result<Option<KeptStaging>> {
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        match directory.link_metadata(&staging) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
+            _ => {}
+        }
+        let judged = filesystem_user()
+            .and_then(|user| Ok((user, super::lock::overflow_uid()?)))
+            .map_err(Keeping::Unexamined)
+            .and_then(|users| {
+                let listed = directory
+                    .names_where(|listed| listed == staging.as_bytes())
+                    .map_err(Keeping::Unexamined)?;
+                if listed.is_empty() {
+                    return Err(Keeping::Spelling);
+                }
+                let (pinned, meta) = pinned_own(directory, &staging, users)?;
+                if meta.len() > 0 {
+                    return Err(Keeping::Bytes(meta.len()));
+                }
+                #[cfg(test)]
+                if let Some(act) = SAMPLED.take() {
+                    act();
+                }
+                let held = super::held_directory::reopened(&staging, &pinned, false)
+                    .or_else(|_| super::held_directory::reopened_write_only(&staging, &pinned))
+                    .map_err(Keeping::Unopened)?;
+                match held.try_lock() {
+                    Ok(()) => {}
+                    Err(fs::TryLockError::WouldBlock) => return Err(Keeping::Live),
+                    Err(fs::TryLockError::Error(error)) => return Err(Keeping::Unexamined(error)),
+                }
+                // A writer that held the lock at the first read can have written and let go since, so the
+                // cleanup rereads the length on the locked descriptor.
+                let locked = held.metadata().map_err(Keeping::Unexamined)?;
+                if locked.len() > 0 {
+                    return Err(Keeping::Bytes(locked.len()));
+                }
+                unlinked(directory, &staging, &pinned).map(|()| users.0)
+            });
+        let shown = shown.display();
+        match judged {
+            Ok(user) => Ok(Some(KeptStaging(Kept::Removed(staging, user, 0)))),
+            Err(Keeping::Unopened(absent) | Keeping::Unlinked(absent))
+                if absent.kind() == io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(
+                Keeping::Unopened(error) | Keeping::Unexamined(error) | Keeping::Unlinked(error),
+            ) => {
+                let text = format!(
+                    "the entry at the staging name {staging:?} in {shown} could not be judged, and the write \
+                     made no step: {error}"
+                );
+                Err(io::Error::new(error.kind(), text))
+            }
+            Err(cause) => Err(Precondition::error(
+                format!(
+                    "the staging name {staging:?} in {shown} holds an entry this write did not make: {cause}; \
+                     the write leaves that entry and the record as they stand"
+                ),
+                io::Error::from_raw_os_error(libc::EEXIST),
+            )),
+        }
     }
 
     /// `write_private` runs the steps of [`write_kept`](Self::write_kept), which set the unnamed staging file's
@@ -1284,7 +1567,9 @@ impl Mappings {
     /// system that takes no mode. Each leaves the record's name as it stood, with nothing staged.
     #[cfg(test)]
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, true, None)
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, true, None)
     }
 
     /// Replaces the file at `path` with `bytes` as [`write_private`](Self::write_private) does, for a caller that
@@ -1385,15 +1670,6 @@ impl Mappings {
         Self::kept_in(directory, name, bytes, true, Some(read))
     }
 
-    /// The write of [`write_kept`](Self::write_kept); with `private` that of
-    /// [`write_private`](Self::write_private), and with `read` as well that of
-    /// [`write_kept_over`](Self::write_kept_over).
-    fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
-        let (parent, name) = HeldDirectory::split(path)?;
-        check_record_name(name)?;
-        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, private, read)
-    }
-
     pub(crate) fn kept_in(
         directory: impl std::borrow::Borrow<HeldDirectory>,
         name: &OsStr,
@@ -1451,13 +1727,20 @@ impl Mappings {
     pub(crate) fn write_kept_answered(
         path: &Path,
         bytes: &[u8],
+        told: &mut dyn FnMut(String),
     ) -> io::Result<(File, io::Result<()>)> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes, false, None)?;
-        let installed = directory.links(name, &file);
-        Ok((file, Self::settled(directory, installed)))
+        let removed = Self::cleared(&directory, name, parent)?;
+        let written = Self::installed_in(&directory, name, bytes, false, None).map(|file| {
+            let installed = directory.links(name, &file);
+            (file, Self::settled(directory, installed))
+        });
+        if let Some(removed) = removed {
+            told(removed.located(parent, "").to_string());
+        }
+        written
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
@@ -1521,7 +1804,10 @@ impl Mappings {
         private: bool,
         read: Option<&File>,
     ) -> io::Result<File> {
-        Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)
+        let file =
+            Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)?;
+        file.unlock()?;
+        Ok(file)
     }
 
     /// The steps of [`installed_in`](Self::installed_in) with `publication` as the rename, for the replacing
@@ -1576,6 +1862,7 @@ impl Mappings {
     ) -> io::Result<File> {
         let (staging, file) = Self::staged_in(directory, (name, suffix), bytes, true)?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
+        file.unlock()?;
         Self::settled(directory, Self::installed(directory, name, &file))?;
         Ok(file)
     }
@@ -1600,6 +1887,7 @@ impl Mappings {
         let mut staging = name.to_owned();
         staging.push(suffix);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
+        file.try_lock()?;
         // The create's mode passes through the process's umask, so `fchmod` sets 0600 under any umask, for every
         // form, ahead of the write and with nothing linked. With `private`, the mode is read back from the same
         // descriptor as well: a change that did not take refuses here.
@@ -2029,7 +2317,7 @@ impl Mappings {
     /// decodes, every byte of them as the file held them, and no second read of the file serves it, so a
     /// record and its digest always come from one read. THE RELEASE'S RECORD rests on this pairing. A caller
     /// that wants no digest drops it.
-    fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
+    pub(crate) fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
         Self::decoded_with(bytes, |_| MappingsError::Version)
     }
 

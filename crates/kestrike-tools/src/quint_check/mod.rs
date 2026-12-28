@@ -10,7 +10,7 @@ mod case;
 mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
-mod coverage;
+pub(crate) mod coverage;
 pub(crate) mod creation;
 mod custody;
 mod detect_route;
@@ -37,7 +37,7 @@ mod mint;
 mod overlap;
 mod parked;
 pub(crate) mod pool;
-mod prefix;
+pub(crate) mod prefix;
 mod preserve;
 mod projection;
 pub mod put;
@@ -58,7 +58,7 @@ pub mod standbys;
 mod starting;
 #[cfg(target_os = "linux")]
 mod stepped;
-mod suffix;
+pub(crate) mod suffix;
 pub mod tenure;
 mod traces;
 pub(crate) mod visit;

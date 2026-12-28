@@ -204,7 +204,7 @@ fn launched(at: usize, row: Row) -> (Word, mpsc::Receiver<Word>) {
             stopped_or_held(
                 &mut *stages.0,
                 &config,
-                &process.inventory,
+                (&process.inventory, process.lock.as_ref()),
                 process.supervisor.clone(),
                 TestPlatform::heap(4096),
                 &mut stage,

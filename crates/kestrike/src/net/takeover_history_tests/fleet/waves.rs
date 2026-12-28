@@ -319,6 +319,9 @@ pub(crate) struct WaveLog {
     pub(crate) released: Vec<Released>,
     pub(crate) refusals: Vec<(u64, u16, Reason, Option<Detail>)>,
     pub(crate) resealed: u32,
+    /// The log records each distinct `(zone, host, schema)` observed in a report once `restarted` contains the
+    /// `(zone, host)` pair.
+    pub(crate) schemas: Vec<(u16, u64, u16)>,
     pub(crate) admissions: Vec<crate::failover::rollout::Action>,
     pub(crate) unreleased: Vec<(u16, crate::failover::rollout::Action)>,
 }
@@ -669,7 +672,9 @@ impl<'c> Fleet<'c> {
         if !self.config.scenario.plans() {
             return;
         }
-        let now_ns = (self.round * ROUND_US).saturating_mul(1_000);
+        let now_ns = (self.round * ROUND_US)
+            .saturating_mul(1_000)
+            .saturating_add(self.clock_ahead_ns);
         for serving in live.iter().flatten() {
             crate::storage::owner_fixture::set_clock(serving.storage, &[Some(now_ns)]);
         }
@@ -903,12 +908,8 @@ impl<'c> Fleet<'c> {
         if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            return crate::failover::report::form_tests::sealed_10(
-                writer,
-                &report.host,
-                &report.entries,
-                slot,
-            );
+            use crate::failover::report::{ENTRY_11, form_tests::sealed_as};
+            return sealed_as::<ENTRY_11>(11, writer, &report.host, &report.entries, slot);
         }
         bytes[4..6].copy_from_slice(&schema.to_be_bytes());
         bytes
@@ -1196,6 +1197,20 @@ impl<'c> Fleet<'c> {
         let records: Vec<(usize, crate::failover::records::ShardRecord)> = (cells.iter())
             .map(|&at| (at, self.record_now(at)))
             .collect();
+        if let Ok(view) = &survey.observation().zone {
+            let mut log = self.waves.log.borrow_mut();
+            for seen in &view.hosts {
+                let host = seen.entry.host.get();
+                let behind = (log.restarted.iter()).any(|&(of, on, ..)| (of, on) == (zone.0, host));
+                let row = seen
+                    .report
+                    .as_ref()
+                    .map(|report| (zone.0, host, report.schema));
+                if let Some(row) = row.filter(|row| behind && !log.schemas.contains(row)) {
+                    log.schemas.push(row);
+                }
+            }
+        }
         for (host, at) in self.waves.latch(zone.0, &records) {
             let shard = self.cells[at].placement.shard.get();
             // A record that moved to another owner is a takeover of the admitted shard, which restarted nothing on
@@ -1814,7 +1829,12 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
                 ))
             && park.commands.is_empty()
             && (park.left.as_ref()).is_some_and(|(_, exit)| {
-                *exit == Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+                matches!(
+                    exit,
+                    Some(crate::host::Exit::Rerun(
+                        crate::host::Rerun::RoleChanged | crate::host::Rerun::RoleUnsettled
+                    ))
+                )
             })
     });
     let fresh = super::reconcile::Repair::Need(Need::Fresh);

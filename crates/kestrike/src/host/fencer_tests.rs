@@ -84,6 +84,8 @@ pub(crate) struct Driving {
     control: SimControl,
     faults: RefCell<VecDeque<Option<Fault>>>,
     seen: RefCell<Vec<crate::storage::CommandToken>>,
+    stands: Cell<Option<(usize, u64)>>,
+    held: Cell<Option<crate::storage::CommandToken>>,
 }
 
 impl Driving {
@@ -96,7 +98,14 @@ impl Driving {
             control: control.clone(),
             faults: RefCell::new(faults.into_iter().collect()),
             seen: RefCell::default(),
+            stands: Cell::new(None),
+            held: Cell::new(None),
         }
+    }
+
+    fn standing(self, count: usize, us: u64) -> Self {
+        self.stands.set(Some((count, us)));
+        self
     }
 }
 
@@ -111,7 +120,21 @@ impl ServingClock for Driving {
                 }
             }
         }
+        let stood = if let Some(token) = self.held.take() {
+            self.control.release(token);
+            self.stands.take().map(|(_, us)| us)
+        } else if let Some((count, us)) = self.stands.get()
+            && count == self.seen.borrow().len()
+            && let Some(token) = self.seen.borrow().last().copied()
+        {
+            self.control.hold(token);
+            self.held.set(Some(token));
+            Some(us)
+        } else {
+            None
+        };
         self.control.tick(64);
+        self.now.set(self.now.get() + stood.unwrap_or(0));
         let now = self.now.get();
         assert!(
             now < crate::storage::gate_fixture::TICKS,
@@ -146,6 +169,25 @@ pub(crate) fn host(registry: &Control, own: Pair, cntlid: u16) -> (Reserving, Si
 
 pub(super) fn connected<D>(disk: D, pair: Pair) -> impl FnOnce() -> Connected<D> {
     move || Ok((disk, pair))
+}
+
+const HELD_SIGNATURE: crate::storage::Unwritten =
+    crate::storage::Unwritten::Guard(crate::storage::HeldBack::Signature);
+const HELD_UNREAD: crate::storage::Unwritten =
+    crate::storage::Unwritten::Guard(crate::storage::HeldBack::Unread);
+pub(crate) const SLOT_READS: usize = 2;
+pub(crate) const ZFS_LIST_READS: usize = 1;
+pub(crate) const BTRFS_READS: usize = 1;
+pub(crate) const UBERBLOCK_READS: usize = 32;
+pub(crate) const LOOK_READS: usize = SLOT_READS + ZFS_LIST_READS + BTRFS_READS + UBERBLOCK_READS;
+
+/// Fault scripts reserve the first [`LOOK_READS`] entries for the look, so `faults` apply to the commands behind
+/// it.
+pub(crate) fn behind_the_look(
+    faults: impl IntoIterator<Item = Option<Fault>>,
+) -> Vec<Option<Fault>> {
+    let look = std::iter::repeat_n(None, LOOK_READS);
+    look.chain(faults).collect()
 }
 
 pub(crate) fn fencer_of<'a, D: Disk>(
@@ -193,7 +235,9 @@ fn bumped() -> Target {
 }
 
 /// The table's pending and abandoned counts and its admission.
-fn custody(table: &CommandTable<'_, Reserving>) -> (u32, u32, Admission) {
+type Custody = (u32, u32, Admission);
+
+fn custody(table: &CommandTable<'_, Reserving>) -> Custody {
     let report = table.report();
     (report.pending, report.abandoned, report.admission)
 }
@@ -1098,7 +1142,7 @@ fn a_report_that_never_completes_holds_and_keeps_its_table() {
     assert_eq!(commands(&registry), ["report"]);
     assert_eq!(
         clock.0.get(),
-        102,
+        103,
         "the Report waits its report_timeout of 100"
     );
     assert_eq!(
@@ -1112,7 +1156,7 @@ fn a_report_that_never_completes_holds_and_keeps_its_table() {
     assert_eq!(commands(&registry), ["report"]);
     assert_eq!(
         clock.0.get(),
-        102,
+        103,
         "a step over the detached Report refuses before it reads the clock"
     );
     let Release::Outstanding(table) = fencer.release() else {
@@ -1149,7 +1193,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     );
     assert_eq!(
         clock.0.get(),
-        303,
+        304,
         "Report #1 reads once; the preempt waits its preempt_timeout of 300"
     );
     assert_eq!(
@@ -1185,7 +1229,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     );
     assert_eq!(
         clock.0.get(),
-        303,
+        304,
         "the Register waits its preempt_timeout of 300"
     );
     assert_eq!(commands(&registry), ["report", "register"]);
@@ -1216,7 +1260,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     );
     assert_eq!(
         clock.0.get(),
-        303,
+        304,
         "the lineage preempt waits its preempt_timeout of 300"
     );
     assert_eq!(commands(&registry), ["report", "lineage"]);
@@ -1657,8 +1701,6 @@ fn an_activation_command_for_another_pair_or_unit_refuses_before_its_admission()
     assert!(matches!(fencer.release(), Release::Driver(_)));
 }
 
-/// An activation-unit write and an activation-unit read that never complete each wait through their `report_timeout`, end at the first
-/// clock reading past it, and keep their command pending in a table closed to every later submit.
 #[test]
 fn an_activation_command_that_never_completes_waits_the_report_timeout() {
     use crate::failover::fresh::Device as _;
@@ -1691,7 +1733,7 @@ fn an_activation_command_that_never_completes_waits_the_report_timeout() {
         }
         assert_eq!(
             clock.0.get(),
-            102,
+            103,
             "write {write}: the activation-unit command waits its report_timeout of 100"
         );
         assert_eq!(registry.borrow().medium, 1, "write {write}");
@@ -1703,6 +1745,297 @@ fn an_activation_command_that_never_completes_waits_the_report_timeout() {
         assert_eq!(custody(&table), (1, 0, Admission::Closed), "write {write}");
         stop(table, &control);
     }
+}
+
+/// When `registry.ticks_before_pick` is `Some`, `now_us` returns `Some(first)`. When the field is `None`, `now_us` consumes `behind` in FIFO order, calls `stood` before returning the final reading, and panics if `behind` is already empty.
+struct Stood<'a, F: Fn()> {
+    registry: &'a Control,
+    first: u64,
+    behind: RefCell<VecDeque<Option<u64>>>,
+    stood: F,
+}
+
+impl<F: Fn()> ServingClock for Stood<'_, F> {
+    fn now_us(&self) -> Option<u64> {
+        if self.registry.borrow().ticks_before_pick.is_some() {
+            return Some(self.first);
+        }
+        let (reading, last) = {
+            let mut behind = self.behind.borrow_mut();
+            let reading = behind
+                .pop_front()
+                .expect("the step read the clock behind its last poll");
+            (reading, behind.is_empty())
+        };
+        if last {
+            (self.stood)();
+        }
+        reading
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wait {
+    Report,
+    Register,
+    Acquire,
+    Write,
+    Read,
+}
+
+const WAITS: [Wait; 5] = [
+    Wait::Report,
+    Wait::Register,
+    Wait::Acquire,
+    Wait::Write,
+    Wait::Read,
+];
+
+impl Wait {
+    fn deadline(self) -> u64 {
+        match self {
+            Self::Register | Self::Acquire => distinct_limits().preempt_timeout(),
+            Self::Report | Self::Write | Self::Read => distinct_limits().report_timeout(),
+        }
+    }
+
+    fn kept(self) -> Custody {
+        match self {
+            Self::Report => (0, 1, Admission::Closed),
+            Self::Register | Self::Acquire | Self::Write | Self::Read => (1, 0, Admission::Closed),
+        }
+    }
+}
+
+/// The second value is the custody of a table that `Fencer::release` returned with a command outstanding, read
+/// ahead of that table's proven stop; `None` means `Release::Driver`.
+fn stood_step(
+    wait: Wait,
+    first: u64,
+    behind: &[Option<u64>],
+    stood: impl Fn(&Control, &SimControl),
+) -> (Result<(), Failed>, Option<Custody>) {
+    use crate::failover::fresh::Device as _;
+    let registry = shared_table(match wait {
+        Wait::Acquire => vec![registrant(own(), 1, false)],
+        Wait::Report | Wait::Register | Wait::Write | Wait::Read => Vec::new(),
+    });
+    {
+        let mut registry = registry.borrow_mut();
+        registry.budget = Some(0);
+        registry.unrung = true;
+    }
+    let (disk, control) = host(&registry, own(), 1);
+    let arena = reserving_arena();
+    let clock = Stood {
+        registry: &registry,
+        first,
+        behind: RefCell::new(behind.iter().copied().collect()),
+        stood: || stood(&registry, &control),
+    };
+    let mut fencer = Fencer::new(
+        &HostGate::qualified(),
+        connected(disk.with_limits(distinct_limits()), own()),
+        distinct_limits(),
+        &arena,
+        &clock,
+    );
+    crate::failover::fresh::Device::set_host_id(&mut fencer, own().exhid).unwrap();
+    let gate = crate::storage::Fenced::assumed_for(own());
+    let unit = crate::storage::activation::UNIT;
+    let record = [0; crate::storage::activation::RECORD_LEN];
+    registry.borrow_mut().ticks_before_pick = Some(control.clone());
+    let result = match wait {
+        Wait::Report => crate::failover::fresh::Device::report(&mut fencer).map(drop),
+        Wait::Register => fencer.register(own()),
+        Wait::Acquire => fencer.acquire(own()),
+        Wait::Write => fencer.write(&gate, unit, &record),
+        Wait::Read => fencer.read(&gate, unit).map(drop),
+    };
+    assert!(
+        clock.behind.borrow().is_empty(),
+        "{wait:?}: the step ended ahead of a scripted reading"
+    );
+    let kept = match fencer.release() {
+        Release::Driver(_) => None,
+        Release::Outstanding(mut table) => {
+            let kept = custody(&table);
+            control.set_quiesce(QuiesceMode::Reset);
+            let ended = table.quiesce(&mut Vec::with_capacity(8));
+            assert!(
+                matches!(ended, QuiesceProgress::Quiesced(_)),
+                "{wait:?}: {ended:?}"
+            );
+            assert!(table.release_idle().is_ok(), "{wait:?}");
+            Some(kept)
+        }
+        Release::Unconnected => panic!("{wait:?}: the step ran on a connected driver"),
+    };
+    (result, kept)
+}
+
+/// `completes` lifts the registry's budget and ticks the simulated device, so the next poll delivers the terminal
+/// of a reservation command or of a medium command.
+fn completes(registry: &Control, control: &SimControl) {
+    registry.borrow_mut().budget = None;
+    control.tick(64);
+}
+
+/// The first post-poll reading starts the deadline interval, even when that reading exceeds `wait.deadline()`.
+#[test]
+fn a_step_s_deadline_counts_from_its_first_reading_behind_a_poll() {
+    for wait in WAITS {
+        let heard = wait.deadline() + 1;
+        assert_eq!(
+            stood_step(wait, 0, &[Some(heard), Some(heard + 1)], completes),
+            (Ok(()), None),
+            "{wait:?}"
+        );
+        let at_deadline = heard + wait.deadline();
+        let readings = [Some(heard), Some(at_deadline), Some(at_deadline + 1)];
+        assert_eq!(
+            stood_step(wait, 0, &readings, |_, _| ()),
+            (Err(Failed(None)), Some(wait.kept())),
+            "{wait:?}"
+        );
+    }
+}
+
+/// A step whose second post-poll reading exceeds the first by more than `wait.deadline()` takes one more poll, and the terminal that poll delivers decides the step.
+#[test]
+fn a_command_done_while_the_thread_stood_past_the_deadline_decides_its_step() {
+    for wait in WAITS {
+        assert_eq!(
+            stood_step(wait, 0, &[Some(0), Some(wait.deadline() + 1)], completes),
+            (Ok(()), None),
+            "{wait:?}"
+        );
+    }
+}
+
+/// A step whose second post-poll reading exceeds the first by more than `wait.deadline()` returns `Failed(None)` when the poll after that reading delivers no terminal.
+#[test]
+fn a_command_still_out_at_the_poll_behind_its_deadline_holds() {
+    for wait in WAITS {
+        assert_eq!(
+            stood_step(wait, 0, &[Some(0), Some(wait.deadline() + 1)], |_, _| ()),
+            (Err(Failed(None)), Some(wait.kept())),
+            "{wait:?}"
+        );
+    }
+}
+
+/// A `None` reading and a reading below the previous one each end the step with `Failed(None)` while the
+/// completed Register stays pending in the closed table. Behind a reading past the deadline, the poll that
+/// delivers the successful terminal with a recorded device loss returns `Failed(None)`, and the poll that
+/// delivers a failing status returns that status; `Fencer::release` returns the driver in both.
+#[test]
+fn a_last_poll_follows_a_reading_past_the_deadline_alone_and_judges_its_terminal() {
+    let late = Wait::Register.deadline() + 1;
+    let pending = Some((1, 0, Admission::Closed));
+    assert_eq!(
+        stood_step(Wait::Register, 0, &[None], completes),
+        (Err(Failed(None)), pending),
+        "unreadable"
+    );
+    assert_eq!(
+        stood_step(Wait::Register, late, &[Some(late - 1)], completes),
+        (Err(Failed(None)), pending),
+        "regressing"
+    );
+    let lost = |registry: &Control, control: &SimControl| {
+        completes(registry, control);
+        registry.borrow_mut().gone_at_pick = Some((control.clone(), false));
+    };
+    assert_eq!(
+        stood_step(Wait::Register, 0, &[Some(0), Some(late)], lost),
+        (Err(Failed(None)), None),
+        "lost"
+    );
+    let refused = |registry: &Control, control: &SimControl| {
+        completes(registry, control);
+        registry.borrow_mut().mutation_status = Some(conflict());
+    };
+    assert_eq!(
+        stood_step(Wait::Register, 0, &[Some(0), Some(late)], refused),
+        (Err(Failed(Some(conflict()))), None),
+        "refused"
+    );
+}
+
+struct Twice {
+    now: Cell<u64>,
+    registry: Control,
+    nth: usize,
+    stand: u64,
+    stood: Cell<u8>,
+}
+
+impl ServingClock for Twice {
+    fn now_us(&self) -> Option<u64> {
+        let stands = match self.stood.get() {
+            0 => self.registry.borrow().log.len() == self.nth,
+            1 => {
+                self.registry.borrow_mut().budget = None;
+                true
+            }
+            _ => false,
+        };
+        if stands {
+            self.stood.set(self.stood.get() + 1);
+            self.now.set(self.now.get() + self.stand);
+        }
+        let now = self.now.get();
+        self.now.set(now + 1);
+        Some(now)
+    }
+}
+
+#[test]
+fn a_preempt_that_completes_behind_two_stands_of_its_owner_reaches_fb() {
+    let twice = |registry: &Control| Twice {
+        now: Cell::new(0),
+        registry: Rc::clone(registry),
+        nth: 2,
+        stand: limits().preempt_timeout(),
+        stood: Cell::new(0),
+    };
+    let store = records(shard_record(4), with_c());
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    registry.borrow_mut().budget = Some(1);
+    let (disk, _control) = host(&registry, own(), 1);
+    let arena = reserving_arena();
+    let clock = twice(&registry);
+    let mut fencer = fencer_of(disk, own(), &arena, &clock);
+    let restarted = restart_tests::restart()
+        .run(&mut client(&store), &sample(), &mut fencer)
+        .unwrap();
+    assert_eq!(clock.stood.get(), 2, "restart");
+    assert_eq!(commands(&registry), ["report", "preempt", "report"]);
+    assert_eq!(restarted.session().target(), bumped());
+    assert_eq!(registry.borrow().entries, [registrant(own(), 1, true)]);
+    assert!(matches!(fencer.release(), Release::Driver(_)), "restart");
+
+    let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
+    let registry = shared_table(vec![
+        registrant(own(), 1, true),
+        registrant(c_pair(), 9, false),
+    ]);
+    registry.borrow_mut().budget = Some(1);
+    let (disk, _control) = host(&registry, c_pair(), 9);
+    let arena = reserving_arena();
+    let clock = twice(&registry);
+    let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut fencer)
+        .unwrap();
+    assert_eq!(clock.stood.get(), 2, "takeover");
+    assert_eq!(commands(&registry), ["report", "lineage", "report"]);
+    let committed = takeover_tests::taken(&takeover_tests::shard_record(), c_host());
+    assert_eq!(taken.session().target(), Target::of(&committed));
+    assert_eq!(registry.borrow().entries, [registrant(c_pair(), 9, true)]);
+    assert!(matches!(fencer.release(), Release::Driver(_)), "takeover");
 }
 
 /// A controller connected under the own host ID with another key refuses the restart's self preempt and the
@@ -1987,6 +2320,45 @@ fn a_driver_without_a_table_refuses_ready_and_comes_back() {
     }
 }
 
+#[test]
+fn ready_refuses_a_driver_whose_limits_the_fencer_s_limits_do_not_read_reported() {
+    fn ready_refused<D: Disk>(disk: D, limits: ReservationLimits) -> bool {
+        let store = records(shard_record(4), with_c());
+        let arena = reserving_arena();
+        let clock = Ticking::default();
+        let mut fencer = Fencer::new(
+            &HostGate::qualified(),
+            connected(disk, own()),
+            limits,
+            &arena,
+            &clock,
+        );
+        let ran = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        matches!(ran, Err(refused) if refused.check == Check::Ready(Failed(None)))
+    }
+    let fencer = limits();
+    let slower = ReservationLimits::new(
+        fencer.registrants(),
+        fencer.commands(),
+        fencer.report_timeout(),
+        fencer.preempt_timeout() + 1,
+    )
+    .unwrap();
+    for (case, driver, reported) in [
+        ("the fencer's limits", fencer, true),
+        ("a longer preempt timeout", slower, false),
+    ] {
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        let (disk, _control) = host(&registry, own(), 1);
+        let refused = ready_refused(disk.with_limits(driver), fencer);
+        assert_eq!(refused, !reported, "{case}");
+        assert_eq!(fencer.reported_by(Some(driver)), reported, "{case}");
+    }
+    let (plain, _control): (SimDisk, _) = device_with(7, BUFFER);
+    assert!(ready_refused(plain, fencer), "a driver with no limits");
+    assert!(!fencer.reported_by(None));
+}
+
 /// RecordsBeforeDevice, CAS-BEFORE-DEVICE: a restart whose shard record awaits its fresh first acquisition and a
 /// takeover by a host the record does not name each refuse before `Device::start`, so the connect closure never runs.
 #[test]
@@ -2185,6 +2557,12 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
         "read silent",
         "read corrupt",
         "register wrong key",
+        "look signature",
+        "look slot failed",
+        "look place failed",
+        "look area refused",
+        "write late",
+        "read late",
     ];
     for row in rows {
         let scripted =
@@ -2204,11 +2582,15 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             }
             "write deposed" => card.write_status = Some(conflict()),
             "write failed" => card.write_status = Some(failing),
-            "write silent" => card.stop_at = Some(5),
+            "write silent" => card.stop_at = Some(6),
             "read once" => card.read_status = Some(failing),
             "read deposed" => card.read_status = Some(conflict()),
-            "read silent" => card.stop_at = Some(6),
+            "read silent" => card.stop_at = Some(7),
             "read corrupt" => card.torn = 2,
+            "look signature" => card.held = Some(HELD_SIGNATURE),
+            "look slot failed" => card.look_status = Some(failing),
+            "look place failed" => card.held = Some(HELD_UNREAD),
+            "look area refused" => card.held = Some(crate::storage::Unwritten::Area),
             "register wrong key" => card.fail = Some("register"),
             _ => {}
         }
@@ -2237,25 +2619,43 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             "alias" => registry.borrow_mut().after_acquire = Some(registrant(alias, 2, false)),
             _ => {}
         }
+        let one_block = (row == "look area refused").then(|| {
+            crate::storage::volume_fixture::OneBlock::hold(
+                crate::storage::device::BlockWrite::Atomic,
+            )
+        });
         let (disk, control) = host(&registry, own(), 1);
+        drop(one_block);
+        if row == "look signature" {
+            control.shared_media().borrow_mut()[65_600..65_608].copy_from_slice(b"_BHRfS_M");
+        }
+        let before = control.shared_media().borrow().clone();
         let arena = reserving_arena();
         let clock = Driving::new(
             &control,
             match row {
-                "write deposed" => vec![Some(Fault::Status(conflict()))],
-                "write failed" => vec![Some(Fault::Status(failing))],
-                "write silent" => vec![Some(Fault::DropCompletion)],
-                "read once" => vec![None, Some(Fault::Status(failing))],
-                "read deposed" => vec![None, Some(Fault::Status(conflict()))],
-                "read silent" => vec![None, Some(Fault::DropCompletion)],
-                "read corrupt" => vec![
+                "look slot failed" => vec![Some(Fault::Status(failing))],
+                "look place failed" => vec![None, None, Some(Fault::Status(failing))],
+                "write deposed" => behind_the_look([Some(Fault::Status(conflict()))]),
+                "write failed" => behind_the_look([Some(Fault::Status(failing))]),
+                "write silent" => behind_the_look([Some(Fault::DropCompletion)]),
+                "read once" => behind_the_look([None, Some(Fault::Status(failing))]),
+                "read deposed" => behind_the_look([None, Some(Fault::Status(conflict()))]),
+                "read silent" => behind_the_look([None, Some(Fault::DropCompletion)]),
+                "read corrupt" => behind_the_look([
                     None,
                     Some(Fault::CorruptSuccess),
                     Some(Fault::CorruptSuccess),
-                ],
+                ]),
                 _ => Vec::new(),
             },
         );
+        let late = limits().report_timeout();
+        let clock = match row {
+            "write late" => clock.standing(LOOK_READS + 1, late),
+            "read late" => clock.standing(LOOK_READS + 2, late),
+            _ => clock,
+        };
         let observed = fenced.clone();
         let mut fencer = Fencer::new(
             &HostGate::qualified(),
@@ -2303,7 +2703,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             (registry.admissions.clone(), registry.medium)
         };
         match row {
-            "activates" | "read once" => {
+            "activates" | "read once" | "write late" | "read late" => {
                 assert!(by_fencer.is_ok(), "{row}");
                 assert_eq!(commands(&registry), ["register", "acquire", "report"]);
                 let reads = if row == "read once" { 2 } else { 1 };
@@ -2311,14 +2711,14 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                     admissions,
                     [(3, false)]
                         .into_iter()
-                        .chain(std::iter::repeat_n((3, true), reads))
+                        .chain(std::iter::repeat_n((3, true), LOOK_READS + reads))
                         .collect::<Vec<_>>(),
                     "{row}"
                 );
                 assert_eq!(
                     medium,
-                    1 + reads,
-                    "{row}: one activation-unit write and its read-backs"
+                    LOOK_READS + 1 + reads,
+                    "{row}: the look, one activation-unit write and its read-backs"
                 );
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
@@ -2360,7 +2760,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                     "{row}"
                 );
                 assert_eq!(refused.flip.is_none(), row == "write deposed", "{row}");
-                assert_eq!(medium, 1, "{row}");
+                assert_eq!(medium, LOOK_READS + 1, "{row}");
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
             "report silent" | "write silent" => {
@@ -2391,7 +2791,11 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 let refused = by_fencer.unwrap_err();
                 assert_eq!(refused.check, FreshCheck::Read(Failed(Some(conflict()))));
                 assert!(refused.flip.is_none(), "{row}");
-                assert_eq!(medium, 2, "{row}: one write and one read, no retry");
+                assert_eq!(
+                    medium,
+                    LOOK_READS + 2,
+                    "{row}: one write and one read, no retry"
+                );
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
             "read silent" | "read corrupt" => {
@@ -2402,16 +2806,58 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 );
                 assert!(refused.flip.is_none(), "{row}");
                 if row == "read silent" {
-                    assert_eq!(medium, 2, "{row}: the retry finds the table closed");
+                    assert_eq!(
+                        medium,
+                        LOOK_READS + 2,
+                        "{row}: the retry finds the table closed"
+                    );
                     let Release::Outstanding(table) = fencer.release() else {
                         panic!("{row}: the silent read keeps its table");
                     };
                     assert_eq!(custody(&table), (1, 0, Admission::Closed), "{row}");
                     stop(table, &control);
                 } else {
-                    assert_eq!(medium, 3, "{row}: one write and two read-backs");
+                    assert_eq!(
+                        medium,
+                        LOOK_READS + 3,
+                        "{row}: one write and two read-backs"
+                    );
                     assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
                 }
+            }
+            "look signature" | "look slot failed" | "look place failed" | "look area refused" => {
+                let refused = by_fencer.unwrap_err();
+                let (check, reads) = match row {
+                    "look signature" => (
+                        FreshCheck::Activation(crate::storage::activation::Fault::Held(
+                            HELD_SIGNATURE,
+                        )),
+                        SLOT_READS + ZFS_LIST_READS + BTRFS_READS,
+                    ),
+                    "look slot failed" => (FreshCheck::Read(Failed(Some(failing))), 1),
+                    "look area refused" => (
+                        FreshCheck::Activation(crate::storage::activation::Fault::Held(
+                            crate::storage::Unwritten::Area,
+                        )),
+                        0,
+                    ),
+                    _ => (
+                        FreshCheck::Activation(crate::storage::activation::Fault::Held(
+                            HELD_UNREAD,
+                        )),
+                        SLOT_READS + ZFS_LIST_READS,
+                    ),
+                };
+                assert_eq!((refused.check, refused.flip), (check, None), "{row}");
+                assert_eq!(
+                    medium, reads,
+                    "{row}: the look ends at the read that decides it"
+                );
+                assert!(
+                    *control.shared_media().borrow() == before,
+                    "{row}: a byte of the medium changed"
+                );
+                assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
             other => panic!("no expectation for the row {other}"),
         }

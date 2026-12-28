@@ -11,8 +11,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, Mark, Presence, SLOT, Watermark,
-    sealed, slot,
+    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, SLOT,
+    Watermark, sealed, slot,
 };
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{CodecError, NamedCheckpoint};
@@ -1006,6 +1006,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
         let next = FileLog::new(path.clone()).unwrap();
         let kept: Vec<String> = next
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1382,6 +1383,8 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
     assert_eq!(
         *seen.borrow(),
         [
+            (RecordStep::DirectoryOpen, [v3, none, none]),
+            (RecordStep::DirectorySync, [v3, none, none]),
             (RecordStep::Link, [v3, none, none]),
             (RecordStep::Rename, [v3, v2, none]),
             (RecordStep::Exchange, [v3, none, v2]),
@@ -1514,7 +1517,7 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
         let stood = files[2].map(|_| inode(&displaced));
         let opened = std::fs::File::open(&directory).unwrap();
         let mut log = FileLog::new(path.clone()).unwrap();
-        let kept = log.swept(opened.as_fd()).len();
+        let kept = log.swept(opened.as_fd()).1.len();
         assert_eq!(kept, 0, "{what}: the entries the sweep kept");
         let reloaded = log.reload();
         let named = reloaded.as_ref().err().map(|error| {
@@ -1637,7 +1640,9 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
         let (at, from, mut done) = (path.clone(), other.clone(), false);
         SCRIPT.set(Some(Script {
             outcomes: (fails.iter())
-                .map(|(step, errno)| (*step, Scripted::Errno(*errno)))
+                .flat_map(|(step, errno)| {
+                    [(*step, Scripted::Pass), (*step, Scripted::Errno(*errno))]
+                })
                 .collect(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
@@ -1720,7 +1725,7 @@ fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and
         let stood = inode(&displaced);
         let held = std::fs::File::open(&directory).unwrap();
         let log = FileLog::new(path.clone()).unwrap();
-        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()).1);
         let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
         let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
         assert_eq!(kept, Vec::<String>::new(), "{what}: the sweep's report");
@@ -1863,7 +1868,7 @@ fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
     let log = FileLog::new(path).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
-    let kept = log.swept(held.as_fd());
+    let kept = log.swept(held.as_fd()).1;
     let most = crate::instrument::peak_bytes().wrapping_sub(live);
     let kept = crate::bind::KeptStaging::joined(&kept, &scratch.0, crate::bind::KEPT_ACT);
     assert_eq!(kept, "", "the entries the sweep kept");
@@ -1930,7 +1935,9 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     ));
     let path = scratch.0.join("mark");
     let invalid = Err(std::io::ErrorKind::InvalidData);
-    let free: Vec<u8> = (0..=MOST).flat_map(|index| sealed(index, [FREE])).collect();
+    let mut free: Vec<u8> = (0..=MOST).flat_map(|index| sealed(index, [FREE])).collect();
+    let held = watermark(&[numbered(1)]);
+    free[..SLOT].copy_from_slice(&held.encoded(MIN_SLOTS)[SLOT..2 * SLOT]);
     for (what, slots, expected) in [
         ("the most", MOST, Ok(true)),
         ("one more", MOST + 1, invalid),
@@ -1940,7 +1947,7 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
         file.write_all(&free[..SLOT * slots]).unwrap();
         drop(file);
         let mut log = FileLog::new(path.clone()).unwrap();
-        let empty = |mark: Watermark| mark == Watermark::default();
+        let empty = |mark: Watermark| mark == held;
         let read = |error: std::io::Error| error.kind();
         // The longer file is no longer than the longest file the log reads, so its size admits it and its
         // count of slots refuses it.
@@ -2025,12 +2032,14 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     SCRIPT.set(None);
     assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
+    let source = (RecordStep::DirectoryOpen, (Some(V3.to_vec()), None));
     let before = (RecordStep::Rename, (Some(V3.to_vec()), Some(V2.to_vec())));
     let behind = (RecordStep::DirectoryOpen, (Some(V2.to_vec()), None));
     assert_eq!(
         *images.borrow(),
-        [before, behind],
-        "the path's file and its sibling"
+        [source, before, behind],
+        "the path's file and its sibling: at the sync of the source's directory, which stands ahead of the \
+         staged file's link, at the rename and at the sync behind it"
     );
 
     // The images a stop inside the record leaves under the two names, and beside the whole staged file four
@@ -2083,7 +2092,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
             reached: Vec::new(),
             observe: Box::new(|_| ()),
         }));
-        let kept = log.swept(held.as_fd()).len();
+        let kept = log.swept(held.as_fd()).1.len();
         let reached = SCRIPT.take().expect("the script of the sweep").reached;
         let log_synced = (reached.iter()).any(|(step, _)| *step == RecordStep::FileSync);
         assert_eq!(
@@ -2121,21 +2130,26 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     // at its look at the entry the exchange displaced, leaves the format 3 file at the path, with nothing at
     // the staging name or at the displaced name.
     let steps = [
-        (RecordStep::Create, false),
-        (RecordStep::Write, false),
-        (RecordStep::FileSync, false),
-        (RecordStep::Link, false),
-        (RecordStep::Rename, false),
-        (RecordStep::Exchange, false),
-        (RecordStep::Probe, false),
-        (RecordStep::DirectoryOpen, true),
-        (RecordStep::DirectorySync, true),
+        (RecordStep::FileSync, 0, false),
+        (RecordStep::DirectoryOpen, 0, false),
+        (RecordStep::DirectorySync, 0, false),
+        (RecordStep::Create, 0, false),
+        (RecordStep::Write, 0, false),
+        (RecordStep::FileSync, 1, false),
+        (RecordStep::Link, 0, false),
+        (RecordStep::Rename, 0, false),
+        (RecordStep::Exchange, 0, false),
+        (RecordStep::Probe, 0, false),
+        (RecordStep::DirectoryOpen, 1, true),
+        (RecordStep::DirectorySync, 1, true),
     ];
-    for (step, renamed) in steps {
+    for (step, passed, renamed) in steps {
         std::fs::remove_file(&path).unwrap();
         put(&path, V3);
+        let mut outcomes = vec![(step, Scripted::Pass); passed];
+        outcomes.push((step, Scripted::Errno(libc::EIO)));
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+            outcomes,
             reached: Vec::new(),
             observe: Box::new(|_| ()),
         }));
@@ -2148,20 +2162,17 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
             (unsynced, error.raw_os_error())
         });
         let error = (renamed, (!renamed).then_some(libc::EIO));
-        assert_eq!(failed, Err(error), "{step:?}");
+        let case = format!("{step:?} behind {passed} of its kind");
+        assert_eq!(failed, Err(error), "{case}");
         let file = if renamed { V2 } else { V3 };
         let left = (
             std::fs::read(&path).unwrap() == file,
             staged.exists(),
             directory.join("mark.displaced").exists(),
         );
-        assert_eq!(
-            left,
-            (true, false, false),
-            "{step:?}: one whole file stands"
-        );
+        assert_eq!(left, (true, false, false), "{case}: one whole file stands");
         let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
-        assert_eq!(next.as_ref(), Ok(&expected), "{step:?}: the next reload");
+        assert_eq!(next.as_ref(), Ok(&expected), "{case}: the next reload");
     }
 
     // The one step the rule of the table does not hold for: the unlink of the file read, behind a publication
@@ -2205,6 +2216,46 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         "Unlink: the three names behind the next reload"
     );
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_sync_of_the_source_refused_with_enoent_returns_as_kind_other_and_leaves_the_format_3_file() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-source-sync", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    let steps = [
+        RecordStep::FileSync,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    let seen = steps.map(|step| {
+        put(&path, V3);
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(step, Scripted::Errno(libc::ENOENT))],
+            reached: Vec::new(),
+            observe: Box::new(|_| ()),
+        }));
+        let failed = FileLog::new(path.clone()).unwrap().reload();
+        let reached = SCRIPT.take().expect("the script of the reload").reached;
+        let failed = failed.map(|_| ()).map_err(|error| {
+            let cause = error.get_ref();
+            let system = cause.and_then(|cause| cause.downcast_ref::<std::io::Error>());
+            (error.kind(), system.and_then(std::io::Error::raw_os_error))
+        });
+        let created = (reached.iter()).any(|(step, _)| *step == RecordStep::Create);
+        let left = (std::fs::read(&path).unwrap() == V3, staged.exists());
+        std::fs::remove_file(&path).unwrap();
+        (step, failed, created, left)
+    });
+    std::fs::remove_dir_all(&directory).unwrap();
+    let refused = Err((std::io::ErrorKind::Other, Some(libc::ENOENT)));
+    assert_eq!(
+        seen,
+        steps.map(|step| (step, refused, false, (true, false))),
+        "each step of the source's sync: the reload's error with its cause's errno, whether the record created \
+         its file, and (the format 3 file stands, a staged sibling stands)"
+    );
 }
 
 /// A refusal of the reload's record over its own staging entry is told from a refusal of the log. With the
@@ -2302,7 +2353,7 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
             // away ahead of the reload, as at each open of the log.
             let held = std::fs::File::open(&directory).unwrap();
             let mut next = FileLog::new(path.clone()).unwrap();
-            let kept = next.swept(held.as_fd()).len();
+            let kept = next.swept(held.as_fd()).1.len();
             assert_eq!(kept, 0, "{case}: the entries the sweep kept");
             let next = next.reload();
             let next = next.map_err(|error| error.kind());
@@ -2397,6 +2448,7 @@ fn a_log_file_with_a_special_bit_is_refused_by_the_load_the_reload_and_the_sweep
         assert_eq!(refused, [Err(InvalidData), Err(InvalidData)], "{bit:o}");
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -2425,7 +2477,7 @@ fn a_log_file_with_a_special_bit_is_refused_by_the_load_the_reload_and_the_sweep
             Ok(&expected),
             "{bit:o}: a load at mode 0600"
         );
-        let kept = log.swept(held.as_fd()).len();
+        let kept = log.swept(held.as_fd()).1.len();
         assert_eq!(
             (kept, staged.exists()),
             (0, false),
@@ -2541,12 +2593,13 @@ fn a_failed_lookup_of_the_log_s_user_in_the_sweep_keeps_the_marked_stage_and_nam
     super::OWNER_ERRNO.set(Some(libc::ENOENT));
     let kept: Vec<String> = log
         .swept(held.as_fd())
+        .1
         .iter()
         .map(ToString::to_string)
         .collect();
     assert_eq!(super::OWNER_ERRNO.take(), None, "the lookup ran");
     let stands = [&path, &staged].map(|file| std::fs::read(file).unwrap() == V2);
-    let cleared = log.swept(held.as_fd()).len();
+    let cleared = log.swept(held.as_fd()).1.len();
     let left = (staged.exists(), std::fs::read(&path).unwrap() == V2);
     std::fs::remove_dir_all(&directory).unwrap();
     let named = "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the lookup of the log's \
@@ -2854,12 +2907,17 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                         .unwrap();
                     theirs_file = Some(inode(&other));
                 }
-                let (from, to, mut done) = (from.clone(), to.clone(), false);
+                let (from, to) = (from.clone(), to.clone());
+                let (mut staging, mut done) = (false, false);
+                let published = case == "renamed over";
                 SCRIPT.set(Some(Script {
                     outcomes: Vec::new(),
                     reached: Vec::new(),
                     observe: Box::new(move |step| {
-                        if step == at && !done {
+                        staging |= step == RecordStep::Create;
+                        if staging && step == at && !done {
+                            let converted = std::fs::read(&to).is_ok_and(|bytes| bytes == V2);
+                            assert_eq!(converted, published, "the path holds the converted file");
                             std::fs::rename(&from, &to).unwrap();
                             done = true;
                         }
@@ -3013,7 +3071,7 @@ fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_siblin
     put(&staged, &sibling);
     let held = std::fs::File::open(&directory).unwrap();
     let mut log = FileLog::new(path.clone()).unwrap();
-    let kept = log.swept(held.as_fd()).len();
+    let kept = log.swept(held.as_fd()).1.len();
     assert_eq!(
         (kept, staged.exists()),
         (0, false),
@@ -3035,7 +3093,7 @@ fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_siblin
 #[test]
 fn the_table_a_reload_converts_at_an_odd_slot_count_or_under_half_full_decodes_and_loads() {
     let kind = |error: std::io::Error| error.kind();
-    for (held, slots) in [(40, 71), (40, 81), (10, 100), (0, 65)] {
+    for (held, slots) in [(40, 71), (40, 81), (10, 100), (0, MIN_SLOTS)] {
         let directory = crate::scratch::own_dir(&temp_base(), "watermark-odd", 0o700);
         let path = directory.join("mark");
         let marks: Vec<_> = (1..=held).rev().map(numbered).collect();
@@ -3059,6 +3117,71 @@ fn the_table_a_reload_converts_at_an_odd_slot_count_or_under_half_full_decodes_a
         assert_eq!(loaded.as_ref(), Ok(&expected), "a load: {case}");
         assert_eq!(again.as_ref(), Ok(&expected), "a second reload: {case}");
     }
+}
+
+#[test]
+fn a_table_of_no_mark_decodes_at_the_count_a_record_writes_and_at_no_other_in_either_format() {
+    let kind = |error: std::io::Error| error.kind();
+    let directory = Removed(crate::scratch::own_dir(
+        &temp_base(),
+        "watermark-free",
+        0o700,
+    ));
+    let path = directory.0.join("mark");
+    let free2 = |slots: usize| -> Vec<u8> {
+        let table = (0..slots).flat_map(|index| sealed(index, [FREE]));
+        header(2, slots).into_iter().chain(table).collect()
+    };
+    let least = free2(MIN_SLOTS);
+    let mut log = FileLog::new(path.clone()).unwrap();
+    log.record(&Watermark::default()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), least, "a record of no mark");
+    let (entry, held, _) = numbered(1);
+    let key = Key::Shard(shard(1));
+    let mut raised = Watermark::default();
+    assert_eq!(raised.observe(key, (held.version, held.value)), Ok(true));
+    log.raise(&raised, &[key]).unwrap();
+    let in_place = std::fs::read(&path).unwrap();
+    assert_eq!(
+        (
+            in_place.len(),
+            Watermark::decode(&in_place).map(|mark| mark.marks.contains_key(&entry))
+        ),
+        (least.len(), Ok(true)),
+        "a raise over the table of no mark keeps its count and fills a slot"
+    );
+    std::fs::remove_file(&path).unwrap();
+    put(&path, &format3([], MIN_SLOTS));
+    let converted = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    assert_eq!(converted, Ok(Watermark::default()), "the conversion");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        least,
+        "a conversion of a source of no mark keeps the source's count"
+    );
+    let refused = Err(CodecError::Length);
+    for slots in [MIN_SLOTS + 1, 2 * MIN_SLOTS] {
+        assert_eq!(
+            Watermark::decode(&free2(slots)),
+            refused,
+            "format 2, {slots} free slots"
+        );
+        assert_eq!(
+            Watermark::decode(&format3([], slots)),
+            refused,
+            "format 3, {slots} free slots"
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
+    let over = format3([], MIN_SLOTS + 1);
+    put(&path, &over);
+    let unconverted = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    assert_eq!(unconverted, Err(std::io::ErrorKind::InvalidData));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        over,
+        "the refused source stands"
+    );
 }
 
 /// `FileLog::swept` removes the stage when a format 2 or format 3 log has the same marks and slot count. When the
@@ -3088,6 +3211,7 @@ fn the_sweep_keeps_a_stage_in_a_converted_table_s_layout_beside_a_log_of_other_m
         let log = FileLog::new(path.clone()).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -3263,7 +3387,7 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
         put(&staged, &stage);
         let held = std::fs::File::open(&directory).unwrap();
         let log = FileLog::new(path.clone()).unwrap();
-        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()).1);
         let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
         let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
         let stands = std::fs::read(&staged).ok().map(|bytes| bytes == stage);
@@ -3302,7 +3426,7 @@ fn a_staged_log_whose_mount_is_not_the_directory_s_is_kept_with_nothing_read_or_
     let held = std::fs::File::open(&directory).unwrap();
     let log = FileLog::new(path.clone()).unwrap();
     let sweep = || {
-        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()).1);
         let misplaced: Vec<_> = kept
             .iter()
             .map(crate::bind::KeptStaging::misplaced)
@@ -3384,6 +3508,7 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
         let held = std::fs::File::open(&directory).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -3458,7 +3583,7 @@ fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
         let headed = head[..] == headed_by[..];
         put(&directory.join("mark.tmp"), V2);
         let held = std::fs::File::open(&directory).unwrap();
-        let swept: Vec<String> = (log.swept(held.as_fd()).iter())
+        let swept: Vec<String> = (log.swept(held.as_fd()).1.iter())
             .map(ToString::to_string)
             .collect();
         std::fs::remove_dir_all(&directory).unwrap();
@@ -3575,7 +3700,7 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
     let start = || {
         let held = std::fs::File::open(&directory).unwrap();
         let mut log = FileLog::new(path.clone()).unwrap();
-        let kept = log.swept(held.as_fd()).len();
+        let kept = log.swept(held.as_fd()).1.len();
         let refused = log.reload().map(drop).map_err(|error| {
             let named = error
                 .to_string()
@@ -3676,11 +3801,8 @@ fn the_sweep_keeps_an_unmarked_stage_beside_a_log_of_an_unread_version_or_one_wh
         let log = FileLog::new(path.clone()).unwrap();
         let held = std::fs::File::open(&directory).unwrap();
         READ_ERRNO.set(fault.then_some(libc::EIO));
-        let reports: Vec<String> = log
-            .swept(held.as_fd())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let (_, retained) = log.swept(held.as_fd());
+        let reports: Vec<String> = retained.iter().map(ToString::to_string).collect();
         let took = READ_ERRNO.take().is_none();
         let stands = (
             file.is_none_or(|file| std::fs::read(&path).unwrap() == file),

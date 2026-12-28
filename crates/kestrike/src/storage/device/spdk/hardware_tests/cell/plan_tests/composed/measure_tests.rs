@@ -14,7 +14,7 @@ use super::cell::measure_tests::{
     clock, inputs, invocations, on_low_cpus, provenance, sh, shell_word, stand_in,
 };
 use super::cell::owner_tests::{Scratch, scripted};
-use super::cell::record::{Binding, Unjudged, cell_ended, identity};
+use super::cell::record::{Attached, Binding, Unjudged, cell_ended, identity};
 use super::cell::state;
 use super::cell::tools::sha256_of;
 use super::file::COMPOSED;
@@ -400,7 +400,15 @@ fn a_reuse_that_cannot_retire_the_composed_file_hands_its_binding_back_and_ends_
     assert!(sealing.is_some() && copy.is_err());
     let judge = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let run = (&inputs, "made-composed");
-    let end = cell_ended(run, Err(cut), released.clone(), judge, provenance());
+    let attached = Attached::scripted();
+    let end = cell_ended(
+        run,
+        Err(cut),
+        released.clone(),
+        judge,
+        provenance(),
+        attached,
+    );
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     assert_eq!(finished(&sealed_in, end, true, &mut Vec::new()), 1);
     let saved = state::read(state, "cell-record").unwrap().unwrap();
@@ -549,7 +557,15 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
         };
         let judge = || Ok(Vec::new());
         let run = (&inputs, "made-composed");
-        let end = cell_ended(run, Ok(ran), Ok("read".to_owned()), judge, provenance);
+        let attached = Attached::scripted();
+        let end = cell_ended(
+            run,
+            Ok(ran),
+            Ok("read".to_owned()),
+            judge,
+            provenance,
+            attached,
+        );
         assert_eq!(end.record["cut"].as_str(), stated, "the record's cut");
         assert_eq!(completed(ran, generator), stated.is_none(), "{stated:?}");
         let mut text = unsealed.to_owned();
@@ -569,6 +585,23 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
     let mut text = unsealed.to_owned();
     assert_eq!(closed_for(&mut text, None, &probed, &samples), Ok(()));
     assert_eq!(text, unsealed, "a run that was refused ahead of its phases");
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let decided = "\n        (Some(lock), Some(mut text), Ok(copy)) => {\n            let uncut = ran.as_ref().ok();\n            closed_for(&mut text, uncut, &provenance.generator, copy.sha256())\n                .and_then(|()| published(&binding::held_state(lock), &text))\n        }\n";
+    assert!(
+        command.contains(decided),
+        "the command hands closed_for its own run, generator and samples digest, and publishes the text it returns"
+    );
+    for (word, count) in [
+        ("closed_for(", 1),
+        ("closing(", 0),
+        ("published(", 1),
+        ("uncut", 2),
+    ] {
+        assert_eq!(command.matches(word).count(), count, "{word}");
+    }
 }
 
 #[test]
@@ -801,4 +834,26 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
     ] {
         assert!(USAGE.contains(stated), "{stated}");
     }
+}
+
+#[test]
+fn the_composed_measure_probes_with_the_admitted_serial_and_reads_sysfs_counts_as_the_cell_does() {
+    let source = include_str!("measure.rs");
+    let tokens = crate::oracle::guard_tests::tokens(source).concat();
+    let probe = "device_of(&inputs.base(),inputs.admitted_serial.as_deref(),&*binder,lock,)";
+    assert_eq!(
+        tokens.matches(probe).count(),
+        1,
+        "the probe is given the serial"
+    );
+    assert_eq!(tokens.matches("device(&inputs.base()").count(), 0);
+    let count = "fnfree_pages(count:&Path)->Option<u64>{free_pages_of(Path::new(\"\"),count)}";
+    assert_eq!(
+        source
+            .matches("free_pages_of(Path::new(\"/sys\"), count)")
+            .count(),
+        1
+    );
+    assert_eq!(tokens.matches(count).count(), 1, "the count's reader");
+    assert_eq!(tokens.matches("shown_attribute").count(), 0);
 }

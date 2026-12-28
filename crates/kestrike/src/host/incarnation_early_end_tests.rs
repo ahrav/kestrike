@@ -842,3 +842,6 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     let retiring = build(&Exit::Retire(at), State::Recovering, unsupported);
     assert_eq!(retiring, None, "a request to retire");
 }
+
+#[path = "incarnation_held_back_status_tests.rs"]
+mod held_back;

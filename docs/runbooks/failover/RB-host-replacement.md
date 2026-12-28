@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 74 |
+| Revision | 84 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
-| Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
+| Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
@@ -25,6 +25,18 @@
   `failover/zone_loop/directory.rs`). So a host is never removed, a replacement machine takes a new host number
   and instance, and a retired host cannot return. A refused reread leaves every shard `Unobserved` with source
   `Succession` (or `Directory` for a file that fails a check) until the file is one the loop admits.
+- A host agent's detector holds at most its host bound of placed hosts (`DetectBounds::hosts`, which the
+  detector's `Watch::check` holds a sync to). An agent refuses whole each sync whose placement is longer
+  (`WatchRefusal::Placement`) and goes on under its last accepted sync for every shard, with no limit on its age.
+  The placement is the zone's hosts that the directory lists short of `retired`, and each retired host that a
+  shard record of the sync names owner or standby (`HostEntry::placed` in `failover/zone_loop/directory.rs`, read
+  by `Agent::sync` in `host/agent.rs`). A retired host that no record names takes no place. So a zone does not
+  reach the bound by replacing hosts for years: its placement is one host longer than its running hosts while a
+  replacement's two hosts are both listed short of `retired`, from step 3's first edit to step 4's retirement. A
+  host service builds each agent with a bound of at least the zone's hosts plus the replacements under way at one
+  time. A zone of 12 hosts whose agents hold 12 refuses the draining entry of its first replacement, and one whose
+  agents hold 13 takes one replacement at a time for good. No shipped binary builds a host agent, so the bound of a
+  running agent reads `TBD - BLOCKS EXECUTION`.
 - A directory lists at most 4,096 hosts (`MAX_HOSTS`, same file), and the retired hosts and the hosts of other
   zones that it lists count among them. Each replacement adds one host number, and a version that leaves a listed
   host out is refused by succession (`Departed`), so the count only grows while the loop runs. A file at the bound
@@ -44,9 +56,10 @@
   the record names a standby with an enrolled live attach that does not read lost, the loop needs nothing for
   the shard and enrolls no host for it: its recovery is left to that standby's takeover. A shard at `E = 0`,
   whose fresh first acquisition has not run, reads no need (`need` in `failover/standbys.rs`). A shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`) reads no need: the volume-loss decision
-  (`loss::decide`) retains it and the flip (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays
-  with the host and takes no replacement.
+  states single reach (`Reach::Instance` or `Reach::Attached`) reads no need, and the flip
+  (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays with the host. A `retired` directory row is no
+  evidence that its disk is lost, for however long it stands. The end of the host's instance is, on `Instance` reach:
+  a zone loop whose gate is open then replaces the disk ([RB-retirement](RB-retirement.md#a-single-reach-shard)).
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles, each
   attach whose enrolled pair the record holds once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`), releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
@@ -122,13 +135,12 @@
 - **Target proof:** the shard records that name the host owner.
 - **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time, step C1 among
   them: each moved shard answers at its target's address from its handoff on, and the old host takes no shard
-  back, so each client process of a moved shard is started toward the target, or a second client process of its
-  service stood ready toward it. What that start needs, and which of it reads `TBD - BLOCKS EXECUTION`, stands
+  back, so each client process of a moved shard is started toward the target, or lists the target in its slot, or
+  a second client process of its service stood ready toward it. What that start needs, what a client whose slot
+  lists the target needs of its own host and of the target's, and which of it reads `TBD - BLOCKS EXECUTION`, stands
   in step C1; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
-  condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that
-  handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's
-  admission (`Gate::check`).
+  condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
@@ -150,7 +162,8 @@
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
   The host directory that the agents take lists, for the new host, the heartbeat key and the probe key that the
   new machine's agent seals under. The proof, by a digest of each key and never the key: `TBD - BLOCKS EXECUTION`
-  (no command prints those digests). An accepted report shows the report key alone. An agent refuses a directory
+  (no command prints those digests). That proof covers the new host's two keys alone: the directory handed to
+  every agent also lists each other host's keys, and no step here reads those back against the version in force. An accepted report shows the report key alone. An agent refuses a directory
   that lists other keys for its own host than the ones it seals under (`WatchRefusal::Miskeyed`, returned in
   `Outputs::refused` of `host/agent.rs`), so the new host's own agent shows a mismatch once it runs and that output
   is read, which reads `TBD - BLOCKS EXECUTION` on this tree.
@@ -158,21 +171,32 @@
   keys with the sync that brings the directory version that lists the host, with that version's placement, and at
   no other time (KEYS-WITH-PLACEMENT in `host/agent.rs`). This step therefore lists the host in two edits: first
   `draining`, a state in which it is listed and takes no new role, then `active`, once every running agent of the
-  zone holds the first edit's version. An agent on an earlier version does not place the new host: it refuses each
+  zone holds the first edit's version or a later published one that lists the new host as the first edit does. An
+  agent on an earlier version does not place the new host: it refuses each
   heartbeat and each probe message of the new host by its sender, so the new host's probe requests get no answer
   there, and a sync whose records name the new host is refused there whole (`WatchRefusal::Placement`), which keeps
   that agent on the records, the placement and the keys of its last accepted sync, for every shard.
   This step is for a new host number, whose keys are new. A running host keeps its keys: a key change of a host
-  that a version already lists has no overlap, and that host reads silent from the first side's change to the
-  second's.
+  that a version already lists has no overlap. From the first side's change to the second's, a changed heartbeat
+  key makes that host read silent, and a changed probe key alone leaves its heartbeats admitted while its probe
+  requests and replies fail their tag.
   Single reach: this replacement host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`);
   for a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as
   [RB-blocker's single-reach stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks, for each of the two edits.
-- **Action:** in this order. First, add the host with its `instance`, `zone`, `partition`, `color` and `state`
-  `draining`, its report key
-  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Ahead of the
+- **Action:** in this order. First, ahead of the edit, count the zone's hosts that the candidate lists short of
+  `retired`, and add each retired host of the zone that a shard record names owner or standby, by step 1's scan of
+  the shard records. The sum is the placement that each host agent of the zone takes from the candidate. Where it
+  is more than the host bound of an agent of the zone, stop and make no edit: that agent refuses the candidate and
+  every later directory whose placement is as long (`WatchRefusal::Placement`), and it takes no record that names
+  a new standby until a directory's placement fits its bound. The bound of each running agent reads
+  `TBD - BLOCKS EXECUTION` (What the code does). Then add the host with its `instance`, `zone`, `partition`,
+  `color` and `state` `draining`, its report key
+  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Choose its
+  `partition` by [the partitions a zone needs](../../agents/reconciler.md#the-partitions-a-zone-needs): the old
+  host's own partition gives the zone the shape it had, and another one is right only where it brings the zone
+  to four partitions or more with two hosts in each. Ahead of the
   rename, read the last phrase of the first line that part 4's `check` prints, the count of the hosts that the
   candidate lists, as `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the
   edit and open an escalation to `{escalation_owner}` with the line, or add the line to the one that stands for
@@ -183,32 +207,43 @@
   the host directory of that published version, which lists the new host with its heartbeat key and its probe key,
   to every running host agent of the zone and to the new host's agent: `TBD - BLOCKS EXECUTION` (the composition
   that ships a host agent hands the directory in with the records of each sync; an agent fetches none). Third,
-  read, for each of those agents and in its current boot, that it accepted a sync at that version:
-  `TBD - BLOCKS EXECUTION`. No reading exists on this tree: no shipped binary runs a host agent, an agent keeps the
+  read, for each of those agents and in its current boot, that it accepted a sync at that version or at a later
+  published one: `TBD - BLOCKS EXECUTION`. A later version counts where, read under the directory lock, it still
+  lists the new host `draining` with the instance, the partition and the keys of the first edit: another edit
+  between the two, as a zone hold's, raises the version, and an agent that took the later one never shows the
+  earlier. No reading exists on this tree: no shipped binary runs a host agent, an agent keeps the
   version of its last accepted sync in memory alone, and no field of a host report or of `status.json` carries it.
-  Fourth, right behind that read, set the host `active` by a second edit of the directory file.
+  Fourth, right behind that read, set the host `active` by a second edit of the directory file. Make the read
+  again behind that edit: an agent that restarted between the read and the edit holds no version, and an agent
+  that then holds an earlier version than the second edit's is handed the current one ahead of any other act.
 - **Expected invariant:** behind each edit, the next document's `directory_version` reads that edit's version.
   Between the two edits the host reads `draining` and enrollment gives it no role. The agents take published
-  versions alone, so no agent holds a version that the directory file does not.
+  versions alone, so each version an agent holds was published. Behind an edit, an agent that has not synced since
+  holds an earlier published version.
 - **Timeout:** one tick for each edit. The wait for the agents between the edits: `TBD - BLOCKS EXECUTION`.
 - **Deviation:** a refusal of an edit: follow the README's rule. `refused: TooMany` where the directory lists 4,096 hosts: no
   edit adds a host. Stop, take no step 4, leave the old host `draining`, and escalate to `{escalation_owner}` with
   the line: that escalation decides whether step 1's rollback sets the host `active` again. An agent is not shown to hold the first edit's
-  version, because it lags, started or restarted since the read, or refused the sync: do not make the second
-  edit. An acceptance counts for the boot that made it, and a restarted agent holds no version until its first
+  version or a later one that counts, because it lags, started or restarted since the read, or refused the sync:
+  do not make the second edit. An acceptance counts for the boot that made it, and a restarted agent holds no version until its first
   accepted sync. An agent that refuses a sync keeps the records, the placement, the keys and the version of its
   last accepted sync, with no limit on their age, and its heartbeats go on to that placement. It refuses a
   directory of a lower version than the one in force, one that names the version in force with another
-  placement or other keys, and one that lists other keys for its own host than its own, each whole. Under a
+  placement or other keys, one that lists other keys for its own host than its own, and one whose placement is longer than its host bound,
+  each whole. Under a
   refused sync and under a store outage at that host the agent takes no new record, so the two read alike in what
   the host does. The refusal that the agent's turn returns
   (`Outputs::refused` in `host/agent.rs`) is the one reading that tells a wrong directory at one host from a store
   outage there, and its reading reads `TBD - BLOCKS EXECUTION`: no shipped binary runs the agent or prints that
   output. A lagging agent takes the next published version at its next sync: hand it the directory file's current
-  version, never a lower one and never other content under a version it holds.
+  version, never a lower one and never other content under a version it holds. An agent past its host bound takes
+  none of them until a directory's placement fits its bound or the agent is built again with a larger one. A
+  refusal by its sender is no sign of an earlier version by itself: an agent of the current version returns it for
+  each heartbeat of a listed host that no shard record names.
 - **Retry or reconcile:** the second edit may follow a repeated read of the agents. The first edit does not repeat.
 - **Rollback or roll-forward:** none for the number: it stays used, and retirement does not restore the earlier
-  directory. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
+  directory. A person who stops between the two edits makes no further edit of this step: the new host stays
+  listed `draining`, where it takes no role, and one edit of step 4 sets it `retired`. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
   hand off what it owns (step 2) and retire it by step 4, with its stop and its second read. There is no shorter
   way: the host is `active` from this step's second edit, so enrollment can give it a role at any tick, and a
   read that shows no role now does not hold until the directory edit. Between the two edits the host is
@@ -369,12 +404,14 @@
   for good, since behind the mark their takeover would commit, and escalate with the same two records. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
-  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
-  the flip refuses it, so that shard would have no owner that can act; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
+  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
+  the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
+  for as long as the instance stands; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
   standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
-  host only once no record names it owner.
+  host only once no record names it owner. A shard of single reach on such a host has neither: take it by
+  [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the number; the machine may return under a new number.
 - **Evidence:** the version and the record reads.
@@ -504,8 +541,8 @@ For the shard of each role, the named host:
    ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
    a host whose last accepted report reads `health` `unhealthy` is counted for no shard, until a report of it
-   reads `healthy`, holds no `health` or comes from a new boot, since such a host
-   nominates no takeover (`Zone::choose` in `failover/zone_loop/plan.rs`, and the `standby-silent` row of that
+   reads `healthy`, holds no `health` or comes from a new boot, since the
+   loop designates no such host (`Zone::choose` in `failover/zone_loop/plan.rs`, and the `standby-silent` row of that
    guide);
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
@@ -528,18 +565,22 @@ For the shard of each role, the named host:
    shows that set: do not count a host whose attach of the volume is live and unenrolled;
 4. sits in another partition and another color than the owner in `{directory_file}`, unless it is the shard's
    incumbent;
-5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
+5. holds no device-failure hold for the shard's active volume in its last accepted report, as the planner's
+   reservation rules read one (`holds_at_device` over `device_hold` in
    `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a
    recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
    `entries.recovery.check` reads `recorded-holder` or `unfenced` and whose `entries.recovery.kind` is not `lineage`), one whose
    withdrawal reads `unheld` or `unverified` or whose check reads `unheld`, and the diagnostic entry of a restart
-   held after a bump whose reply is unknown or that was not sent, and one that reads `entries.metadata`
+   held after a bump whose reply is unknown or that was not sent, a held restart's diagnostic entry whose
+   `entries.recovery.check` reads `bump` or `coverage`, a step of the store behind the restart's first Report
+   that holds no device command, and one that reads `entries.metadata`
    `collided` or `metadata-failed`
    with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
    [RB-hold-device](RB-hold-device.md) step D1. `hold-device` pages on
    nine of the checks only. A held entry outside
    them bars the host the same way: a `lineage` attempt refused `recorded-holder`, which `hold-recorded-holder`
-   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check, in each
+   pages on, a held entry beside a store label that `hold-store` pages on, other than the `bump` or `coverage`
+   refusal above, and a held entry with no check, in each
    case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
    instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
@@ -554,7 +595,11 @@ For the shard of each role, the named host:
    the shard has no census entry or its entry names another host, and one for each pending replacement whose
    created volume's first attach event names it, unless it owns that replacement's shard or that volume's record
    reads `Retired` or `Deleted` (read the zone's replacement receipts and the replacement or spare volume record
-   each names). Two rules of the planner complete both counts (`Zone::roles` and `Zone::fits`, same file). The
+   each names). A pending replacement of a shard of single reach whose receipt carries the shard record's own owner,
+   attempt and label state counts from its disk's record on, ahead of that event and under a hold as well: for the
+   host that the directory lists the disk at, where the receipt records that disk's volume as created, or, under an
+   issued receipt, where the disk's record is the one that the create left. Two rules of the planner complete both
+   counts (`Zone::roles` and `Zone::fits`, same file). The
    first is for the shard under proof. The host's own census entry of the shard under proof takes no further role:
    where that shard's census entry names the host, leave the entry out of both counts, and for a later shard of
    this list count it as the census entry it is, with no role of this list beside it. The planner leaves that

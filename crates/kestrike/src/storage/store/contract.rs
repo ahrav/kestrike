@@ -16,7 +16,7 @@
 
 use core::num::NonZeroU64;
 
-use crate::failover::loss::RECEIPT_FENCE_LEN;
+use crate::failover::loss::RECEIPT_CAUSE_LEN;
 use crate::failover::records::{Namespace, SINGLE_REACH_LEN, VOLUME_MAX, VolumeId};
 use crate::failover::standbys::{CENSUS_MAX, Zone};
 use crate::net::ownership::Shard;
@@ -94,7 +94,7 @@ const _: () = assert!(
     SINGLE_REACH_LEN <= ITEM_LIMIT
         && VOLUME_MAX <= ITEM_LIMIT
         && CENSUS_MAX <= ITEM_LIMIT
-        && RECEIPT_FENCE_LEN <= ITEM_LIMIT
+        && RECEIPT_CAUSE_LEN <= ITEM_LIMIT
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,8 +121,8 @@ pub enum ReadFailure {
     Other,
 }
 
-/// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
-/// [`Store::write_all`] call.
+/// [`Store::at_once`] defaults to this limit on concurrent requests per [`Store::read_all`] or [`Store::write_all`]
+/// call.
 pub const AT_ONCE: usize = 16;
 
 /// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
@@ -181,6 +181,24 @@ pub trait Store {
             .iter()
             .map(|(key, write)| self.write(key, write))
             .collect()
+    }
+
+    fn pause(&mut self, _us: u64) -> Option<u64> {
+        None
+    }
+
+    /// [`Store::at_once`] returns the concurrency limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    fn at_once(&self) -> usize {
+        AT_ONCE
+    }
+
+    /// [`Store::call_bytes`] returns the byte limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    fn call_bytes(&self) -> usize {
+        usize::MAX
+    }
+
+    fn limit(&self, _key: &Key) -> usize {
+        ITEM_LIMIT
     }
 
     /// The identity of this store instance. The production class returns the identity of the table instance its

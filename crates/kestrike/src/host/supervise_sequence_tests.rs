@@ -4,8 +4,10 @@
 //! Half the seeds build the core with no last incarnation. Beside the runs stand the scripted cases of rules 1, 2
 //! and 4 and the controls that run the planted cores over the same seeds.
 
-use super::table_tests::{Plant, Run, S, end, inc, judged, policy, published, start, tick, wake};
-use super::{Core, EVENTS, Event, Output, STATES, State, Terms};
+use super::table_tests::{
+    Plant, Run, S, end, inc, judged, policy, published, start, started, tick, wake,
+};
+use super::{Carry, Core, EVENTS, Event, Output, STATES, State, Terms};
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Incarnation;
 use crate::host::supervise_rules::{LABELS, PHASES};
@@ -39,6 +41,8 @@ struct Model {
     /// Behind an end, the time the next start is due: `Some(None)` for a time past the clock's last reading.
     due: Option<Option<u64>>,
     stop: Stop,
+    sent: bool,
+    unknown: bool,
 }
 
 impl Model {
@@ -52,6 +56,8 @@ impl Model {
             handing: None,
             due: None,
             stop: Stop::Unasked,
+            sent: false,
+            unknown: true,
         }
     }
 
@@ -84,6 +90,7 @@ impl Model {
                     && serves
                 {
                     *served = true;
+                    (self.sent, self.unknown) = (false, false);
                 }
                 None
             }
@@ -101,11 +108,25 @@ impl Model {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
                 }
-                self.failures = match served || planned {
-                    true => 0,
-                    false => self.failures + 1,
+                let past_the_grace = now_us > started_us && now_us - started_us > 60 * S;
+                let cleared = served || planned || past_the_grace;
+                let first_move = matches!(label, Some(Ended::RoleChanged))
+                    && !matches!(self.ended, Some(Ended::RoleChanged));
+                self.failures = match (cleared, first_move) {
+                    (true, _) => 0,
+                    (false, true) => self.failures,
+                    (false, false) => self.failures + 1,
                 };
-                self.ended = label;
+                match label {
+                    Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
+                    Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
+                    None | Some(Ended::Rerun) if !self.sent && !served => self.unknown = true,
+                    _ => {}
+                }
+                self.ended = match label {
+                    None | Some(Ended::Rerun) if self.sent => Some(Ended::Takeover),
+                    _ => label,
+                };
                 let mut wait_us = self.terms.backoff_us;
                 for _ in 1..self.failures {
                     wait_us = (wait_us * 2).min(self.terms.cap_us);
@@ -159,6 +180,7 @@ impl Model {
                 Some(Output::Start {
                     incarnation,
                     ended: self.ended,
+                    unsettled: self.sent || self.unknown,
                 })
             }
         }
@@ -294,8 +316,12 @@ struct Reached {
     backdated: u32,
     /// The planned ends of a running child that had published no `Serving` status.
     planned: u32,
+    moved: u32,
     /// The runs whose core was built behind a last incarnation.
     behind_a_last: u32,
+    kept: u32,
+    settled: u32,
+    unknown: u32,
 }
 
 /// Runs every seed's events through a core under `plant`, the judge and the model.
@@ -313,6 +339,7 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
         reached.behind_a_last += u32::from(last.is_some());
         let mut run = Modelled::new(plant, last);
         let mut now_us = rng.below(3 * S);
+        let mut ended_with = None;
         for at in 0..1 + rng.below(EVENTS_MAX) {
             let due_us = run.model.due.flatten();
             let event = run.model.draw(&mut rng, &mut now_us);
@@ -332,6 +359,20 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                     Event::End { incarnation, planned: true, .. },
                 ) if running == incarnation
             ));
+            let first = run.core().ended() != Some(Ended::RoleChanged);
+            reached.moved += u32::from(matches!(
+                (before, event),
+                (
+                    State::Running { incarnation: running, started_us, served: false },
+                    Event::End {
+                        incarnation,
+                        now_us,
+                        label: Some(Ended::RoleChanged),
+                        planned: false,
+                        ..
+                    },
+                ) if running == incarnation && first && now_us.saturating_sub(started_us) <= 60 * S
+            ));
             if let (State::Backoff { .. }, Event::Tick { now_us }, Some(due_us)) =
                 (before, event, due_us)
             {
@@ -340,7 +381,32 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                     *count += u32::from(reading == Some(now_us));
                 }
             }
+            let carried = run.core().carry();
             let output = run.step(event).map_err(|rule| (rule, seed, at))?;
+            if let (
+                State::Running {
+                    incarnation: running,
+                    ..
+                },
+                Event::End {
+                    incarnation, label, ..
+                },
+            ) = (before, event)
+                && running == incarnation
+            {
+                ended_with = Some(label);
+                let moved = (carried, run.core().carry()) == (Carry::Settled, Carry::Unknown);
+                reached.unknown += u32::from(moved);
+            }
+            if let Some(Output::Start {
+                ended, unsettled, ..
+            }) = output
+            {
+                let taken = Some(Ended::Takeover);
+                reached.kept +=
+                    u32::from(ended == taken && ended_with.is_some_and(|label| label != taken));
+                reached.settled += u32::from(!unsettled);
+            }
             let closed = matches!(before, State::HandingOver { .. })
                 && matches!(run.core().state, State::Backoff { .. });
             let accepted = matches!(event, Event::Published { accepted: true, .. });
@@ -361,7 +427,7 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
 /// its end, one microsecond short of it and one microsecond past it, hundreds of ends of the running child
 /// that read earlier than its start, and a core built behind a last incarnation for half the seeds.
 #[test]
-fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every_step() {
+fn generated_runs_keep_the_seven_rules_and_agree_with_the_reference_model_at_every_step() {
     let reached = runs(None).unwrap_or_else(|(rule, seed, at)| {
         panic!("seed {seed}, step {at}: {rule}");
     });
@@ -374,9 +440,32 @@ fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every
     ];
     assert!(counts.iter().all(|count| *count >= 200), "{counts:?}");
     let [short, on, past] = reached.around_the_end;
-    let drawn = [short, on, past, reached.backdated, reached.planned];
+    let drawn = [
+        short,
+        on,
+        past,
+        reached.backdated,
+        reached.planned,
+        reached.moved,
+    ];
     assert!(drawn.iter().all(|count| *count >= 200), "{drawn:?}");
     assert_eq!(u64::from(reached.behind_a_last), SEEDS / 2);
+    let carries = [reached.kept, reached.settled, reached.unknown];
+    let floors = [20, 200, 40];
+    assert!(
+        carries
+            .iter()
+            .zip(floors)
+            .all(|(count, floor)| *count >= floor),
+        "{carries:?}"
+    );
+}
+
+#[test]
+fn control_a_core_that_drops_a_kept_takeover_is_refused_over_the_generated_runs() {
+    let refusals = [Err(crate::host::supervise_rules::LABEL), Err(MODEL)];
+    let generated = broken(Plant::DropsTakeover);
+    assert!(refusals.contains(&generated), "{generated:?}");
 }
 
 /// The rule a core under `plant` breaks first over the generated runs.
@@ -461,7 +550,7 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
             run.step(end(5 * S, 901 * S, fault, None)),
             Ok(wake(902 * S))
         );
-        assert_eq!(run.step(tick(902 * S)), Ok(start(902 * S, fault)));
+        assert_eq!(run.step(tick(902 * S)), Ok(started(902 * S, fault, false)));
     }
 }
 

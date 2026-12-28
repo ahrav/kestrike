@@ -2040,6 +2040,16 @@ fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_pa
 
 const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
 
+/// `host_stubs` stubs the programs whose version `native/install.sh build` reads ahead of its clone, and
+/// a package query `rpm` that names every package installed, so `build` tells the module of its DPDK
+/// build present on a host that holds none.
+fn host_stubs(stub: &Path) {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
+    executable(stub, "rpm", "exit 0\n");
+}
+
 fn pinned(name: &str) -> String {
     let text = std::fs::read_to_string(script()).unwrap();
     text.lines()
@@ -2056,9 +2066,7 @@ fn pinned(name: &str) -> String {
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
 /// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
-    for program in HOST_PROGRAMS {
-        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
-    }
+    host_stubs(stub);
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
         stub,
@@ -2639,9 +2647,7 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
 }
 
 fn recording_git(stub: &Path) -> PathBuf {
-    for program in HOST_PROGRAMS {
-        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
-    }
+    host_stubs(stub);
     executable(
         stub,
         "git",
@@ -4302,8 +4308,8 @@ fn the_build_stops_before_git_clone_where_a_program_its_build_starts_prints_no_v
 }
 
 #[test]
-fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
-    let tree = Tree::new("install-cleanup-hangup");
+fn a_stop_signal_that_reaches_the_cleanup_leaves_no_scratch_tree() {
+    let tree = Tree::new("install-cleanup-signal");
     let root = &tree.0;
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
@@ -4311,24 +4317,37 @@ fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
     executable(
         &stub,
         "rm",
-        "printf 'rm\\n' >> \"$TMPDIR/words/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n",
+        "printf 'rm\\n' >> \"$TMPDIR/words/removals\"\nkill -s \"$(cat \"$TMPDIR/words/signal\")\" $$\n\
+        PATH=${PATH#*:} exec rm \"$@\"\n",
     );
-    let dir = root.join("case");
-    std::fs::create_dir(&dir).unwrap();
-    let (prefix, start) = (dir.join("prefix"), Start::plain());
-    let built = built_under(root, &dir, &prefix, None, &start, "HUP");
-    if unlisted(root, &built.stderr) {
-        return;
+    for signal in ["HUP", "INT", "TERM"] {
+        let dir = root.join(signal);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("signal"), signal).unwrap();
+        let (prefix, start) = (dir.join("prefix"), Start::plain());
+        let built = built_under(root, &dir, &prefix, None, &start, signal);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.cloned,
+            "{signal}: the build made no tree: {}",
+            built.stderr
+        );
+        assert_eq!(
+            read_if_present(&dir.join("removals")).as_deref(),
+            Some("rm\n"),
+            "{signal}: the build removes its tree with one `rm`: {}",
+            built.stderr
+        );
+        assert!(
+            !built.stderr.contains("its removal failed"),
+            "{signal}: the build names a tree it removed: {}",
+            built.stderr
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{signal}: the scratch root holds {left:?}");
     }
-    assert!(built.cloned, "the build made no tree: {}", built.stderr);
-    assert_eq!(
-        read_if_present(&dir.join("removals")).as_deref(),
-        Some("rm\n"),
-        "the build removes its tree with one `rm`: {}",
-        built.stderr
-    );
-    let left = scratch_left(root);
-    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 #[test]
@@ -4601,8 +4620,8 @@ fn a_signal_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_who
         kill -s \"$(cat \"$TMPDIR/words/signal\")\" -- \"-$group\"\nfi\n\
         PATH=${PATH#*:} exec cp \"$@\"\n";
     executable(&stub, "cp", signalling);
-    let handling = "if [ -e \"$TMPDIR/words/group\" ] && [ ! -e \"$TMPDIR/words/handled\" ]; then\n\
-        echo > \"$TMPDIR/words/handled\"\n\
+    let handling = "if [ -e \"$TMPDIR/words/group\" ]; then\n\
+        echo >> \"$TMPDIR/words/handled\"\n\
         signal=$(cat \"$TMPDIR/words/signal\")\n\
         env \"--default-signal=$signal\" bash -c 'trap \"exit 1\" \"$1\"; kill -s \"$1\" -- \"-$2\"' \\\n\
         handler \"$signal\" \"$(cat \"$TMPDIR/words/group\")\" || exit 1\nfi\n\
@@ -4688,28 +4707,33 @@ fn split_at_a_blank(root: &Path, stderr: &str) -> bool {
 }
 
 #[test]
-fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
-    let tree = Tree::new("record-cleanup-hangup");
-    let root = &tree.0;
-    let (stub, mut record) = recording(root, "HUP");
-    let hangup = "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n";
-    executable(&stub, "rm", hangup);
-    let recorded = record.output().unwrap();
-    let stderr = String::from_utf8_lossy(&recorded.stderr);
-    if split_at_a_blank(root, &stderr) {
-        return;
+fn a_stop_signal_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
+    for signal in ["HUP", "INT", "TERM"] {
+        let tree = Tree::new("record-cleanup-signal");
+        let root = &tree.0;
+        let (stub, mut record) = recording(root, signal);
+        let stopping = std::format!(
+            "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -s {signal} $$\n\
+            PATH=${{PATH#*:}} exec rm \"$@\"\n"
+        );
+        executable(&stub, "rm", &stopping);
+        let recorded = record.output().unwrap();
+        let stderr = String::from_utf8_lossy(&recorded.stderr);
+        if split_at_a_blank(root, &stderr) {
+            return;
+        }
+        assert!(
+            stderr.contains(", not this install's `Target: "),
+            "{signal}: record stops at another line than the record's target line: {stderr}"
+        );
+        assert_eq!(
+            read_if_present(&stub.join("removals")).as_deref(),
+            Some("rm\n"),
+            "{signal}: record removes its scratch directory with one `rm`: {stderr}"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{signal}: the scratch root holds {left:?}");
     }
-    assert!(
-        stderr.contains(", not this install's `Target: "),
-        "record stops at another line than the record's target line: {stderr}"
-    );
-    assert_eq!(
-        read_if_present(&stub.join("removals")).as_deref(),
-        Some("rm\n"),
-        "record removes its scratch directory with one `rm`: {stderr}"
-    );
-    let left = scratch_left(root);
-    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// When `record` invokes `cp` with `--` as its first argument, the stub sends the selected signal to the
@@ -7405,17 +7429,29 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
 
 /// The single object in `archive` exposes both ENA queue release functions through `ena_ops`.
 /// With `guarded`, each function returns for a null queue slot before reading through it.
+/// With `reported`, `ena_copy_customer_metrics` returns `-EINVAL` for a count other than 6, and
+/// `ena_xstats_get_by_id` returns 0 before reading `metrics` if the copy returns a nonzero value.
 #[cfg(not(spdk_sys_asan))]
-fn ena_archive(scratch: &Path, archive: &Path, guarded: bool) {
+fn ena_archive(scratch: &Path, archive: &Path, guarded: bool, reported: bool) {
     const SOURCE: &str = "\
 struct ring { void *info; void *refill; int configured; };
 struct data { void **rx_queues; void **tx_queues; };
-struct dev { struct data *data; };
+struct dev { struct data *data; unsigned long metrics_num; };
 void rte_free(void *);
+int ena_com_get_customer_metrics(struct dev *dev, char *buffer, unsigned len);
 #ifdef GUARDED
 #define GUARD if (!ring) return;
 #else
 #define GUARD
+#endif
+#ifdef REPORTED
+#define RESULT int
+#define FAILED(rc) return (rc)
+#define READ(copy) if ((copy) != 0) return 0
+#else
+#define RESULT void
+#define FAILED(rc) return
+#define READ(copy) copy
 #endif
 static void ena_rx_queue_release(struct dev *dev, unsigned short qid)
 {
@@ -7435,7 +7471,27 @@ static void ena_tx_queue_release(struct dev *dev, unsigned short qid)
 	ring->info = 0;
 	ring->configured = 0;
 }
+static __attribute__((noinline)) RESULT ena_copy_customer_metrics(struct dev *dev, unsigned long *buf,
+								 unsigned long num_metrics)
+{
+	int rc;
+	if (num_metrics != 6)
+		FAILED(-22);
+	rc = ena_com_get_customer_metrics(dev, (char *)buf, 48);
+	FAILED(rc);
+}
+static int ena_xstats_get_by_id(struct dev *dev, const unsigned long *ids, unsigned long *values, unsigned n)
+{
+	unsigned long metrics[6];
+	int valid = 0;
+	READ(ena_copy_customer_metrics(dev, metrics, dev->metrics_num));
+	for (unsigned i = 0; i < n; ++i)
+		if (ids[i] < 6)
+			values[valid++] = metrics[ids[i]];
+	return valid;
+}
 void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release, ena_tx_queue_release };
+int (*const ena_xstats_by_id)(struct dev *, const unsigned long *, unsigned long *, unsigned) = ena_xstats_get_by_id;
 ";
     let (source, object) = (scratch.join("ena.c"), scratch.join("ena.o"));
     let made = scratch.join("ena.a");
@@ -7447,8 +7503,9 @@ void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release,
         _ => {}
     }
     let define = if guarded { "-DGUARDED" } else { "-UGUARDED" };
+    let result = if reported { "-DREPORTED" } else { "-UREPORTED" };
     let compiled = Command::new("cc")
-        .args(["-c", "-O2", define])
+        .args(["-c", "-O2", define, result])
         .arg(&source)
         .arg("-o")
         .arg(&object)
@@ -7472,7 +7529,7 @@ void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release,
 fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_null_test() {
     let warm = Warm::new("ena-guard");
     let archive = warm.lib.join("librte_net_ena.a");
-    ena_archive(&warm.tree.0, &archive, false);
+    ena_archive(&warm.tree.0, &archive, false, true);
     let refused = warm.cargo(&["build"], "measured", None);
     assert!(
         !refused.passed,
@@ -7487,11 +7544,46 @@ fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_nu
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
-    ena_archive(&warm.tree.0, &archive, true);
+    ena_archive(&warm.tree.0, &archive, true, true);
     let built = warm.cargo(&["build"], "measured", None);
     assert!(
         built.passed,
         "the build refuses an ENA driver that holds the null test:\n{}",
+        built.stderr
+    );
+}
+
+/// The build requires the `-EINVAL` of `native/patches/0004-ena-report-failed-metrics-copy.patch`
+/// in `ena_copy_customer_metrics` of the staged `librte_net_ena.a`.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_refuses_an_install_whose_ena_driver_returns_no_einval_from_its_metrics_copy() {
+    let warm = Warm::new("ena-metrics");
+    let archive = warm.lib.join("librte_net_ena.a");
+    ena_archive(&warm.tree.0, &archive, true, false);
+    let refused = warm.cargo(&["build"], "measured", None);
+    assert!(
+        !refused.passed,
+        "the build takes an ENA driver whose metrics copy returns nothing:\n{}",
+        refused.stderr
+    );
+    let prefix = warm.lib.parent().unwrap().display();
+    let named = std::format!(
+        "{}'s ena_copy_customer_metrics moves no -22 into a 32-bit register, the -EINVAL that \
+         0004-ena-report-failed-metrics-copy.patch returns for a count of metrics that is not \
+         the capability's, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a read of \
+         a metric by its ID behind a failed copy counts bytes of the stack as the metric; \
+         rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which takes an \
+         absent or empty prefix",
+        archive.display()
+    );
+    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+    ena_archive(&warm.tree.0, &archive, true, true);
+    let built = warm.cargo(&["build"], "measured", None);
+    assert!(
+        built.passed,
+        "the build refuses an ENA driver whose metrics copy returns -EINVAL:\n{}",
         built.stderr
     );
 }
