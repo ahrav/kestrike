@@ -892,8 +892,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
         let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        (run.state == RunState::Open && run.len < self.write_join && at_device >= HOLD_WRITES)
-            .then_some(index)
+        let standing = (self.runs.iter())
+            .filter(|run| matches!(run.state, RunState::Mapped | RunState::Submitting))
+            .map(|run| u64::from(run.len))
+            .sum::<u64>();
+        (run.state == RunState::Open
+            && run.len < self.write_join
+            && at_device >= HOLD_WRITES
+            && standing >= u64::from(HOLD_WRITES) * u64::from(self.write_join))
+        .then_some(index)
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
