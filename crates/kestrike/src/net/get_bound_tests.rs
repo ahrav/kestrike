@@ -467,6 +467,14 @@ fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without
         let past = scene.get(0, request(1, 2), 1);
         scene.inject(0, &past);
         scene.polls(2);
+        assert_eq!(
+            (errors(&scene.sent(0), &past), scene.owner.serve_report().waited),
+            (vec![], 1),
+            "the GET waits behind the draining record"
+        );
+        let past = scene.get(0, request(1, 2), 1);
+        scene.inject(0, &past);
+        scene.polls(2);
         assert_eq!(errors(&scene.sent(0), &past), [Status::RequestPressure]);
         let causes = PressureRefusals {
             busy: 0,

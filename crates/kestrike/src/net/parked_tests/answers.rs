@@ -1207,9 +1207,9 @@ fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_pace
 /// share even after their ladder ends. The peer cancels two more GETs
 /// while the device holds both reads, so the two draining records fill
 /// the remaining two places of the share.
-/// The peer's next GET, of a key whose object the owner holds, is then
-/// refused `RequestPressure` by the owner within ten turns, far inside its
-/// deadline, and counts as a refusal at the peer's share, while the parked
+/// The peer's next GET, of a key whose object the owner holds, waits behind
+/// a draining record. The owner refuses the first retry with `RequestPressure` before the GET's deadline and no later than `retry_us + 10 * TURN_US` after the initial GET.
+/// The refusal counts at the peer's share, while the parked
 /// GETs wait on. Forty turns behind the end of one of them by its caller's
 /// cancel, the peer's next GET of that key is admitted and reads its
 /// object. The GET that stays parked is the one its caller did not cancel:
@@ -1234,14 +1234,17 @@ fn a_full_share() {
             "premise: two draining records stand beside client 1's GETs in its share of four requests"
         );
         let refusals = scene.owner.serve_report().refused_pressure.peer;
+        let waits = scene.owner.serve_report().waited;
         let asked = scene.turn * TURN_US;
         let next = super::get_of(&mut scene, 1, 1, WAIT_US);
         let _ = super::collect(&mut scene, 1, next);
+        let repeat_us = client_config(1).fetch.retry_us;
         let refused = (scene.clients[1].terminal(next)).map(|ended| {
-            let prompt = ended.decided_us - asked <= 10 * TURN_US;
+            let prompt = ended.decided_us - asked <= repeat_us + 10 * TURN_US;
             (ended.outcome, ended.decided_by, prompt)
         });
         let counted = scene.owner.serve_report().refused_pressure.peer - refusals;
+        let waited = scene.owner.serve_report().waited - waits;
         let waiting = gets.map(|id| {
             (scene.clients[1].terminal(id)).map(|ended| (ended.outcome, ended.decided_by))
         });
@@ -1274,12 +1277,12 @@ fn a_full_share() {
                 Decider::Owner,
                 true
             )),
-            "the next GET's refusal by the owner within ten turns"
+            "the next GET's refusal by the owner at its first repeat"
         );
         assert_eq!(
-            (counted, waiting, parked(&scene)),
-            (1, [None, None], 2),
-            "the refusal's count at the peer's share, and the two parked GETs, which wait on"
+            (counted, waited, waiting, parked(&scene)),
+            (1, 1, [None, None], 2),
+            "the refusal's count at the peer's share behind one wait, and the two parked GETs, which wait on"
         );
         scene.clients[1].cancel(gets[0]);
         super::drive(&mut scene, 40);
@@ -1352,7 +1355,7 @@ fn a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refus
 /// each of those apart, under words of its own, ahead of the one assertion
 /// it is expected to fail: the next GET's refusal.
 #[test]
-#[should_panic(expected = "the next GET's refusal by the owner within ten turns")]
+#[should_panic(expected = "the next GET's refusal by the owner at its first repeat")]
 fn negative_control_parked_gets_that_end_as_silent_give_up_their_places() {
     PLANT.with(|plant| plant.set(Plant::NoAnswer));
     a_full_share();

@@ -3026,7 +3026,7 @@ fn a_zero_ttl_prepare_drops_at_parse_and_keeps_the_attempt() {
 
 #[test]
 fn a_begin_the_namespace_refuses_repeats_its_refusal() {
-    scene(&PRINCIPALS, |mut scene| {
+    scene_with(super::owner_tests::MEASURED_OWNER, &PRINCIPALS, |mut scene| {
         for slot in [0, 1] {
             scene.sequences[1] += 1;
             let get = Header {
@@ -3419,6 +3419,14 @@ fn a_refused_get_resent_after_the_share_frees_replays_its_refusal() {
                 .map(|header| (header.kind, Status::from_wire(header.status)))
                 .collect()
         };
+        let waits = scene.get(0, request(0, 2), 5);
+        scene.inject(0, &waits);
+        scene.polls(4);
+        assert_eq!(
+            (answers(&mut scene), scene.owner.serve_report().waited),
+            (vec![], 1),
+            "the GET waits behind the draining record"
+        );
         let refused = scene.get(0, request(0, 2), 5);
         scene.inject(0, &refused);
         scene.polls(4);
