@@ -674,7 +674,7 @@
     "freed-run-waiting-receipt": {"outcome": "ok runSafety", "distinct": 14},
     "freed-run-waiting-receipt-reached": {"outcome": "violation runWitness"},
     "freed-safety": {"outcome": "ok safety", "distinct": 7242968},
-    "freed-safety-share-2": {"outcome": "ok safety", "distinct": 8264801},
+    "freed-safety-share-2": {"outcome": "ok safety", "distinct": 7787163},
     "freed-typecheck": {"outcome": "ok"},
     "gate-mutant-AdmitsExactlyOnce": {"outcome": "violation AdmitsExactlyOnce"},
     "gate-mutant-LoadingOnlyAfterTheGate": {"outcome": "violation LoadingOnlyAfterTheGate"},

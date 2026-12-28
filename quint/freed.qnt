@@ -24,14 +24,14 @@ module freed {
   /// A wire slot of the client: `free`, its GET `due`, `sent` and undecided, or decided and `held` by the
   /// application, with the generation of its request and the receipt of the GET that completed on it last.
   type Slot = {req: str, gen: int, kept: Kept}
-  /// The owner's record of a GET whose DATA frame it sent: its generation, its number among the records,
-  /// the polls it has stood, its retries and the age at which the next one is due. Generation 0 is none.
-  type Record = {gen: int, rid: int, age: int, rung: int, retryAt: int}
+  /// The owner's record of a GET whose DATA frame it sent: its generation, the polls it has stood, its
+  /// retries and the age at which the next one is due. Generation 0 is none.
+  type Record = {gen: int, age: int, rung: int, retryAt: int}
   type Frame = {kind: str, slot: int, gen: int}
   type Event = {act: str, res: str}
   type State = {
     slots: int -> Slot, next: int, now: int,
-    recs: int -> Record, mark: int -> int, shut: int -> bool, rids: int,
+    recs: int -> Record, mark: int -> int, shut: int -> bool,
     up: List[Frame], down: List[Frame],
     lost: int, doubled: int, slow: bool, swapped: bool, over: bool, prompt: bool, steady: bool,
     acks: int, refused: int, runAt: int, stuck: bool, seen: Set[(int, int)], twice: bool, undone: bool,
@@ -53,7 +53,7 @@ module freed {
   pure val LOSSES = 2
   pure val DOUBLES = 1
   pure val NOKEPT: Kept = {gen: 0, ack: "", at: 0}
-  pure val NOREC: Record = {gen: 0, rid: 0, age: 0, rung: 0, retryAt: 0}
+  pure val NOREC: Record = {gen: 0, age: 0, rung: 0, retryAt: 0}
   pure def event(act: str, res: str): Event = {act: act, res: res}
   pure def frame(kind: str, slot: int, gen: int): Frame = {kind: kind, slot: slot, gen: gen}
   pure def lowest(among: Set[int]): int = among.fold(0, (least, s) => if (least == 0 or s < least) s else least)
@@ -71,7 +71,7 @@ module freed {
   action init = all {
     st' = {
       slots: WIRES.mapBy(_ => {req: "free", gen: 0, kept: NOKEPT}), next: 1, now: 0,
-      recs: WIRES.mapBy(_ => NOREC), mark: WIRES.mapBy(_ => 0), shut: WIRES.mapBy(_ => false), rids: 0,
+      recs: WIRES.mapBy(_ => NOREC), mark: WIRES.mapBy(_ => 0), shut: WIRES.mapBy(_ => false),
       up: List(), down: List(),
       lost: 0, doubled: 0, slow: false, swapped: false, over: false, prompt: true, steady: true,
       acks: 0, refused: 0, runAt: -1, stuck: false, seen: Set(), twice: false, undone: false,
@@ -149,7 +149,7 @@ module freed {
       if (rec.gen == f.gen) {...t, recs: t.recs.set(f.slot, NOREC), ev: event("ack", "ended")}
       else {...t, ev: event("ack", "stale")}
     else if (fresh and others < SHARE) {...settled,
-      recs: t.recs.set(f.slot, {gen: f.gen, rid: t.rids + 1, age: 0, rung: 0, retryAt: RETRY}), rids: t.rids + 1,
+      recs: t.recs.set(f.slot, {gen: f.gen, age: 0, rung: 0, retryAt: RETRY}),
       shut: t.shut.set(f.slot, false), down: t.down.append(frame("DATA", f.slot, f.gen)), runAt: -1,
       ev: event("get", if (rec.gen != 0) "stoodIn" else "admitted")}
     else if (fresh) {...settled,
