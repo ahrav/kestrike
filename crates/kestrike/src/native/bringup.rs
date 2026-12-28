@@ -1664,7 +1664,7 @@ where
     if !observed.admitted(config.dma) {
         reservation.give_back();
         // Where the policy forbids the posture, no change of the kernel's two settings would admit it.
-        let movable = observed.movable.filter(|_| config.dma.allow_no_iommu);
+        let movable = observed.movable;
         return unstarted(StartError::Dma(DmaObserved {
             movable,
             ..observed

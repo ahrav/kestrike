@@ -487,11 +487,11 @@ impl DmaPort for NativeDma {
     }
 
     fn contiguous_memory(&self) -> io::Result<u64> {
-        Host::system().contiguous_memory()
+        Ok(0)
     }
 
     fn soft_offline(&self) -> io::Result<Option<bool>> {
-        Host::system().soft_offline()
+        Ok(Some(false))
     }
 
     fn free_memseg_lists(&self) -> u32 {
