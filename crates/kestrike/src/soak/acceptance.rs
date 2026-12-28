@@ -15,6 +15,7 @@ use super::bound::{
     Recorded, SPDK, core_below, inspection_arena, owner_lock, recorded, release, started_within,
     startup_notice, torn_down,
 };
+use super::held::{POOL, Start, Unadmitted, admitted};
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
@@ -55,6 +56,7 @@ impl Judged {
 pub enum Unjudged {
     Error(String),
     Undelivered(String),
+    Held(String),
 }
 
 impl Unjudged {
@@ -62,6 +64,7 @@ impl Unjudged {
         match self {
             Self::Error(_) => 2,
             Self::Undelivered(_) => 3,
+            Self::Held(_) => 1,
         }
     }
 
@@ -69,6 +72,7 @@ impl Unjudged {
         match self {
             Self::Error(error) => Self::Error(behind(error, cleanup)),
             Self::Undelivered(error) => Self::Undelivered(behind(error, cleanup)),
+            Self::Held(error) => Self::Held(behind(error, cleanup)),
         }
     }
 }
@@ -89,7 +93,8 @@ pub fn exit_status(outcome: Result<Judged, Unjudged>) -> (u8, Option<String>) {
     match outcome {
         Ok(judged) => (judged.status(), None),
         Err(unjudged) => {
-            let (Unjudged::Error(error) | Unjudged::Undelivered(error)) = &unjudged;
+            let (Unjudged::Error(error) | Unjudged::Undelivered(error) | Unjudged::Held(error)) =
+                &unjudged;
             (unjudged.status(), Some(format!("kestrike-soak: {error}")))
         }
     }
@@ -318,16 +323,55 @@ pub(super) fn opened(
         Ok(claim) => claim,
         Err(ended) => return ended,
     };
+    let pool = Path::new(POOL);
+    let files = allow_no_iommu.then(|| lock.held_start(pool));
+    let files = files.transpose().map_err(|error| {
+        let pool = pool.display();
+        format!("held memory: the state directory's name under the hugepage pool {pool}: {error}")
+    })?;
+    let mut start = match admitted(host, lock, pool, files, 1) {
+        Ok(start) => start,
+        Err(Unadmitted::Refused(refusal)) => return Err(Unjudged::Held(refusal.to_string())),
+        Err(Unadmitted::Error(error)) => return Err(error.into()),
+    };
+    let judged = inspected(
+        host,
+        lock,
+        provenance,
+        (device, claim),
+        allow_no_iommu,
+        out,
+        &mut start,
+    );
+    match (judged, start.ended()) {
+        (judged, Ok(())) => judged,
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Err(unjudged), Err(error)) => Err(unjudged.behind(Err(error))),
+    }
+}
+
+fn inspected(
+    host: &Host,
+    lock: &OwnerLock,
+    provenance: Provenance<'_>,
+    (device, claim): (Named<'_>, DeviceClaim),
+    allow_no_iommu: bool,
+    out: &mut dyn Sink,
+    start: &mut Start<'_>,
+) -> Result<Judged, Unjudged> {
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
-    let arena = inspection_arena(LinuxPlatform, limits)?;
+    let arena = inspection_arena(LinuxPlatform, limits, start.files())?;
     let config = EnvConfig {
         core,
-        hugepage_dir: Path::new("/dev/hugepages"),
+        hugepage_dir: Path::new(POOL),
         allowed: &allowed,
     };
-    let env = match environment(|log| Environment::initialize_held(&config, log)) {
+    if let Err(error) = start.mark() {
+        return Err(behind(error, release(arena)).into());
+    }
+    let env = match environment(|log| Environment::initialize_held(&config, start.files(), log)) {
         Ok(env) => env,
         Err(error) => return Err(behind(error, release(arena)).into()),
     };
@@ -344,17 +388,23 @@ pub(super) fn opened(
             return Err(failure.into());
         }
     };
-    let stepped = step::<Spdk>(
-        host,
-        lock,
-        registration,
-        provenance,
-        (device, Some(claim)),
-        limits,
-        out,
-        reserved,
-    )?;
-    concluded(stepped, |watchdog| env.finish(watchdog), || release(arena))
+    let stepped = start.opening(device.entry(), || {
+        step::<Spdk>(
+            host,
+            lock,
+            registration,
+            provenance,
+            (device, Some(claim)),
+            limits,
+            out,
+            reserved,
+        )
+    })?;
+    let concluded = concluded(stepped, |watchdog| env.finish(watchdog), || release(arena));
+    if concluded.is_ok() {
+        start.stopped();
+    }
+    concluded
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,13 +4,14 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::held::{HeldRefusal, POOL, Start, Unadmitted, admitted};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted,
-    held_authority_directory, shell_word,
+    CROSSING, HeldStart, Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock,
+    Trusted, held_authority_directory, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -486,8 +487,9 @@ pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
 pub(super) fn inspection_arena<P: Platform>(
     platform: P,
     reservations: ReservationLimits,
+    held: Option<&HeldStart>,
 ) -> Result<BufferArena<P>, String> {
-    pooled(platform, &[reservation_pool(reservations)])
+    pooled(platform, &[reservation_pool(reservations)], held)
 }
 
 const READ_RESPONSES: u32 = 16;
@@ -500,6 +502,7 @@ pub(super) fn arena_with<P: Platform>(
     platform: P,
     reservations: Option<ReservationLimits>,
     shape: &AttachShape,
+    held: Option<&HeldStart>,
 ) -> Result<BufferArena<P>, String> {
     let mut pools = vec![
         PoolSpec {
@@ -519,7 +522,7 @@ pub(super) fn arena_with<P: Platform>(
         },
     ];
     pools.extend(reservations.map(reservation_pool));
-    pooled(platform, &pools)
+    pooled(platform, &pools, held)
 }
 
 fn reservation_pool(reservations: ReservationLimits) -> PoolSpec {
@@ -530,7 +533,11 @@ fn reservation_pool(reservations: ReservationLimits) -> PoolSpec {
     }
 }
 
-fn pooled<P: Platform>(platform: P, pools: &[PoolSpec]) -> Result<BufferArena<P>, String> {
+fn pooled<P: Platform>(
+    platform: P,
+    pools: &[PoolSpec],
+    held: Option<&HeldStart>,
+) -> Result<BufferArena<P>, String> {
     let nodes = NodeMask::from_nodes(&[0]).ok_or("node 0")?;
     let validated = BufferConfig {
         hugepage: HUGEPAGE,
@@ -539,8 +546,12 @@ fn pooled<P: Platform>(platform: P, pools: &[PoolSpec]) -> Result<BufferArena<P>
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-        .map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
+    let mut budget = EngineBudget::new(usize::MAX);
+    let arena = match held {
+        Some(held) => BufferArena::initialize_held(&validated, held, platform, &mut budget),
+        None => BufferArena::initialize(&validated, platform, &mut budget),
+    };
+    arena.map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
 }
 
 /// `recovery` is the result of [`recovery`], whose CPU set is the calling thread's affinity mask at that call
@@ -716,11 +727,10 @@ pub fn soak_bound(
     config: SoakConfig,
     bound: BoundConfig,
     receipt: impl FnOnce(&Locked<'_>) -> Result<Receipt, String>,
-) -> Result<Option<(SoakFailure, Reach)>, String> {
+) -> Result<Option<(SoakFailure, Reach)>, SoakError> {
     if !file_size_signal_blocked() {
-        return Err(
-            "SIGXFSZ: the soak run could not block the signal on its owner thread".to_owned(),
-        );
+        let blocked = "SIGXFSZ: the soak run could not block the signal on its owner thread";
+        return Err(blocked.to_owned().into());
     }
     let reservations = super::policy::reservation_inputs(environment)
         .map_err(|error| format!("reservation inputs: {error}"))?;
@@ -734,7 +744,18 @@ pub fn soak_bound(
         begun: false,
     };
     let inputs = (reservations, serving);
-    guarded(receipt, config.patience, |guard, receipt| {
+    let pool = Path::new(POOL);
+    let files = bound.allow_no_iommu.then(|| lock.held_start(pool));
+    let files = files.transpose().map_err(|error| {
+        let pool = pool.display();
+        format!("held memory: the state directory's name under the hugepage pool {pool}: {error}")
+    })?;
+    let mut start = match admitted(&Host::system(), &lock, pool, files, ARENA_PAGES) {
+        Ok(start) => start,
+        Err(Unadmitted::Refused(refusal)) => return Err(SoakError::Held(refusal)),
+        Err(Unadmitted::Error(error)) => return Err(error.into()),
+    };
+    let outcome = guarded(receipt, config.patience, |guard, receipt| {
         bound_run(
             &lock,
             config,
@@ -742,10 +763,25 @@ pub fn soak_bound(
             (prepared, &host),
             inputs,
             receipt,
-            guard,
+            (guard, &mut start),
         )
-    })
-    .map(|failure| failure.map(|failure| (failure, reach)))
+    });
+    let outcome = conclude(outcome, start.ended())?;
+    Ok(outcome.map(|failure| (failure, reach)))
+}
+
+const ARENA_PAGES: u64 = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoakError {
+    Error(String),
+    Held(HeldRefusal),
+}
+
+impl From<String> for SoakError {
+    fn from(error: String) -> Self {
+        Self::Error(error)
+    }
 }
 
 /// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns.
@@ -761,14 +797,14 @@ pub(super) fn guarded<W: Concluding>(
     outcome
 }
 
-fn bound_run<W: Write>(
-    lock: &OwnerLock,
+fn bound_run<'l, W: Write>(
+    lock: &'l OwnerLock,
     config: SoakConfig,
     bound: &BoundConfig,
     ((nvme, reach, prepared, claim), host): (StorePrepared, &RecordedHost),
     (reservations, serving): (Option<ReservationLimits>, Bounds),
     receipt: W,
-    guard: &mut Option<Serving>,
+    (guard, start): (&mut Option<Serving>, &mut Start<'l>),
 ) -> Outcome {
     parks_behind(&Ok(None));
     // A host clock reading before UNIX_EPOCH yields None for wall_clock.
@@ -809,17 +845,22 @@ fn bound_run<W: Write>(
             allow_no_iommu: bound.allow_no_iommu,
         },
         built: (&config, bound, recovery),
+        held: Some(start),
         native: std::marker::PhantomData,
     };
     let (first_shape, mut storage, arena) = first_build(&mut steps)?;
+    if let Some(Err(error)) = steps.held.as_deref_mut().map(Start::mark) {
+        return Err(early_exit(error, &mut storage, Some(arena)));
+    }
     let mut reservation = Environment::reserve();
+    let files = steps.held.as_deref().and_then(Start::files);
     let initialized = started(|log| {
         let config = EnvConfig {
             core,
-            hugepage_dir: Path::new("/dev/hugepages"),
+            hugepage_dir: Path::new(POOL),
             allowed: &allowed,
         };
-        Environment::initialize_reserved(&config, &mut reservation, Some(log))
+        Environment::initialize_placed(&config, files, &mut reservation, Some(log))
     });
     let env = match initialized {
         Ok(env) => env,
@@ -845,6 +886,13 @@ fn bound_run<W: Write>(
         receipt,
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
+    let finished = finished.and_then(|()| match steps.held {
+        Some(start) => {
+            start.stopped();
+            start.ended()
+        }
+        None => Ok(()),
+    });
     conclude(outcome, finished)
 }
 
@@ -949,6 +997,7 @@ pub(super) struct Shipped<'l, 'r, N> {
         &'r BoundConfig,
         crate::storage::RecoveryLimits,
     ),
+    pub(super) held: Option<&'r mut Start<'l>>,
     pub(super) native: std::marker::PhantomData<N>,
 }
 
@@ -969,21 +1018,26 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
     ) -> Result<SpdkDisk<'l, N>, String> {
         let metadata = (self.metadata)()?;
         let claim = (self.claim.share()).map_err(|error| format!("attach: {error}"))?;
+        let (host, lock, limits, nvme) = (&self.host, self.lock, self.limits, self.nvme);
         // A refusal after the connect detaches the controller; one whose
         // detach SPDK refused leaves it attached with the arena registered
         // and no handle to stop it, so the process keeps custody.
-        asked(metadata.as_ref(), |metadata| {
-            connect::attach_or_hold(registration, |registration| {
-                SpdkDisk::attach_mapped(
-                    &self.host,
-                    self.lock,
-                    metadata,
-                    registration,
-                    config,
-                    (self.limits, self.nvme, Some(claim)),
-                )
+        let attach = || {
+            asked(metadata.as_ref(), |metadata| {
+                connect::attach_or_hold(registration, |registration| {
+                    let device = (limits, nvme, Some(claim));
+                    SpdkDisk::attach_mapped(host, lock, metadata, registration, config, device)
+                })
             })
-        })
+        };
+        let Some(start) = self.held.as_deref_mut() else {
+            return attach();
+        };
+        let attached = start.opening(nvme, attach);
+        if attached.is_err() {
+            start.stopped();
+        }
+        attached
     }
 
     fn build(
@@ -991,8 +1045,12 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         shape: &AttachShape,
     ) -> Result<(Storage<LinuxPlatform>, BufferArena<LinuxPlatform>), String> {
         let (config, bound, recovery) = self.built;
+        if let Some(start) = self.held.as_deref_mut() {
+            start.build()?;
+        }
+        let held = self.held.as_deref().and_then(Start::files);
         let mut storage = storage(config, bound, recovery, shape)?;
-        match arena_with(LinuxPlatform, self.limits, shape) {
+        match arena_with(LinuxPlatform, self.limits, shape, held) {
             Ok(arena) => Ok((storage, arena)),
             Err(error) => Err(early_exit(error, &mut storage, None)),
         }
@@ -1201,7 +1259,7 @@ pub(super) fn attach_refusal(
 /// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
 /// for an error.
 pub fn soak_status(
-    outcome: Result<Option<(SoakFailure, Reach)>, String>,
+    outcome: Result<Option<(SoakFailure, Reach)>, SoakError>,
     receipt: &Path,
 ) -> (u8, Option<String>) {
     match outcome {
@@ -1221,7 +1279,8 @@ pub fn soak_status(
             };
             (1, Some(diagnostic))
         }
-        Err(error) => (2, Some(format!("kestrike-soak: {error}"))),
+        Err(SoakError::Error(error)) => (2, Some(format!("kestrike-soak: {error}"))),
+        Err(SoakError::Held(refusal)) => (1, Some(format!("kestrike-soak: {refusal}"))),
     }
 }
 

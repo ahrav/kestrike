@@ -389,6 +389,11 @@ impl NodePages {
         )
     }
 
+    #[must_use]
+    pub fn free(&self, node: u32) -> Option<u64> {
+        self.0.get(&node).copied()
+    }
+
     /// `fall` summarizes both snapshots on one line: it reports the count change for nodes in both maps and
     /// `read once` for nodes in exactly one.
     pub fn fall(&self, later: &Self) -> String {

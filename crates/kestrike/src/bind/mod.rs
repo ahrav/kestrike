@@ -381,6 +381,7 @@ mod held_directory;
 #[cfg(test)]
 pub(crate) mod held_directory_tests;
 mod held_memory;
+mod held_record;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -580,6 +581,7 @@ pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
 pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing};
+pub use held_record::{HELD_RECORD_NAME, HeldEntry, HeldRecord};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;

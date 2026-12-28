@@ -1,0 +1,434 @@
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use super::super::acceptance::{Judged, Unjudged, concluded, limits, reserved, step};
+use super::super::bound::{Recorded, inspection_arena, recorded, release};
+use super::{HeldRefusal, PAGE_BYTES, Start, Unadmitted, admitted};
+use crate::bind::authority_tests::Setup;
+use crate::bind::{BOOT_MARK_NAME, HELD_RECORD_NAME, NvmeBinding};
+use crate::native::{Environment, registration_tests};
+use crate::storage::device::{Live, Scripted, recorded_attach};
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{BufferArena, Named, Provenance};
+
+const LIBRARY: &str = "library-0";
+
+struct Rig {
+    setup: Setup,
+    pool: PathBuf,
+    instance: String,
+    boot: String,
+    nvme: NvmeBinding,
+}
+
+type Listing = Vec<(String, Vec<(String, u64)>)>;
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+impl Rig {
+    fn new(bdf: &str) -> Self {
+        Self::over(recorded_attach(0, Live::Recorded, bdf))
+    }
+
+    fn over(setup: Setup) -> Self {
+        let Recorded {
+            instance,
+            boot,
+            nvme,
+        } = recorded(setup.host(), &setup.lock).unwrap();
+        let pool = setup.state.with_extension("pool");
+        fs::create_dir(&pool).unwrap();
+        Self {
+            setup,
+            pool,
+            instance,
+            boot,
+            nvme,
+        }
+    }
+
+    fn admitted(&self, pages: u64) -> Result<Start<'_>, Unadmitted> {
+        let lock = &self.setup.lock;
+        let files = lock.held_start(&self.pool).unwrap().paged(PAGE_BYTES);
+        admitted(self.setup.host(), lock, &self.pool, Some(files), pages)
+    }
+
+    fn entry(&self, name: &str) -> Option<String> {
+        fs::read_to_string(self.setup.state.join(name)).ok()
+    }
+
+    fn stands(&self) -> (Option<String>, Option<String>) {
+        (self.entry(BOOT_MARK_NAME), self.entry(HELD_RECORD_NAME))
+    }
+
+    fn held(&self) -> Listing {
+        let owners = names(&self.pool);
+        let [owner] = &owners[..] else {
+            assert_eq!(owners, [""; 0], "one owner's directory at the most");
+            return Vec::new();
+        };
+        let owner = self.pool.join(owner);
+        let sized = |start: &String| {
+            let dir = owner.join(start);
+            let files = names(&dir).into_iter();
+            let sized = files.map(|file| {
+                let bytes = fs::metadata(dir.join(&file)).unwrap().len();
+                (file, bytes)
+            });
+            (start.clone(), sized.collect())
+        };
+        names(&owner).iter().map(sized).collect()
+    }
+
+    fn record(&self, starts: &[(u64, &[(&str, u64)])]) -> String {
+        let mut text = format!("kestrike-held-memory 1\nboot {}\n", self.boot);
+        for (start, files) in starts {
+            let (bdf, serial) = (&self.nvme.bdf, &self.nvme.serial);
+            text.push_str(&format!("start {start}\nfunction {bdf}\nserial {serial}\n"));
+            for (name, bytes) in *files {
+                text.push_str(&format!("file {bytes} {name}\n"));
+            }
+        }
+        text
+    }
+}
+
+const PAGE: u64 = 2_097_152;
+
+const FILES: [(&str, u64); 2] = [("arena", PAGE), (LIBRARY, 4096)];
+
+fn listed(start: &str) -> (String, Vec<(String, u64)>) {
+    let files = FILES.map(|(name, bytes)| (name.to_owned(), bytes));
+    (start.to_owned(), files.to_vec())
+}
+
+fn start(rig: &Rig) -> Start<'_> {
+    match rig.admitted(1) {
+        Ok(start) => start,
+        Err(Unadmitted::Refused(refusal)) => panic!("premise: the start is admitted: {refusal}"),
+        Err(Unadmitted::Error(error)) => panic!("premise: the start is admitted: {error}"),
+    }
+}
+
+fn refusal(rig: &Rig, pages: u64) -> HeldRefusal {
+    match rig.admitted(pages) {
+        Err(Unadmitted::Refused(refusal)) => refusal,
+        Err(Unadmitted::Error(error)) => panic!("the start ended on an error: {error}"),
+        Ok(_) => panic!("the start went on"),
+    }
+}
+
+fn memory(start: &Start<'_>) -> BufferArena<TestPlatform> {
+    let files = start.files();
+    let arena = inspection_arena(TestPlatform::heap(4096), limits().unwrap(), files).unwrap();
+    let made = files.unwrap().made().unwrap();
+    made.mapped(LIBRARY, 4096, |_| Ok(())).unwrap();
+    arena
+}
+
+fn killed(rig: &Rig) {
+    let mut start = start(rig);
+    let arena = memory(&start);
+    start.mark().unwrap();
+    (start.opening(&rig.nvme, || Ok::<(), String>(()))).unwrap();
+    drop(start);
+    release(arena).unwrap();
+}
+
+struct Ran {
+    at_connect: Option<(Option<String>, Option<String>)>,
+    judged: Result<Judged, Unjudged>,
+    ended: Result<(), String>,
+}
+
+fn ran(rig: &Rig, start: &mut Start<'_>) -> Ran {
+    let arena = memory(start);
+    start.mark().unwrap();
+    let env = Environment::detached();
+    let (registration, mapped) = registration_tests::registered_counted(&env, &arena);
+    let seen = Rc::new(RefCell::new(None));
+    let (at, state) = (Rc::clone(&seen), rig.setup.state.clone());
+    Scripted::on_connect(Box::new(move || {
+        let entry = |name: &str| fs::read_to_string(state.join(name)).ok();
+        *at.borrow_mut() = Some((entry(BOOT_MARK_NAME), entry(HELD_RECORD_NAME)));
+    }));
+    let provenance = Provenance {
+        instance: &rig.instance,
+        boot: &rig.boot,
+    };
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let mut out = Vec::new();
+    let device = (Named::of(&rig.nvme).unwrap(), None);
+    let limits = limits().unwrap();
+    let stepped = start.opening(&rig.nvme, || {
+        step::<Scripted>(
+            host,
+            lock,
+            registration,
+            provenance,
+            device,
+            limits,
+            &mut out,
+            reserved,
+        )
+    });
+    drop(mapped);
+    let judged = stepped
+        .and_then(|stepped| concluded(stepped, |watchdog| env.finish(watchdog), || release(arena)));
+    if judged.is_ok() {
+        start.stopped();
+    }
+    let ended = start.ended();
+    let at_connect = seen.borrow_mut().take();
+    Ran {
+        at_connect,
+        judged,
+        ended,
+    }
+}
+
+#[test]
+fn a_start_stands_marked_and_recorded_at_its_connect_and_its_clean_end_leaves_no_mark_and_nothing_held()
+ {
+    let rig = Rig::new("0000:5c:1b.1");
+    assert_eq!(rig.stands(), (None, None), "premise");
+    let mut start = start(&rig);
+    let ran = ran(&rig, &mut start);
+    let whole = rig.record(&[(0, &FILES)]);
+    assert_eq!(
+        ran.at_connect,
+        Some((Some(rig.boot.clone()), Some(whole))),
+        "the mark of the boot and the record at the scripted driver's connect. A start that writes its \
+         record behind the open reads no record here"
+    );
+    assert_eq!((ran.judged, ran.ended), (Ok(Judged::Accepted), Ok(())));
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        ((None, None), Vec::new()),
+        "(the mark and the record; the start directories) behind the clean end. A clean end that leaves \
+         the mark refuses the boot's next start"
+    );
+}
+
+#[test]
+fn a_start_beside_a_killed_start_goes_on_in_its_own_directory_and_leaves_the_killed_start_s_files()
+{
+    let rig = Rig::new("0000:5c:1b.2");
+    killed(&rig);
+    let dead = rig.record(&[(0, &FILES)]);
+    let left = ((Some(rig.boot.clone()), Some(dead)), vec![listed("0")]);
+    assert_eq!((rig.stands(), rig.held()), left, "premise: a killed start");
+
+    let mut next = start(&rig);
+    let made = next.files().unwrap().made().unwrap().path().to_owned();
+    assert_eq!(
+        (made.file_name(), rig.held()),
+        (
+            Some("1".as_ref()),
+            vec![listed("0"), ("1".to_owned(), vec![])]
+        ),
+        "the next start takes a directory of its own. Two starts that share a directory map one arena \
+         file"
+    );
+    let ran = ran(&rig, &mut next);
+    let both = rig.record(&[(0, &FILES), (1, &FILES)]);
+    assert_eq!(
+        ran.at_connect,
+        Some((Some(rig.boot.clone()), Some(both))),
+        "the record names both starts at the connect"
+    );
+    assert_eq!((ran.judged, ran.ended), (Ok(Judged::Accepted), Ok(())));
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        left,
+        "behind the next start's clean end the killed start's files, its entry and the mark stand as \
+         the kill left them. A start that removes a dead start's files gives their pages back to the \
+         pool"
+    );
+}
+
+#[test]
+fn a_start_is_refused_in_its_own_words_where_the_memory_behind_the_mark_is_not_shown_held() {
+    let pool = |rig: &Rig| rig.pool.display().to_string();
+    let reboot = "reboot the host before the next run on this state directory";
+
+    let rig = Rig::new("0000:5c:1b.3");
+    fs::write(rig.setup.state.join(BOOT_MARK_NAME), &rig.boot).unwrap();
+    assert_eq!(
+        refusal(&rig, 1).to_string(),
+        format!(
+            "held memory: the mark of the boot stands, and held-memory names no start of this boot that \
+             holds memory behind it; a process may have taken this state directory's device in this \
+             boot, and nothing shows its memory held; {reboot}"
+        ),
+        "a mark with nothing held behind it. A start that goes on here runs beside memory that nothing \
+         holds"
+    );
+    assert_eq!(
+        rig.held(),
+        Vec::new(),
+        "the refused start made no directory"
+    );
+
+    let rig = Rig::new("0000:5c:1b.4");
+    killed(&rig);
+    let record = rig.setup.state.join(HELD_RECORD_NAME);
+    let whole = fs::read_to_string(&record).unwrap();
+    fs::write(&record, &whole[..whole.len() - 1]).unwrap();
+    assert_eq!(
+        refusal(&rig, 1).to_string(),
+        format!(
+            "held memory: the record held-memory of the state directory does not read: invalid data; it \
+             names the memory that an earlier start of this boot gave its device, and a run starts \
+             beside that memory only where the record shows it held; {reboot}"
+        ),
+        "a record cut short by one byte"
+    );
+    fs::write(&record, &whole).unwrap();
+    let dead = rig.pool.join(names(&rig.pool).remove(0)).join("0");
+    let file = fs::OpenOptions::new().write(true).open(dead.join("arena"));
+    file.unwrap().set_len(PAGE - 1).unwrap();
+    assert_eq!(
+        refusal(&rig, 1).to_string(),
+        format!(
+            "held memory: the file arena of start 0 under {} is 2097151 bytes long, and held-memory \
+             names it at 2097152 bytes as memory an earlier start of this boot gave its device; the \
+             pages it lost are back in the pool; {reboot}",
+            pool(&rig)
+        ),
+        "a file one byte short"
+    );
+    fs::remove_file(dead.join(LIBRARY)).unwrap();
+    fs::remove_file(dead.join("arena")).unwrap();
+    assert_eq!(
+        refusal(&rig, 1).to_string(),
+        format!(
+            "held memory: the file arena of start 0 is missing under {}; held-memory names it as memory \
+             an earlier start of this boot gave its device, and its pages are back in the pool; {reboot}",
+            pool(&rig)
+        ),
+        "a missing file"
+    );
+    assert_eq!(
+        names(dead.parent().unwrap()),
+        ["0"],
+        "each refused start made no directory"
+    );
+}
+
+#[test]
+fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_second_build_drops_the_first_arena_s_file()
+ {
+    use super::super::SMOKE;
+    use super::super::bound::{Attaching, SPDK, Shipped};
+    use super::super::bound_tests::shipped;
+    use crate::storage::device::connect::stop;
+    use crate::storage::device::recorded_serving_attach;
+    let rig = Rig::over(recorded_serving_attach("0000:5c:1b.5"));
+    let mut start = start(&rig);
+    start.build().unwrap();
+    let made = start.files().unwrap().made().unwrap().clone();
+    made.mapped("arena", 8192, |_| Ok(())).unwrap();
+    made.mapped(LIBRARY, 4096, |_| Ok(())).unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let watch = || {
+        let (at, state) = (Rc::clone(&seen), rig.setup.state.clone());
+        Scripted::on_connect(Box::new(move || {
+            let entry = |name: &str| fs::read_to_string(state.join(name)).ok();
+            (at.borrow_mut()).push((entry(BOOT_MARK_NAME), entry(HELD_RECORD_NAME)));
+        }));
+    };
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut steps = Shipped {
+        held: Some(&mut start),
+        ..shipped(&rig.setup, &rig.nvme)
+    };
+    watch();
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = steps
+        .attach(&mut registration, SPDK)
+        .expect("the first attach");
+    drop(stop(disk, registration, SMOKE.patience).expect("the proven stop"));
+    let rebuilt = steps.held.as_deref_mut().unwrap().build();
+    assert_eq!(
+        (rebuilt, rig.held()),
+        (
+            Ok(()),
+            vec![("0".to_owned(), vec![(LIBRARY.to_owned(), 4096)])]
+        ),
+        "the second build drops the first arena's file and leaves the library's"
+    );
+    made.mapped("arena", 4096, |_| Ok(())).unwrap();
+    watch();
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = steps
+        .attach(&mut registration, SPDK)
+        .expect("the second attach");
+    drop(stop(disk, registration, SMOKE.patience).expect("the proven stop"));
+    drop(steps);
+    let marked = Some(rig.boot.clone());
+    let first = rig.record(&[(0, &[("arena", 8192), (LIBRARY, 4096)])]);
+    let second = rig.record(&[(0, &[("arena", 4096), (LIBRARY, 4096)])]);
+    assert_eq!(
+        seen.take(),
+        [(marked.clone(), Some(first)), (marked, Some(second))],
+        "the mark and the record at the two connects"
+    );
+    assert_eq!(
+        start.ended(),
+        Ok(()),
+        "an attached start ends with nothing done"
+    );
+    assert_eq!(rig.held().len(), 1, "and its directory stands");
+    start.stopped();
+    assert_eq!(start.ended(), Ok(()));
+    assert_eq!((rig.stands(), rig.held()), ((None, None), Vec::new()));
+}
+
+#[test]
+fn a_start_beside_held_files_is_refused_in_its_own_words_where_node_0_has_too_few_free_pages() {
+    let rig = Rig::new("0000:5c:1b.6");
+    let free = |count: &str| {
+        let node = "devices/system/node/node0/hugepages/hugepages-2048kB";
+        let node = rig.setup.host().sys.join(node);
+        fs::create_dir_all(&node).unwrap();
+        fs::write(node.join("free_hugepages"), count).unwrap();
+    };
+    free("0\n");
+    drop(start(&rig));
+    assert_eq!(
+        rig.held(),
+        vec![("0".to_owned(), vec![])],
+        "a start beside no earlier start's memory goes on at any count, to its arena's own map"
+    );
+    killed(&rig);
+    free("3\n");
+    let owner = rig.pool.join(names(&rig.pool).remove(0));
+    assert_eq!(
+        refusal(&rig, 4).to_string(),
+        format!(
+            "held memory: node 0 has 3 free 2 MiB hugepages, and this run's arena takes 4; 2 files of \
+             2101248 bytes in length stand in {}; the files stay until the host's next boot, and no run \
+             removes them; give the pool more pages or reboot the host",
+            owner.display()
+        ),
+        "three free pages for an arena of four, beside a killed start's two files of 2,097,152 and \
+         4,096 bytes"
+    );
+    free("4\n");
+    let enough = start(&rig);
+    assert_eq!(
+        enough.files().unwrap().made().unwrap().number(),
+        "2",
+        "four free pages admit the start"
+    );
+}

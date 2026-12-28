@@ -34,6 +34,7 @@ mod acceptance;
 mod acceptance_tests;
 mod bound;
 mod failure;
+mod held;
 mod inputs;
 mod monitor;
 mod open;
@@ -84,10 +85,11 @@ pub use acceptance::{
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
+    BoundConfig, SMOKE_BOUND, SoakError, complain, names_mappings, owner_clock_reading, soak_bound,
     soak_status, startup_notice,
 };
 pub use failure::{FillCause, ReceiptError};
+pub use held::HeldRefusal;
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};

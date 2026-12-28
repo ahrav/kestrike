@@ -259,7 +259,7 @@ fn printing(row: usize, live: Live, bdf: &str) -> (String, Ran, Vec<Call>) {
 }
 
 fn text(unjudged: &Unjudged) -> &str {
-    let (Unjudged::Error(text) | Unjudged::Undelivered(text)) = unjudged;
+    let (Unjudged::Error(text) | Unjudged::Undelivered(text) | Unjudged::Held(text)) = unjudged;
     text
 }
 

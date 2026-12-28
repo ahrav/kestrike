@@ -591,6 +591,77 @@ running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
 
+With KESTRIKE_ALLOW_NO_IOMMU=1 the volume addresses the host's memory
+itself, and it can go on writing the memory a run gave it after that run's
+process has ended with commands open. The soak run and the device
+acceptance mode therefore keep that memory in files of the hugepage pool,
+the hugetlbfs mount of 2 MiB pages at `/dev/hugepages`. Each start makes a
+directory of its own there,
+`/dev/hugepages/kestrike-held-<device>-<inode>/<number>`, named for the
+state directory's device and inode numbers in hexadecimal and for the
+start, and holds two kinds of file in it: `arena`, its DMA arena, and the
+files the native library makes for its own hugepage memory. A pool of
+another page size, or another file system at that path, ends the start at
+exit status 2 with a line that names both. Ahead of the native
+environment's start the program writes the mark of the boot, the file
+`cell-unstopped` of the state directory, which holds the boot's id. Ahead
+of each attach it writes the record `held-memory` of the state directory
+whole: for each start of this boot that holds memory, the start's number,
+the volume's PCI address and serial, and each file of its directory with
+its length in bytes.
+
+A run that concludes behind a proven stop and a teardown that ended removes
+its own files and directory and its entry of the record, and it removes
+the mark where it wrote the mark and the record names no other start: it
+leaves nothing held and no mark. So does a run that ends ahead of its first
+attach, or at an attach that left no controller attached. A second attach
+of one run removes the first arena's file behind the first controller's
+proven stop and makes its own.
+
+A run that is killed (SIGKILL, another fatal signal, the kernel's memory
+kill, a unit's stop timeout), that parks, or that ends on an error behind
+an attach leaves the mark, the record and its files. Those files keep the
+memory out of the pool, and no run removes them: they stay until the host's
+next boot, which empties the pool. Each such run holds its arena, 8 MiB of
+the soak run and 2 MiB of the acceptance mode, and the native library's
+files, whose size no run on a device has measured: read both as the lengths
+of the files in the start's directory (`ls -l`). Count that much of the
+pool for each such run until the boot.
+
+The next start on that state directory goes on beside those files, in a
+directory of its own, and removes nothing of an earlier start. It first
+reads the record and checks that each file the record names stands at its
+recorded length or longer. It ends with exit status 1 and one line on
+standard error that begins `kestrike-soak: held memory:`, ahead of any
+memory for the device, where the memory of an earlier start is not shown
+held:
+
+  does not read            the record `held-memory` is no whole record, or
+                           the boot's id does not read beside it.
+  do not list              the directory of a start the record names cannot
+                           be listed.
+  is missing under         a file the record names is gone.
+  bytes long               a file the record names is shorter than recorded.
+  names no start           the mark of this boot stands and the record names
+                           no start: a process may have taken the device in
+                           this boot with nothing recorded, as an earlier
+                           build or another program on this state directory.
+  free 2 MiB hugepages     node 0 has fewer free 2 MiB pages than the arena
+                           takes, while the record names an earlier start.
+
+Each of the first five lines ends `reboot the host before the next run on
+this state directory`: start no run, bind, release or zeroing there until
+the reboot. The last line states the free pages, the pages the arena takes
+and the files that stand, as `<n> files of <bytes> bytes in length stand in
+<directory>`: raise node 0's count of 2 MiB hugepages by at least the
+difference, or reboot the host. The check counts the arena alone. Where the
+pool is short for the native library's memory, the run ends
+`kestrike-soak: environment:` at exit status 2, and where node 0's count
+does not read, a short pool ends the run `kestrike-soak: arena:` at exit
+status 2; read the files that stand as above. Without
+KESTRIKE_ALLOW_NO_IOMMU the program writes no mark and keeps no file, and
+it reads the mark and the record by the same rule.
+
 The device acceptance mode:
 
   KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings \
@@ -652,7 +723,10 @@ Exit status, each with what stands behind it:
      recorded no revision or standard output refused the answer. For
      `clock-reading`, the reading's line stands on standard output and a
      warm load that may hold a present expiry pair is refused under that
-     reading.
+     reading. In either mode, a start refused for the memory of an earlier
+     start of this boot: one line `kestrike-soak: held memory:` stands on
+     standard error, the soak run has written no receipt line, and the
+     acceptance mode has printed no record.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a

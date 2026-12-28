@@ -309,7 +309,7 @@ fn an_initialization_under_a_hold_keeps_its_lines_in_the_hold_and_builds_no_dest
         let error = Unread::standard_error();
         let code = ops_table_filled();
         let mut kept = String::new();
-        let refused = Environment::initialize_held(&valid(), &mut kept).err();
+        let refused = Environment::initialize_held(&valid(), None, &mut kept).err();
         let held = error.held();
         error.restored();
         assert_eq!(refused, Some(EnvError::PreInit(code)));

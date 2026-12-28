@@ -210,7 +210,7 @@ static LATCHING: Mutex<()> = Mutex::new(());
 
 /// The one start a latch admits, held ahead of its initialization. While
 /// the value lives the latch is set, so no other reservation and no
-/// `initialize` passes it. [`Environment::initialize_reserved`] spends the
+/// `initialize` passes it. [`Environment::initialize_placed`] spends the
 /// value once its configuration checks pass, and the latch then stays set
 /// for the life of the process. Dropped unspent, the value clears the
 /// latch: no native step ran under it, so the process's one environment is
@@ -746,12 +746,14 @@ impl Environment {
     /// `AlreadyInitialized` where the slot holds a reservation: the
     /// reservation admits this call. `Config` leaves the reservation in its
     /// slot, so the latch stays set until the caller drops it.
-    pub(crate) fn initialize_reserved(
+    pub(crate) fn initialize_placed(
         config: &EnvConfig<'_>,
+        held: Option<&HeldStart>,
         reservation: &mut Option<Reservation<'static>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        Self::initialize_with(config, &mut Native, Some(reservation), kept)
+        let (config, files) = placed(config, held)?;
+        Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
             .inspect_err(|_| super::log::written())
     }
 
@@ -762,11 +764,13 @@ impl Environment {
     /// As for [`initialize`](Self::initialize), and [`EnvError::Capture`].
     pub(crate) fn initialize_held(
         config: &EnvConfig<'_>,
+        held: Option<&HeldStart>,
         kept: &mut String,
     ) -> Result<Self, EnvError> {
+        let (config, files) = placed(config, held)?;
         let reservation = Self::reserve().ok_or(EnvError::AlreadyInitialized)?;
         // SAFETY: `reservation` sets the process's latch, so `initialize` and `reserve` refuse every other start while the hold installs the callback.
-        unsafe { Self::held_with(config, Native, reservation, kept) }
+        unsafe { Self::held_with(&config, Native, reservation, kept, files) }
     }
 
     /// The caller supplies the native steps and their latch reservation for [`initialize_held`](Self::initialize_held).
@@ -779,12 +783,18 @@ impl Environment {
         steps: impl EnvSteps,
         reservation: Reservation<'_>,
         kept: &mut String,
+        files: Files,
     ) -> Result<Self, EnvError> {
         // SAFETY: The caller maintains `Hold::begin`'s installation preconditions until the hold begins.
         let hold = unsafe { Hold::begin() };
         let mut reserved = Some(reservation);
-        let initialized =
-            Self::initialize_with(config, &mut Held(steps), Some(&mut reserved), Some(kept));
+        let initialized = Self::initialize_files(
+            config,
+            &mut Held(steps),
+            Some(&mut reserved),
+            Some(kept),
+            files,
+        );
         drop(hold);
         held(kept);
         initialized
@@ -811,17 +821,6 @@ impl Environment {
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
         Self::initialize_files(config, steps, reserved, kept, Files::Unlinked)
-    }
-
-    pub(crate) fn initialize_placed(
-        config: &EnvConfig<'_>,
-        held: Option<&HeldStart>,
-        reservation: &mut Option<Reservation<'static>>,
-        kept: Option<&mut String>,
-    ) -> Result<Self, EnvError> {
-        let (config, files) = placed(config, held)?;
-        Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
-            .inspect_err(|_| super::log::written())
     }
 
     fn initialize_files(

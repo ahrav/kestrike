@@ -688,7 +688,8 @@ pub(crate) unsafe fn held_start(
     let latch = Arc::clone(&script.latch);
     let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
     // SAFETY: `held_start`'s caller meets the contract of `Hold::begin`.
-    unsafe { Environment::held_with(&config(&[]), script, reservation, kept) }.map(drop)
+    let files = Files::Unlinked;
+    unsafe { Environment::held_with(&config(&[]), script, reservation, kept, files) }.map(drop)
 }
 
 const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted";

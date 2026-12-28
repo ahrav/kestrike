@@ -882,7 +882,7 @@ fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -
         code: OsCode(libc::ENOMEM),
         region: None,
     }));
-    let error = arena_with(platform, reservations, shape)
+    let error = arena_with(platform, reservations, shape, None)
         .expect_err("the platform refuses the arena's map");
     assert_eq!(
         arena_log
@@ -935,7 +935,7 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         region: None,
     }));
     platform.fail_at(REFUSED_UNMAP);
-    let error = arena_with(platform, Some(reservation_limits()), &EBS)
+    let error = arena_with(platform, Some(reservation_limits()), &EBS, None)
         .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
         panic!("premise: the arena made one mapping: {:?}", arena_log.all());
@@ -1252,8 +1252,13 @@ fn st1_device() -> (SimDisk, SimControl) {
 }
 
 fn sim_arena() -> BufferArena<TestPlatform> {
-    arena_with(TestPlatform::heap(4096), Some(gate_fixture::limits()), &EBS)
-        .expect("the soak's arena")
+    arena_with(
+        TestPlatform::heap(4096),
+        Some(gate_fixture::limits()),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena")
 }
 
 fn reserved_soak<'s, 'a>(
@@ -1952,8 +1957,8 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
             report,
             "{registrants}: premise: the Report's bytes"
         );
-        let arena =
-            arena_with(TestPlatform::heap(4096), Some(limits), &EBS).expect("the soak's arena");
+        let arena = arena_with(TestPlatform::heap(4096), Some(limits), &EBS, None)
+            .expect("the soak's arena");
         let pools = arena.config();
         assert_eq!(
             (
@@ -1974,7 +1979,8 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
 fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_memlock_limit_the_soak_run_s_arena_is_refused_at()
  {
     let limits = super::acceptance::limits().expect("the mode's reservation limits");
-    let arena = inspection_arena(TestPlatform::heap(4096), limits).expect("the inspection arena");
+    let arena =
+        inspection_arena(TestPlatform::heap(4096), limits, None).expect("the inspection arena");
     let pools = arena.config();
     assert_eq!(pools.backing_len(), 2_097_152);
     let counts = PoolKind::ALL.map(|kind| (kind, pools.pool(kind).count));
@@ -2638,8 +2644,13 @@ fn a_verify_failure_unmaps_the_storage_only_after_the_controller_proved_its_stop
 }
 
 fn serving_arena() -> BufferArena<TestPlatform> {
-    arena_with(TestPlatform::heap(4096), Some(reservation_limits()), &EBS)
-        .expect("the soak's arena")
+    arena_with(
+        TestPlatform::heap(4096),
+        Some(reservation_limits()),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena")
 }
 
 fn smoke_storage() -> Storage<TestPlatform> {
@@ -4304,7 +4315,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         }
     }
     assert_eq!(
-        soak_status(Err("arena: refused".to_owned()), receipt),
+        soak_status(Err("arena: refused".to_owned().into()), receipt),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
     );
 }
@@ -4496,7 +4507,9 @@ fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_
     let ended = refused(Ok(None));
     assert_eq!(ended, Ok(Some(no_space())));
     let (status, lines) = soak_status(
-        ended.map(|failure| failure.map(|at| (at, Reach::Shared))),
+        ended
+            .map(|failure| failure.map(|at| (at, Reach::Shared)))
+            .map_err(super::bound::SoakError::from),
         Path::new("receipts/soak"),
     );
     assert_eq!(status, 1, "a pass whose last line was refused: {lines:?}");
@@ -4609,7 +4622,7 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
     let [ahead, behind] = parts[..] else {
         panic!("the run's body installs its guard once: {body}");
     };
-    let started = "Environment::initialize_reserved(&config,&mutreservation,Some(log))});letenv=matchinitialized{";
+    let started = "Environment::initialize_placed(&config,files,&mutreservation,Some(log))});letenv=matchinitialized{";
     assert!(
         ahead.contains(started),
         "the guard stands behind the statement that binds the started environment: {ahead}"
@@ -5068,7 +5081,12 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         )?;
         let storage = storage_indexed(&validated, &QUICK_BOUND, platform)?;
         set_clock(&storage, &[Some(1)]);
-        let arena = arena_with(TestPlatform::heap(4096), Some(reservation_limits()), shape)?;
+        let arena = arena_with(
+            TestPlatform::heap(4096),
+            Some(reservation_limits()),
+            shape,
+            None,
+        )?;
         self.builds.push((*shape, log));
         Ok((storage, arena))
     }
@@ -5556,7 +5574,8 @@ fn cleanup_refused_between_the_attaches(
     let (platform, log) = logged_platform(storage);
     let storage = soak_storage(&SMALL_BODIES, platform);
     let (platform, _) = logged_platform(arena);
-    let arena = arena_with(platform, Some(reservation_limits()), &EBS).expect("the soak's arena");
+    let arena =
+        arena_with(platform, Some(reservation_limits()), &EBS, None).expect("the soak's arena");
     let grant = (QUEUE_ENTRIES, 131_072);
     let mut steps = Steps::new(address, &[grant, grant], &log);
     let error = attached_from(&mut steps, (EBS, storage, arena))
@@ -5602,7 +5621,7 @@ fn a_failed_release_and_a_failed_drain_between_the_attaches_join_arena_first() {
     assert!(parts[1].starts_with("finalize: "), "{error}");
 }
 
-fn shipped<'l, 'r>(
+pub(in crate::soak) fn shipped<'l, 'r>(
     setup: &'l crate::bind::authority_tests::Setup,
     nvme: &'r NvmeBinding,
 ) -> super::bound::Shipped<'l, 'r, crate::storage::device::Scripted> {
@@ -5630,6 +5649,7 @@ fn shipped_under<'l, 'r>(
             allow_no_iommu: true,
         },
         built: (&SMOKE, &QUICK_BOUND, crate::storage::test_recovery()),
+        held: None,
         native: std::marker::PhantomData,
     }
 }

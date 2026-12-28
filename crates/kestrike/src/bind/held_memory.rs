@@ -295,6 +295,33 @@ impl OwnerLock {
         }
         Ok(Standing { path, held })
     }
+
+    /// `held_files` returns the names and lengths of the files in the start directory `number` of this owner's
+    /// directory under `pool`. It returns `None` where the pool, the owner's directory or that start's
+    /// directory is absent.
+    pub fn held_files(
+        &self,
+        pool: &Path,
+        number: &OsStr,
+    ) -> io::Result<Option<Vec<(OsString, u64)>>> {
+        let owner = named(&self.directory().metadata()?);
+        let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+        let above = match HeldDirectory::open(pool) {
+            Ok(above) => above,
+            Err(error) if absent(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let (owner, at) = match own(&above, pool, OsStr::new(&owner)) {
+            Ok(opened) => opened,
+            Err(error) if absent(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match own(&owner, &at, number) {
+            Ok((start, _)) => listed(&start).map(Some),
+            Err(error) if absent(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl HeldMemory {
@@ -319,6 +346,21 @@ impl HeldMemory {
     #[must_use]
     pub fn page_bytes(&self) -> Option<u64> {
         self.0.page
+    }
+
+    #[must_use]
+    pub fn number(&self) -> &OsStr {
+        &self.0.name
+    }
+
+    pub fn files(&self) -> io::Result<Vec<(OsString, u64)>> {
+        listed(&self.0.held)
+    }
+
+    /// The caller must verify that every device given the file's pages has stopped, then unmap the file before
+    /// calling `unlink_released`.
+    pub fn unlink_released(&self, name: &str) -> io::Result<()> {
+        self.0.held.unlink(OsStr::new(name))
     }
 
     pub fn stands(&self) -> io::Result<Held> {

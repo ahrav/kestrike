@@ -36,9 +36,9 @@ use super::output::{Descriptor, Threaded};
 use super::partial::{Access, PARTIAL_SUFFIX, Partial, partial_name, replaceable};
 use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR, shard_record};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, LOCK_NAME,
-    MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
-    UNCONFIRMED_PREFIX, kept_record, kept_stage, staged_record,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HELD_RECORD_NAME, HOST_KEY_NAME,
+    HeldDirectory, LOCK_NAME, MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place,
+    REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, kept_record, kept_stage, staged_record,
 };
 
 impl Locked<'_> {
@@ -1350,11 +1350,12 @@ fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> St
     }
 }
 
-const FIXED: [&str; 4] = [
+const FIXED: [&str; 5] = [
     MAPPINGS_NAME,
     HOST_KEY_NAME,
     ASSIGNMENT_NAME,
     AUTHORITY_NAME,
+    HELD_RECORD_NAME,
 ];
 /// The names told by how they open: a retained record's two prefixes, and the name of the mark of the boot, which
 /// the entry that a removal of the mark sets aside opens with as well.
