@@ -634,8 +634,8 @@ struct Stand<'s> {
     gone: &'s [u32],
     /// Whether the service manager refuses a start and a stop of the unit.
     unasked: bool,
-    /// Whether standard output refuses each write.
-    full: bool,
+    /// The count of writes standard output takes; it refuses each write behind them.
+    taken: usize,
 }
 
 /// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`, and a
@@ -646,7 +646,7 @@ const BOUND: Stand<'static> = Stand {
     appended: &[],
     gone: &[],
     unasked: false,
-    full: false,
+    taken: usize::MAX,
 };
 
 /// What a word did over a [`Stand`]: its status, its two streams, the bind command and each `systemctl`
@@ -659,12 +659,18 @@ struct Stood {
     waits: usize,
 }
 
-/// A standard output that refuses each write, as a full device does.
-struct Full;
+/// A standard output that takes a count of writes whole and refuses each write behind them, as a device
+/// that filled does.
+struct Taking(usize, Vec<u8>);
 
-impl io::Write for Full {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(io::ErrorKind::StorageFull.into())
+impl io::Write for Taking {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(left) = self.0.checked_sub(1) else {
+            return Err(io::ErrorKind::StorageFull.into());
+        };
+        self.0 = left;
+        self.1.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -728,23 +734,22 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
         Ok(())
     };
     let running = |run: &Run| !stand.gone.contains(&run.start.pid);
-    let (mut out, mut err, mut full) = (Vec::new(), Vec::new(), Full);
+    let (mut out, mut err) = (Taking(stand.taken, Vec::new()), Vec::new());
     let status = {
-        let out: &mut dyn io::Write = if stand.full { &mut full } else { &mut out };
         let mut exercise = Exercise {
             units,
             systemctl: &systemctl,
             bind: &bind,
             running: &running,
             pause: &pause,
-            out,
+            out: &mut out,
             err: &mut err,
         };
         exercise.invoked(&words(line))
     };
     Stood {
         status,
-        out: String::from_utf8(out).expect("lines of text"),
+        out: String::from_utf8(out.1).expect("lines of text"),
         err: String::from_utf8(err).expect("lines of text"),
         ran: ran.into_inner(),
         waits: waits.get(),
@@ -883,7 +888,9 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
 /// and the supervisor's next one serves, so a word that ended short behind a child's end would not see
 /// it. The order of what ran holds the bind ahead of the unit's start, and one look at the unit a wait. A
 /// second `start` over the same record ends on the serving child, whose process runs, with no look at
-/// the unit and no wait.
+/// the unit and no wait. A third, whose standard output takes the bind's line and refuses the next write,
+/// ends with status 1 behind the bind and the unit's start, with the bind's line alone printed: a word
+/// that dropped the status of its second report would end at 0 with no line of the child that serves.
 #[test]
 fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_newest_child_serves() {
     let (files, state, config) = lab_host("exercise-start", None);
@@ -953,6 +960,14 @@ fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_new
         ),
         (ran.to_vec(), 0)
     );
+    let once = Stand { taken: 1, ..BOUND };
+    let cut = stood(&files, &record, &once, &line);
+    let refused = "kestrike-owner: start: standard output refused the report: no storage space\n";
+    assert_eq!(
+        (cut.status, cut.out.as_str(), cut.err.as_str()),
+        (Some(1), "bind status=0 line=bound\n", refused)
+    );
+    assert_eq!(cut.ran, ran);
     removed([files, state]);
 }
 
@@ -1023,10 +1038,7 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
             0,
         ),
         (
-            Stand {
-                full: true,
-                ..BOUND
-            },
+            Stand { taken: 0, ..BOUND },
             1,
             "",
             "kestrike-owner: start: standard output refused the report: no storage space\n",
@@ -1175,7 +1187,7 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
     );
     let unread = run(&Stand {
         states: &["inactive"],
-        full: true,
+        taken: 0,
         ..BOUND
     });
     let line = "kestrike-owner: stop: standard output refused the report: no storage space\n";
@@ -1413,10 +1425,7 @@ fn killed_by_the_word() {
     assert!(!note.exists(), "no kill file behind a write that failed");
     std::fs::remove_dir(&staging).expect("the directory's removal");
     let mut second = slept(&record, 8);
-    let unheard = run(&Stand {
-        full: true,
-        ..BOUND
-    });
+    let unheard = run(&Stand { taken: 0, ..BOUND });
     let line = "kestrike-owner: kill: standard output refused the report: no storage space\n";
     assert_eq!((unheard.status, unheard.err.as_str()), (Some(5), line));
     assert_eq!(second.wait().expect("the process's end").signal(), Some(9));
