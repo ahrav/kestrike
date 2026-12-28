@@ -266,14 +266,13 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
 
 #[test]
 fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
-    use crate::bind::DeviceKind;
-    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
-        let planned = crate::host::plan::planned_shape(kind);
-        assert_eq!(binding::shape_of(kind), planned, "{kind}");
-        let members = binding::selected(&kind.to_string()).expect("a kind of the product");
-        assert_eq!(members, binding::members_of(&planned), "{kind}");
+    for word in ["ebs", "nvme", "hdd"] {
+        let (kind, planned) = crate::host::plan::planned_shape(word);
+        assert_eq!(binding::shape_of(kind), planned, "{word}");
+        let members = binding::selected(word).expect("a kind of the product");
+        assert_eq!(members, binding::members_of(&planned), "{word}");
     }
-    let nvme = binding::shape_of(DeviceKind::Nvme);
+    let (_, nvme) = crate::host::plan::planned_shape("nvme");
     let counts = (nvme.table_depth, nvme.read_ops, nvme.read_commands);
     assert_eq!(counts, (96, 72, 72));
 }
@@ -281,15 +280,14 @@ fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
 #[test]
 fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its_kind_s_row_asks() {
     use super::shape::Record;
-    use crate::bind::DeviceKind;
     use crate::storage::QueueGrant;
     use crate::storage::device::sim::{
         Mode, SCRIPT, SimConfig, StatusForm, media, sim_attached,
     };
     use crate::storage::volume_fixture::{MEDIA, facts_for};
-    let admitted = |kind: DeviceKind, queue_depth: u32, pairs: Option<u32>| {
+    let admitted = |word: &str, queue_depth: u32, pairs: Option<u32>| {
         let mut shape = plan().shape;
-        shape.record = Record::selected(&kind.to_string()).unwrap();
+        shape.record = Record::selected(word).unwrap();
         let values = shape.values();
         let config = SimConfig {
             seed: 7,
@@ -301,7 +299,7 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
             script: SCRIPT,
         };
         let mut facts = facts_for(MEDIA, values.buffer_bytes);
-        facts.kind = kind;
+        (facts.kind, _) = crate::host::plan::planned_shape(word);
         if let Some(pairs) = pairs {
             facts.identify.grant(QueueGrant { entries: 128, commands: 96, pairs });
         }
@@ -310,18 +308,18 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
         let arena = shape.arena(TestPlatform::heap(4096));
         binding::shape_admitted(&storage, &arena, &disk, values.table_depth)
     };
-    for (kind, queue_depth, pairs, held) in [
-        (DeviceKind::Nvme, 192, Some(2), true),
-        (DeviceKind::Nvme, 96, Some(2), true),
-        (DeviceKind::Nvme, 96, Some(1), false),
-        (DeviceKind::Nvme, 96, None, false),
-        (DeviceKind::Nvme, 48, Some(2), false),
-        (DeviceKind::Ebs, 24, Some(1), true),
-        (DeviceKind::Ebs, 24, None, true),
-        (DeviceKind::Hdd, 24, None, true),
+    for (word, queue_depth, pairs, held) in [
+        ("nvme", 192, Some(2), true),
+        ("nvme", 96, Some(2), true),
+        ("nvme", 96, Some(1), false),
+        ("nvme", 96, None, false),
+        ("nvme", 48, Some(2), false),
+        ("ebs", 24, Some(1), true),
+        ("ebs", 24, None, true),
+        ("hdd", 24, None, true),
     ] {
-        let read = admitted(kind, queue_depth, pairs);
-        assert_eq!(read, Some(held), "{kind}: {queue_depth} commands, {pairs:?} pairs");
+        let read = admitted(word, queue_depth, pairs);
+        assert_eq!(read, Some(held), "{word}: {queue_depth} commands, {pairs:?} pairs");
     }
 }
 

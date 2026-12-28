@@ -121,10 +121,12 @@ pub(in crate::host) fn configured() -> Config {
     }
 }
 
-/// The attach shape of [`configured`]'s plan over the mapped device of `kind`.
-pub(crate) fn planned_shape(kind: DeviceKind) -> AttachShape {
+/// The device kind that `word` names and the attach shape of [`configured`]'s plan over its mapped device.
+pub(crate) fn planned_shape(word: &str) -> (DeviceKind, AttachShape) {
+    let kind = DeviceKind::parse(word).expect("a kind of the product");
     let plan = Plan::of(&configured(), cpus(), Some(&mapped(kind)));
-    plan.expect("the configuration plans").shaped().shape
+    let shape = plan.expect("the configuration plans").shaped().shape;
+    (kind, shape)
 }
 
 /// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
