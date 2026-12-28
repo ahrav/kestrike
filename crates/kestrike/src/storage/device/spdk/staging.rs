@@ -29,6 +29,8 @@ use super::certify::{self, Record};
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
+const PINS: usize = 256;
+
 pub(crate) const LIST_PIECES: usize = crate::storage::device::LIST_HOLDS + 2;
 
 /// The staging state. Native callbacks reach it through the pointers in the
@@ -48,6 +50,7 @@ pub(crate) struct Staging {
     pieces: Box<[(*mut c_void, u32)]>,
     listed: Box<[u8]>,
     cursors: Box<[(u8, u32)]>,
+    pins: Box<[((u32, u64), u32)]>,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -99,6 +102,7 @@ impl Slots {
                 .into_boxed_slice(),
             listed: vec![0; depth as usize].into_boxed_slice(),
             cursors: vec![(0, 0); depth as usize].into_boxed_slice(),
+            pins: vec![((u32::MAX, u64::MAX), 0); PINS].into_boxed_slice(),
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -178,6 +182,25 @@ impl Staging {
             true => self.accept_on(token, last),
             false => self.accept(token),
         }
+    }
+
+    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses a qpair with the fewest outstanding commands. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
+    pub(crate) fn accept_write(&mut self, token: u64, lane: Option<(u32, u64)>) -> Option<u32> {
+        let Some(lane) = lane else {
+            return self.accept(token);
+        };
+        let at = lane.0 as usize % PINS;
+        let (pinned, kept) = self.pins[at];
+        let pair = match pinned == lane {
+            true => kept as usize,
+            false => self.least(),
+        };
+        if self.out[pair] >= self.commands {
+            return None;
+        }
+        let index = self.accept_on(token, pair)?;
+        self.pins[at] = (lane, pair as u32);
+        Some(index)
     }
 
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {

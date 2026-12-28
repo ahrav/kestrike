@@ -432,6 +432,9 @@ pub unsafe trait Disk {
     fn writes_apart(&self) -> bool {
         false
     }
+
+    /// The staging-backed implementation stores `lane` and passes it to `accept_write` during write submission.
+    fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
 }
 
 #[cfg(test)]

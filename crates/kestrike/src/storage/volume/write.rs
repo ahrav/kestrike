@@ -840,6 +840,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.unwound_writes += 1;
         self.write_held += 1;
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        self.table.write_lane(Some((set.slot, set.generation)));
         let (result, listed) = match listed {
             None if page.is_some() => (self.table.submit_write_apart(buffer, range), false),
             None => (self.table.submit_write(buffer, range), false),
@@ -849,6 +850,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 (result, true)
             }
         };
+        self.table.write_lane(None);
         withdrawal.returned();
         self.unwound_writes -= 1;
         match result {

@@ -882,7 +882,7 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
       (`crates/kestrike/src/storage/volume/read.rs`, `ReadStatus::ChunkMismatch`:
       "Chunk `index` failed its checksum; every earlier chunk was handed off and nothing from it or later.").
       A fill submits the 4 KiB unit that holds its header behind its payload, as a command of its own where
-      the driver has a queue apart for it and the record is longer than one command
+      the driver has more than one queue pair and the record is longer than one command
       (`crates/kestrike/src/storage/writable.rs`, the module's documentation:
       "into the first buffer and submits that buffer last: its chunk table needs every checksum."). No order
       holds between the landings of a fill's commands, so each can stand without the others. A later fill of
