@@ -1284,6 +1284,8 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
+        tick: shape.tick(),
+        bounded: shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
