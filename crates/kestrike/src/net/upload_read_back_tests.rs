@@ -2,7 +2,8 @@
 //! returns its exact bytes, a `Failed` or `NotStarted` upload reads `Missing`, an outcome that is not
 //! settled is an error of the test, and a datagram altered after its send on either link fails the run.
 //!
-//! One scene, client 0 uploading three distinct keys over a link that loses, duplicates and delays
+//! One four-slot scene, whose session holds the scene's setup GET and the three uploads' handles to the end,
+//! client 0 uploading three distinct keys over a link that loses, duplicates and delays
 //! datagrams in both directions:
 //!
 //! - key `KEPT` is supplied whole and left to publish;
@@ -23,11 +24,11 @@
 
 use super::adapters::{FRAGMENT, drive, drive_then, upload};
 use super::link::Faults;
-use super::owner_tests::{PRINCIPALS, key, payload};
-use super::put_tests::{Scene, scene};
+use super::owner_tests::{key, payload};
+use super::put_tests::Scene;
 use super::requests::RequestId;
 use super::upload::UploadOutcome;
-use super::upload_tests::Oracle;
+use super::upload_tests::{Oracle, four_slot_scene};
 use crate::storage::CacheVersion;
 use crate::storage::owner_fixture::write_tokens;
 
@@ -105,10 +106,10 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
             break;
         }
     }
-    if scene.clients[0].put_outcome(kept) != Some(UploadOutcome::Published) {
+    let kept_outcome = scene.clients[0].put_outcome(kept);
+    if kept_outcome != Some(UploadOutcome::Published) {
         return Err(format!(
-            "premise: the upload left alone did not publish, {:?}",
-            scene.clients[0].put_outcome(kept)
+            "premise: the upload left alone did not publish, {kept_outcome:?}"
         ));
     }
 
@@ -188,7 +189,7 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
 /// The scenario's judgment, taken out of the scene before the test asserts on it.
 fn judged(cancel_crossed: bool) -> Result<(), String> {
     let mut verdict = Err("the scene never ran its body".to_owned());
-    scene(&PRINCIPALS, |mut scene| {
+    four_slot_scene(|mut scene| {
         verdict = scenario(&mut scene, cancel_crossed);
     });
     verdict
