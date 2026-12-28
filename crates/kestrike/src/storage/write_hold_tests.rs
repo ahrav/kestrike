@@ -474,6 +474,17 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
         let unheld = (0..=64)
             .find(|&unit| !holds.contains(&(unit, 1)))
             .expect("64 entries leave one of 65 units");
+        let returned = {
+            let pool = storage.live_pool().expect("a live storage");
+            let mut access = pool.lock().expect("the pool gate");
+            let free = access.tables().extents().free_in(unheld, 1);
+            access.release();
+            free
+        };
+        assert_eq!(
+            returned, 1,
+            "{case}: the unit that no hold entry covers is free"
+        );
         let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
         let taken = held_units(&storage, next.id());
         // The volume joins writes, so it places in address order. The cursor stands behind the members' 65 units,
