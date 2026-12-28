@@ -2001,10 +2001,15 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 /// them, where [`bounded`] gives it as a finding of that class alone, and a line that
 /// [`launches`] alone takes does not.
 ///
-/// The range check asks it, through `started_of` of `tree.rs`, of a file of a commit's first
-/// parent in which the read found a line of the class, at the path of a row that the commit's
-/// list gains. A line that both readings take then counts as a line the parent holds, so its
-/// row enters where the commit takes the cause of the class's finding away and keeps the line.
+/// [`bounded`] asks it of each Rust source for the starting lines, and leaves out each line
+/// that [`launches`] takes as well, which it knows by the address at which the line opens: a
+/// line that `forms` returns is a whole line of `held`, at its place there.
+///
+/// The range check asks it as well, through `started_of` of `tree.rs`, of a file of a commit's
+/// first parent in which the read found a line of the class, at the path of a row that the
+/// commit's list gains. A line that both readings take then counts as a line the parent holds,
+/// so its row enters where the commit takes the cause of the class's finding away and keeps the
+/// line.
 /// A shell text can hold a line of the class, on a line that the shell reads as a comment or
 /// on one that [`starts`] takes, and each line that [`starts`] takes of it counts whether the
 /// class takes it or not.
@@ -2497,10 +2502,11 @@ mod tests {
     use super::{Finding, Spent, bounded, forms};
     use crate::heap::limited;
 
-    /// The reading that the range check asks of a first parent's file gives, for a shell text
-    /// in a file whose name ends in `.rs`, the lines that the line scan takes with the lines
-    /// that the reading of a Rust source's forms takes, each once and in the file's order, and
-    /// no line that the class on a program's name alone takes. The lines are written by hand
+    /// `forms` gives, for a shell text in a file whose name ends in `.rs`, the lines that the
+    /// line scan takes with the lines that the reading of a Rust source's forms takes, each
+    /// once and in the file's order, and no line that the class on a program's name alone takes.
+    /// `bounded` asks it for the starting lines of each Rust source, and the range check for
+    /// those of a first parent's file. The lines are written by hand
     /// from the file: the attribute's line holds a start of the class alone, the second a form
     /// of a literal's text that the line scan does not take, the third the bare name, which no
     /// form takes, and the fourth both. A reading that gives no line for a shell text drops
