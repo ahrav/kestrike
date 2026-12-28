@@ -1871,7 +1871,7 @@ fn a_fill_sends_its_header_s_command_only_when_every_piece_it_took_is_verified()
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.replaced();
+    dev.volume.lend_ahead(true);
     let len = 2 * BUFFER as usize + 6000;
     let payload = bytes(len, 97);
     let crc = Crc32c::detect();
@@ -1922,7 +1922,7 @@ fn a_corrupt_fragment_s_bytes_stand_on_the_drive_under_no_header_and_its_fill_en
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.replaced();
+    dev.volume.lend_ahead(true);
     let len = 2 * BUFFER as usize + 6000;
     let segment = BUFFER as usize;
     let crc = Crc32c::detect();
@@ -2010,7 +2010,7 @@ fn a_refuted_fill_takes_no_further_piece_sends_no_header_and_publishes_nothing()
         let buffers = arena_with(8, 4);
         let mut dev = Device::new(&storage, &buffers);
         dev.control.set_apart(page);
-        dev.volume.replaced();
+        dev.volume.lend_ahead(true);
         let payload = bytes(len, 60 + n as u64);
         let k = key(1);
         let mut fill = reserve(&storage, &k, 0, len).unwrap();
@@ -2188,7 +2188,7 @@ fn a_fill_that_ends_with_a_piece_owed_sends_no_header_and_keeps_its_units_to_the
         let buffers = arena_with(8, 4);
         let mut dev = Device::new(&storage, &buffers);
         dev.control.set_apart(page);
-        dev.volume.replaced();
+        dev.volume.lend_ahead(true);
         let payload = bytes(len, 80 + n as u64);
         let k = key(1);
         let mut fill = reserve(&storage, &k, 0, len).unwrap();
@@ -2279,7 +2279,7 @@ fn a_place_counts_once_in_the_order_of_the_lends_and_no_other_verdict_releases_t
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.replaced();
+    dev.volume.lend_ahead(true);
     let len = 2 * BUFFER as usize + 6000;
     let payload = vec![0_u8; len];
     let crc = Crc32c::detect();
@@ -2367,7 +2367,7 @@ fn a_fill_on_a_volume_whose_tenure_published_nothing_sends_no_command_ahead_of_i
         let buffers = arena_with(8, 4);
         let mut dev = Device::new(&storage, &buffers);
         if published {
-            dev.volume.replaced();
+            dev.volume.lend_ahead(true);
         }
         assert_eq!(dev.volume.lends_ahead(), published);
         let (old, payload) = (bytes(len, 7), bytes(len, 8));
@@ -2599,7 +2599,7 @@ fn a_byte_that_turns_in_a_lent_chunk_ahead_of_the_drive_s_read_fails_that_chunk_
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.replaced();
+    dev.volume.lend_ahead(true);
     let len = 2 * BUFFER as usize + 6000;
     let payload = bytes(len, 92);
     let crc = Crc32c::detect();
@@ -2721,7 +2721,7 @@ fn an_ended_fill_s_references_return_at_the_volume_s_next_poll_and_the_drive_s_a
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.replaced();
+    dev.volume.lend_ahead(true);
     let len = 2 * BUFFER as usize + 6000;
     let payload = bytes(len, 94);
     let crc = Crc32c::detect();
@@ -2821,7 +2821,7 @@ fn a_lent_fill_s_header_that_waited_for_a_command_goes_as_its_list_at_the_next_e
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.replaced();
+    dev.volume.lend_ahead(true);
     let len = 2 * BUFFER as usize + 6000;
     let payload = bytes(len, 99);
     let crc = Crc32c::detect();
@@ -3168,7 +3168,7 @@ fn a_drive_that_refuses_a_list_gets_the_segment_copied_and_holds_the_same_record
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.replaced();
+    dev.volume.lend_ahead(true);
     let len = 2 * BUFFER as usize + 6000;
     let payload = bytes(len, 95);
     let crc = Crc32c::detect();

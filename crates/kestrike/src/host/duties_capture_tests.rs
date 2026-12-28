@@ -529,6 +529,12 @@ fn fill_then_publish_until(
             };
             let was_encoding = encoding(&duties);
             let exit = duties.turn(owner, now);
+            let record = shard_record(&store);
+            let another = crate::storage::checkpoint::inherited(&record, owner.tenure().get());
+            assert!(
+                !(owner.lends_ahead() && another),
+                "a volume lends ahead only under a shard record that names nothing of another tenure"
+            );
             if was_encoding && !encoding(&duties) {
                 encoded_on.push(duties.capture.as_ref().unwrap().encoded_on.clone());
             }
@@ -3081,6 +3087,7 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
         let mut filling: Filling<'_> = None;
         let (mut proved, mut refusal, mut filled) = (None, None, None);
         let mut opened_after = None;
+        let (mut early, mut confirmed) = (None, None);
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -3089,7 +3096,18 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
                 }
             },
             |owner, now| {
+                early.get_or_insert(owner.lends_ahead());
                 let exit = duties.turn(owner, now);
+                let waits = matches!(duties.open, Open::Due | Open::Viewing | Open::Confirming);
+                if !waits && confirmed.is_none() {
+                    confirmed = Some((
+                        duties
+                            .capture
+                            .as_ref()
+                            .map_or(0, |capture| capture.published),
+                        owner.lends_ahead(),
+                    ));
+                }
                 let capture = duties.capture.as_ref().unwrap();
                 if let Pass::Proving { staged, .. } = &capture.pass
                     && proved.is_none()
@@ -3109,6 +3127,11 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            (early, confirmed),
+            (Some(false), Some((0, true))),
+            "a fresh shard's record names nothing of another tenure: the volume lends ahead from the turn its open's Confirm settles, ahead of any Publish"
+        );
         assert!(
             matches!(
                 refusal,
@@ -6397,7 +6420,7 @@ fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
 
 #[test]
 fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_unit() {
-    for (commit, settles) in [(true, (1, false)), (false, (0, true))] {
+    for (commit, settles) in [(true, (1, false, true)), (false, (0, true, false))] {
         staged_over_a_lost_unit(|mut stage| {
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
             let armed = Rc::clone(&store.armed);
@@ -6411,7 +6434,7 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
                     }
                 },
                 |owner, now| {
-                    first.get_or_insert(owner.replacing());
+                    first.get_or_insert((owner.replacing(), owner.lends_ahead()));
                     let settling = duties.settling.is_some();
                     let exit = duties.turn(owner, now);
                     let capture = duties.capture.as_ref().unwrap();
@@ -6420,7 +6443,7 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
                         armed.set(true);
                     }
                     if settling && duties.settling.is_none() && settled.is_none() {
-                        settled = Some((capture.published, owner.replacing()));
+                        settled = Some((capture.published, owner.replacing(), owner.lends_ahead()));
                     }
                     if capture.published == 1 && adopted.is_none() {
                         adopted = Some((capture.abandoned, capture.refusal, owner.replacing()));
@@ -6432,13 +6455,13 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
             assert_eq!(served.exit, Exit::Stopped);
             assert_eq!(
                 first,
-                Some(true),
-                "premise: the load lost a data unit and the volume waits for its slot's replacement"
+                Some((true, false)),
+                "premise: the load lost a data unit, the volume waits for its slot's replacement, and under the record of another tenure's checkpoint it does not lend ahead"
             );
             assert_eq!(
                 settled,
                 Some(settles),
-                "commit {commit}: the Publish ended unknown, and the hold ended on the turn of its settling Confirm only where that Confirm read its checkpoint named"
+                "commit {commit}: the Publish ended unknown, and the hold ended and the volume lends ahead on the turn of its settling Confirm only where that Confirm read its checkpoint named"
             );
             if commit {
                 assert_eq!(
