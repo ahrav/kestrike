@@ -16,7 +16,7 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Reader, Refused, SUFFIX, TICK,
+    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Reader, Refused, SUFFIX, SUFFIX_SMALL, TICK,
     coverage_ceiling, recovery_cpus,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
@@ -1476,6 +1476,11 @@ const LAB: Stepping = Stepping {
     lost: None,
     pass_run: None,
     bounds: None,
+};
+
+const SMALL: Stepping = Stepping {
+    bounds: Some(SUFFIX_SMALL),
+    ..LAB
 };
 
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
@@ -3495,7 +3500,7 @@ fn a_tenure_whose_pass_lets_in_more_record_bytes_than_the_margin_s_room_publishe
     let fresh = (Role::Fresh, &volume);
     let slow_store = Stepping {
         store_us: 10_000,
-        ..LAB
+        ..SMALL
     };
     let serving = (1, Some(slow_store));
     tenure_under(&plan, config.volume_bytes, fresh, serving, script);
@@ -3601,7 +3606,7 @@ fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize
         &plan,
         config.volume_bytes,
         fresh,
-        (1, Some(LAB)),
+        (1, Some(SMALL)),
         script,
         |_, _, storage| {
             let store = LostPublish {
@@ -3725,9 +3730,10 @@ fn loaded_beside(
         }
         let room = match admitted {
             Some(admitted) => Ok(admitted.saturating_sub(published)),
-            None => round
-                .storage
-                .with_suffix(|log| log.bound().saturating_sub(log.head() + 2 * SUFFIX.step)),
+            None => round.storage.with_suffix(|log| {
+                log.bound()
+                    .saturating_sub(log.head() + 2 * plan.suffix.step)
+            }),
         };
         if !matches!(room, Ok(1..)) || rounds > CEILING_ROUNDS + 100_000 {
             round.stop.store(true, Ordering::Relaxed);
@@ -3940,7 +3946,7 @@ fn under_a_store_of_ten_milliseconds_a_view_due_as_the_head_nears_its_end_refuse
         view_us: 500_000,
         store_us: 10_000,
         margin_only: true,
-        ..LAB
+        ..SMALL
     };
     let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
     assert_eq!(
@@ -4009,7 +4015,7 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
         let commits = shard_commits(&volume);
         let (first, ..) = *began.get_or_insert((rounds, head, commits));
         ended = (head, commits);
-        if head + 2 * SUFFIX.step >= bound || rounds > CEILING_ROUNDS + 100_000 {
+        if head + 2 * plan.suffix.step >= bound || rounds > CEILING_ROUNDS + 100_000 {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -4160,7 +4166,7 @@ fn duties_that_step_at_the_period_alone_acknowledge_fewer_than_45_changes_a_seco
         view_us: 1_000_000,
         store_us: 10_000,
         period_only: true,
-        ..LAB
+        ..SMALL
     };
     let (acknowledged, refused) = changed(stepping);
     assert!(
@@ -4364,7 +4370,7 @@ fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_p
             }
             return;
         }
-        if reserved(&volume) + 3 * SUFFIX.step > region && uploads[0].is_none() {
+        if reserved(&volume) + 3 * plan.suffix.step > region && uploads[0].is_none() {
             if cut.is_none() && journal_at_rest(round) {
                 round.control.cut(7);
                 cut = Some(volume.copied());
@@ -4382,7 +4388,7 @@ fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_p
     let first = stored.checkpoint.map(|named| named.session);
     let room = (stored.cut + region).saturating_sub(reserved(&cut));
     assert!(
-        (SUFFIX.step..3 * SUFFIX.step).contains(&room),
+        (plan.suffix.step..3 * plan.suffix.step).contains(&room),
         "the successor's capacity stands {room} blocks past its start"
     );
 
@@ -4435,7 +4441,7 @@ fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_p
         "the successor named no checkpoint of its own"
     );
     assert!(
-        ahead + SUFFIX.margin >= room,
+        ahead + plan.suffix.margin >= room,
         "the publication stood {ahead} blocks into the {room} the successor loaded"
     );
     assert_eq!(
@@ -6758,7 +6764,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     use crate::host::duties::roll_tests::{reset, resumed_reason, started_kind, starts};
 
     const RESIDENTS: u64 = 5_200;
-    const CHANGES: u64 = 16_355;
+    const CHANGES: u64 = 16_387 - SUFFIX.margin;
     const SLOW: u64 = 34_000;
     let config = Config {
         endpoint: OWNER.endpoint,

@@ -257,14 +257,6 @@ impl AttachShape {
         }
     }
 
-    /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
-    pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
-        match kind {
-            DeviceKind::Nvme => 256,
-            DeviceKind::Ebs | DeviceKind::Hdd => 64,
-        }
-    }
-
     /// The slots one walk turn of a capture pass visits on a device of `kind`: the entries of ten checkpoint units
     /// on an instance NVMe drive and of one unit on a volume and on a rotating disk.
     pub(crate) const fn walk_slots(kind: DeviceKind) -> u32 {

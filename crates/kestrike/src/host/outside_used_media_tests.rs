@@ -61,7 +61,7 @@ fn filled(
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    let (_, warm) = tenure(plan, bytes, (role, volume), (1, true), script);
+    let (_, warm) = tenure_under(plan, bytes, (role, volume), (1, Some(SMALL)), script);
     assert_eq!(
         warm, loads,
         "a tenure loads a checkpoint exactly when its record names one"
@@ -87,7 +87,13 @@ fn read_back(plan: &Plan, bytes: u64, volume: &Volume, keys: &[u8]) -> Vec<(Fetc
             round.now,
         ));
     };
-    let (exit, warm) = tenure(plan, bytes, (Role::Restart, volume), (1, true), script);
+    let (exit, warm) = tenure_under(
+        plan,
+        bytes,
+        (Role::Restart, volume),
+        (1, Some(SMALL)),
+        script,
+    );
     assert_eq!((exit, warm), (Exit::Stopped, true));
     served
 }
@@ -112,7 +118,8 @@ fn history(clear: impl FnOnce(&Plan, &Volume), zeroes: bool) -> Served {
 
 fn ended_short(plan: &Plan, bytes: u64, (role, volume): (Role, &Volume)) -> String {
     let idle = &mut |round: &mut Round<'_, '_>| round.stop.store(true, Ordering::Relaxed);
-    let start = AssertUnwindSafe(|| tenure(plan, bytes, (role, volume), (1, true), idle));
+    let start =
+        AssertUnwindSafe(|| tenure_under(plan, bytes, (role, volume), (1, Some(SMALL)), idle));
     let ended = catch_unwind(start).expect_err("the start serves");
     ended.downcast_ref::<String>().cloned().unwrap_or_default()
 }
