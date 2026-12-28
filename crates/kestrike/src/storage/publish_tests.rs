@@ -1761,6 +1761,52 @@ fn the_start_hint_routes_the_same_and_changes_no_bucket() {
     assert_eq!(words(), before);
 }
 
+/// A shard of 28,700 entries holds 4,100 base buckets, four times the odd 1,025: the least count for a load of
+/// 1/2, where a count is no longer rounded up to a power of two. Each of 2,000 numbered keys published under
+/// the storage's own key pair is found by its key as the one candidate, and the 2,000 pairs stand in base
+/// buckets alone, spread over more than 1,300 of them, with every overflow bucket empty and on the stack. A
+/// selection that took the count less one as a mask would crowd the keys into eight buckets, whose chains of
+/// 28 pairs refuse most of them, and one that passed the base count would place a pair in an overflow bucket
+/// that no chain links.
+///
+/// Under a uniform selection a base bucket receives `Bin(2000, 1 / 4100)` keys: the chance that some bucket
+/// receives more than 14, which would link an overflow bucket, is below `10^-16`, and the occupied buckets
+/// number about 1,583 with a deviation near 25.
+#[test]
+fn a_shard_whose_base_count_is_no_power_of_two_places_and_finds_each_key_in_a_base_bucket() {
+    let limits = [28_700usize];
+    let storage = storage(28_700, &index_config(&limits, (1, 4), 1));
+    let geometry = storage.index.as_ref().unwrap().geometry.shards()[0];
+    assert_eq!((geometry.base, geometry.overflow), (4_100, 513));
+    let numbered = |n: u32| {
+        let mut key = [0u8; 32];
+        key[..4].copy_from_slice(&n.to_le_bytes());
+        key
+    };
+    let published: Vec<AllocationId> = (0..2_000)
+        .map(|n| {
+            completed(&storage, numbered(n))
+                .publish(TRIES, &mut budget())
+                .unwrap()
+        })
+        .collect();
+    for (n, id) in (0..2_000).zip(&published) {
+        assert_eq!(candidates(&storage, &numbered(n)), [*id], "key {n}");
+    }
+    assert!(candidates(&storage, &numbered(2_000)).is_empty());
+    let shard = report(&storage, 0);
+    assert_eq!((shard.visible, shard.free_overflow), (2_000, 513));
+    let index = storage.index.as_ref().unwrap();
+    let image = index.image.shard(ShardIndex(0)).unwrap();
+    // SAFETY: the index mapping is live and no publisher runs.
+    let buckets = unsafe { image.buckets(&index.mapping) };
+    let pairs = |bucket: &crate::index::Bucket| crate::index::occupied_pairs(bucket.control());
+    let (base, overflow) = buckets.split_at(geometry.base);
+    assert_eq!(base.iter().map(pairs).sum::<usize>(), 2_000);
+    assert!(base.iter().filter(|bucket| pairs(bucket) != 0).count() > 1_300);
+    assert!(overflow.iter().all(|bucket| bucket.control() == 0));
+}
+
 /// The steps three bindings cost: one hash and one visit each, and one
 /// comparison.
 const WHOLE: usize = 7;
