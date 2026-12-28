@@ -5,8 +5,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use super::binding::{
-    BOOT, Binder, Check, DISCARD, HANDING, Handing, Host, INSTANCE, Kernel, Manifest, OwnerLock,
-    Record, RecordStep, Recorded, Restoring, SCRIPT, Scripted, Started, SysfsKernel,
+    BOOT, Binder, Census, Check, DISCARD, HANDING, Handing, Host, INSTANCE, Kernel, Manifest,
+    OwnerLock, Record, RecordStep, Recorded, Restoring, SCRIPT, Scripted, Started, SysfsKernel,
     admitted_volume, attached, boot_id, controller_of, eio_on, handoff_cleared_with,
     handoff_opened, held, mappings_path, moved, output_quiet, private_to, requests_a_volume_alone,
     reusable, spawn_quiet, without_eni,
@@ -15495,7 +15495,7 @@ impl Kernel for &Settled<'_> {
         &'k self,
         program: &str,
         args: &[&str],
-        census: Option<Box<crate::bind::Census<'k>>>,
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         SysfsKernel.start_settled_listing(program, args, census)
     }

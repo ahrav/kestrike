@@ -28,7 +28,7 @@ use crate::bind::{
     self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,
     VfioPosture, WcManifest, serial_of,
 };
-pub(crate) use crate::bind::{Kernel, Started, SysfsKernel};
+pub(crate) use crate::bind::{Census, Kernel, Started, SysfsKernel};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
 use crate::storage::recovery::{Area, AreaRefusal};
@@ -1638,7 +1638,7 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         &'k self,
         program: &str,
         args: &[&str],
-        census: Option<Box<crate::bind::Census<'k>>>,
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         self.kernel.start_settled_listing(program, args, census)
     }
