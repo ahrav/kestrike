@@ -1070,6 +1070,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs` | The time a supervisor takes beside its limit: `OVERHEAD_S` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` is the sum of `PROBE_S`, `LAUNCH`, `GRACE` and `REAP`. The tool imports `PROBE`, `LAUNCH`, `GRACE` and `REAP` from the supervisor. `PROBE_S` is twice `PROBE`, for the two waits of `PROBE` in `probed` of the supervisor; no test holds that count of two. The tool holds each child to a bound of its own, so a supervisor that takes longer is stopped and the command's limit holds. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
+| `crates/kestrike-tools/src/tools/measure_raw/disk/spdk.rs` | `crates/kestrike/src/bind/`, with `crates/kestrike/src/bin/kestrike-bind.rs` | What `measure-raw` takes of a `kestrike-bind` that it started. The name of the bind's record in the state directory (`MAPPINGS` and `MAPPINGS_NAME` of `mappings.rs`) and its keys `nvme.bdf`, `nvme.nsid`, `nvme.serial` and `nvme.capacity`, which `Seat::holds` compares with the marked drive. The model by which an EBS volume is known (`EBS_MODEL` in both). The first words of a line on standard error: the refusals of a drive (`REFUSALS`), the two answers of a drive in use (`IN_USE`), the lines that can stand ahead of the answer (`NOTICES`) and the value `unreadable`, by which `kind-model` and `kind-pci` are no refusal. `the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources` of `crates/kestrike-tools/src/tools/measure_raw/disk/command_spdk_tests.rs` finds each of these words in the binder's sources as text, and the keys and the format that the cases' stand-in for the binder writes. It starts no `kestrike-bind`, so no test holds the exit status of an answer or the order of its lines. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three, gives `configure` and `make` its `CC` with the build tree's prefix map behind it, and writes the three as its shell holds them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names, and `built_as` of that file holds the `CC` each stand-in starts under and the `CXX` word of `make` to one map. |
 | `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. `digest_words` of `select.rs` reads a prefix that is no UTF-8 as none, and the build refuses an include root that is no UTF-8 ahead of the rule, so over bytes that are no UTF-8 the two differ on no input the build reaches. |
 | `crates/kestrike-tools/src/tools/native_install/outputs.rs` | `crates/spdk-sys/native/select.rs` | The output an install record names. `recorded` of the build's module takes the text behind `Output: ` on the first line that opens with it, where a line ends at a line feed and a carriage return directly ahead of that line feed is dropped, and refuses a value of another form than 16 lowercase hexadecimal digits, so the build joins no other text to the path of `outputs`. `named` of the tool's module takes a record only where every reader reads it alike: one line that opens with `Output: `, 16 lowercase hexadecimal digits behind it, and a carriage return only directly ahead of a line feed. It reads the record as bytes and decodes the digits of that one line alone, so bytes outside UTF-8 on another line pass it. The word `unnamed-outputs`, whose answer the sweep of `crates/spdk-sys/regenerate.sh` removes, and the word `named-output`, to which `record` of `crates/spdk-sys/native/install.sh` gives its copy and the record it assembled, hold a record to that parse alone, so where `recorded` reads a record a writer took, it reads the output that record names. A record with bytes outside UTF-8 on another line passes both words, and `recorded`, which reads a record as UTF-8 text, ends with an error at it. `OUTPUT` of the envelope reader also ends a line at a lone carriage return and takes the first `Output: ` line with text of no white space, and `native_identity` takes every such line. `the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record` and `the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart` of `crates/spdk-sys/src/select_tests.rs` give `recorded` and the sweep the same records, and the second states for each record what `recorded` answers. |
@@ -4799,22 +4800,22 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks.
-- The command refuses a drive that another program used while fio ran or between two of its runs.
-  The check sees completed requests and those in flight at its end. fio's own count holds what it
-  read from every disk, so foreign reads up to that many can pass in any run.
+- On the kernel's road the command refuses a drive that another program used while fio ran or between
+  two of its runs. The check sees completed requests and those in flight at its end. fio's own count
+  holds what it read from every disk, so foreign reads up to that many can pass in any run.
 - A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
   that is to read the held rate runs behind a load that spent the burst.
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
-  `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
-  condition asked. `steps` holds each step of the condition that was taken; one that was refused or
-  cut changed the drive too and is not there, but for a step of overwrites, which holds its finished
-  runs. A rung or a point holds its rates, the count of requests and the milliseconds behind them,
-  the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a queue's share
-  of its processor; `parts` holds the same for each size with fio's own depth levels. A rung of N
-  queues ran on the first N of its drive's `processor_queues`, which pairs each processor with its
-  device queue, each over `region_bytes`. `device_in_flight` is a bound worked out from the queue's
-  entries and no reading. `exit` is 1 and `refusal` holds the cause where the command ended early or
-  a climb is unsettled.
+  `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the condition
+  asked. `steps` holds each step of the condition that was taken; one that was refused or cut changed
+  the drive too and is not there, but for a step of overwrites, which holds its finished runs. A rung or
+  a point holds its rates, the count of requests and the milliseconds behind them, the p50, p90 and p99
+  of the reads and of the writes from ahead of the submit, and a queue's share of its processor; `parts`
+  holds the same for each size with fio's own depth levels. On the kernel's road a rung of N queues ran
+  on the first N of its drive's `processor_queues`, which pairs each processor with its device queue.
+  Each queue has a part of `region_bytes`. `device_in_flight` is a bound worked out from the queue's
+  entries and no reading. `exit` is 1 and `refusal` holds the cause where the command ended early or a
+  climb is unsettled.
 
 ### The road through SPDK
 
@@ -4845,7 +4846,10 @@ DPDK does not list, give the first `make` in `$work/spdk` the argument
 `DPDKBUILD_FLAGS=-Dplatform=v2`, as `install.sh` does.
 
 `$work/fio/fio` is the program for `--fio` and `$work/spdk/build/fio/spdk_nvme` the object for
-`--plugin`. The engine loads into the fio that it was built against. The record holds its digest.
+`--plugin`. The engine loads into the fio that it was built against. The record holds its digest. fio
+loads the open file from which the command took that digest, so an object that looks for a library
+beside its own path (`$ORIGIN`) does not find it; this build needs none. An object that does not hold
+the version text of the pinned SPDK is refused.
 
 ```sh
 bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme1n1=SERIAL \
@@ -4867,25 +4871,38 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   drive. It does so too where another program holds the drive open for 180 s. The command asks the bind
   again for that long: udev keeps an event for each writer that closed the drive under the command's
   lock, and holds the drive for about 90 ms for each once the lock is gone. `bind_asks` in the record
-  counts the asks. A refusal of the drive itself, by its kind or its namespaces, stands in `refused`.
-  `Group` and `Posture` are no such refusal, since `kestrike-bind` also gives them for a read that
-  failed.
+  counts the asks. `kestrike-bind --help` lets no caller start it again on its status 1; this command
+  does so for its two answers of a drive in use alone, which come ahead of every driver write.
+- A refusal of the drive itself, by its kind or its namespaces, stands in `drives[].spdk.refused`, and
+  the command exits 1. `Group` and `Posture` are no such refusal, since `kestrike-bind` also gives them
+  for a read that failed.
+- A request above the drive's largest transfer is split. `lat_ns` holds the time that its parts wait for
+  room in the queue. It leaves out another wait: SPDK gives a queue 512 request objects, a split request
+  takes one for each part and one more, and a request that finds too few goes back to fio, whose clock
+  then starts again. With parts of 128 KiB that begins at depth 57 for 1 MiB, so read the p99 of large
+  requests from a lower depth.
 - A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
   kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse
   another program's use of the drive are not read around such a rung.
 - Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
   no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
-  that may still drive the disk, or `fio_killed_by` the signal that ended fio.
-- `drives[].spdk` holds the state directory of the bind. `stands` reads `unknown` where a
-  `kestrike-bind` did not end in its 600 s: wait for the end of the process in `running_bind`. It reads
-  `bound` where the drive did not come back to the kernel. Where no reboot is asked, release it with
-  `kestrike-bind --release --state-dir DIR`, with the directory that the record names. It reads
-  `unheld` where the bind is off the record and the command could not hold the drive again: there is
-  nothing to release.
+  that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the line
+  of fio's standard error by which its exit does not show that the drive stopped. A `fio_unstopped` of
+  null is no proof of a stop: it says that none of the known lines stood there.
+- `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the command does
+  not hold the drive again and that directory may still hold the bind's record, whatever driver the
+  drive is on. Where no reboot is asked, release it with `kestrike-bind --release --state-dir DIR`, with
+  the directory that the record names. It reads `unknown` where the end of a `kestrike-bind` was not
+  seen, in its 600 s or at all. Wait for the end of the process in `running_bind`, then make the same
+  release: it returns a drive whose bind ended late, and it prints `nothing to release` where the
+  directory holds no bind. Look then with `lsblk` whether the drive is back, since that line does not
+  say so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
+  drive again: there is nothing to release.
 - A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
-  with `kestrike-measure-raw-`. Release it once both have ended. Where fio was killed too or its end is
-  not known, reboot the host in place of the release.
+  with `kestrike-measure-raw-`. A process that is gone does not show how it ended. Release the drive
+  once both are gone and fio is known to have ended by itself, or to have never started; else reboot the
+  host in place of the release.
 
 ## The tool lane-supervise
 

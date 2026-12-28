@@ -267,8 +267,8 @@ impl Drive {
             let entry = entry.map_err(unread)?;
             let states =
                 |name: &str, own: &str| line(&entry.path().join(name)).map(|stated| stated == own);
-            if !states("device/serial", &self.facts.serial).unwrap_or(false)
-                || !states("device/address", address)?
+            if !states("device/address", address).unwrap_or(false)
+                || !states("device/serial", &self.facts.serial)?
                 || !states("nsid", &self.facts.nsid.to_string())?
             {
                 continue;
@@ -279,7 +279,7 @@ impl Drive {
                 host,
                 path,
                 &self.facts.serial,
-                Instant::now() + LOCKED_WITHIN,
+                Instant::now() + 2 * LOCKED_WITHIN,
             )?;
             let then = Facts {
                 node: now.facts.node.clone(),

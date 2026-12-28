@@ -168,7 +168,7 @@ fn going(asked: &Asked, end: Instant) -> Result<(), String> {
     }
 }
 
-fn own(jobs: &[Job]) -> Option<Duration> {
+fn own_s(jobs: &[Job]) -> Option<Duration> {
     let timed = jobs.iter().find_map(|job| job.timed);
     timed.map(|(warm, seconds)| Duration::from_secs(warm + seconds) + SLACK)
 }
@@ -176,7 +176,7 @@ fn own(jobs: &[Job]) -> Option<Duration> {
 fn allowed(asked: &Asked, end: Instant, jobs: &[Job]) -> Result<(Duration, String), String> {
     going(asked, end)?;
     let left = end.saturating_duration_since(Instant::now());
-    Ok(match own(jobs).filter(|own| *own < left) {
+    Ok(match own_s(jobs).filter(|own| *own < left) {
         Some(own) => (own, format!("a run of fio reached its {} s", own.as_secs())),
         None => (left, reached(asked)),
     })
@@ -363,16 +363,16 @@ impl Command<'_> {
     fn ran(&self, jobs: &[Job]) -> Result<Vec<Group>, String> {
         let foreign = |what: String| Err(format!("another program used a drive {what}"));
         let uncounted = |error: io::Error| format!("fio's own sectors are not read: {error}");
-        let spent_by_fio = || (self.host.moved)(&self.host.root).map_err(uncounted);
+        let own = || (self.host.moved)(&self.host.root).map_err(uncounted);
         let mut arguments = vec!["--output-format=json+".to_owned()];
         arguments.extend(jobs.iter().flat_map(Job::arguments));
         let before = self.sectors()?;
         if self.behind.take().is_some_and(|behind| behind != before) {
             return foreign("between two runs of fio".to_owned());
         }
-        let (reaped, begun) = (spent_by_fio()?, Instant::now());
-        let output = self.ended(&arguments, own(jobs))?;
-        let (elapsed, spent, after) = (begun.elapsed(), spent_by_fio()?, self.sectors()?);
+        let (reaped, begun) = (own()?, Instant::now());
+        let output = self.ended(&arguments, own_s(jobs))?;
+        let (elapsed, spent, after) = (begun.elapsed(), own()?, self.sectors()?);
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
             let first = said.lines().next().unwrap_or_default();
@@ -457,16 +457,12 @@ impl Command<'_> {
         road: Road,
         (point, load_s): (Point, u64),
         jobs: &[Job],
-        groups: &[Group],
+        read: &[Group],
     ) -> Result<Vec<Rung>, String> {
         let parts = self.parts(point)?;
         let rates = parts.iter().filter_map(|part| part.rates);
         let offered = rates.flatten().sum::<u64>() * point.queues;
-        let each = self
-            .drives
-            .iter()
-            .zip(groups.chunks(parts.len()))
-            .enumerate();
+        let each = self.drives.iter().zip(read.chunks(parts.len())).enumerate();
         let split = self.split.as_ref().filter(|_| point.size.is_none());
         let each = each.map(|(at, (drive, groups))| {
             let own = &jobs[at * parts.len()..(at + 1) * parts.len()];
@@ -523,9 +519,8 @@ impl Command<'_> {
 
     fn mapped(&self) -> Result<Vec<Vec<u64>>, String> {
         let drives = self.drives.iter().enumerate();
-        drives
-            .map(|(at, drive)| drive.queues(self.cpus(at)))
-            .collect()
+        let queues = drives.map(|(at, drive)| drive.queues(self.cpus(at)));
+        queues.collect()
     }
 
     fn device_in_flight(&self, at: usize, point: Point, parts: &[Part]) -> u64 {
@@ -737,10 +732,8 @@ impl Command<'_> {
         self.released()?;
         self.conditioned(log, None)?;
         if let Some(point) = self.asked.point {
-            let road = match self.seats {
-                Some(_) => Road::Spdk,
-                None => Road::Kernel,
-            };
+            let seats = self.seats.as_ref();
+            let road = seats.map_or(Road::Kernel, |_| Road::Spdk);
             let read = self.rungs_on(road, point, 0).map(|rungs| log.rungs = rungs);
             joined(read, self.handed_back())?;
         }
@@ -784,8 +777,8 @@ impl Command<'_> {
         });
         format!(
             "{{\"form\": 1, {head}, \"drives\": {}, \"spdk\": {}, \"split\": {}, \
-             \"condition\": {{\"name\": {}, \"steps\": {}}}, \"climbs\": {}, \
-             \"rungs\": {}, \"refusal\": {}, \"exit\": {}}}\n",
+             \"condition\": {{\"name\": {}, \"steps\": {}}}, \"climbs\": {}, \"rungs\": {}, \
+             \"refusal\": {}, \"exit\": {}}}\n",
             list(drives),
             stated(self.seats.as_ref().map(Seats::text)),
             stated(split),
@@ -889,26 +882,23 @@ fn rung(
             setting.offered_per_s
         )
     });
-    let queue_ids: Vec<u64> = groups
-        .iter()
-        .flat_map(|group| &group.queue_ids)
-        .copied()
-        .collect();
-    let given = (setting.road == Road::Spdk).then(|| list(queue_ids.iter().map(u64::to_string)));
+    let ids = groups.iter().flat_map(|group| &group.queue_ids);
+    let given = (setting.road == Road::Spdk).then(|| list(ids.map(u64::to_string)));
     let share: f64 = groups.iter().map(|group| group.processor_percent).sum();
+    let share = share / given.as_ref().map_or(1, |_| groups.len()) as f64;
     let text = format!(
-        "{{\"road\": {}, \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
-         \"queues\": {}, \"queue_ids\": {}, \"region_bytes\": {}, \"asked_in_flight\": {}, \
-         \"device_in_flight\": {}, \"load_ahead_s\": {}, \"pacing\": {}, {rates}, \"read\": {}, \
-         \"write\": {}, \"processor_percent\": {share:.2}, \"parts\": {}}}",
+        "{{\"road\": {}, \"queue_ids\": {}, \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
+         \"queues\": {}, \"region_bytes\": {}, \"asked_in_flight\": {}, \"device_in_flight\": {}, \
+         \"load_ahead_s\": {}, \"pacing\": {}, \
+         {rates}, \"read\": {}, \"write\": {}, \"processor_percent\": {share:.2}, \"parts\": {}}}",
         quoted(setting.road.name()),
+        stated(given),
         quoted(&drive.facts.serial),
         drive.facts.nsid,
         quoted(point.load.name()),
         sized(point.size),
         point.depth,
         point.queues,
-        stated(given),
         setting.region_bytes,
         point.depth * point.queues * parts.len() as u64,
         stated(setting.device_in_flight),
