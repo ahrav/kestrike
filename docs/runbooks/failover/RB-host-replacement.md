@@ -146,7 +146,8 @@
   `entries.serving` `serving` at the record's tenure, an `Abandon` of its action or no `Abandon`, do not stop, start
   or reboot the old host's instance: the target
   of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
-  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3).
+  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3). The start of an
+  instance that is stopped already goes by [RB-handoff](RB-handoff.md) step 4's Deviation.
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
@@ -440,17 +441,26 @@
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. Where the stop was the instance's and
   the record states shared reach, the instance's start is the shard's way back, behind three reads: the shard
-  record still names the old host owner; the record of the shard's active volume holds no ended entry of the old
-  host's attach; and the volume's row of `describe-volumes` lists the old host's instance under `Attachments` with
-  `State` `attached`. Where the three hold, start the instance so that the host's processes start again: the
-  owner's restart meets its own registration as
-  the holder, takes the next tenure by its own bump and opens warm, as
+  record still names the old host owner; in the record of the shard's active volume the old host's latest
+  `event:` line reads the kind `attach`; and
+  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>` lists the
+  old host's instance under `Attachments` with
+  `State` `attached`. Where the three hold, start the instance so that the host's processes start again. The
+  boot returns the volume's controller to the kernel's driver, so the owner's restart waits for the bind: the
+  unit of [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes it where it is enabled, and a person
+  binds as that section states where it is not. A restart ahead of the bind refuses `driver` and holds, the next
+  one behind it goes on, and that hold is no fault of the device. The owner's restart then meets its own
+  registration as the holder or, where a takeover by this host or a transfer to it stopped ahead of its preempt,
+  the earlier owner's, which it preempts; it takes the next tenure by its own bump and opens warm, as
   [RB-handoff](RB-handoff.md) step 4's Deviation states with the reading it rests on: four stops and starts of a
   holder's instance on one volume, under the cache's own driver
   ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). Then hand the shard off by step 2
   and repeat this step, as behind the supervisor's stop. An owner's restart that reads nobody holding behind the
   start parks, with no code that opens the shard: follow
-  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where one of the three reads fails, leave the
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where no entry of the shard reads `serving`
+  behind the start, make the first two reads again: where the host's latest event has ended, the loop's fence
+  came first, the restart parks with no entry in a report, and the standby's takeover is the way. Where one of
+  the three reads fails, leave the
   instance stopped. The loop reads the stopped host lost once its stop has stood
   for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record
   names or, where it names none, of a fresh host (`need-fresh`, behind `StandbyGate` on this tree). Escalate to

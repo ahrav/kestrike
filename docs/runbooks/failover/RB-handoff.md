@@ -490,12 +490,13 @@
   `failover/rollout/grade.rs`; [step 4](#step-4-verify-the-target-serves)'s condition 2).
   From this step until the shard's record names another host owner whose entry in a fresh report reads
   `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure (step 4's Action),
-  an `Abandon` of the action or no `Abandon`, do not stop, start or reboot the outgoing
-  owner's instance. A stop ends that owner's reports, which carry the exit this step reads. And the target
+  an `Abandon` of the action or no `Abandon`, do not stop, start or reboot the outgoing owner's instance. One
+  start is the exception: where the instance is stopped already and the shard record still names that host
+  owner, go to step 4's Deviation from here, whatever step 4's Precondition asks, and start the instance behind
+  its three reads. A stop ends that owner's reports, which carry the exit this step reads. And the target
   completes its recovery by preempting that host's registration as the reservation's holder: a boot ended that
-  registration on the kernel's driver and left it standing on the cache's own driver, through which an owner
-  attaches, where a stop and
-  a start were read on one volume alone
+  registration on the kernel's driver; on the cache's own driver, through which an owner attaches, a hard reboot
+  left it standing, and so did a stop and a start, read on one volume alone
   ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)), and where a boot has ended it the
   target's restart finds nobody
   holding, refuses `unheld` and parks (`hold-no-holder`,
@@ -840,7 +841,7 @@
 
 ### Step 4: Verify the target serves
 
-- **Effect:** READ-ONLY
+- **Effect:** READ-ONLY for every read of this step. REVERSIBLE for the one act that the Deviation gives, the start of a stopped outgoing instance behind its three reads
 - **Precondition:** step 3 read the owner's matching exit, in `entries.exit` or in `entries.ended_exit`, as `exited` (a later tenure, not proof of the
   transfer write); or its reports stopped before one read `exited`, and the shard
   record names the target owner. In the second case the record names the target and does not show which write
@@ -1031,17 +1032,27 @@
   Where it names another host owner, leave the instance stopped until that owner's entry reads
   `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure. From then on its
   start ends no registration that the shard needs; each other shard of shared reach whose record moved from the
-  stopped host to another owner holds the start the same way. Where the record names the target, the
+  stopped host to another owner holds the start the same way. A shard of `Instance` reach that the stopped host
+  owns holds the start too: read [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) ahead
+  of it, and escalate to `{escalation_owner}` with both shard records. Where the record names the target, the
   target's restart
   preempts the standing registration, as this step's Action reads it; the stopped host seals no further report, so
   an action whose exit no tick read goes by proof 1 of [RB-wave](RB-wave.md) step 7. Where the shard record still
   names the stopped host owner, that host's start is the shard's way back, behind three reads: the shard record
-  names the stopped host owner; the record of the shard's active volume holds no ended entry of that host's attach;
-  and the volume's row of `describe-volumes` lists that host's instance under `Attachments` with `State`
-  `attached`. Where the three hold and no other shard
-  holds the start, start the instance: the owner's restart meets its own registration as the holder, takes the next
+  names the stopped host owner; in the record of the shard's active volume that host's latest `event:` line
+  reads the kind `attach`; and
+  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>` lists that
+  host's instance under `Attachments` with `State`
+  `attached`. Where the three hold and no other shard holds the start, start the instance. The boot returns the
+  volume's controller to the kernel's driver, so the owner's restart waits for the bind: the unit of
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes it where it is enabled, and a person binds as
+  that section states where it is not. A restart ahead of the bind refuses `driver` and holds, the next one
+  behind it goes on, and that hold is no fault of the device. The owner's restart then meets its own
+  registration as the holder, takes the next
   tenure by its own bump and opens warm (`failover/restart.rs`, steps 5 to 9), and its entry then reads
-  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at that tenure. On the cache's own
+  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at that tenure. The handoff's action
+  stays unreleased behind it, as step 3's Deviation states for an owner that restarted on its own tenure:
+  escalate for its `Abandon` once the shard serves. On the cache's own
   driver, the one that an owner's restart admits (`Driver::KernelBinding` in
   that file), a stop and a start of the instance left the holder's row standing and holding in four runs on one
   volume, and the owner's one start behind each opened warm; on the kernel's driver the row was gone at the start
@@ -1050,15 +1061,18 @@
   host at the
   default `detach_settle_us` and `tick_us` ([the sizing page](../../sizing.md#when-a-host-or-a-volume-is-lost)).
   An owner's restart that reads nobody holding behind the start parks: follow
-  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where one of the three reads fails, the shard
-  waits for
-  the takeover of the standby the record names, which commits only behind the zone loop's fence of the stopped host
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where one of the three reads fails, or
+  another shard holds the start, the shard waits for the takeover of the standby the record names, which commits
+  only behind the zone loop's fence of the stopped host
   and its mark ([RB-host-replacement](RB-host-replacement.md) step 4's Precondition states that rule): read the
   active volume record for the stopped host's
   ended entry and the mark behind it, the shard record for the standby as owner one attempt above the stopped
-  owner's tenure, and that standby's entry at the record's tenure, which this Deviation reads as a takeover.
-  An outgoing host that was booted, planned or not: take no act on it and read the record in the same two ways.
-  Where the boot left the registration, as a hard reboot did on the cache's own driver, the target's restart, the
+  owner's tenure, and that standby's entry at the record's tenure, which this Deviation reads as a takeover. A
+  moved shard whose owner parked `unheld` holds the start no longer, since nobody holds there. Where the shard
+  still waits once `{wave_progress_us}` has passed, or no zone loop runs, escalate to `{escalation_owner}` with
+  the shard record, the volume record and the record of each shard that holds the start.
+  An outgoing host that was booted, planned or not: take no act on it but the bind of its volume, as above, and
+  read the record in the same two ways. Where the boot left the registration, as a hard reboot did on the cache's own driver, the target's restart, the
   booted owner's own restart or, behind the loop's fence of that host, the standby's takeover goes on. Where the
   boot ended it, as on the kernel's driver, a restart that reads nobody holding parks, a takeover that reads nobody
   holding refuses `Holder(Unresolved)` behind its write of the shard record, and no code opens the shard from that
@@ -1190,7 +1204,8 @@
   While the host drains, do not stop, start or reboot its instance: each shard it still owns is handed off from the
   registration it holds, as step 3 states, so the instance keeps running until no shard record names the host owner
   and each shard handed off from it reads as step 3's rule asks: its record names another host owner that reads
-  `completed` and `serving` at the record's tenure.
+  `completed` and `serving` at the record's tenure. The start of an instance that is stopped already goes by
+  step 4's Deviation.
 - **Expected invariant:** a draining host keeps the roles it holds, and a survey that reads it `draining` starts no
   standby enrollment on it: `Zone::choose` in `failover/zone_loop/plan.rs` takes an `active` host, or a `draining`
   one only to keep the standby role its record names (`DirectoryState::Draining`). Once the production gate opens,

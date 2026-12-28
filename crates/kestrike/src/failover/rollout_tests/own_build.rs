@@ -252,24 +252,29 @@ fn each_command_reads_each_row_in_its_directions_to_the_ends_of_its_ranges() {
 #[test]
 fn a_target_that_differs_in_a_stored_format_outside_the_table_is_admitted() {
     let current = FormatSet::current();
-    let mut target = current;
-    for family in [Family::Census, Family::Receipt, Family::Assignment] {
-        let own = current.versions(family);
-        let versions = Versions {
-            reads: (own.reads.0, own.reads.1 + 1),
-            writes: (own.writes.0, own.reads.1 + 1),
-        };
-        target = with_row(target, family, versions);
-    }
-    assert_eq!(
-        compatible(&current, &target, false),
-        Err(FormatRefusal::PresentReads(Family::Census))
-    );
-    for (command, kind) in commands() {
-        let outcome = decided(command, vec![(OLD, target), (NEW, target)]);
-        assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}");
-        assert_eq!(outcome.details, [None], "{kind}");
-        assert_eq!(admitted_pairs(&outcome), [(1, 1)], "{kind}");
+    for alone in [false, true] {
+        let mut target = current;
+        for family in [Family::Census, Family::Receipt, Family::Assignment] {
+            let own = current.versions(family);
+            let above = own.reads.1 + 1;
+            let from = |low: u32| if alone { above } else { low };
+            let versions = Versions {
+                reads: (from(own.reads.0), above),
+                writes: (from(own.writes.0), above),
+            };
+            target = with_row(target, family, versions);
+        }
+        assert_eq!(
+            compatible(&current, &target, false),
+            Err(FormatRefusal::PresentReads(Family::Census)),
+            "{alone}"
+        );
+        for (command, kind) in commands() {
+            let outcome = decided(command, vec![(OLD, target), (NEW, target)]);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {alone}");
+            assert_eq!(outcome.details, [None], "{kind}: {alone}");
+            assert_eq!(admitted_pairs(&outcome), [(1, 1)], "{kind}: {alone}");
+        }
     }
 }
 
