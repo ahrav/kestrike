@@ -592,7 +592,7 @@ impl KeyRing {
 
     /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.
     #[inline]
-    pub(super) fn mac_input<'s>(
+    pub(crate) fn mac_input<'s>(
         &self,
         peer: PeerId,
         encoded: &'s [u8; HEADER_LEN],
