@@ -21,7 +21,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
+use super::owner_tests::{
+    Doubled, Paced, PacedTicks, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened,
+};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -244,12 +246,14 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern,
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(1)
         };
         let tenured = {
