@@ -35,6 +35,24 @@ const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mapping
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
+/// The line a soak run ends on where one of its two paths is absent or one of its two numbers does not read
+/// (NAMES-THE-INPUT): the usage for a run that is given neither path, and otherwise the first of the four inputs,
+/// in the usage's order, that is missing or holds no number of its range. Each argument says whether its input
+/// read.
+fn unread(mappings: bool, receipt: bool, seconds: bool, seed: bool) -> &'static str {
+    match (mappings, receipt, seconds, seed) {
+        (false, false, ..) => USAGE,
+        (false, ..) => "kestrike-soak: run inputs: missing KESTRIKE_MAPPINGS",
+        (_, false, ..) => "kestrike-soak: run inputs: missing KESTRIKE_SOAK_RECEIPT",
+        (_, _, false, _) => {
+            "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds"
+        }
+        _ => {
+            "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SEED: a number of 0 to 18446744073709551615"
+        }
+    }
+}
+
 fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
     let value = match value {
         None => {
@@ -151,13 +169,18 @@ fn soak(
     revision: Option<&'static str>,
     ran: impl FnOnce(Run<'_>) -> Ran,
 ) -> u8 {
-    let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
-        read("KESTRIKE_MAPPINGS"),
-        read("KESTRIKE_SOAK_RECEIPT"),
-        number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0),
-        number(read("KESTRIKE_SOAK_SEED"), 1),
-    ) else {
-        complain(USAGE);
+    let paths = (read("KESTRIKE_MAPPINGS"), read("KESTRIKE_SOAK_RECEIPT"));
+    let seconds = number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0);
+    let seed = number(read("KESTRIKE_SOAK_SEED"), 1);
+    let line = unread(
+        paths.0.is_some(),
+        paths.1.is_some(),
+        seconds.is_some(),
+        seed.is_some(),
+    );
+    let ((Some(mappings), Some(receipt)), Some(seconds), Some(seed)) = (paths, seconds, seed)
+    else {
+        complain(line);
         return 2;
     };
     let mappings = Path::new(&mappings);

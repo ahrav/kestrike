@@ -130,7 +130,23 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
     let mappings = dir.join("mappings");
     let reservation = "kestrike-soak: reservation inputs: invalid";
     let serving = "kestrike-soak: serving inputs: invalid";
+    let run = "kestrike-soak: run inputs: invalid";
     let rows = [
+        (
+            "KESTRIKE_SOAK_SECONDS",
+            "0",
+            format!("{run} KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds"),
+        ),
+        (
+            "KESTRIKE_SOAK_SECONDS",
+            "1h",
+            format!("{run} KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds"),
+        ),
+        (
+            "KESTRIKE_SOAK_SEED",
+            "-1",
+            format!("{run} KESTRIKE_SOAK_SEED: a number of 0 to 18446744073709551615"),
+        ),
         (
             "KESTRIKE_N_REG",
             "4095",
@@ -402,11 +418,49 @@ fn a_numeric_override_that_is_not_utf_8_is_a_usage_error() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("[KESTRIKE_SOAK_SEED=<number; 1>]"),
-        "{stderr}"
+    assert_eq!(
+        (output.status.code(), &*stderr),
+        (
+            Some(2),
+            "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SEED: a number of 0 to 18446744073709551615\n"
+        )
     );
+}
+
+/// A run that prints its usage for one absent path passes neither of the first two rows: the usage names every
+/// input, so its reader cannot tell which one the run lacks.
+#[test]
+fn a_run_given_one_of_its_two_paths_names_the_absent_one_and_a_run_given_neither_prints_its_usage()
+{
+    let dir = scratch("paths");
+    let rows = [
+        (
+            &["KESTRIKE_MAPPINGS"][..],
+            "kestrike-soak: run inputs: missing KESTRIKE_MAPPINGS\n",
+        ),
+        (
+            &["KESTRIKE_SOAK_RECEIPT"][..],
+            "kestrike-soak: run inputs: missing KESTRIKE_SOAK_RECEIPT\n",
+        ),
+        (
+            &["KESTRIKE_MAPPINGS", "KESTRIKE_SOAK_RECEIPT"][..],
+            "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
+        ),
+    ];
+    for (absent, opening) in rows {
+        let mut command = soak_command(&dir.join("mappings"), &dir.join("receipt"), "1");
+        for name in absent {
+            command.env_remove(name);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{absent:?}: {stderr}");
+        match opening.ends_with('\n') {
+            true => assert_eq!(stderr, opening, "{absent:?}"),
+            false => assert!(stderr.starts_with(opening), "{absent:?}: {stderr}"),
+        }
+        assert!(entries(&dir).is_empty(), "{absent:?}: {:?}", entries(&dir));
+    }
 }
 
 #[test]
