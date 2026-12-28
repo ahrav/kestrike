@@ -7,7 +7,6 @@
 //!   with a roll cap and `roll_due` set, once `now >= roll.start_at`. [`Duties::roll_starts`] tests these conditions
 //!   and the following ones over the shard record of the latest view:
 //!   - the view read the volume record, and the shard record names the tenure;
-//!   - the record names a standby or has `Instance` or `Attached` reach (`standby_met`, W5);
 //!   - the record leaves room in `E` and `g` for the restart's bump, and in `E` for one attempt behind it;
 //!   - the record shows the tenure's own suffix, or BOUND-CUT ROLL or CLOSED-LOG ROLL holds;
 //!   - the duties' read names the record's checkpoint and cut, and `settling` is `None`;
@@ -93,7 +92,6 @@ use super::super::lane::Job;
 use super::super::serve;
 use super::capture::{CaptureRefusal, Pass};
 use super::{Duties, Open};
-use crate::failover::planned::machine::standby_met;
 use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
     Published, RequestKey, State as PlannedState, Step, Then, Transferred,
@@ -583,6 +581,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether the roll asked for a capture start that has yet to run.
+    pub(super) fn rolls_at_the_bound(&self) -> bool {
+        self.roll_due && (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some())
+    }
+
     pub(super) fn roll_asks_start(&self) -> bool {
         (self.rolling.as_ref()).is_some_and(|roll| roll.capture == Some(Asked::Start))
     }
@@ -664,8 +666,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
-    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, W5 of the planned machine
-    /// (`named`), the open's age (`aged`), the composition of the next start (`composed`), the volume record read,
+    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a viewed shard record that names the tenure, the
+    /// open's age (`aged`), the composition of the next start (`composed`), the volume record read,
     /// the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time `now >= roll.start_at`,
     /// the room in `E` and `g`, the attempt left behind the roll (`spared`), the open at `Opened`, the idle pass,
     /// the authority's serving state, and the record's suffixes. A record that names a standby passes `aged` and
@@ -680,7 +682,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {
             return false;
         };
-        let named = standby_met(record);
         let standby = record.standby.is_some();
         let aged = standby
             || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
@@ -690,9 +691,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let session = owner.tenure().get();
             (holds(record, session) || self.cut_at_handoff(record, session)) != self.unopened(owner)
         };
-        named
-            && aged
-            && composed
+        aged && composed
             && roll.volume_read
             && self.reconciled(record)
             && now >= roll.start_at
@@ -726,6 +725,18 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             && self.reconciled(record)
     }
 
+    fn running_pass(&self) -> Option<u32> {
+        match self.capture.as_ref()?.pass {
+            Pass::Walking { counter, .. }
+            | Pass::Walked { counter, .. }
+            | Pass::Encoding { counter }
+            | Pass::Writing { counter, .. }
+            | Pass::Proving { counter, .. }
+            | Pass::Publishing { counter } => Some(counter),
+            Pass::Idle | Pass::Finishing { .. } => None,
+        }
+    }
+
     /// Whether the tenure's capture can still publish and certify: a capture policy whose starts stay open
     /// (`start_at` below `u64::MAX`) over an open that has not stopped.
     fn capture_runs(&self) -> bool {
@@ -751,12 +762,16 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     fn publication_stands<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
     ) -> Result<bool, CaptureError> {
-        let Some(cut) = self.own_cut(owner) else {
+        let session = owner.tenure().get();
+        let own = (record.checkpoint).is_some_and(|named| named.session == session);
+        if !own || !self.reconciled(record) || self.running_pass().is_some() {
             return Ok(false);
-        };
-        let reach = self.bounds.margin.saturating_mul(2);
-        (owner.storage()).with_suffix_counted(|log| log.head().saturating_sub(cut) <= reach)
+        }
+        let cut = record.cut;
+        (owner.storage())
+            .with_suffix_counted(|log| log.head().saturating_sub(cut) <= log.exit_reach())
     }
 
     /// Starts the machine of an accepted request from a view submitted after its acceptance: a transfer's on the
@@ -832,6 +847,14 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             if transfers(&planned) {
                 roll.count = None;
             }
+            if step == Step::StopFills {
+                match self.publication_stands(owner, &record) {
+                    Ok(true) => planned = planned.standing(),
+                    Ok(false) => {}
+                    Err(CaptureError::Unavailable) => return None,
+                    Err(_) => {}
+                }
+            }
             started(roll);
             roll.planned = Some(planned);
             return self.perform(roll, step, owner, now);
@@ -839,9 +862,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         // A bound roll registers with the tenure's one ledger when it starts.
         let deadline = roll.roll_deadline?;
         let publish = !self.roll_unpublished && !self.open_again;
-        let stands = match publish {
-            true => self.publication_stands(owner),
-            false => Ok(false),
+        let stands = match (publish, roll.viewed.as_ref()) {
+            (true, Some(record)) => self.publication_stands(owner, record),
+            _ => Ok(false),
         };
         let publish = match stands {
             Err(CaptureError::Unavailable) => return None,
@@ -902,11 +925,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
             let input = match at {
-                // A roll with no capture leaves stage 1 on its next clock reading.
+                // While `planned.skips_capture()` holds, the next clock reading takes the exit out of stage 1.
                 0 if (roll.planned.as_ref()).is_some_and(|planned| {
-                    planned.state() == PlannedState::FillsStopped
-                        && planned.kind() == ExitKind::Roll { publish: false }
-                        && now < planned.deadline_at()
+                    planned.skips_capture() && now < planned.deadline_at()
                 }) && results_owed(owner) =>
                 {
                     None
@@ -1035,7 +1056,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 return self.withdraw_for_transfer(roll, owner, target, now);
             }
             Step::StopFills => owner.drain(DrainStage::Fills, now),
-            Step::Capture => roll.capture = Some(Asked::Start),
+            Step::Capture => {
+                roll.capture = Some(self.running_pass().map_or(Asked::Start, Asked::Pass));
+            }
             Step::StopMutations => {
                 owner.drain(DrainStage::Mutations, now);
                 self.page_next.clear();

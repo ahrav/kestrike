@@ -16,7 +16,7 @@
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
-//! The image scan runs for every other command line.
+//! The image scan is the default after the version check and first-argument command dispatch.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -2622,8 +2622,6 @@ mod clock_probe_tests {
     const MARKER: u64 = 0xD15C;
 
     /// A fresh segment with an equal marker, through the word's own report, in one thread and with no pause. The
-    /// case constructs the reader over two files it owns and then writes the segment with an `as_of` sampled behind
-    /// that construction, so the writer's update stands behind the reader's floor, and calls `reported` with a
     /// bound of zero and a clock that stands still. The bracket limit it gives the reader is an hour, wider than any
     /// pause of the host, so neither the bracket of the reader's construction nor that of its reading rests on how
     /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
@@ -2681,8 +2679,19 @@ mod clock_probe_tests {
                     .chain(settings.split(' ').map(OsString::from)),
             )
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
-            std::fs::write(&segment, fresh_segment(monotonic_ns())).unwrap();
+            let (reader, inputs, written) = (0..8)
+                .find_map(|_| {
+                    let written = monotonic_ns();
+                    let as_of = written + 50_000_000;
+                    std::fs::write(&segment, fresh_segment(as_of)).unwrap();
+                    let (reader, inputs) =
+                        reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+                    (monotonic_ns() < as_of).then_some((reader, inputs, written))
+                })
+                .expect("premise: a reader opens within 50 ms of the segment's write");
+            while monotonic_ns() < written + 80_000_000 {
+                std::hint::spin_loop();
+            }
             let mut out = Vec::new();
             let status = reported(
                 &words,

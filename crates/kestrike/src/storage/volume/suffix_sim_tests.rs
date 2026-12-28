@@ -2029,6 +2029,86 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     assert_eq!(delta_units(&dev.control), [DELTA, DELTA + 1]);
 }
 
+fn open_flushing(storage: &Storage<TestPlatform>) {
+    let limits = SuffixLimits {
+        flush_ns: 10,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+}
+
+#[test]
+fn the_open_block_gathers_the_records_behind_two_waiting_blocks_and_the_queue_drains() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    let mut now = 1;
+    storage.platform.ticks(&[Some(now)]);
+    let ends = || {
+        storage
+            .with_suffix(|log| (log.head(), log.durable()))
+            .unwrap()
+    };
+    let remove = |now| assert!(matches!(storage.probe_append(now), Some(Ok(_))));
+    while ends().0 < 2 {
+        remove(now);
+    }
+    let tries = || super::super::checkpoint::DELTA_TRIES.with(std::cell::Cell::get);
+    let mut standing = Vec::new();
+    for round in 0..6 {
+        remove(now);
+        now += 20;
+        storage.platform.ticks(&[Some(now)]);
+        tick(&mut dev.volume, &dev.control);
+        let (head, durable) = ends();
+        standing.push(head - durable);
+        if round == 0 {
+            let before = tries();
+            dev.volume.stage_delta();
+            assert_eq!(
+                tries(),
+                before,
+                "the open block's flush time passed and block 0's write is outstanding"
+            );
+        }
+    }
+    assert_eq!(standing, [2, 1, 1, 1, 1, 1]);
+    assert_eq!(ends(), (6, 5), "block 2 took the REMOVEs of three polls");
+}
+
+#[test]
+fn an_open_block_behind_a_failed_block_write_is_sealed_once_the_resent_block_persists() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.platform.ticks(&[Some(1)]);
+    let head = || storage.with_suffix(|log| log.head()).unwrap();
+    assert!(matches!(storage.probe_append(1), Some(Ok(_))));
+    storage.platform.ticks(&[Some(21)]);
+    fail_first_write(&mut dev, 0);
+    assert!(matches!(storage.probe_append(21), Some(Ok(_))));
+    storage.platform.ticks(&[Some(41)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (head(), delta_units(&dev.control)),
+        (1, vec![DELTA, DELTA]),
+        "the poll resent block 0 and left the open block open"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(delta_units(&dev.control), [DELTA, DELTA, DELTA + 1]);
+    assert_eq!(head(), 2);
+}
+
 /// The close's drain ends every mapping without recording a removal, so a successor's replay of the suffix keeps
 /// the drained entries: the suffix tail and the log's head stand where they stood, no delta block follows the
 /// drain, and the media's suffix still holds the entry's INSERT and no REMOVE.
@@ -7466,8 +7546,140 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
     assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
 }
 
+#[test]
+fn a_unit_command_and_a_suffix_block_take_the_journal_cell_by_turns_while_each_tick_seals_a_block()
+{
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    let session = predecessor_session().get();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let mut stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let before = delta_units(&dev.control).len();
+    let (mut written, mut refused) = (Vec::new(), 0);
+    for now in 1..=12_u64 {
+        assert!(matches!(storage.probe_append(now), Some(Ok(_))), "{now}");
+        match dev.volume.stage_unit_write(&possible, &mut stage, 0) {
+            Ok(()) => {}
+            Err(UnitRefused::Busy) => refused += 1,
+            Err(other) => panic!("tick {now}: {other:?}"),
+        }
+        tick(&mut dev.volume, &dev.control);
+        if dev.volume.take_unit().is_some() {
+            written.push(now);
+        }
+    }
+    let blocks = delta_units(&dev.control).len() - before;
+    assert_eq!(
+        (written, blocks, refused),
+        (vec![2, 5, 8, 11], 4, 8),
+        "(the ticks that returned a unit write, the blocks written, the tries refused)"
+    );
+}
+
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
+
+fn three_sealed_blocks<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a crate::storage::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, PossiblyNamed, StagedCheckpoint, u64) {
+    let mut dev = tenure(storage, buffers, 16);
+    for n in 1..=4 {
+        drop(publish(storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(storage);
+    let session = predecessor_session().get();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    settle(storage, &mut dev.volume, &dev.control);
+    let first = storage.with_suffix(|log| log.durable()).unwrap();
+    let mut budget = WorkBudget::new(1 << 20);
+    for n in 2..=4 {
+        let removed = storage.invalidate(&key(n), 4, &mut budget).unwrap().removed;
+        assert!(removed.is_some(), "key {n}");
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    }
+    assert_eq!(storage.with_suffix(|log| log.head()), Ok(first + 3));
+    (dev, possible, stage, first)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marked {
+    Never,
+    Stands,
+    Released,
+    ShareRefused,
+}
+
+fn ticks_to_three_durable_blocks(marked: Marked) -> u32 {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
+    if marked != Marked::Never {
+        assert_eq!(
+            dev.volume.stage_unit_write(&possible, &mut stage, 0),
+            Err(UnitRefused::Busy)
+        );
+    }
+    match marked {
+        Marked::Released => dev.volume.release_unit_turn(),
+        Marked::ShareRefused => assert!(!dev.volume.unit_share_holds(u32::MAX)),
+        Marked::Never | Marked::Stands => {}
+    }
+    let mut ticks = 0;
+    while storage.with_suffix(|log| log.durable()) != Ok(first + 3) {
+        ticks += 1;
+        assert!(ticks < 64, "the three blocks persist");
+        tick(&mut dev.volume, &dev.control);
+    }
+    let units_written = delta_units(&dev.control);
+    let blocks = [DELTA + first, DELTA + first + 1, DELTA + first + 2];
+    assert_eq!(units_written[units_written.len() - 3..], blocks);
+    dev.volume
+        .stage_unit_write(&possible, &mut stage, 0)
+        .unwrap();
+    ticks
+}
+
+#[test]
+fn a_turn_that_no_unit_command_takes_costs_the_waiting_block_one_stage_and_a_released_turn_none() {
+    let unmarked = ticks_to_three_durable_blocks(Marked::Never);
+    assert_eq!(ticks_to_three_durable_blocks(Marked::Stands), unmarked + 1);
+    assert_eq!(ticks_to_three_durable_blocks(Marked::Released), unmarked);
+    assert_eq!(
+        ticks_to_three_durable_blocks(Marked::ShareRefused),
+        unmarked
+    );
+}
 
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;

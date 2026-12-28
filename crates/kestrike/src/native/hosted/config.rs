@@ -58,6 +58,7 @@ pub struct Dataplane {
     /// This host's base UDP port.
     pub port: u16,
     pub hugepage_dir: PathBuf,
+    /// Whether this host may run with no IOMMU. No check of this module reads it: the bring-up holds it to the host's posture ahead of its arena, where a posture it does not admit ends the start at its `Thread` stage with the bring-up's error as the cause, and the bring-up's registration holds the environment's address mode to it.
     pub dma: DmaPolicy,
     /// The deadline of each in-place recovery of the port; zero is refused.
     pub recovery: Duration,
@@ -65,7 +66,7 @@ pub struct Dataplane {
     pub teardown: Duration,
     /// Each peer's address and base UDP port.
     pub peers: Vec<(Ipv4Addr, u16)>,
-    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process.
+    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process. The limit reserves nothing and sizes nothing: each charge is compared with it and no part reads it for its own size, so a start charges the same bytes under every limit that holds them.
     pub engine_bytes: usize,
 }
 

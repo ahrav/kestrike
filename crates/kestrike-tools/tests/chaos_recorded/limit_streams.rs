@@ -177,9 +177,9 @@ fn each_stream_limit_signal_and_locale_matches_the_frozen_exit_and_bytes() {
     );
 }
 
-/// When the locale's codec can encode the session name from `aws` stderr, the fence command
-/// includes it in stdout. Otherwise, the command reports `UnicodeEncodeError` on stderr and exits
-/// with status 2.
+/// When the locale's codec can encode the last word of the refusal on `aws` stderr, the fence
+/// command includes it in stdout. Otherwise, the command reports `UnicodeEncodeError` on stderr
+/// and exits with status 2.
 #[test]
 fn a_fence_answer_the_locale_s_codec_lacks_is_exit_2_and_one_it_holds_is_encoded() {
     let data = json::parse_unique(include_str!("limit_stream_rows.json")).unwrap();
@@ -193,19 +193,17 @@ fn a_fence_answer_the_locale_s_codec_lacks_is_exit_2_and_one_it_holds_is_encoded
     let recorded = recorded.expect("the document holds a probe row of the codec group");
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
     let word = |text: &[u8]| Value::String(hex(text).into());
-    let line = |user: &str, session: &str| {
+    let line = |user: &str, last: &str| {
         format!(
             "aws: [ERROR]: An error occurred (AccessDenied) when calling the ListBuckets \
-             operation: User: {user}/{session} is not authorized"
+             operation: User: {user} is not authorized: {last}"
         )
     };
     let lacking = b"reach: stopped by UnicodeEncodeError\n";
-    let held = |session: &[u8]| {
-        let user = "arn:aws:sts::<account>:assumed-role/<role>";
+    let held = |last: &[u8]| {
+        let user = "arn:aws:sts::<account>:assumed-role/<role>/<session>";
         let mut answer = line(user, "").into_bytes();
-        let tail = answer.split_off(answer.len() - " is not authorized".len());
-        answer.extend_from_slice(session);
-        answer.extend_from_slice(&tail);
+        answer.extend_from_slice(last);
         answer.extend_from_slice(b"\naws exit 254\n");
         answer
     };
@@ -225,15 +223,15 @@ fn a_fence_answer_the_locale_s_codec_lacks_is_exit_2_and_one_it_holds_is_encoded
             Some("s\u{436}".as_bytes()),
         ),
     ];
-    for (locale, session, out, encoded) in cases {
+    for (locale, last, out, encoded) in cases {
         let (exit, stdout, stderr) = match encoded {
-            Some(session) => (1, held(session), b"".as_slice()),
+            Some(last) => (1, held(last), b"".as_slice()),
             None => (2, Vec::new(), lacking.as_slice()),
         };
         let mut row = recorded.clone();
-        let user = "arn:aws:sts::%s:assumed-role/sample";
+        let user = "arn:aws:sts::%s:assumed-role/sample/s";
         let aws = format!(
-            "printf '{}\\n' \"$(printf '%012d' 0)\" '{session}' >&2\nexit 254\n",
+            "printf '{}\\n' \"$(printf '%012d' 0)\" '{last}' >&2\nexit 254\n",
             line(user, "%b")
         );
         match row.get_mut("scripts") {

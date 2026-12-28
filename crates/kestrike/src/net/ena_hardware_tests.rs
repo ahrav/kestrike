@@ -1056,6 +1056,7 @@ pub(super) fn served_alone(
 /// The SPDK driver's configuration on the owner's volume.
 pub(super) const SPDK: crate::storage::SpdkConfig = crate::storage::SpdkConfig {
     queue_depth: 10,
+    queue_pairs: 1,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
 };
@@ -1321,12 +1322,6 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// at the function ahead of the attach and the port's identity error
 /// behind it; it does not observe the reads the port makes behind the
 /// stage's, and so not which of them the port refused.
-/// The start gets the altered record with the lock it was read under: the
-/// case writes it into a private directory below the crate's checked
-/// scratch base, reads it back through that directory's lock, and removes
-/// the directory once the release has reported, so the lock's entry stands
-/// for as long as the start holds the lock. The host's own record is not
-/// rewritten, and its lock stays with the process.
 /// The start ends with the port's typed error and a complete release, and
 /// the test process then exits. The refusal stands ahead of the driver's
 /// configure, so the device holds no configured queue: the case passes with
@@ -1350,7 +1345,7 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
-    let (mut altered, _) = mappings();
+    let (mut altered, host) = mappings();
     port_attach_start(protected(&altered), |config| {
         let eni = altered.eni.as_mut().expect("the inventory records an ENI");
         let (bdf, recorded) = (eni.eni.bdf.clone(), eni.eni.mac);
@@ -1358,13 +1353,13 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
         let base = crate::bind::fixture::temp_base();
         let fixture = crate::scratch::own_dir(&base, "ena-fixture", 0o700);
         altered.write(&fixture.join("mappings")).unwrap();
-        let (mappings, lock) = locked(&fixture.join("mappings"), || {});
+        let (mappings, _) = locked(&fixture.join("mappings"), || {});
         assert_eq!(mappings, altered, "the altered record reads back");
         let mut caller = Probed {
             bdf: &bdf,
             seen: None,
         };
-        let kept = MarkKeeper::Start(lock);
+        let kept = MarkKeeper::Start(host);
         let Ended { body, release } = started(config, &mappings, kept, &mut caller);
         assert_eq!(
             caller.seen,
@@ -1451,8 +1446,10 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// stopped. So where the host shows the function under none, or the
 /// reading cannot be made, nothing
 /// starts: no environment, and so no probe of the function. The
-/// configuration holds the same rule at the arena's registration, which
-/// also reads the VFIO mode and stands ahead of the port's attach; the
+/// configuration holds the same rule at the start's read of the host's
+/// posture ahead of its arena, which reads the VFIO mode as well, and at
+/// the arena's registration, which reads it again and stands ahead of the
+/// port's attach; the
 /// arena of the warm cycle's process-kill rig registers only under an
 /// IOMMU for the same reason.
 fn under_an_iommu<R>(
@@ -1480,9 +1477,13 @@ fn under_an_iommu<R>(
 /// `vfio-pci`, the kernel lists an IOMMU unit, and the function's own VFIO
 /// group is an IOMMU's. A unit that stands for another device shows
 /// nothing of a function in a no-IOMMU group. The gate reads none of the
-/// registration's other facts, so a start it admits can still be refused
-/// at its registration, behind the probe, as on a host whose VFIO runs in
-/// no-IOMMU mode beside this function's IOMMU group.
+/// registration's other facts, so a start it admits can still be refused.
+/// Ahead of its arena, and so ahead of the probe, the start holds the
+/// host's posture to the registration's rule and refuses there a host
+/// whose VFIO runs in no-IOMMU mode beside this function's IOMMU group.
+/// At its registration, behind the probe, it is refused where the
+/// environment's I/O addresses are physical, or where the posture changed
+/// behind the start's own read.
 ///
 /// # Panics
 ///
