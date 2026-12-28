@@ -1341,3 +1341,40 @@ fn control_replies_and_the_data_round_share_a_transport_that_takes_one_datagram_
         );
     });
 }
+
+#[test]
+fn an_invalidate_whose_session_was_replaced_takes_no_place_in_its_peer_s_reply_ring() {
+    use crate::net::owner_drain_tests::wire_invalidate;
+    use crate::net::owner_tests::key;
+    use crate::net::put_tests::fenced_coverage;
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let name = (1..=u8::MAX).find(|&n| page_of(&key(n), pages) == 0);
+        wire_invalidate(&mut scene, 1, name.expect("a key of page 0"));
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            1,
+            "premise: the owner holds peer 1's INVALIDATE"
+        );
+        scene.reopen(1);
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(
+            (
+                acknowledged.len(),
+                scene.owner.serve.replies_full(PeerId(1)),
+                scene.owner.kept_invalidated().len()
+            ),
+            (1, false, 0),
+            "the page write acknowledges the entry, and the ring of one stays free for the new session"
+        );
+    });
+}

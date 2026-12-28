@@ -5184,7 +5184,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.hold_invalidation(asker, (header.key, interval), tries, &mut budget)).is_ok()
     }
 
-    /// `cover_pending` runs [`Owner::cover_begin`] and [`Owner::cover_end`] synchronously for each held page while borrowing the owner. It appends entries covered by acknowledged page writes to `acknowledged`, queues INVALIDATED for each covered wire INVALIDATE, or keeps it where the asker's reply ring is full and the asker's session is active, and retains for the next call the unresolved entries and, behind an unsaturated commit, each held entry beyond the [`CARRIED`] entries of its page's write. Before any store call, it retains all held entries and returns when `mutation_open` succeeds and authority is `PreBoundary` or `Recovering`; it discards all held entries when `mutation_open` fails or authority is `Withdrawn` or `Closed`. An observed newer fence or store regression withdraws the owner's serving authority at `now_us` before return. A page write still in flight from [`Owner::cover_begin`] is abandoned first: its entries stay held for this call's writes, and its reply, should one reach [`Owner::cover_end`], acknowledges nothing.
+    /// `cover_pending` runs [`Owner::cover_begin`] and [`Owner::cover_end`] synchronously for each held page while borrowing the owner. It appends entries covered by acknowledged page writes to `acknowledged`, queues INVALIDATED for each covered wire INVALIDATE whose asker's session is active, or keeps it where that asker's reply ring is full, and retains for the next call the unresolved entries and, behind an unsaturated commit, each held entry beyond the [`CARRIED`] entries of its page's write. Before any store call, it retains all held entries and returns when `mutation_open` succeeds and authority is `PreBoundary` or `Recovering`; it discards all held entries when `mutation_open` fails or authority is `Withdrawn` or `Closed`. An observed newer fence or store regression withdraws the owner's serving authority at `now_us` before return. A page write still in flight from [`Owner::cover_begin`] is abandoned first: its entries stay held for this call's writes, and its reply, should one reach [`Owner::cover_end`], acknowledges nothing.
     ///
     /// # Errors
     ///
@@ -5390,16 +5390,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 acknowledged.push(entry);
             }
             if let Some(asker) = asker {
-                let taken = serve.queue_invalidated(asker, entry);
+                // The send round discards INVALIDATED replies for stale epochs, so the epoch check preserves ring capacity for the peer's active session. Each refusal moves one pair from held to kept; each acceptance or stale epoch reduces their combined length by one.
+                let live =
+                    (sessions.active(asker.peer)).is_some_and(|live| live.epoch == asker.epoch);
+                let taken = !live || serve.queue_invalidated(asker, entry);
                 #[cfg(test)]
                 let taken = taken || {
                     use super::owner_drain_tests::{Plant, planted};
                     planted(Plant::RefusedAnswerDropped)
                 };
-                // The pair leaves the held list as its answer enters the kept one, so the two together do not grow here. The send round discards the INVALIDATED of a session that is no longer its peer's active one, so a kept answer of a session that ended while its pair was held would hold a place for an answer that is never sent: the owner keeps none.
-                let live =
-                    (sessions.active(asker.peer)).is_some_and(|live| live.epoch == asker.epoch);
-                if !taken && live {
+                if !taken {
                     kept.push((asker, entry));
                 }
             }
