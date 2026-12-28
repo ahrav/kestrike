@@ -113,10 +113,7 @@ fn an_exact_envelope_builds_the_stack_and_one_byte_short_names_its_category() {
             transport,
             &receive,
             budget,
-            |bytes| {
-                *bytes = [7; 16];
-                Ok(())
-            },
+            crate::entropy::fixed_draws([7; 16]),
         )
     };
     let mut short = EngineBudget::new(owner_total(owner) - 1);

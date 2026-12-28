@@ -28,6 +28,8 @@ mod token;
 #[cfg(target_os = "linux")]
 mod traced;
 #[cfg(target_os = "linux")]
+mod work;
+#[cfg(target_os = "linux")]
 mod writer;
 
 use std::fs;
@@ -52,6 +54,8 @@ pub(crate) use token::{TOKEN, claimed, claimed_by};
 pub(crate) use token::{expect_child, started_again, unclaimed};
 #[cfg(target_os = "linux")]
 pub(crate) use traced::try_trace_me;
+#[cfg(target_os = "linux")]
+pub(crate) use work::bounded_by_work;
 
 #[test]
 fn a_relative_directory_takes_no_token() {

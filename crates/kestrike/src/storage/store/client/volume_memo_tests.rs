@@ -19,12 +19,12 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::{OWNER, SPARE, client, record, seeded};
 
-fn key() -> Key {
+pub(super) fn key() -> Key {
     Key::Volume(record().active)
 }
 
 /// Stores `bytes` under the volume key, over whatever the store holds there, and returns the version they took.
-fn put(store: &Shared, bytes: Vec<u8>) -> Version {
+pub(super) fn put(store: &Shared, bytes: Vec<u8>) -> Version {
     let held = store.0.borrow().current(&key()).map(|item| item.version);
     let write = match held {
         None => Write::Create(bytes),
@@ -50,7 +50,7 @@ fn event(seq: u32, kind: EventKind, on: u64, era: u32) -> AttachmentEvent {
 }
 
 /// A record that names its shard and holds the owner's attach, unbound, at era `era`.
-fn volume(era: u32) -> VolumeRecord {
+pub(super) fn volume(era: u32) -> VolumeRecord {
     VolumeRecord {
         volume: record().active,
         state: VolumeState::Active,
@@ -97,10 +97,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         volume: VolumeId,
     ) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let read = self.fetch(Key::Volume(volume), |bytes| match memo.kept() {
+        let decode = |bytes: Vec<u8>| match memo.kept() {
             Some((kept, value)) if kept.len() == bytes.len() => Ok(value.clone()),
             _ => memo.decoded(bytes),
-        });
+        };
+        let none = &mut super::Resends::none();
+        let read = self.fetch(Key::Volume(volume), decode, none);
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -279,6 +281,7 @@ fn one_field_changed() -> Vec<(&'static str, VolumeRecord)> {
             key: PairKey::new(Epoch::new(1).unwrap(), Incarnation::new(2).unwrap()),
         },
         attach: 1,
+        limits: None,
     };
     let mut events = base().events;
     events[1].era = ERA + 1;
@@ -508,6 +511,7 @@ fn drawn(draws: &mut SplitMix64) -> VolumeRecord {
                 ),
             },
             attach: event.seq,
+            limits: None,
         })
         .collect();
     VolumeRecord {

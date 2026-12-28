@@ -1650,6 +1650,24 @@ fn slot_reuse_cycles_replace_a_host_every_cycle_and_pass_the_four_verdicts() {
     );
 }
 
+/// Seed 7 at the 24 cycles of the long-run slot-reuse case, held to the checks of [`slot_reuse_lines`]: the run
+/// passes the four verdicts and the quiescent conservation judgment, replaces a host in every cycle and keeps at
+/// most three live attaches. Each takeover's fence writes a mark into the volume record, and the run draws
+/// `MAX_EVENTS - 2` takeovers or more: were every mark kept, that many would fill the record beside the fenced
+/// owner's ended entry and the new owner's live attach, and `record_standby` would refuse the next attach. At
+/// capacity a mark removes the record's leading run of unlisted gone entries and marks or, where that run is
+/// empty, one removable gone entry; with neither it is refused with `Conflict`.
+#[test]
+fn slot_reuse_seed_7_passes_the_four_verdicts_over_24_cycles() {
+    use crate::failover::records::MAX_EVENTS;
+    let report = run(&Config::slot_reuse(7, 24));
+    if let Err(refused) = slot_reuse_lines([&report]) {
+        panic!("{refused}");
+    }
+    let takeovers = report.composed.recoveries[Recovery::Takeover as usize] as usize;
+    assert!(takeovers + 2 >= MAX_EVENTS, "{:?}", report.composed);
+}
+
 fn slot_planted(plant: Plant, cycles: u32) -> Report {
     let report = slot_planted_at(plant, (SLOT_SEEDS[0], 1), cycles);
     assert!(
@@ -2055,6 +2073,40 @@ fn a_window_behind_a_recorded_drop_is_refused() {
     let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
 }
 
+#[test]
+#[should_panic(expected = "no load refused on a journal block")]
+fn a_window_that_holds_a_refusal_row_is_refused() {
+    let mut world = World::new(4, false);
+    let (tenure, cut) = (
+        Tenure { g: 3, a: 10 },
+        crate::net::takeover_history_tests::CUT,
+    );
+    let before = world.events.len();
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    let unit = 0;
+    world.events.push(Event::LoadRefused { tenure, cut, unit });
+    let _ = windowed(&world, &[1, 2], &(before..before + 2));
+}
+
+#[test]
+#[should_panic(expected = "no load refused on a journal block")]
+fn a_window_behind_a_refusal_row_is_refused() {
+    let mut world = World::new(4, false);
+    let (tenure, cut) = (
+        Tenure { g: 3, a: 10 },
+        crate::net::takeover_history_tests::CUT,
+    );
+    let before = world.events.len();
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    let unit = 0;
+    world.events.push(Event::LoadRefused { tenure, cut, unit });
+    let tenure = Tenure { g: 3, a: 12 };
+    world.events.push(Event::Activate { tenure, cut: named });
+    let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
+}
+
 /// The cycles' judgment refuses a world in which a row other than a missed or refused read names an object the
 /// world does not list, as the whole-history judgment does: no key group's window holds such a row. The world
 /// lists object 1. The history publishes object 200 and the seeded cut captures it ahead of the activation; the
@@ -2074,6 +2126,7 @@ fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused(
         label,
         units: (row + 64, payload + 64),
         cut: CUT,
+        version: 0,
     });
     let tenure = Tenure { g: 3, a: 10 };
     let activation = world.events.len();

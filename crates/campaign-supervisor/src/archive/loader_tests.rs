@@ -105,6 +105,7 @@ fn a_command_drops_every_inherited_loader_variable() {
         Some("/archive/lib".as_ref()),
         vars.into_iter(),
     )
+    .hooked()
     .output()
     .expect("env runs");
     assert!(ran.status.success());

@@ -5,6 +5,10 @@
 //! table holds an input and, under `script`, the recorded result: a value, a refusal's code and reason,
 //! or the class of the exception raised. A row's `stated` names the difference between the recorded
 //! result and the result of the function under test.
+//!
+//! The recording predates the situation names and the digest rows of the `fleet-scenarios` row, so
+//! the cases read each fixture lane with that row, and each run of such a lane, as `head_form` writes
+//! them. A row whose verdict then differs holds the library's result under `library`.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
@@ -18,6 +22,7 @@ use super::{
 };
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::fleet_scenarios::tests::head_form;
 use crate::selector::{Error, TOOL_FAILURE, parse_summaries};
 use crate::text::Text;
 
@@ -37,6 +42,7 @@ const GRAMMAR: &str = "the library returns a fault for a pattern outside the mat
 const PATTERN_SURROGATE: &str = "the library returns a fault for a pattern that holds a lone surrogate, where the script searches with it";
 const STEPS: &str = "the library returns a fault for a search past the matcher s bound of steps, where the script searches without a bound";
 const MEMBERS: &str = "the library returns a fault for members that are no list of strings, where the script reads the string s characters";
+const NAMES: &str = "the library compares the situations line with the runs name by name, where the script compares one sum";
 
 /// Each tuple gives the table name, total row count, and count of rows with `stated`.
 const TABLES: [(&str, usize, usize); 6] = [
@@ -45,7 +51,7 @@ const TABLES: [(&str, usize, usize); 6] = [
     ("test_outputs", 114, 6),
     ("judge_fleet_cycles", 97, 4),
     ("judge_fleet_cycle_set", 120, 15),
-    ("judge_rows", 127, 40),
+    ("judge_rows", 127, 41),
 ];
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -104,8 +110,32 @@ fn stated(entry: &Value) -> Option<&str> {
     member(entry, "stated").map(str_of)
 }
 
+/// The recorded lanes, each with its `fleet-scenarios` row as the head's rules read it: the recording
+/// predates the situation names, and [`head_form`] writes them.
+static LANES: LazyLock<Value> = LazyLock::new(|| {
+    let scenarios = Value::String(Text::from("fleet-scenarios"));
+    let mut lanes = Object::new();
+    for (name, lane) in object(at(at(&RECORDED, "fixtures"), "lanes")).iter() {
+        let rows = array(at(lane, "rows")).iter().map(|row| {
+            if member(row, "id") == Some(&scenarios) {
+                head_form(row, &[]).0
+            } else {
+                row.clone()
+            }
+        });
+        let rows = Value::Array(rows.collect());
+        let mut lane = object(lane).clone();
+        lane.insert("rows", rows);
+        lanes.insert(name.clone(), Value::Object(lane));
+    }
+    Value::Object(lanes)
+});
+
 fn fixture(kind: &str, key: &str) -> &'static Value {
-    at(at(at(&RECORDED, "fixtures"), kind), key)
+    match kind {
+        "lanes" => at(&LANES, key),
+        _ => at(at(at(&RECORDED, "fixtures"), kind), key),
+    }
 }
 
 /// `Top` stores each fixture manifest at `crates/<crate>/Cargo.toml` in a scratch checkout.
@@ -419,20 +449,38 @@ fn run_of(text: &Value) -> Text {
     Text::from(lines.join("\n"))
 }
 
+/// `digested` is the run `text` of `lane` with the digest rows that [`head_form`] writes ahead of the
+/// digests line for the lane's `fleet-scenarios` row. The text of a lane without that row, and a text
+/// that holds a lone surrogate, stay as they are.
+fn digested(lane: &Value, text: Text) -> Text {
+    let scenarios = Value::String(Text::from("fleet-scenarios"));
+    let row = match lane {
+        Value::Object(lane) => match lane.get("rows") {
+            Some(Value::Array(rows)) => rows
+                .iter()
+                .find(|row| matches!(row, Value::Object(row) if row.get("id") == Some(&scenarios))),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (Some(row), Some(run)) = (row, text.to_str()) else {
+        return text;
+    };
+    let lines: Vec<Text> = run.split('\n').map(Text::from).collect();
+    let (_, lines) = head_form(row, &lines);
+    Text::join("\n", &lines)
+}
+
 fn judged(entry: &Value) -> Value {
     let top = Top::new();
-    let text = run_of(at(entry, "text"));
+    let declared = declared_of(at(entry, "declared"));
+    let text = digested(&declared, run_of(at(entry, "text")));
     let summaries = match member(entry, "summaries") {
         Some(run) => parse_summaries(text_of(run)),
         None => parse_summaries(&text),
     };
     let summaries = summaries.unwrap_or_else(|error| panic!("{}: {error}", name(entry)));
-    let found = judge_rows(
-        top.path(),
-        &declared_of(at(entry, "declared")),
-        &text,
-        &summaries,
-    );
+    let found = judge_rows(top.path(), &declared, &text, &summaries);
     written(found.map(Value::Array), "verdicts", Some(&top))
 }
 
@@ -710,7 +758,7 @@ fn judge_fleet_cycle_set_gives_the_recorded_reasons_of_each_set() {
 
 #[test]
 fn judge_rows_gives_each_row_its_recorded_verdict() {
-    assert_eq!(compared("judge_rows"), 127 - 40);
+    assert_eq!(compared("judge_rows"), 127 - 41);
     for lane in object(at(at(&RECORDED, "fixtures"), "lanes"))
         .iter()
         .map(|(lane, _)| lane)
@@ -830,6 +878,11 @@ fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
                 GRAMMAR => fault("the pattern holds "),
                 STEPS => fault("the search took more than "),
                 MEMBERS => fault("members are no list"),
+                NAMES => {
+                    let library = at(entry, "library");
+                    assert_ne!(library, script, "{place}");
+                    assert_eq!(found, *library, "{place}");
+                }
                 other => panic!("{place} states {other}"),
             }
             seen += 1;

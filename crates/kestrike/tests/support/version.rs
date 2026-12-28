@@ -58,3 +58,10 @@ pub fn assert_answer(name: &str, formats: &[String], output: &Output, what: &dyn
     assert_eq!(output.status.code(), Some(status), "{what:?}: {stderr}");
     assert_eq!(stderr, complaint, "{what:?}");
 }
+
+pub fn read_range(line: &str) -> Option<(Family, (u32, u32))> {
+    let (name, rest) = line.strip_prefix("family=")?.split_once(" reads=")?;
+    let (low, high) = rest.split(' ').next()?.split_once('-')?;
+    let family = (Family::ALL.into_iter()).find(|family| format!("{family:?}") == name)?;
+    Some((family, (low.parse().ok()?, high.parse().ok()?)))
+}

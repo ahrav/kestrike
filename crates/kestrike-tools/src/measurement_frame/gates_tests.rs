@@ -1424,6 +1424,28 @@ fn a_file_above_that_the_walk_came_through_is_passed() {
     assert_eq!(agreed("met_again_broken"), through);
 }
 
+/// A walk records its reads only under a root that a case put under trace. The walk of the tree
+/// `ring` with no trace leaves `READS` with no entry for its root, and the same walk behind
+/// `traced`, the control, gives its two reads of `scratch/lib.rs`. A `Walk::read` that entered the
+/// root of every walk would keep the reads of each walk of the test process, and fails the first
+/// assertion.
+#[test]
+fn a_walk_under_a_root_with_no_trace_leaves_no_entry_in_the_trace() {
+    let through = refused("no `mod lib;` line in scratch/main.rs declares scratch/lib.rs");
+    let mut built = built("ring", &recorded_files("ring"));
+    let found = outcome(built.gated(), &built.root);
+    let entered = READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(&built.root);
+    assert!(!entered, "an untraced root holds no entry");
+    assert_eq!(found, through);
+    traced(&built.root);
+    assert_eq!(outcome(built.gated(), &built.root), through);
+    let above = (Text::from("<root>/scratch/lib.rs"), Text::from("source"));
+    assert_eq!(reads_of(&built.root), [above.clone(), above]);
+}
+
 /// `d/lib.rs` has two files above it: `d/main.rs`, which the walk came through, and `d.rs`. The
 /// walk skips `d/main.rs` and reads `d.rs`. A gated `mod lib;` in `d.rs` gates `d/lib.rs`; the
 /// plain fixture yields an undeclared-module refusal.

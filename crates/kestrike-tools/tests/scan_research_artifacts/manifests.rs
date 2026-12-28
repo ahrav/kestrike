@@ -1376,28 +1376,9 @@ fn a_bench_line_behind_a_space_outside_ascii_keeps_no_path_entry_in_use() {
     }
 }
 
-/// `literal_tree` writes a tree of `rows`, each a mode, a name and an object id, in the order given
-/// with `git hash-object -t tree --literally`, and returns a commit of it.
+/// `literal_tree` returns the object ID of a root commit containing `rows`.
 fn literal_tree(repo: &Repo, rows: &[(&str, &[u8], &str)]) -> String {
-    let mut bytes = Vec::new();
-    for (mode, name, id) in rows {
-        bytes.extend_from_slice(format!("{mode} ").as_bytes());
-        bytes.extend_from_slice(name);
-        bytes.push(0);
-        bytes.extend((0..id.len()).step_by(2).map(|at| {
-            u8::from_str_radix(&id[at..at + 2], 16).expect("an object id is hexadecimal")
-        }));
-    }
-    let file = repo.temp.join("tree");
-    std::fs::write(&file, &bytes).expect("the tree is written");
-    let tree = repo.git(&[
-        std::ffi::OsStr::new("hash-object"),
-        std::ffi::OsStr::new("-t"),
-        std::ffi::OsStr::new("tree"),
-        std::ffi::OsStr::new("--literally"),
-        std::ffi::OsStr::new("-w"),
-        file.as_os_str(),
-    ]);
+    let tree = repo.tree(rows);
     repo.git(&["commit-tree", &tree, "-m", "a literal tree"])
 }
 

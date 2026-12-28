@@ -3,7 +3,7 @@
 //!
 //! RECORD-WINDOW: [`Renewal::read`] samples `sent_at` on the tenure's serving clock, then sends exactly one read of
 //! the shard record. A record that names the tenure's generation, owner, attempt and active volume steps
-//! `Event::Refresh` at `sent_at`, which opens or renews the window `[sent_at, sent_at + delta)`. Every other
+//! `Event::Refresh` at `sent_at`; an accepted step opens or renews the window `[sent_at, sent_at + delta)`. Every other
 //! returned record withdraws the machine by its `(generation, attempts)` pair against the tenure's: a lower pair
 //! with `Cause::Regression` and an equal or higher pair with `Cause::Flipped`, both causes that withdraw alone. An
 //! unavailable read steps `Event::ReadFailed` at `sent_at`, a client regression withdraws with
@@ -117,7 +117,7 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
 /// `own` records a successful equality check of the enrolled read against the handle's client read, or a label
 /// write through the handle.
 pub struct Renewal<'c> {
-    client: &'c mut dyn ShardRead,
+    client: Reader<'c>,
     sent_at: Option<u64>,
     enrolled: Option<Enrolled>,
     own: bool,
@@ -134,11 +134,37 @@ pub(crate) enum Own {
     Foreign,
 }
 
+enum Reader<'c> {
+    Lent(&'c mut dyn ShardRead),
+    #[cfg(any(test, feature = "measure"))]
+    Owned(Box<dyn ShardRead + 'c>),
+}
+
+impl Reader<'_> {
+    fn get(&mut self) -> &mut dyn ShardRead {
+        match self {
+            Self::Lent(client) => &mut **client,
+            #[cfg(any(test, feature = "measure"))]
+            Self::Owned(client) => &mut **client,
+        }
+    }
+}
+
 impl<'c> Renewal<'c> {
     /// A shard record must name the tenure session's active volume to renew the window.
     pub fn new<S: Store, L: WatermarkLog>(client: &'c mut Client<S, L>) -> Self {
         Self {
-            client,
+            client: Reader::Lent(client),
+            sent_at: None,
+            enrolled: None,
+            own: false,
+        }
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn owning<S: Store + 'c, L: WatermarkLog + 'c>(client: Client<S, L>) -> Self {
+        Self {
+            client: Reader::Owned(Box::new(client)),
             sent_at: None,
             enrolled: None,
             own: false,
@@ -170,7 +196,7 @@ impl<'c> Renewal<'c> {
             return Ok(Own::Matched);
         }
         let read = enrolled.read();
-        let current = self.client.current(read.value().shard)?;
+        let current = self.client.get().current(read.value().shard)?;
         self.own = current == *read;
         Ok(if self.own {
             Own::Matched
@@ -195,13 +221,12 @@ impl<'c> Renewal<'c> {
         let Some(enrolled) = self.enrolled.as_ref() else {
             return Err(StoreError::Absent);
         };
-        let written = self.client.label(enrolled, (session, id), state)?;
+        let written = self.client.get().label(enrolled, (session, id), state)?;
         self.enrolled = Some(written);
         self.own = true;
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn sent_at(&self) -> Option<u64> {
         self.sent_at
     }
@@ -226,7 +251,10 @@ impl<'c> Renewal<'c> {
         }
         let sent_at = tenancy.sample(now_us);
         self.sent_at = Some(sent_at);
-        let read = self.client.read_shard(tenancy.session().shard(), sent_at);
+        let read = self
+            .client
+            .get()
+            .read_shard(tenancy.session().shard(), sent_at);
         #[cfg(test)]
         let read = plant::answered(tenancy, read, now_us);
         let naming = read

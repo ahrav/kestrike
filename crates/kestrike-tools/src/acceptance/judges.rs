@@ -12,7 +12,7 @@
 
 use super::{Context, Judges, LaneAdapter};
 use crate::hit_gate::binding::{got, object, read_named, under, within};
-use crate::hit_gate::{Lane, ObligationIds, Refusal, parse};
+use crate::hit_gate::{Lane, ObligationIds, Refusal, parse_unique};
 use crate::json::{Object, Value};
 use crate::measurement_frame::{self as mf, Sources};
 use crate::python::hexdigest;
@@ -118,7 +118,7 @@ impl Judges for ExistingJudges<'_> {
     /// returns the receipt [`rp::judge`] gives for the campaign under the context's manifest.
     fn package(&mut self, path: &Text) -> Result<Value, Refusal> {
         let data = read(path, "package campaign")?;
-        let campaign = parse(&data, &text!("campaign ", path))?;
+        let campaign = parse_unique(&data, &text!("campaign ", path))?;
         let campaign_sha256 = Text::from(hexdigest(&data));
         drop(data);
         rp::judge(
@@ -169,8 +169,8 @@ impl Judges for ExistingJudges<'_> {
     /// [`sw::evaluate`] gives for them.
     fn sizing(&mut self, path: &Text) -> Result<Value, Refusal> {
         let raw = read(path, "sizing inputs file")?;
-        let worksheet = parse(&self.ctx.sizing, &Text::from("sizing worksheet"))?;
-        let document = parse(&raw, path)?;
+        let worksheet = parse_unique(&self.ctx.sizing, &Text::from("sizing worksheet"))?;
+        let document = parse_unique(&raw, path)?;
         let inputs_sha256 = Text::from(hexdigest(&raw));
         drop(raw);
         sw::evaluate(
@@ -212,7 +212,7 @@ fn compared(
     report: impl FnOnce(&Value, &Text) -> Result<Value, Refusal>,
 ) -> Result<Value, Refusal> {
     let data = read(path, "comparison campaign")?;
-    let campaign = parse(&data, &text!("campaign ", path))?;
+    let campaign = parse_unique(&data, &text!("campaign ", path))?;
     let campaign_sha256 = Text::from(hexdigest(&data));
     drop(data);
     let receipt = report(&campaign, &campaign_sha256)?;

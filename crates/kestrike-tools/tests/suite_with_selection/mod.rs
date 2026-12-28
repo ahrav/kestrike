@@ -1135,6 +1135,8 @@ fn unread(end: &impl AsRawFd) -> usize {
     usize::try_from(held).expect("a count of bytes")
 }
 
+/// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
+/// forks holds a copy of the read end until its `execve`.
 fn readerless(end: &impl AsRawFd) -> bool {
     let mut state = libc::pollfd {
         fd: end.as_raw_fd(),
@@ -3867,6 +3869,9 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
 /// standard output and lets that stream print its next chunk, which the tool cannot write. The three
 /// streams' calls would run ten minutes more; the processes that were they are gone when the tool ends.
+///
+/// The test waits for `readerless` to return true before releasing the chunk because the tool's write can
+/// succeed while a forked child holds a copy of the read end.
 #[test]
 fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     let case = Case::new();

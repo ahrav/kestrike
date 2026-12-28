@@ -10,7 +10,9 @@ use unicode_normalization::UnicodeNormalization;
 use super::declarations::{blanks, inline_spans, masked_name_end, outermost, spaces, visibility};
 use super::generated::{KEYWORDS, attributed};
 use super::walk::Gate;
-use crate::classes::{SPACE, WORD, compiled, is_word, word_edges};
+#[cfg(target_os = "linux")]
+use crate::classes::word_edges;
+use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::{production_text::closing, rust_text};
 
 fn prefix() -> String {
@@ -585,6 +587,7 @@ pub(crate) fn body_opens_inner(code: &str, named: usize) -> bool {
 /// owns, on a statement, an expression or a nested item: what stands below such an attribute
 /// is compiled in some builds alone, the reader weighs no attribute of a body, and a text
 /// taken from the function could be one the lane's build never compiles.
+#[cfg(target_os = "linux")]
 pub(crate) fn live_text(item: &str) -> Option<String> {
     let masked = rust_text::code(item);
     let body = run_end(&masked);

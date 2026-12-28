@@ -19,7 +19,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -152,7 +151,7 @@ pub(super) fn build_archiving(
     let lockfile = manifest.with_file_name("Cargo.lock");
     let before = lock(&lockfile)?;
     let checkout = Checkout::read(context).map_err(Error::Build)?;
-    let mut command = Command::new(cargo);
+    let mut command = crate::sys::Passed::new(cargo);
     command
         .env_clear()
         .envs(vars)
@@ -280,7 +279,7 @@ fn printed(
     program: impl AsRef<std::ffi::OsStr>,
     args: &[&str],
 ) -> Result<Vec<u8>, String> {
-    let mut command = Command::new(program);
+    let mut command = crate::sys::Passed::new(program);
     command.args(args);
     let label = format!("{:?}", command.get_program());
     let ran = context

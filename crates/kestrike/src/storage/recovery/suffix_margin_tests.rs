@@ -217,6 +217,35 @@ fn over_a_region_bounds_are_admitted_with_a_step_within_it_and_a_margin_below_it
 }
 
 #[test]
+fn a_created_layout_is_admitted_exactly_where_some_bounds_are_admitted_over_its_delta_region() {
+    use crate::failover::records::{LayoutRefusal, delta_blocks};
+    let bounds = |margin, step| SuffixBounds {
+        limits: LIMITS,
+        step,
+        margin,
+    };
+    for blocks in 0..=8 {
+        let layout = Layout {
+            units: FIRST_SLOT_UNIT + 6 + blocks,
+            slots: 3,
+            slot_units: 2,
+            entries: 41,
+        };
+        assert_eq!(delta_blocks(&layout), blocks);
+        let opens = (0..=9)
+            .any(|margin| (0..=9).any(|step| bounds(margin, step).admitted_over(blocks).is_ok()));
+        assert_eq!(opens, blocks >= 6, "{blocks} delta blocks: the bounds");
+        let refused = LayoutRefusal::TooFewDeltaBlocks {
+            units: 15 + blocks,
+            least: 21,
+        };
+        let created = if opens { Ok(()) } else { Err(refused) };
+        assert_eq!(layout.check_created(), created, "{blocks} delta blocks");
+    }
+    assert_eq!(SuffixBounds::least_region(), 5 + 1);
+}
+
+#[test]
 fn a_reserved_end_five_blocks_past_a_part_full_block_refuses_the_widest_record_and_six_admit_it() {
     let floor_blocks = 60;
     for write in FORMS {

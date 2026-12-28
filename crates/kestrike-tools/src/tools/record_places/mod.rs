@@ -10,3 +10,4 @@ pub(crate) mod top;
 
 pub use command::run;
 pub use judge::RECORDS;
+pub(crate) use source::resolved;

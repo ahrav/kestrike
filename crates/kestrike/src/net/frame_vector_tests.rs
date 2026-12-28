@@ -1,6 +1,6 @@
-//! Fixed frame vectors: the version 3 corpus files, ERROR, CANCEL, PUT ERROR
+//! Fixed frame vectors: the version 4 corpus files, ERROR, CANCEL, PUT ERROR
 //! and PUT CANCEL status frames, and the goldens. `INVENTORY` maps each kind
-//! and required shape to the version 3 vectors, goldens and status frames that
+//! and required shape to the version 4 vectors, goldens and status frames that
 //! cover it, and every referenced frame must parse to the row's kind and
 //! satisfy the row's shape predicate over its header. The twenty-two version 2
 //! corpus files and the version 2 HMAC tags derived outside the crate are
@@ -10,7 +10,7 @@
 use super::auth::{AuthError, KeyEntry, KeyRing};
 use super::auth_tests::crc_preserving_flip;
 use super::datagram::{HEADER_LEN, PeerId};
-use super::frame::tests::vector as v3;
+use super::frame::tests::vector as v4;
 use super::frame::{Direction, Field, FrameError, Header, Kind, Status, mac_input_for, parse};
 use super::frame_tests::{Raw, bitwise_crc32c, crc, goldens, reseal};
 use crate::storage::EngineBudget;
@@ -53,30 +53,30 @@ const fn shaped(
 }
 
 const INVENTORY: [Row; 44] = [
-    row("HELLO", 1, &["v3 v3-hello", "golden hello"]),
-    row("CHALLENGE", 2, &["v3 v3-challenge", "golden challenge"]),
-    row("CONFIRM", 3, &["v3 v3-confirm", "golden confirm"]),
-    row("READY", 4, &["v3 v3-ready", "golden ready"]),
-    row("GET", 5, &["v3 v3-get", "golden get"]),
+    row("HELLO", 1, &["v4 v4-hello", "golden hello"]),
+    row("CHALLENGE", 2, &["v4 v4-challenge", "golden challenge"]),
+    row("CONFIRM", 3, &["v4 v4-confirm", "golden confirm"]),
+    row("READY", 4, &["v4 v4-ready", "golden ready"]),
+    row("GET", 5, &["v4 v4-get", "golden get"]),
     shaped(
         "GET zero key",
         5,
         |header| header.key == [0; 32],
         &["golden get zero key"],
     ),
-    row("START", 6, &["v3 v3-start", "golden start"]),
+    row("START", 6, &["v4 v4-start", "golden start"]),
     shaped("START empty", 6, empty_object, &["golden start empty"]),
     shaped(
         "DATA first",
         7,
         |header| header.index == 0 && header.count > 1,
-        &["v3 v3-data-first", "golden data first"],
+        &["v4 v4-data-first", "golden data first"],
     ),
     shaped(
         "DATA final",
         7,
         |header| last_fragment(header) && header.datagram_len < 8192,
-        &["v3 v3-data-final", "golden data final"],
+        &["v4 v4-data-final", "golden data final"],
     ),
     shaped(
         "DATA exact",
@@ -94,34 +94,34 @@ const INVENTORY: [Row; 44] = [
             "golden data exact",
         ],
     ),
-    row("ACK", 8, &["v3 v3-ack", "golden ack"]),
-    row("COMPLETE", 9, &["v3 v3-complete", "golden complete"]),
+    row("ACK", 8, &["v4 v4-ack", "golden ack"]),
+    row("COMPLETE", 9, &["v4 v4-complete", "golden complete"]),
     shaped(
         "COMPLETE empty",
         9,
         empty_object,
-        &["v3 v3-complete-empty", "golden complete empty"],
+        &["v4 v4-complete-empty", "golden complete empty"],
     ),
     row(
         "ERROR",
         10,
-        &["v3 v3-error", "golden error", ERROR_STATUSES],
+        &["v4 v4-error", "golden error", ERROR_STATUSES],
     ),
     row(
         "CANCEL",
         11,
-        &["v3 v3-cancel", "golden cancel", CANCEL_STATUSES],
+        &["v4 v4-cancel", "golden cancel", CANCEL_STATUSES],
     ),
-    row("PUT BEGIN", 12, &["v3 v3-put-begin", "golden put begin"]),
+    row("PUT BEGIN", 12, &["v4 v4-put-begin", "golden put begin"]),
     row(
         "PUT AUTHORITY",
         13,
-        &["v3 v3-put-authority", "golden put authority"],
+        &["v4 v4-put-authority", "golden put authority"],
     ),
     row(
         "PUT PREPARE",
         14,
-        &["v3 v3-put-prepare", "golden put prepare"],
+        &["v4 v4-put-prepare", "golden put prepare"],
     ),
     shaped(
         "PUT PREPARE empty",
@@ -129,7 +129,7 @@ const INVENTORY: [Row; 44] = [
         empty_object,
         &["golden put prepare empty"],
     ),
-    row("PUT READY", 15, &["v3 v3-put-ready", "golden put ready"]),
+    row("PUT READY", 15, &["v4 v4-put-ready", "golden put ready"]),
     shaped(
         "PUT READY empty",
         15,
@@ -146,7 +146,7 @@ const INVENTORY: [Row; 44] = [
         "PUT DATA final",
         16,
         |header| last_fragment(header) && header.datagram_len < 8192,
-        &["v3 v3-put-data", "golden put data final"],
+        &["v4 v4-put-data", "golden put data final"],
     ),
     shaped(
         "PUT DATA exact",
@@ -168,7 +168,7 @@ const INVENTORY: [Row; 44] = [
         "PUT ACK holding a fragment",
         17,
         |header| header.offset != 0,
-        &["v3 v3-put-ack", "golden put ack"],
+        &["v4 v4-put-ack", "golden put ack"],
     ),
     shaped(
         "PUT ACK final",
@@ -176,7 +176,7 @@ const INVENTORY: [Row; 44] = [
         |header| header.index == header.count && header.grant == header.count,
         &["golden put ack final"],
     ),
-    row("PUT RESULT", 18, &["v3 v3-put-result", "golden put result"]),
+    row("PUT RESULT", 18, &["v4 v4-put-result", "golden put result"]),
     shaped(
         "PUT RESULT empty",
         18,
@@ -186,7 +186,7 @@ const INVENTORY: [Row; 44] = [
     row(
         "PUT ERROR",
         19,
-        &["v3 v3-put-error", "golden put error", PUT_ERROR_STATUSES],
+        &["v4 v4-put-error", "golden put error", PUT_ERROR_STATUSES],
     ),
     shaped(
         "PUT ERROR before authority",
@@ -198,23 +198,23 @@ const INVENTORY: [Row; 44] = [
         "PUT CANCEL",
         20,
         |header| header.allocation == 0,
-        &["v3 v3-put-cancel", "golden put cancel", PUT_CANCEL_STATUSES],
+        &["v4 v4-put-cancel", "golden put cancel", PUT_CANCEL_STATUSES],
     ),
     shaped(
         "PUT BEGIN versioned",
         12,
         |h| h.offset != 0,
-        &["v3 v3-put-begin-versioned"],
+        &["v4 v4-put-begin-versioned"],
     ),
-    row("WHO HOLDS", 21, &["v3 v3-who-holds"]),
-    row("HOLDER", 22, &["v3 v3-holder"]),
-    row("WRONG OWNER", 23, &["v3 v3-wrong-owner"]),
-    row("HEARTBEAT", 24, &["v3 v3-heartbeat"]),
-    row("PROBE", 25, &["v3 v3-probe"]),
-    row("PROBE REPLY", 26, &["v3 v3-probe-reply"]),
-    row("INVALIDATE", 27, &["v3 v3-invalidate"]),
-    row("INVALIDATED", 28, &["v3 v3-invalidated"]),
-    row("PARKED", 29, &["v3 v3-parked"]),
+    row("WHO HOLDS", 21, &["v4 v4-who-holds"]),
+    row("HOLDER", 22, &["v4 v4-holder"]),
+    row("WRONG OWNER", 23, &["v4 v4-wrong-owner"]),
+    row("HEARTBEAT", 24, &["v4 v4-heartbeat"]),
+    row("PROBE", 25, &["v4 v4-probe"]),
+    row("PROBE REPLY", 26, &["v4 v4-probe-reply"]),
+    row("INVALIDATE", 27, &["v4 v4-invalidate"]),
+    row("INVALIDATED", 28, &["v4 v4-invalidated"]),
+    row("PARKED", 29, &["v4 v4-parked"]),
 ];
 
 fn empty_object(header: &Header) -> bool {
@@ -500,8 +500,8 @@ fn version_2_corpus_files_keep_their_literal_fields_and_refuse_as_unknown_versio
 
 #[test]
 fn the_data_corpus_files_carry_their_fragment_fields() {
-    for (name, index, offset) in [("v3-data-first", 0u32, 0u64), ("v3-data-final", 2, 16_384)] {
-        let bytes = v3(name);
+    for (name, index, offset) in [("v4-data-first", 0u32, 0u64), ("v4-data-final", 2, 16_384)] {
+        let bytes = v4(name);
         let header = parse(crc(), &bytes, false).expect("canonical").header();
         assert_eq!(
             (
@@ -614,7 +614,7 @@ fn put_error_and_put_cancel_statuses_parse_only_inside_their_ranges() {
 #[test]
 fn the_put_corpus_files_carry_their_canonical_fields() {
     let header = |name: &str| {
-        parse(crc(), &v3(&format!("v3-{name}")), false)
+        parse(crc(), &v4(&format!("v4-{name}")), false)
             .expect("canonical")
             .header()
     };
@@ -684,7 +684,7 @@ fn the_put_corpus_files_carry_their_canonical_fields() {
 /// A PUT RESULT carries no retention horizon: the retained outcome's evidence window stays on the owner, so a nonzero duration rejects.
 #[test]
 fn a_put_result_with_a_duration_rejects() {
-    let mut bytes = v3("v3-put-result");
+    let mut bytes = v4("v4-put-result");
     bytes[124..128].copy_from_slice(&1u32.to_be_bytes());
     reseal(&mut bytes);
     assert_eq!(
@@ -849,49 +849,44 @@ fn tagged(name: &str, tag: [u8; 16]) -> Vec<u8> {
     bytes
 }
 
-/// The key every version 3 vector's tag is computed under, for principal
-/// [`PRINCIPAL`] at [`KEY_EPOCH`] and endpoint [`ENDPOINT`].
-const V3_KEY: [u8; 32] = [0x11; 32];
+/// Version 4 vectors use `VECTOR_KEY` for every tag, with principal [`PRINCIPAL`], key epoch [`KEY_EPOCH`], and endpoint [`ENDPOINT`].
+const VECTOR_KEY: [u8; 32] = [0x11; 32];
 
-/// Each version 2 frame carrying its fixed tag refuses as an unknown version at
-/// parse, so no key ring authenticates it, though each tag is the HMAC under
-/// `PRIMARY` of the frame's header and its covered body: the whole body, or for
-/// DATA the body's digest under the session's data key. The same bytes recast
-/// to version 3 parse.
+/// The fixed tags match the version 2 and 3 MAC layout. `parse` rejects each version 2 frame with `FrameError::Version { found: 2 }` before authentication and accepts the frame after a version 4 recast and reseal.
 #[test]
 fn fixed_version_2_tags_refuse_before_authentication() {
-    let primary = ring(&[(PRINCIPAL, &PRIMARY)], KEY_EPOCH);
+    let former = |direction: Direction, header: &[u8], covered: &[u8]| -> [u8; 16] {
+        let mut input = ENDPOINT.to_be_bytes().to_vec();
+        input.push(direction as u8);
+        input.extend_from_slice(&[0; 11]);
+        input.extend_from_slice(&header[..176]);
+        input.extend_from_slice(covered);
+        let mut tag = [0; 16];
+        tag.copy_from_slice(&super::tag_reference::hmac_sha256(&PRIMARY, &input)[..16]);
+        tag
+    };
     for (name, direction, tag) in TAGGED {
         let bytes = tagged(name, tag);
         assert_eq!(bytes[8..10], 2u16.to_be_bytes(), "{name}");
-        let (head, body) = bytes.split_first_chunk::<HEADER_LEN>().expect("a header");
-        let mut digest = [0; 16];
-        let input = if head[10] == Kind::Data as u8 {
-            primary
-                .mac_input(
-                    PeerId(0),
-                    head,
-                    [body, &[]],
-                    (ENDPOINT, direction),
-                    &mut digest,
-                )
-                .expect("a DATA MAC input")
+        let (head, body) = bytes.split_at(HEADER_LEN);
+        let expected = if head[10] == Kind::Data as u8 {
+            let mut label = [0u8; 176];
+            label[..16].copy_from_slice(b"IMGNET01DATA KEY");
+            label[16..48].copy_from_slice(&head[24..56]);
+            let data_key = former(Direction::OwnerToClient, &label, &[]);
+            let digest = super::tag_reference::polyval(data_key, body);
+            former(direction, head, &digest)
         } else {
-            super::frame::MacInput {
-                endpoint: ENDPOINT,
-                direction,
-                header: head[..176].try_into().expect("176 header bytes"),
-                body: [body, &[]],
-            }
+            former(direction, head, body)
         };
-        assert_eq!(primary.tag(PeerId(0), &input), Some(tag), "{name}");
+        assert_eq!(tag, expected, "{name}");
         assert_eq!(
             parse(crc(), &bytes, false).err(),
             Some(FrameError::Version { found: 2 }),
             "{name}"
         );
         let mut recast = bytes.clone();
-        recast[8..10].copy_from_slice(&3u16.to_be_bytes());
+        recast[8..10].copy_from_slice(&super::frame::VERSION.to_be_bytes());
         reseal(&mut recast);
         if let Err(error) = parse(crc(), &recast, false) {
             panic!("{name}: {error:?}");
@@ -912,29 +907,6 @@ fn swapped(direction: Direction) -> Direction {
     }
 }
 
-/// Version 3 vector `bytes` with its tag: a non-DATA vector's fixed tag as
-/// stored, and a DATA vector, which stores the placeholder, sealed under
-/// `ring`'s key for peer 0 at [`ENDPOINT`] in its kind's direction.
-fn signed(ring: &KeyRing, mut bytes: Vec<u8>) -> Vec<u8> {
-    if bytes[10] == Kind::Data as u8 {
-        assert_eq!(bytes[176..192], PLACEHOLDER);
-        let (head, body) = bytes.split_first_chunk::<HEADER_LEN>().expect("a header");
-        let mut digest = [0; 16];
-        let input = ring
-            .mac_input(
-                PeerId(0),
-                head,
-                [body, &[]],
-                (ENDPOINT, Direction::OwnerToClient),
-                &mut digest,
-            )
-            .expect("a DATA MAC input");
-        let tag = ring.tag(PeerId(0), &input).expect("a ring peer");
-        bytes[176..192].copy_from_slice(&tag);
-    }
-    bytes
-}
-
 /// `bytes` with five body bytes changed so that the body's crc stays the same,
 /// at the first body offset where the changed frame parses and passes its body
 /// crc, so that the tag alone tells the changed body from the vector's; `None`
@@ -949,8 +921,7 @@ fn body_altered(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// Every version 3 vector's tag, the fixed tag of each non-DATA vector and the
-/// sealed tag of each DATA vector, verifies under its key, principal, key
+/// Every version 4 vector's fixed tag verifies under its key, principal, key
 /// epoch, endpoint and direction, and under no other: another key, direction,
 /// endpoint, header bit or tag bit fails the tag, and so does a body changed
 /// under the same crc, for each vector whose changed body parses; a ring at
@@ -958,18 +929,20 @@ fn body_altered(bytes: &[u8]) -> Option<Vec<u8>> {
 /// principal is refused for the principal before the key epoch.
 #[test]
 fn fixed_tags_verify_only_under_their_key_principal_and_direction() {
-    let primary = ring(&[(PRINCIPAL, &V3_KEY)], KEY_EPOCH);
+    let primary = ring(&[(PRINCIPAL, &VECTOR_KEY)], KEY_EPOCH);
     let foreign = ring(&[(PRINCIPAL, &OTHER)], KEY_EPOCH);
     let other_epochs = [KEY_EPOCH + 1, KEY_EPOCH - 1, 0, u32::MAX]
-        .map(|epoch| (epoch, ring(&[(PRINCIPAL, &V3_KEY)], epoch)));
-    let two = ring(&[(STRANGER, &OTHER), (PRINCIPAL, &V3_KEY)], KEY_EPOCH);
-    let two_later = ring(&[(STRANGER, &OTHER), (PRINCIPAL, &V3_KEY)], KEY_EPOCH + 1);
+        .map(|epoch| (epoch, ring(&[(PRINCIPAL, &VECTOR_KEY)], epoch)));
+    let two = ring(&[(STRANGER, &OTHER), (PRINCIPAL, &VECTOR_KEY)], KEY_EPOCH);
+    let two_later = ring(
+        &[(STRANGER, &OTHER), (PRINCIPAL, &VECTOR_KEY)],
+        KEY_EPOCH + 1,
+    );
     // Of the vectors that carry a body: whether each one judged with a changed body is DATA, and the ones no
     // changed body of which parses and passes its body crc.
     let (mut body_judged, mut body_unparsed) = (Vec::new(), Vec::new());
     for (name, bytes) in super::frame::tests::vectors() {
         let data = bytes[10] == Kind::Data as u8;
-        let bytes = signed(&primary, bytes);
         let frame = parse(crc(), &bytes, false).expect("canonical");
         assert_eq!(
             (frame.header().principal, frame.header().key_epoch),
@@ -1062,7 +1035,7 @@ fn fixed_tags_verify_only_under_their_key_principal_and_direction() {
     );
     assert_eq!(
         body_unparsed,
-        ["v3-challenge", "v3-confirm", "v3-hello"],
+        ["v4-challenge", "v4-confirm", "v4-hello"],
         "parse refuses every changed body of the HELLO, CHALLENGE and CONFIRM vectors alone"
     );
 }
@@ -1072,13 +1045,10 @@ fn fixed_tags_verify_only_under_their_key_principal_and_direction() {
 /// varied offsets within the hash's 64-byte blocks.
 const SPLIT_STRIDE: usize = 1021;
 
-/// The golden PUT DATA first fragment, an 8192-byte body at index 0 of 3,
-/// carrying its tag under [`V3_KEY`] toward the owner, computed outside the
-/// crate with a standard HMAC-SHA256 over the domain block, the header's first
-/// 176 bytes and the whole body.
+/// Fragment 0 of 3 carries an 8192-byte PUT DATA body. Its owner-bound reference tag uses [`VECTOR_KEY`].
 fn tagged_put_data_first() -> (&'static str, Vec<u8>) {
     let mut bytes = golden("put data first").expect("the golden");
-    bytes[176..192].copy_from_slice(&hex16(b"e6628bfc837048e93ea74f39805999b7"));
+    bytes[176..192].copy_from_slice(&hex16(b"e9f0ff37d516eb08da151903aa2868a9"));
     ("golden put data first", bytes)
 }
 
@@ -1088,7 +1058,7 @@ fn tagged_put_data_first() -> (&'static str, Vec<u8>) {
 /// empty body.
 #[test]
 fn a_fixed_put_tag_covers_every_body_byte() {
-    let primary = ring(&[(PRINCIPAL, &V3_KEY)], KEY_EPOCH);
+    let primary = ring(&[(PRINCIPAL, &VECTOR_KEY)], KEY_EPOCH);
     let (mut empty, mut bodies) = (0, 0);
     let fixed = super::frame::tests::vectors().into_iter();
     for (name, bytes) in fixed.chain([tagged_put_data_first()]) {
@@ -1102,7 +1072,15 @@ fn a_fixed_put_tag_covers_every_body_byte() {
         let splits = (0..=body.len()).step_by(SPLIT_STRIDE).chain([body.len()]);
         for split in splits {
             let (first, second) = body.split_at(split);
-            let input = mac_input_for(header, [first, second], ENDPOINT, direction)
+            let mut digest = [0; 16];
+            let input = primary
+                .mac_input(
+                    PeerId(0),
+                    header,
+                    [first, second],
+                    (ENDPOINT, direction),
+                    &mut digest,
+                )
                 .expect("the declared body");
             assert_eq!(
                 primary.tag(PeerId(0), &input),
@@ -1141,12 +1119,12 @@ fn a_fixed_put_tag_covers_every_body_byte() {
     );
 }
 
-/// A GET DATA tag covers its body through the body digest under the session's data key: each DATA vector's sealed tag verifies, and a flipped body byte at the start, middle or end fails the tag before the body crc is read.
+/// Each GET DATA vector's fixed tag authenticates the body digest computed under the session's data key. Flipping a byte at the start, middle or end of the body causes tag verification to fail.
 #[test]
-fn a_sealed_get_data_tag_covers_every_body_byte() {
-    let primary = ring(&[(PRINCIPAL, &V3_KEY)], KEY_EPOCH);
-    for name in ["v3-data-first", "v3-data-final"] {
-        let bytes = signed(&primary, v3(name));
+fn a_fixed_get_data_tag_covers_every_body_byte() {
+    let primary = ring(&[(PRINCIPAL, &VECTOR_KEY)], KEY_EPOCH);
+    for name in ["v4-data-first", "v4-data-final"] {
+        let bytes = v4(name);
         let frame = parse(crc(), &bytes, false).expect("canonical");
         assert_eq!(frame.header().kind, Kind::Data);
         let direction = frame.header().kind.direction();
@@ -1173,7 +1151,7 @@ fn a_sealed_get_data_tag_covers_every_body_byte() {
 
 #[test]
 fn placeholder_tags_never_authenticate() {
-    let primary = ring(&[(PRINCIPAL, &V3_KEY)], KEY_EPOCH);
+    let primary = ring(&[(PRINCIPAL, &VECTOR_KEY)], KEY_EPOCH);
     for (name, raw) in goldens() {
         assert_eq!(raw.tag, PLACEHOLDER, "{name}");
         let bytes = raw.bytes();
@@ -1191,7 +1169,7 @@ fn placeholder_tags_never_authenticate() {
 
 #[test]
 fn each_edit_to_a_fixed_vector_yields_its_own_rejection() {
-    let get = &v3("v3-get")[..];
+    let get = &v4("v4-get")[..];
     assert_eq!(parse(crc(), get, true).err(), Some(FrameError::Truncated));
     assert_eq!(
         parse(crc(), &get[..HEADER_LEN - 1], false).err(),
@@ -1214,11 +1192,11 @@ fn each_edit_to_a_fixed_vector_yields_its_own_rejection() {
     assert!(matches!(
         parse(crc(), &stale, false),
         Err(FrameError::HeaderCrc {
-            stored: 0xDF9A_E0F4,
+            stored: 0xB724_4FAB,
             ..
         })
     ));
-    let data = &v3("v3-data-first")[..];
+    let data = &v4("v4-data-first")[..];
     let mut body = data.to_vec();
     body[HEADER_LEN] ^= 1;
     let frame = parse(crc(), &body, false).expect("the header verifies");
@@ -1231,7 +1209,7 @@ fn each_edit_to_a_fixed_vector_yields_its_own_rejection() {
     ));
 }
 
-/// Every version 3 vector, of every kind, rejects a version field of 1 with
+/// Every version 4 vector rejects a version field of 1 with
 /// its headers otherwise intact, so no frame naming version 1 reaches
 /// authentication.
 #[test]
@@ -1250,7 +1228,7 @@ fn every_corpus_kind_rejects_version_one() {
 fn frames_of(vector: &str) -> Option<Vec<Vec<u8>>> {
     match vector.split_once(' ') {
         Some(("golden", name)) => golden(name).map(|bytes| vec![bytes]),
-        Some(("v3", name)) => (super::frame::tests::vectors().into_iter())
+        Some(("v4", name)) => (super::frame::tests::vectors().into_iter())
             .find(|(vector, _)| *vector == name)
             .map(|(_, bytes)| vec![bytes]),
         _ if vector == ERROR_STATUSES => {

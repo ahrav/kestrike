@@ -271,7 +271,9 @@ fn a_library_the_manifest_roots_at_another_file_is_refused_ahead_of_any_read() {
 /// A target is listed from the one root its manifest declares: a binary's table at
 /// `src/main.rs` reads that root alone, a table at another file directly in `src` reads that
 /// file and not the library beside it, and a table at `src/lib.rs` and the library read the
-/// library's root. The bytes, the module directory and the header are one root's.
+/// library's root. The bytes, the module directory and the header are one root's. The table
+/// `other` stands at `src/held.rs`, so a root made from the target's name, `src/other.rs`,
+/// reads no file where the manifest's `path` gives one.
 #[test]
 fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
     let scratch = Scratch::new("witness-binary");
@@ -283,6 +285,7 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
                 "crates/duo/Cargo.toml",
                 b"[package]\nname = \"duo\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n\n\
                   [[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n\n\
+                  [[test]]\nname = \"other\"\npath = \"src/held.rs\"\n\n\
                   [[test]]\nname = \"whole\"\npath = \"src/lib.rs\"\n",
             ),
             ("crates/duo/src/lib.rs", b"#[test]\nfn library() {}\n"),
@@ -291,14 +294,17 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
                 b"#[test]\nfn binary() {}\n\nfn main() {}\n",
             ),
             ("crates/duo/src/unit.rs", b"#[test]\nfn unit() {}\n"),
+            ("crates/duo/src/held.rs", b"#[test]\nfn held() {}\n"),
         ],
     );
     let library = "#[test]\nfn library() {}\n";
     let binary = "#[test]\nfn binary() {}\n\nfn main() {}\n";
     let unit = "#[test]\nfn unit() {}\n";
+    let held = "#[test]\nfn held() {}\n";
     for (target, text, listed) in [
         ("tool", binary, "src/main.rs"),
         ("unit", unit, "src/unit.rs"),
+        ("other", held, "src/held.rs"),
         ("whole", library, "src/lib.rs"),
         ("duo", library, "unittests src/lib.rs"),
     ] {
@@ -498,4 +504,43 @@ fn a_listing_opens_the_sibling_of_an_inline_module_for_the_build_that_compiles_t
     assert!(reason.contains("returned.rs"), "{reason}");
     let listed = lane.lane_listing(&["on::t"], &["on"], &[], Arch::X86_64);
     assert_eq!(listed.unwrap(), ["on::t"]);
+}
+
+#[test]
+fn the_measure_feature_reads_off_in_the_package_that_declares_it_and_is_unweighed_elsewhere() {
+    use super::lane::unweighed;
+    let scratch = Scratch::new("witness-feature");
+    let top = &scratch.0;
+    let root = "#[cfg(feature = \"measure\")]\n#[test]\nfn gated() {}\n\
+                #[cfg(any(test, feature = \"measure\"))]\n#[test]\nfn both() {}\n\
+                #[test]\nfn plain() {}\n";
+    written(
+        top,
+        &[
+            (
+                "crates/kestrike/Cargo.toml",
+                b"[package]\nname = \"kestrike\"\n",
+            ),
+            ("crates/kestrike/src/lib.rs", root.as_bytes()),
+            ("crates/other/Cargo.toml", b"[package]\nname = \"other\"\n"),
+            ("crates/other/src/lib.rs", root.as_bytes()),
+        ],
+    );
+    let own = libtest_root(top, "kestrike", "kestrike").unwrap();
+    let other = libtest_root(top, "other", "other").unwrap();
+    for arch in Arch::LANE {
+        let lane = own.lane();
+        assert_eq!(lane.lane_compiles("gated", arch, false), Ok(false));
+        assert_eq!(lane.lane_compiles("both", arch, false), Ok(true));
+        assert_eq!(lane.lane_compiles("plain", arch, false), Ok(true));
+        let lane = other.lane();
+        assert_eq!(lane.lane_compiles("both", arch, false), Ok(true));
+        assert_eq!(lane.lane_compiles("plain", arch, false), Ok(true));
+        let fault = lane.lane_compiles("gated", arch, false).unwrap_err();
+        assert!(unweighed(&fault), "{fault}");
+        let (_, reason) = told(&fault);
+        let named = "cfg(feature = \"measure\") names feature, which the workspace lane's \
+                     build declares no value for";
+        assert!(reason.ends_with(named), "{reason}");
+    }
 }

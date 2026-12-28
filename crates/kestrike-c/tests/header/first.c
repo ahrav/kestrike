@@ -141,7 +141,7 @@ int main(void)
 	client.fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client.fetch_window = 64;
 	/* At least `fetch_window`, at most the receive buffers less `reserve`. */
-	client.fetch_boxes = 256;
+	client.fetch_boxes = 64;
 	client.upload_retry_us = 10000;
 	client.upload_attempts = 5;
 	client.bootstrap_retry_us = 10000;
@@ -168,6 +168,7 @@ int main(void)
 	config.clients_count = 1;
 	config.slots = slots;
 	config.slots_count = 1;
+	config.key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 	config.hugepage_dir = (const uint8_t *)hugepage_dir;
 	config.hugepage_dir_len = (uint32_t)(sizeof hugepage_dir - 1);
 	config.mappings = (const uint8_t *)mappings;
@@ -176,8 +177,9 @@ int main(void)
 	config.recovery_us = 30000000;
 	config.teardown_us = 60000000;
 	/*
-	 * At least the entries' buffers and their fixed bytes, which the
-	 * checks at load charge; the stages charge the same budget behind them.
+	 * At least the whole of what the start charges, which the checks at
+	 * load hold against it: the entries' buffers and their fixed bytes,
+	 * and every stage's charge behind them.
 	 */
 	config.engine_bytes = 64 * 1024 * 1024;
 	config.idle_sleep_us = 0;
@@ -233,7 +235,8 @@ int main(void)
 	 * Every refusal that a first start returns lets the process end: one
 	 * ahead of any native step, and a stage's number, which the start
 	 * returns only where its call did not enter the environment's native
-	 * initialization or the network function's bus mastering read off.
+	 * initialization or the network function's bus mastering read off
+	 * with no request of its own pending.
 	 */
 	if (answer != KESTRIKE_OK)
 		return 0;

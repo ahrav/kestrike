@@ -16,12 +16,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.storage.readiness.state()
     }
 
+    pub(crate) fn replacing(&self) -> bool {
+        self.storage.readiness.replacing()
+    }
+
+    pub(crate) fn replaced(&mut self) {
+        self.storage.readiness.replace(false);
+    }
+
     /// `begin_replay` begins replay under a subscription to `feed` resuming after feed position `from`, zero before the first event. The volume recovers no feed position, so a subscription of another feed contract, or one resuming past zero, withholds the attempt; a matching one over zero admitted bindings reaches `Live`, and one over the warm bootstrap's restored bindings enters `Replaying`, which [`complete_replay`](Self::complete_replay) ends.
     ///
     /// # Errors
     ///
     /// `begin_replay` checks for latched device loss before applying `BeginReplay`. A latched loss yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`. Otherwise, `begin_replay` returns `NotReady` while the load is incomplete, `AlreadyLive` after replay begins, or `Ended` when readiness is withheld or closed.
-    pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
+    pub(crate) fn begin_replay(
+        &mut self,
+        feed: FeedContract,
+        from: u64,
+    ) -> Result<State, ReadinessError> {
         self.observe_loss_between_ticks();
         let rows = self.restored_rows();
         let matches = feed == self.storage.feed && from == 0;

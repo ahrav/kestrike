@@ -254,6 +254,7 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
     // A record that names no checkpoint names no cut and no suffix.
     (record.cut, record.ancestry) = (0, crate::failover::records::Ancestry::default());
     super::host_tests::commit_shard(&cold, &record);
+    super::host_tests::unobserve(&cold, cold.cells[at].placement.owner);
     let sweep = restarted_sweep(&mut cold, at);
     assert_eq!(sweep, Some((8, 0)));
     let retention = Retention {
@@ -438,6 +439,14 @@ fn a_takeover_s_tenure_that_serves_ends_its_member_s_hold_and_device_hold() {
         };
         let host = fleet.topology.members[member].host;
         assert!(super::super::fence_ahead(&fleet.store, before.shard, host));
+        let owner = fleet
+            .member_of(before.owner)
+            .expect("the owner of the layout");
+        let instance = fleet.topology.members[owner].instance;
+        let zone = fleet.zone_of(at);
+        let double = fleet.double(zone).expect("the zone double of the layout");
+        double.detach(before.active, instance);
+        fleet.publish_listings();
         fleet.take_over(live, slots, member, (before.active, witness, 0))?;
         while !fleet.rises.is_empty() {
             fleet.turn(live);

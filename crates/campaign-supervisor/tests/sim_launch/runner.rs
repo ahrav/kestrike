@@ -218,6 +218,10 @@ const CASES: &[(&str, fn())] = &[
         capabilities_list_the_verified_worker_contract,
     ),
     (
+        "a_refused_archive_states_its_reason_on_standard_error_too",
+        a_refused_archive_states_its_reason_on_standard_error_too,
+    ),
+    (
         "capabilities_refuse_the_first_profile_a_sweep_cannot_freeze",
         capabilities_refuse_the_first_profile_a_sweep_cannot_freeze,
     ),

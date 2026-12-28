@@ -512,11 +512,53 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             Some(true) => {}
         }
     }
+    let (served, returned) = stopped_answers(observed, facts);
+    wrong.extend(served);
     let mut unknown = facts.never().to_vec();
     unknown.extend(unhit(observed, facts));
     unknown.extend(unsure);
+    unknown.extend(returned);
     let held = said!("each witness key is first hit on its successor with its pinned digest");
     found_or_held(wrong, held, false, unknown)
+}
+
+fn stopped_answers(observed: &Observed<'_>, facts: &Facts) -> (Vec<Text>, Vec<Text>) {
+    let (mut served, mut returned) = (Vec::new(), Vec::new());
+    let answers = facts
+        .stop()
+        .map(|stop| (stop, rows(observed, "witness.jsonl")));
+    for (stop, row) in answers
+        .iter()
+        .flat_map(|(stop, rows)| rows.iter().map(|row| (*stop, row)))
+    {
+        let by = checked_text(checked_field(row, "host"));
+        let outcome = checked_text(checked_field(row, "outcome"));
+        // Only `hit` and `miss` count as host answers when checking the stop time.
+        if by != facts.target() || !(*outcome == "hit" || *outcome == "miss") {
+            continue;
+        }
+        let at = checked_field(row, "time");
+        let detail = said!(
+            checked_text(checked_field(row, "key")),
+            " is answered with a ",
+            outcome,
+            " at ",
+            str_of(at),
+            " by ",
+            by,
+            ", the stopped host"
+        );
+        match later(at, stop, facts.error()) {
+            Some(true) => served.push(said!(detail, ", behind its stop")),
+            None => returned.push(said!(detail, ", within the clock error of its stop")),
+            Some(false) => {}
+        }
+    }
+    (served, returned)
+}
+
+pub fn answered_behind_stop(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
+    stopped_answers(observed, facts).0
 }
 
 /// `no_origin_before_hit` reads each row of `origin.jsonl` for a key the facts hold requested against the

@@ -19,7 +19,7 @@ use super::obligation::Obligation;
 use super::outcome::{Failure, LoadCause, NoInformation, Outcome, OutcomeFamily, VisibilityCause};
 use super::row::{Field, Report, ReportKind, ReportState, Row};
 use super::tenure::Place;
-use super::verdict::{Activations, Inconclusive, Verdict, Violation};
+use super::verdict::{Activations, Inconclusive, RuleText, Verdict, Violation};
 
 const KEY: KeyId = KeyId(0);
 const LABEL: Label = Label(1);
@@ -484,15 +484,23 @@ fn abstract_persistence_rows_are_the_only_abstract_facts() {
     }
 }
 
-/// A cut record is recovery evidence: a complete row of the kind is
-/// admitted, and the same row as live evidence is malformed by its
+/// Rows of a cut and of damage are recovery evidence: a complete row of each
+/// kind is admitted, and the same row as live evidence is malformed by its
 /// evidence.
 #[test]
-fn a_live_cut_record_is_malformed_by_its_evidence() {
-    let mut record = complete(1, ActionKind::CutRecorded, &mut History::new());
-    assert_eq!(record.malformed_field(), None);
-    record.evidence = Evidence::Live;
-    assert_eq!(record.malformed_field(), Some(Field::Evidence));
+fn a_live_row_of_a_cut_or_of_damage_is_malformed_by_its_evidence() {
+    let kinds = [
+        ActionKind::CutRecorded,
+        ActionKind::Damaged,
+        ActionKind::Dropped,
+        ActionKind::LoadRefused,
+    ];
+    for kind in kinds {
+        let mut record = complete(1, kind, &mut History::new());
+        assert_eq!(record.malformed_field(), None, "{kind:?}");
+        record.evidence = Evidence::Live;
+        assert_eq!(record.malformed_field(), Some(Field::Evidence), "{kind:?}");
+    }
 }
 
 #[test]
@@ -535,7 +543,7 @@ fn a_row_on_an_open_decision_is_inconclusive_naming_it() {
             Verdict::Violation(Violation {
                 obligation: Obligation::Restart,
                 op: admitted.rows()[1].op,
-                rule: "fresh acquisition after exclusion",
+                rule: RuleText::unlisted("fresh acquisition after exclusion"),
             })
         });
         assert_eq!(violation, verdict);
@@ -698,7 +706,7 @@ fn only_pass_with_every_declared_obligation_active_satisfies_a_gate() {
     let violation = Verdict::Violation(Violation {
         obligation: Obligation::History,
         op: OpId(1),
-        rule: "fresh acquisition of an invalidated label",
+        rule: RuleText::unlisted("fresh acquisition of an invalidated label"),
     });
     assert!(!violation.satisfies(&[]));
     assert!(!Verdict::Inconclusive(Inconclusive::Truncated).satisfies(&[]));
@@ -770,7 +778,7 @@ fn required_fields_match_the_vocabulary_table() {
     let label = Field::Label;
     let outcome = Field::Outcome;
     let subject = Field::Subject;
-    let expected: [(ActionKind, &[Field]); 37] = [
+    let expected: [(ActionKind, &[Field]); 38] = [
         (
             ActionKind::Fill,
             &[
@@ -952,6 +960,16 @@ fn required_fields_match_the_vocabulary_table() {
                 Episode,
             ],
         ),
+        (
+            ActionKind::LoadRefused,
+            &[
+                Field::Cut,
+                Field::Tenure,
+                Field::DamagedUnit,
+                Response,
+                Episode,
+            ],
+        ),
     ];
     for (kind, fields) in expected {
         assert_eq!(kind.required(), fields, "{kind:?}");
@@ -1005,6 +1023,7 @@ fn every_all_array_lists_each_variant_once() {
         ActionKind::Damaged => 34,
         ActionKind::CutRecorded => 35,
         ActionKind::Dropped => 36,
+        ActionKind::LoadRefused => 37,
     });
     distinct(&NoInformation::ALL, |n| match n {
         NoInformation::Contended => 0,

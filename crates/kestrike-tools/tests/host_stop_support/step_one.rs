@@ -419,6 +419,22 @@ pub(crate) const ROWS: &[Row] = &[
         Some("GD-2's restoration is not of class persistent-manual with its steps"),
     ),
     row(
+        "restoration steps with a control character other than a line break",
+        Change::Catalog(|gd2| {
+            set_member(
+                gd2,
+                &["restoration", "steps"],
+                text("start the instance\n\u{1b}[1A\u{1b}[2Kstop the reconciler"),
+            )
+        }),
+        Reader::Catalog,
+        "GD-2's restoration steps hold a control character",
+        Some(
+            "GD-2's restoration steps hold a control character other than a line break, which a \
+             terminal does not print as written",
+        ),
+    ),
+    row(
         "one prerequisite that is not met",
         Change::Catalog(|gd2| {
             let unmet = format!("a change freeze over the target zone: {BLOCKS}");

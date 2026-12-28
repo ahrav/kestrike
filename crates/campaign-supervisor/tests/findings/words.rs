@@ -395,8 +395,13 @@ fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
     ];
     let whole = campaign(&line);
     assert_eq!(whole.status.code(), Some(2));
-    assert!(text(&whole.stdout).contains(r#""class":"rejected""#));
-    assert_eq!(text(&whole.stderr), "");
+    let printed: serde_json::Value = serde_json::from_slice(&whole.stdout).expect("a JSON line");
+    assert_eq!(printed["class"], "rejected");
+    let refusal = format!(
+        "campaign sim: {}\n",
+        printed["reason"].as_str().expect("a reason")
+    );
+    assert_eq!(text(&whole.stderr), refusal);
     let full = fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
@@ -404,7 +409,7 @@ fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
     let ended = printing_to(&line, full);
     assert_eq!(
         text(&ended.stderr),
-        "campaign: standard output: No space left on device (os error 28)\n"
+        format!("{refusal}campaign: standard output: No space left on device (os error 28)\n")
     );
     assert_eq!(ended.status.code(), Some(2));
 }

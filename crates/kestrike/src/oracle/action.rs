@@ -6,16 +6,17 @@
 //! [`NoInformation`] outcomes are valid for every outcome-recording kind
 //! that [`ActionKind::admits_no_information`] accepts.
 //! `Persistence`, `Admission`, `Restart`, `Captured`, `Damaged`,
-//! `CutRecorded` and `Dropped` are recovery evidence kinds and require abstract or
+//! `CutRecorded`, `Dropped` and `LoadRefused` are recovery evidence kinds and require abstract or
 //! qualified evidence; a lookup may also carry qualified evidence. Every
 //! other kind may be live; the ledger accepts abstract evidence on fill,
 //! receive, write completion, publication, replacement and invalidation rows
-//! without effect, leaves captures, cut records and damage to the
-//! retained-set judgment, and rejects any other abstract kind unless its
-//! outcome carries no information. A `CutRecorded` row requires a cut and
+//! without effect, leaves captures, cut records, damage, drops and load
+//! refusals to the retained-set judgment, and rejects any other abstract kind
+//! unless its outcome carries no information. A `CutRecorded` row requires a cut and
 //! no key; the row `Script::cut_recorded` writes names its cut alone, so it
 //! counts toward no bound on a history's keys.
 //! A `Dropped` row requires a cut and the tenure that dropped it.
+//! A `LoadRefused` row requires a cut, the tenure whose load refused it and one device unit.
 //! The remote PUT kinds, from `PutBegin` on, describe one upload attempt;
 //! [`attempt`](super::attempt) holds their further rules.
 
@@ -97,10 +98,14 @@ pub(crate) enum ActionKind {
     CutRecorded,
     /// `Dropped` identifies the retained cut and the tenure that dropped it.
     Dropped,
+    /// A tenure's load of the cut refused whole on a damaged journal history. The row's unit holds a journal block
+    /// that the load read and that a recorded fault names. The row's writer holds the conditions on the load, its
+    /// reads and the fault, and writes one row for each block that meets them; the oracle checks none of them.
+    LoadRefused,
 }
 
 impl ActionKind {
-    pub(crate) const ALL: [Self; 37] = [
+    pub(crate) const ALL: [Self; 38] = [
         Self::Fill,
         Self::Receive,
         Self::WriteCompleted,
@@ -138,6 +143,7 @@ impl ActionKind {
         Self::Damaged,
         Self::CutRecorded,
         Self::Dropped,
+        Self::LoadRefused,
     ];
 
     /// The fields a row of this kind must carry, in the order admission
@@ -145,9 +151,9 @@ impl ActionKind {
     pub(crate) const fn required(self) -> &'static [Field] {
         use super::row::Field::{
             BodyLength, CapturedUnits, Cause, Checkpoint, Clock, Custodian, CustodyEnd, Cut,
-            Episode, Fact, Fragment, Grant, Incarnation, Invocation, Key, Label, LoadCause,
-            MetadataLength, Outcome, Payload, Receipt, Report, Resource, Response, Serial, Session,
-            Subject, Tenure,
+            DamagedUnit, Episode, Fact, Fragment, Grant, Incarnation, Invocation, Key, Label,
+            LoadCause, MetadataLength, Outcome, Payload, Receipt, Report, Resource, Response,
+            Serial, Session, Subject, Tenure,
         };
         match self {
             Self::Fill => &[
@@ -226,6 +232,7 @@ impl ActionKind {
             Self::Damaged => &[Response, Episode],
             Self::CutRecorded => &[Cut, Response, Episode],
             Self::Dropped => &[Cut, Tenure, LoadCause, Response, Episode],
+            Self::LoadRefused => &[Cut, Tenure, DamagedUnit, Response, Episode],
         }
     }
 
@@ -270,6 +277,7 @@ impl ActionKind {
                 | Self::Damaged
                 | Self::CutRecorded
                 | Self::Dropped
+                | Self::LoadRefused
         )
     }
 }

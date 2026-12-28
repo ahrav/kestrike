@@ -6,8 +6,8 @@ use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 use crate::storage::store_tests::client;
 
-const ORDER: [&str; 9] = [
-    "listing", "record", "bump", "host", "register", "acquire", "report", "write", "read",
+const ORDER: [&str; 10] = [
+    "listing", "record", "bump", "host", "register", "acquire", "report", "look", "write", "read",
 ];
 
 fn attempts(world: &World) -> Vec<Vec<&'static str>> {

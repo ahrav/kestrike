@@ -300,7 +300,8 @@ const SATURATION_ROW: &str = "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0
 /// ended as `acked` and a fill that ended as a miss, an owner or a
 /// `zero_unix_us` that is no whole number, a `compared` beside another outcome than a hit, a GET
 /// in `load`, a fill in `saturation`, a phase out of order or closed before it begins, a row past
-/// its phase's end, a line behind the closing line, a line longer than its bound, a line with a
+/// its phase's end, a row between two phases, a row behind the third phase's end, a second
+/// opening line over an open phase, a line behind the closing line, a line longer than its bound, a line with a
 /// blank ahead of its value or a carriage return behind it, line 1 among them, a member over
 /// the form's in the header, in a phase line and in the closing line, a closing line ahead of
 /// the third phase's end, inside an open phase and behind two closed ones, a `failed` line
@@ -327,6 +328,12 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let closing = "{\"closed\":{\"hits\":2,\"compared_bytes\":16480,\"fills\":2,\"read_back\":1}}";
     let unfailed = "line 13: is no failed line of form 2";
     let unheaded = "line 1: is no header of form 2";
+    let load_begin = "{\"phase\":\"load\",\"begin_us\":0}\n";
+    let load_end = "{\"phase\":\"load\",\"end_us\":50}\n";
+    let between = format!("{load_end}{LOAD_ROW}\n");
+    let behind = format!("{saturation_end}\n{SATURATION_ROW}\n");
+    let reopened = load_begin.repeat(2);
+    let outside = "holds a row outside a phase";
     let early = |line: u64, phase: &str| {
         format!(
             "line {line}: is a row of the closed phase {phase} whose intended send is earlier \
@@ -334,6 +341,17 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         )
     };
     for (from, to, refusal) in [
+        (load_end, between.as_str(), format!("line 5: {outside}")),
+        (
+            "{\"phase\":\"saturation\",\"end_us\":2100}\n",
+            behind.as_str(),
+            format!("line 13: {outside}"),
+        ),
+        (
+            load_begin,
+            reopened.as_str(),
+            "line 3: is no phase line the file's order admits".to_owned(),
+        ),
         (
             LOAD_ROW,
             "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0,0,1,null]",

@@ -12,9 +12,10 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use super::fault::Fault;
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
-use crate::text::{is_space, text};
+use crate::text::{is_line_break, is_space, no_memory, strip_str, text};
 use crate::{paths, python};
 
 pub const READ_LIMIT: u64 = 1 << 30;
@@ -23,23 +24,170 @@ pub const READ_LIMIT: u64 = 1 << 30;
 /// text, a value that a repeated name replaces included.
 pub const READ_DEPTH: usize = 256;
 
-/// `Crash` holds the sentence the verifier reports for a failure.
+pub const QUOTED: usize = 8192;
+
+/// `cut` returns the first `most` code points of `text` and the count of the code points
+/// behind them, or `None` for a text of at most `most` code points.
+pub fn cut(text: &Text, most: usize) -> Option<(Text, usize)> {
+    let more = text.code_points().skip(most).count();
+    (more > 0).then(|| (text.try_prefix(most).unwrap_or_else(no_memory), more))
+}
+
+pub fn cut_note(more: usize) -> String {
+    format!(" (cut behind {QUOTED} characters, {more} more)")
+}
+
+/// [`text_pieces`] escapes at most `PIECE` code points of a text at a time.
+#[cfg(any(test, target_os = "linux"))]
+const PIECE: usize = 1024;
+
+/// The pieces of `text_pieces`, joined, are the quoted text [`json::line`] writes for `text`.
+#[cfg(any(test, target_os = "linux"))]
+fn text_pieces(text: &Text, piece: &mut dyn FnMut(&str)) {
+    piece("\"");
+    let mut codes = text.code_points().peekable();
+    while codes.peek().is_some() {
+        let part =
+            Text::from_code_points(codes.by_ref().take(PIECE)).expect("the code points of a text");
+        let line = json::line(&Value::String(part));
+        piece(&line[1..line.len() - 1]);
+    }
+    piece("\"");
+}
+
+/// The pieces of `line_pieces`, joined, are the line [`json::line`] writes for `value`.
+#[cfg(any(test, target_os = "linux"))]
+fn line_pieces(value: &Value, piece: &mut dyn FnMut(&str)) {
+    match value {
+        Value::Array(items) => {
+            piece("[");
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    piece(", ");
+                }
+                line_pieces(item, piece);
+            }
+            piece("]");
+        }
+        Value::Object(members) => {
+            piece("{");
+            for (at, (name, member)) in members.iter().enumerate() {
+                if at > 0 {
+                    piece(", ");
+                }
+                text_pieces(name, piece);
+                piece(": ");
+                line_pieces(member, piece);
+            }
+            piece("}");
+        }
+        Value::String(text) => text_pieces(text, piece),
+        scalar => piece(&json::line(scalar)),
+    }
+}
+
+/// `line_cut` returns the first `most` code points of the line [`json::line`] writes for
+/// `value` and the count of the code points behind them, or `None` for a line of at most `most`
+/// code points.
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn line_cut(value: &Value, most: usize) -> Option<(Text, usize)> {
+    let mut first = String::new();
+    let (mut room, mut more) = (most, 0_usize);
+    line_pieces(value, &mut |piece| {
+        let kept = piece
+            .char_indices()
+            .nth(room)
+            .map_or(piece.len(), |(at, _)| at);
+        first.push_str(&piece[..kept]);
+        room = room.saturating_sub(piece[..kept].chars().count());
+        more = more.saturating_add(piece[kept..].chars().count());
+    });
+    (more > 0).then(|| (Text::from(first), more))
+}
+
+/// `pin_lines` accepts inputs of at most `PINS_LINES` lines.
+pub const PINS_LINES: usize = 4096;
+
+/// `pin_lines` accepts inputs of at most `PINS_BYTES` bytes.
+pub const PINS_BYTES: usize = 1 << 20;
+
+/// `lines_past` holds where [`Text::splitlines`] gives `text` more than `most` lines.
+pub(super) fn lines_past(text: &str, most: usize) -> bool {
+    let (mut lines, mut after_cr) = (0_usize, false);
+    for code in text.chars().map(u32::from) {
+        let joined = after_cr && code == 0xa;
+        after_cr = code == 0xd;
+        if joined {
+            continue;
+        }
+        let ends = is_line_break(code);
+        lines = lines.saturating_add(usize::from(ends));
+        if lines.saturating_add(usize::from(!ends)) > most {
+            return true;
+        }
+    }
+    false
+}
+
+/// `pin_lines` returns the lines of `pins`, the text of a lane's `pins.txt`, less the white
+/// space at the text's ends where `strip` holds.
+///
+/// # Errors
+///
+/// `pin_lines` returns `refuse` of `more than <PINS_BYTES> bytes` when `pins` exceeds
+/// `PINS_BYTES` bytes, and of `more than <PINS_LINES> lines` when `pins` exceeds `PINS_LINES`
+/// lines after optional trimming.
+pub fn pin_lines<E>(
+    pins: &str,
+    strip: bool,
+    refuse: impl FnOnce(String) -> E,
+) -> Result<Vec<Text>, E> {
+    if pins.len() > PINS_BYTES {
+        return Err(refuse(format!("more than {PINS_BYTES} bytes")));
+    }
+    let pins = if strip { strip_str(pins) } else { pins };
+    if lines_past(pins, PINS_LINES) {
+        return Err(refuse(format!("more than {PINS_LINES} lines")));
+    }
+    Ok(Text::from(pins).splitlines())
+}
+
+/// `Crash` holds the sentence the verifier reports for a failure: a [`Fault`] of the class
+/// `Crash`, whose reason is the sentence. It carries the fault's mark of a refused reservation
+/// unchanged into the fault it converts to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Crash(Text);
+pub struct Crash(Fault);
 
 impl Crash {
     pub(super) fn new(sentence: Text) -> Self {
-        Self(sentence)
+        Self(Fault::new("Crash", sentence))
+    }
+
+    /// `no_room` is the crash of a reservation that the allocator refused, whose `sentence`
+    /// names the reservation: a fault of [`Fault::no_room`] under the class `Crash`.
+    pub(super) fn no_room(sentence: Text) -> Self {
+        Self(Fault::no_room("Crash", sentence))
     }
 
     pub fn sentence(&self) -> &Text {
-        &self.0
+        self.0.reason()
+    }
+
+    /// `found_no_room` is [`Fault::found_no_room`] of the fault this crash converts to.
+    pub fn found_no_room(&self) -> bool {
+        self.0.found_no_room()
+    }
+
+    /// `into_fault` hands over the fault this crash holds, whole, with its mark of a refused
+    /// reservation. The conversion of a crash into a [`Fault`] is its one caller.
+    pub(super) fn into_fault(self) -> Fault {
+        self.0
     }
 }
 
 impl fmt::Display for Crash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.sentence().fmt(f)
     }
 }
 
@@ -99,14 +247,25 @@ pub(super) fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec
         if data.len() as u64 + count as u64 > limit {
             return Ok(None);
         }
-        data.try_reserve(count).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                format!("{count} more bytes do not fit in memory"),
-            )
-        })?;
+        data.try_reserve(count).map_err(|_| refused_room(count))?;
         data.extend_from_slice(&chunk[..count]);
     }
+}
+
+/// `refused_room` is the error of a reservation of `count` more bytes that the allocator
+/// refused: an error of kind `OutOfMemory` that carries no system number, with the text
+/// `<count> more bytes do not fit in memory`.
+pub(super) fn refused_room(count: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::OutOfMemory,
+        format!("{count} more bytes do not fit in memory"),
+    )
+}
+
+/// `unreserved` holds for the error of [`refused_room`] and for no error of a system call: a
+/// call that fails for want of memory has the kind and carries its number.
+pub(super) fn unreserved(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
 }
 
 pub(super) enum Unclosed {
@@ -220,7 +379,8 @@ pub fn open_nowait(path: &Path, link: Link) -> io::Result<File> {
 /// fails, the file holds more than [`READ_LIMIT`] bytes, the UTF-8 decoding or the JSON parse fails,
 /// or the text nests deeper than [`READ_DEPTH`] levels. A reservation of the read buffer or of the
 /// parse that the allocator refuses is the same crash, with the reason `<n> more bytes do not fit
-/// in memory`, when the crash's own sentence still finds room. The reason
+/// in memory`, when the crash's own sentence still finds room; it is a crash of
+/// [`Crash::no_room`], so a caller that turns a crash into a refusal passes this one on. The reason
 /// ends in `: <repr of the opened path>` when the open fails or the read returns `EISDIR`.
 /// When the opened file's status names a FIFO or a device, `read_json` returns the crash with
 /// the reason `it is no regular file` and reads no byte of it.
@@ -245,8 +405,19 @@ pub(super) fn read_json_within(
 
 /// `unreadable` is the crash `unreadable <path>: <reason>`, with `path` as given.
 pub(super) fn unreadable(path: &Path, reason: &str) -> Crash {
+    Crash::new(unread_sentence(path, reason))
+}
+
+/// `unroomed` is the crash `unreadable <path>: <room>` for a reservation of the read of `path`
+/// that the allocator refused, with `room` as `<n> more bytes do not fit in memory`: a crash
+/// of [`Crash::no_room`].
+fn unroomed(path: &Path, room: &str) -> Crash {
+    Crash::no_room(unread_sentence(path, room))
+}
+
+fn unread_sentence(path: &Path, reason: &str) -> Text {
     let shown = Text::from_os(path.as_os_str());
-    Crash(text!("unreadable ", shown, ": ", *reason))
+    text!("unreadable ", shown, ": ", *reason)
 }
 
 /// `unopened` is the crash of [`read_json`] for an open of `path` that failed with `error`, and
@@ -290,6 +461,9 @@ pub(super) fn read_opened<E: fmt::Display>(
     };
     let bytes = match settled(read, close(file)) {
         Err(Unclosed::Directory(error)) => return Err(unopened(path, &error)),
+        Err(Unclosed::Failed(error)) if unreserved(&error) => {
+            return Err(unroomed(path, &error.to_string()));
+        }
         Err(Unclosed::Failed(error)) => return Err(crash(&system(&error, None))),
         Ok(bytes) => bytes,
     };
@@ -298,7 +472,8 @@ pub(super) fn read_opened<E: fmt::Display>(
 }
 
 /// `json_of` decodes UTF-8 JSON and names `path` in each crash. `number` caps the longest run of
-/// `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
+/// `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings. A reservation that `parse` is refused is
+/// a crash of [`Crash::no_room`].
 pub(super) fn json_of<E: fmt::Display>(
     path: &Path,
     bytes: &[u8],
@@ -313,7 +488,7 @@ pub(super) fn json_of<E: fmt::Display>(
         )));
     }
     let value = parse(text)
-        .map_err(|unfit| crash(&unfit.to_string()))?
+        .map_err(|unfit| unroomed(path, &unfit.to_string()))?
         .map_err(|refused| crash(&refused.to_string()))?;
     if depth(text) > READ_DEPTH {
         return Err(crash(&format!("it nests deeper than {READ_DEPTH} levels")));
@@ -329,12 +504,9 @@ pub(super) fn json_of<E: fmt::Display>(
 /// status call, read or close. `Unread::Refused` holds `it is no regular file` for any other file
 /// that is not regular, and `it holds more than <limit> bytes` when more than `limit` bytes remain
 /// from the regular file's current position. `Unread::NoRoom` holds `<n> more bytes do not fit in
-/// memory` where the allocator refuses a reservation of the read buffer, an error of kind
-/// `OutOfMemory` that carries no system number. A failed close replaces every other outcome.
+/// memory` where the allocator refuses a reservation of the read buffer, the error of
+/// [`refused_room`]. A failed close replaces every other outcome.
 pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
-    let unreserved = |error: &io::Error| {
-        error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
-    };
     let outcome = match file.metadata() {
         Err(error) => Err(Unread::System(system(&error, None))),
         Ok(info) if info.is_dir() => Err(Unread::System(system(

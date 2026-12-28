@@ -524,7 +524,7 @@ fn reading_the_sequence_at_56(bytes: &[u8], truncated: bool) -> Result<Fields, R
 /// The control shows the judge can return `OverLenient`, so the sweep's agreement comes from a judge that detects a reference stricter than `parse`.
 #[test]
 fn control_a_reference_refusing_kind_28_makes_parse_over_lenient() {
-    let bytes = vector("v3-invalidated");
+    let bytes = vector("v4-invalidated");
     assert_eq!(bytes[10], 28);
     assert_eq!(
         judge(crc(), &bytes, false),
@@ -539,7 +539,7 @@ fn control_a_reference_refusing_kind_28_makes_parse_over_lenient() {
 /// The control checks the sweep's judge against a known `OverStrict` case.
 #[test]
 fn control_a_reference_skipping_the_flags_check_makes_parse_over_strict() {
-    let mut bytes = vector("v3-get");
+    let mut bytes = vector("v4-get");
     bytes[11] = 1;
     reseal(&mut bytes);
     assert_eq!(
@@ -564,7 +564,7 @@ fn control_a_reference_skipping_the_flags_check_makes_parse_over_strict() {
 /// The control checks the sweep's judge against a known `FieldsDiffer` case.
 #[test]
 fn control_a_reference_reading_the_sequence_at_56_makes_the_fields_differ() {
-    let bytes = vector("v3-get");
+    let bytes = vector("v4-get");
     assert_ne!(bytes[56..64], bytes[64..72]);
     assert_eq!(
         judge(crc(), &bytes, false),
@@ -584,7 +584,7 @@ fn flipped<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
 /// The control checks that the sweep's judge compares every `Fields` member.
 #[test]
 fn control_a_difference_in_any_one_component_of_the_fields_makes_them_differ() {
-    let bytes = vector("v3-data-first");
+    let bytes = vector("v4-data-first");
     let body = &bytes[BODY_START..];
     let fields = decode(&bytes, false).unwrap();
     let production = parse(crc(), &bytes, false);
@@ -689,7 +689,7 @@ fn control_a_difference_in_any_one_component_of_the_fields_makes_them_differ() {
 /// `classify` maps each refusal of either decoder by the verdict table: every `parse` error beside reference acceptance is `OverStrict` except `FrameError::Field`, which is `Unjudged`; every error beside every reference refusal is agreement; and every reference refusal beside `parse` acceptance is `OverLenient`. The outcomes are built by hand, so the test pins the mapping and not which errors `parse` returns.
 #[test]
 fn classify_maps_every_refusal_of_either_decoder_to_its_verdict() {
-    let bytes = vector("v3-get");
+    let bytes = vector("v4-get");
     let body = &bytes[BODY_START..];
     let fields = decode(&bytes, false).unwrap();
     let production = parse(crc(), &bytes, false);

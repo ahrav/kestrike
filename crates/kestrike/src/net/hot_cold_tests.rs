@@ -171,6 +171,7 @@ fn history(cold: usize, maintenance: Maintenance) -> Observed {
             Maintenance::Unfunded => 0,
             Maintenance::Funded | Maintenance::Restarting => storage.maintain_minimum(),
         },
+        caller_maintains: maintenance == Maintenance::Unfunded,
         ..OWNER
     };
     let (mut owner, control) = start(storage, &buffers, &receive, &objects, owner_end, config);

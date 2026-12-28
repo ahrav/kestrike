@@ -781,6 +781,7 @@ pub(super) enum Kind {
     Test,
 }
 
+#[cfg(target_os = "linux")]
 impl Kind {
     /// The kind that the command of a lane's entry of `krate` and `target` selects: the lane
     /// script runs `--lib` for the target named as its crate's library and `--test <target>`

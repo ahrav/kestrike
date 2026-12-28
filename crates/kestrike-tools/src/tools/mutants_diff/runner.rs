@@ -94,6 +94,7 @@ pub struct Run {
     tree: Option<PathBuf>,
     listed: Vec<Listed>,
     diff_sha256: Option<String>,
+    diff_files: Option<usize>,
     config_sha256: Option<String>,
     debug_assertions: Option<String>,
     tool_exit: Option<i32>,
@@ -130,6 +131,25 @@ fn os_args<'a>(args: &'a [&'a str]) -> impl Iterator<Item = &'a OsStr> {
     args.iter().map(OsStr::new)
 }
 
+fn files_of(patch: &[u8]) -> usize {
+    patch
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.starts_with(b"diff --git "))
+        .count()
+}
+
+fn unlisted(files: usize) -> String {
+    let counted = match files {
+        0 => return format!("mutants: the range changes no file under {SOURCE}"),
+        1 => "1 file".to_owned(),
+        files => format!("{files} files"),
+    };
+    format!(
+        "mutants: the range changes {counted} under {SOURCE} and the listing holds no mutant; \
+         {CONFIG} names the files and the mutants a run leaves out"
+    )
+}
+
 impl Run {
     pub fn new(prepared: Prepared) -> Self {
         Self {
@@ -139,6 +159,7 @@ impl Run {
             tree: None,
             listed: Vec::new(),
             diff_sha256: None,
+            diff_files: None,
             config_sha256: None,
             debug_assertions: None,
             tool_exit: None,
@@ -208,7 +229,41 @@ impl Run {
             .map_err(failed(&diff))?;
         file.write_all(&patch).map_err(failed(&diff))?;
         self.diff_sha256 = Some(hexdigest(&patch));
+        self.diff_files = Some(files_of(&patch));
         Ok(diff)
+    }
+
+    fn working_tree(&mut self) {
+        let prepared = &self.prepared;
+        let top = prepared.top.as_os_str();
+        let short: String = prepared.head.chars().take(12).collect();
+        let checked_out: Vec<&OsStr> =
+            os_args(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).collect();
+        let head = git(&prepared.git_env, top, &checked_out);
+        if !head.is_ok_and(|id| ascii_strip(&id) == prepared.head.as_bytes()) {
+            return;
+        }
+        let status = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            SOURCE,
+        ];
+        let status: Vec<&OsStr> = os_args(&status).collect();
+        let line = match git(&prepared.git_env, top, &status) {
+            Ok(entries) if entries.is_empty() => return,
+            Ok(_) => format!(
+                "mutants: the working tree differs from HEAD under {SOURCE}; the run judges the \
+                 commit {short}"
+            ),
+            Err(_) => format!(
+                "mutants: the working tree's state under {SOURCE} could not be read; the run \
+                 judges the commit {short}"
+            ),
+        };
+        self.streams.err(&Text::from(line));
     }
 
     /// `add_worktree` adds a detached worktree of the head, with hooks disabled, under the run directory.
@@ -337,6 +392,8 @@ impl Run {
             return Err(Stop::fatal(Text::from("a run executes once")));
         }
         self.open().map_err(OpenError::into_stop)?;
+        INTERRUPT.check()?;
+        self.working_tree();
         INTERRUPT.check()?;
         let diff = self.diff()?;
         INTERRUPT.check()?;
@@ -486,6 +543,10 @@ impl Run {
         let tests = prepared.tests.iter().cloned().map(Value::String);
         report.insert("tests", Value::Array(tests.collect()));
         report.insert("diff_sha256", string(self.diff_sha256.as_deref()));
+        let files = self
+            .diff_files
+            .map_or(Value::Null, |files| Value::Integer(Integer::from(files)));
+        report.insert("diff_files", files);
         report.insert("config_sha256", string(self.config_sha256.as_deref()));
         report.insert("debug_assertions", string(self.debug_assertions.as_deref()));
         let exit = self.tool_exit.map_or(Value::Null, |exit| {
@@ -611,6 +672,9 @@ impl Run {
     fn print_result(&mut self, judgment: &Judgment) -> u8 {
         if judgment.mutants.is_empty() && judgment.complete() {
             self.streams.out(&Text::from("mutants: 0 listed"));
+            if let Some(files) = self.diff_files {
+                self.streams.err(&Text::from(unlisted(files)));
+            }
             return self.streams.code(COMPLETE);
         }
         let line = self.result_line(judgment);

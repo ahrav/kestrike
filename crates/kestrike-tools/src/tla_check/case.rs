@@ -1,6 +1,7 @@
 //! The record of one TLC run of a model and the rules that read its declared outcome: the exit status
 //! TLC gives it, whether it completes, and the property a mutation case kills.
 
+use std::ffi::OsStr;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -168,6 +169,39 @@ pub const EXIT_STATUS: [(&str, u8); 5] = [
     ("Error: Action property", 13),
     ("Error: Temporal property", 13),
 ];
+
+pub fn tlc_words<'a>(
+    liveness: bool,
+    jar: &'a OsStr,
+    workers: &'a str,
+    module: &'a str,
+) -> Vec<&'a OsStr> {
+    let check: &[&str] = if liveness {
+        &["-lncheck", "final"]
+    } else {
+        &[]
+    };
+    let run = [
+        "tlc2.TLC",
+        "-workers",
+        workers,
+        "-fp",
+        "0",
+        "-seed",
+        "1",
+        "-coverage",
+        "1",
+    ];
+    let model = ["-config", "model.cfg", module];
+    ["-Xmx4g", "-XX:+UseParallelGC", "-cp"]
+        .map(OsStr::new)
+        .into_iter()
+        .chain([jar])
+        .chain(run.map(OsStr::new))
+        .chain(check.iter().map(OsStr::new))
+        .chain(model.map(OsStr::new))
+        .collect()
+}
 
 /// The status of the first row of [`EXIT_STATUS`] whose prefix opens `expected`.
 ///

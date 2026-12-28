@@ -28,9 +28,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::facts::{
-    Facts, Observed, RuleResult, covered, found_or_held, placed, records, role, roles,
+    Facts, Observed, RuleResult, covered, found_or_held, placed, records, role, roles, stop_request,
 };
-use super::order::time;
+use super::order::{later, time};
 use super::package::number;
 use super::refusal::said;
 use super::schema::{
@@ -134,11 +134,13 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 }
 
 /// `others_keep_owner` checks each shard the target owns in none of its reference versions: each later
-/// version names the owner of the last reference version. A shard has several reference versions only
+/// version names the owner of the last reference version, and names the target as standby only where
+/// the last reference version does. A shard has several reference versions only
 /// under a roles read at or after the stop; an owner change among them reads neither a finding nor an
 /// unknown, since the later versions compare with the last reference alone. The guardrail is met where a
-/// changed shard names the target as standby in none of its reference versions and stands outside
-/// [`Facts::unplaced`]. The rule reads `facts`
+/// shard whose owner changed names the target as standby in none of its reference versions and stands
+/// outside [`Facts::unplaced`]; a later version that names the target as standby meets none. The rule
+/// reads `facts`
 /// alone. Several reference versions mean the roles read was at or after the stop, which the caller
 /// grades through the reach.
 pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
@@ -151,7 +153,8 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
         }
         let roleless = refs.iter().all(|r| *checked_field(r, "standby") != target)
             && !facts.unplaced().contains(s);
-        let owner = checked_field(refs.last().expect("a history holds a reference"), "owner");
+        let last = refs.last().expect("a history holds a reference");
+        let (owner, standby) = (checked_field(last, "owner"), checked_field(last, "standby"));
         for v in history.after() {
             if checked_field(v, "owner") != owner {
                 let detail = said!(
@@ -164,6 +167,18 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
                     str_of(owner)
                 );
                 changed.push((roleless, detail));
+            }
+            if *standby != target && *checked_field(v, "standby") == target {
+                let detail = said!(
+                    s,
+                    " names standby ",
+                    str_of(&target),
+                    " at ",
+                    str_of(checked_field(v, "time")),
+                    ", the stopped host, not ",
+                    str_of(standby)
+                );
+                changed.push((false, detail));
             }
         }
     }
@@ -286,6 +301,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         }
     }
     let (mut found, mut unsure) = (Vec::new(), Vec::new());
+    let mut returned = Vec::new();
     for (tenure, names) in &owners {
         if names.len() < 2 {
             continue;
@@ -312,6 +328,11 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         .file("activations.jsonl")
         .expect("the layout requires the activations");
     let mut made: BTreeMap<Activation<'_>, Vec<(&Text, Option<bool>)>> = BTreeMap::new();
+    // A report can show the effect of a stop request for its instance only if the report is read
+    // at or after the request.
+    let stop = facts.stop().filter(|stop| {
+        stop_request(observed.evidence()).is_some_and(|request| time(request) <= number(stop))
+    });
     for row in checked_list(activations) {
         let host = checked_text(checked_field(row, "host"));
         for a in checked_list(checked_field(row, "activations")) {
@@ -324,6 +345,25 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
             made.entry((shard, generation, epoch))
                 .or_default()
                 .push((host, now));
+            if let (true, Some(stop)) = (host == facts.target(), stop) {
+                let stamp = checked_field(a, "time");
+                let detail = said!(
+                    host,
+                    ", the stopped host, activates ",
+                    shard,
+                    " at generation ",
+                    generation,
+                    " epoch ",
+                    epoch,
+                    " at ",
+                    str_of(stamp)
+                );
+                match later(stamp, stop, facts.error()) {
+                    Some(true) => found.push(said!(detail, ", behind its stop")),
+                    None => returned.push(said!(detail, ", within the clock error of its stop")),
+                    Some(false) => {}
+                }
+            }
             if now == Some(false) {
                 continue;
             }
@@ -432,6 +472,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
             ": within the clock error of the reference or past the versions read"
         )
     }));
+    unknown.extend(returned);
     let met = counted.values().any(|hosts| hosts.len() > 1);
     let held = said!(
         "each tenure has one owner, and each activation is made once by its owner at twice its \

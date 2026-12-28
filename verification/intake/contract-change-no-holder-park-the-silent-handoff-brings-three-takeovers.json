@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-no-holder-park-the-silent-handoff-brings-three-takeovers",
+  "kind": "contract-change",
+  "changed": "no-holder-park-publishes-its-parked-status changes in the clause on the takeovers of the silent handoff under the grace, on the tree that joins the rule by which a host at three unhealthy reports yields its standby roles with the rule by which a host that declares itself failed keeps each shard its heartbeat lists as served. H5, the silent target, and H0, whose takeover of shard 3 parked, still read unhealthy and yield their roles of shards 5 and 4, and the detectors nominate no shard that an unhealthy host still serves, so shards 1, 2 and 5 stay with their owners. net::takeover_history_tests::fleet::ended_tests::past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_three reads three takeovers, H0's, 1003's and 1002's of shard 3, each refused Holder, the designations (3, H0), (5, 1005), (3, 1003), (4, H5), (3, 1002) and (3, 1005), and three moves of shard 3 alone. It read: \"so that history's six takeovers are H0's, 1003's and 1002's of shard 3, each refused Holder, H3's of shards 1 and 2 and 1005's of shard 5;\" It reads: \"so that history's three takeovers are H0's, 1003's and 1002's of shard 3, each refused Holder, no other shard moves, and 1005, the last host the loop names for shard 3, runs no takeover period inside the run;\"",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "no-holder-park-publishes-its-parked-status",
+    "reason": "That record states the takeovers of the silent handoff, and now states the ones the joined tree's case reads."
+  }
+}

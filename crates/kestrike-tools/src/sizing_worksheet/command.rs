@@ -208,7 +208,7 @@ fn commanded(
                 .get("--inputs")
                 .expect("the reader requires `--inputs` of `evaluate`");
             let raw = hit_gate::read_file(Path::new(given), Form::Text, &what, None)?;
-            let document = hit_gate::parse(&raw, &what)?;
+            let document = hit_gate::parse_unique(&raw, &what)?;
             Some((hexdigest(&raw), document))
         }
         "check" => None,
@@ -222,7 +222,7 @@ fn commanded(
         _ => None,
     };
     let data = hit_gate::read_open(file, &place, Form::Text, &what, None)?;
-    let worksheet = hit_gate::parse(&data, &what)?;
+    let worksheet = hit_gate::parse_unique(&data, &what)?;
     let worksheet_sha256 = hexdigest(&data);
     let inputs = match inputs {
         Some((inputs_sha256, inputs)) => Some((input_lines(&data)?, inputs_sha256, inputs)),

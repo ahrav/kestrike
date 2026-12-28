@@ -1147,30 +1147,41 @@ fn the_index_case_s_pin_arm_is_refused_by_the_pins_check_beside_its_first_call()
 /// keeps the first call's pin over a changed index.
 const MOVED_PIN: &str = "the_index_is_judged_from_the_bytes_its_pin_covers 2";
 
+/// The one row whose catalog pin is a text and no digest of its catalog's bytes: the empty text,
+/// beside the row of a null pin, which alone reads the null pin's reason.
+const EMPTY_PIN: &str = "an empty catalog pin reads no null pin's reason";
+
 /// Each row that holds an index's text and a pin of it holds the SHA-256 of that text as the pin,
-/// but the row [`MOVED_PIN`]. The runbook check reads the index from the row's files and compares
+/// but the row [`MOVED_PIN`], and each row that holds the alarm catalog's bytes and a text as its
+/// pin holds the SHA-256 of those bytes as the pin, but the row [`EMPTY_PIN`]. The runbook check
+/// reads the index and the catalog from the row's files and compares
 /// no pin, so a row's replay gives the row's recorded outcome, a refusal or a fault for some rows,
-/// whatever its pin holds: no replay fails for a pin of other bytes, as one that a change of the
-/// index's text left behind.
+/// whatever its pins hold: no replay fails for a pin of other bytes, as one that a change of the
+/// index's text or of the catalog's bytes left behind.
 #[test]
-fn each_row_s_pin_is_the_digest_of_its_index_but_the_moved_pin_s() {
+fn each_row_s_pins_are_the_digests_of_its_index_and_its_catalog_but_two_stated_pins() {
     let rows = rows();
-    let pinned: Vec<(&str, Vec<u8>, &str)> = rows
-        .iter()
-        .filter_map(|row| {
-            let index = object(Some(row.args.get("files")?), row.name).get("runbooks_sha256")?;
-            let pins = object(Some(row.args.get("record")?), row.name).get("pins")?;
-            let pin = text_of(object(Some(pins), row.name).get("runbooks_sha256"))?;
-            Some((row.name, bytes_of(index, row.name)?, pin))
-        })
-        .collect();
-    assert_eq!(pinned.len(), 240, "the rows of an index and its pin");
-    let moved: Vec<&str> = pinned
-        .iter()
-        .filter(|(_, index, pin)| python::hexdigest(index) != *pin)
-        .map(|(name, ..)| *name)
-        .collect();
-    assert_eq!(moved, [MOVED_PIN]);
+    for (key, count, stated) in [
+        ("runbooks_sha256", 240, MOVED_PIN),
+        ("alarms_sha256", 101, EMPTY_PIN),
+    ] {
+        let pinned: Vec<(&str, Vec<u8>, &str)> = rows
+            .iter()
+            .filter_map(|row| {
+                let data = object(Some(row.args.get("files")?), row.name).get(key)?;
+                let pins = object(Some(row.args.get("record")?), row.name).get("pins")?;
+                let pin = text_of(object(Some(pins), row.name).get(key))?;
+                Some((row.name, bytes_of(data, row.name)?, pin))
+            })
+            .collect();
+        assert_eq!(pinned.len(), count, "the rows of a file and its pin {key}");
+        let moved: Vec<&str> = pinned
+            .iter()
+            .filter(|(_, data, pin)| python::hexdigest(data) != *pin)
+            .map(|(name, ..)| *name)
+            .collect();
+        assert_eq!(moved, [stated], "the rows whose {key} pins other bytes");
+    }
 }
 
 /// `counted` runs the runbook check of `row` over `planted` with a README reader and a sections

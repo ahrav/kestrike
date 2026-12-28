@@ -932,7 +932,7 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         .find(|row| row.kind == ActionKind::Restore)
         .map(|row| row.op);
     let failed = match check(&restored_and_read) {
-        Verdict::Violation(violation) => Some((violation.rule, Some(violation.op))),
+        Verdict::Violation(violation) => Some((violation.rule.text(), Some(violation.op))),
         _ => None,
     };
     assert_eq!(
@@ -1234,7 +1234,8 @@ fn recovered_and_read(
 
 /// The positive-preservation judgment counts a member served only by a hit
 /// with a complete delivery at or above the activated tenure and after the
-/// activation, excuses an unserved member only by damage on its own row or
+/// activation. In a history with no load refusal it excuses an unserved
+/// member only by damage on its own row or
 /// payload unit recorded after its capture, at or below the tenure and
 /// before the key's first lookup, and fails a member that is neither, which
 /// `check` passes as a legal miss. A failure of `check` is its verdict, and
