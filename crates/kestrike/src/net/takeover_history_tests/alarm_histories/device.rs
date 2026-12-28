@@ -2,7 +2,7 @@
 //! a tenure that serves nothing and then under INVALIDATEs; a process that stands still past the number of
 //! `owner-report-stale`, behind a tenure that recorded no cause and behind one that recorded a cause; and a
 //! device that stalls in each of two forms, one that ends no command and one that fails each Report with a
-//! status that neither aborts nor deposes.
+//! status that neither aborts nor deposes, with a read sent once the device answers again.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -10,9 +10,10 @@
 //! through each Report period: on the round its Report is due and on the rounds behind it, so a device that
 //! answers ends each Report inside its deadline, and the storage clock reads each round's time. The duties publish
 //! a status every status period, which is ten Report periods, and the driver seals each status's entry as one
-//! report of C. Every round's duties turn names no exit, and neither does the owner's state, so a history that
-//! ends was served by one tenure throughout; the stored shard record names the same generation, owner and attempt
-//! count behind the history as ahead of it.
+//! report of C. The tenure's client takes a round only where a history sends a read; such a round turns no
+//! duties and leaves the storage clock at its last reading. Every round's duties turn names no exit, and neither
+//! does the owner's state, so a history that ends was served by one tenure throughout; the stored shard record
+//! names the same generation, owner and attempt count behind the history as ahead of it.
 //!
 //! A stall starts behind the Report that the status round submitted, so the stalled statuses read Report ages of
 //! whole status periods: the status at the row's number is the last one of the shorter stall, and the next one is
@@ -70,12 +71,15 @@ type Served<'w> = crate::host::Duties<'w, Shared, crate::storage::store::sim::Me
 /// C's tenure under its serving duties, with the driver that seals the entry of each status they publish.
 struct Tenure<'t, 'w> {
     serving: &'t mut Serving<'w>,
+    /// The tenure's world, whose history takes each client read the tenure's client ends.
+    world: &'t mut World,
     duties: Served<'w>,
     link: &'static crate::host::Link,
     driver: &'t mut Driver,
     /// The objects the tenure's load restored, which an INVALIDATE can remove.
     objects: Vec<u8>,
-    /// The time of the first round of the last Report period, in microseconds.
+    /// The time of the first round of the last Report period, or of the last round the tenure's client took where
+    /// that round is the later one, in microseconds.
     due: u64,
     stall: Option<Stall>,
 }
@@ -186,6 +190,25 @@ impl Tenure<'_, '_> {
         let read = (self.serving.storage).with_suffix(|log| (log.head(), log.durable()));
         read.expect("the tenure's suffix log")
     }
+
+    /// Sends a client read of the newest object the tenure still holds, which waits `wait_us` for its answer. The
+    /// send takes one round with the client.
+    fn ask(&mut self, wait_us: u64) -> GetRecord {
+        let held = self.objects.last();
+        let n = *held.expect("an object the tenure still holds");
+        let id = self.serving.send_within(object_key(n), wait_us);
+        self.due = self.serving.now.get();
+        GetRecord::new(id, (n, &[first(n)]), self.serving)
+    }
+
+    /// Takes rounds with the client until `get` ends. Returns how it ended, who ended it, and whether the client
+    /// surfaced the object's bytes, whole.
+    fn answered(&mut self, get: &mut GetRecord) -> (Fetched, Decider, bool) {
+        let ended = self.serving.finish(self.world, get);
+        self.due = self.serving.now.get();
+        let whole = get.bytes == content(get.n, first(get.n));
+        (ended.outcome, ended.decided_by, whole)
+    }
 }
 
 /// Serves C's tenure of a clean takeover of `objects` objects under the production serving duties, runs `script`
@@ -267,6 +290,7 @@ fn tenure<R>(
                 due: serving.now.get(),
                 objects: world.objects.iter().map(|object| object.n).collect(),
                 serving,
+                world,
                 duties: duties.linked(linked),
                 link,
                 driver: &mut driver,
@@ -278,7 +302,11 @@ fn tenure<R>(
                 kept, held,
                 "the tenure keeps custody and sends Reports alone"
             );
-            assert_eq!(named(world), ahead, "the record names the tenure it named");
+            assert_eq!(
+                named(tenure.world),
+                ahead,
+                "the record names the tenure it named"
+            );
             played
         },
     );
@@ -305,8 +333,17 @@ const PAST: u64 = 4;
 /// number holds and [`PAST`] more, then lets the device answer and polls until a status carries no refusal. The
 /// stalled tenure submits no medium command.
 fn over_a_stall(stall: Stall) -> Stalled {
+    over_a_stall_and(stall, |_| ()).0
+}
+
+/// [`over_a_stall`], and `script` over the tenure behind the status that carries no refusal. Returns what `script`
+/// returned beside the stall's entries.
+fn over_a_stall_and<R>(
+    stall: Stall,
+    script: impl for<'t, 'w> FnOnce(&mut Tenure<'t, 'w>) -> R,
+) -> (Stalled, R) {
     let periods = number() / STATUS_US + PAST;
-    let (driver, (ahead, sealed_ahead, stalled, behind)) = tenure(4, |tenure| {
+    let (driver, (ahead, sealed_ahead, stalled, behind, played)) = tenure(4, |tenure| {
         tenure.status();
         let ahead = tenure.status();
         let sealed_ahead = tenure.driver.sealed.len();
@@ -318,15 +355,16 @@ fn over_a_stall(stall: Stall) -> Stalled {
         tenure.set_stall(None);
         let behind = (tenure.statuses(4).into_iter()).find(|entry| entry.refusal.is_none());
         let behind = behind.expect("a status with no refusal");
-        (ahead, sealed_ahead, stalled, behind)
+        (ahead, sealed_ahead, stalled, behind, script(tenure))
     });
-    Stalled {
+    let stalled = Stalled {
         driver,
         ahead,
         sealed_ahead,
         stalled,
         behind,
-    }
+    };
+    (stalled, played)
 }
 
 /// The number of the shipped `owner-report-stale`, in microseconds.
@@ -419,6 +457,34 @@ fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_d
             age.is_some_and(|age| age <= ANSWERED_US),
             "{stall:?}: {age:?}"
         );
+    }
+}
+
+/// One client read sent behind each form of the stall is served. The stall's last status carries the stall's
+/// refusal. The status that carries none once the device answers reads the serving state `serving` under the
+/// tenure of the status ahead of the stall and a Report no older than one period and its deadline, and the read
+/// sent behind that status ends complete with the object's bytes. Rejects an owner that publishes that entry
+/// behind a stall and still turns each read back.
+#[test]
+fn a_read_sent_once_a_stalled_device_answers_again_is_served_under_the_same_tenure() {
+    for stall in [Stall::Silent, Stall::Failing] {
+        let (played, read) = over_a_stall_and(stall, |tenure| {
+            let mut get = tenure.ask(WINDOW_US);
+            tenure.answered(&mut get)
+        });
+        let closed = played.stalled.last().expect("a status of the stall");
+        assert_eq!(closed.refusal, Some(stall.refusal()), "{stall:?}");
+        let behind = played.behind;
+        let served = (behind.serving, behind.tenure, behind.refusal);
+        let again = (Some(State::Serving), played.ahead.tenure, None);
+        assert_eq!(served, again, "{stall:?}: the device answers again");
+        let age = behind.report_age_us;
+        assert!(
+            age.is_some_and(|age| age <= ANSWERED_US),
+            "{stall:?}: {age:?}"
+        );
+        let complete = (Fetched::Complete, Decider::Owner, true);
+        assert_eq!(read, complete, "{stall:?}: the read");
     }
 }
 
