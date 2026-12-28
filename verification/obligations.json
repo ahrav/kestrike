@@ -26284,7 +26284,11 @@
         "host::serve::record_tests::reach_fallback_tests::other_position::one_wrong_read_of_another_root_position_at_a_host_s_start_serves_nothing",
         "host::serve::record_tests::reach_fallback_tests::other_position::one_wrong_read_of_another_root_position_at_a_host_s_start_keeps_the_checkpoint_named",
         "host::serve::record_tests::label_tests::an_unenrolled_labeled_start_holds_ahead_of_an_issued_facade_and_of_a_refused_shape",
-        "host::plan::tests::outside_used_media::single_reach::a_single_reach_start_over_each_image_the_guard_holds_back_is_held_at_a_fresh_start_and_two_restarts_with_no_byte_changed"
+        "host::plan::tests::outside_used_media::single_reach::a_single_reach_start_over_each_image_the_guard_holds_back_is_held_at_a_fresh_start_and_two_restarts_with_no_byte_changed",
+        "storage::volume::label_tests::a_labeled_volume_formats_only_under_a_read_of_its_tenure_s_pending_label",
+        "storage::volume::label_tests::a_labeled_volume_begins_replay_only_under_a_read_of_its_tenure_s_committed_label_of_its_format",
+        "host::serve::record_tests::label_tests::the_owner_of_a_held_bring_up_formats_only_under_a_read_of_its_tenure_s_pending_label",
+        "host::serve::record_tests::label_tests::the_owner_of_a_held_bring_up_begins_replay_only_under_a_read_of_its_tenure_s_committed_label"
       ],
       "controls": [
         {
