@@ -5361,6 +5361,11 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
 /// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
 /// admission would end on the posture's line, behind one read.
+///
+/// In the fourth row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
+/// that allows such a host. The run goes on past its check, behind one read, and ends at its storage's
+/// configuration, which refuses the row's volume. The row shows that the run went on past the check and no more:
+/// the stages behind the check have no stand-in.
 #[test]
 fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
  {
@@ -5427,6 +5432,18 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     unreadable,
                     "run: zero seconds",
                     0,
+                ),
+                (
+                    BoundConfig {
+                        allow_no_iommu: true,
+                        ..quick
+                    },
+                    DmaObserved {
+                        guest_iommu: Some(false),
+                        vfio_no_iommu: Some(true),
+                    },
+                    "metadata units: past the volume",
+                    1,
                 ),
             ];
             for (bound, shown, line, read) in rows {

@@ -4815,6 +4815,11 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 /// arena has no stand-in. The returned line separates the two orders only where the arena was asked ahead of the
 /// check and its map failed, as on a host with no hugepages; on a host with hugepages the case does not separate
 /// a check placed behind the arena.
+///
+/// In the third row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
+/// that allows such a host. The mode goes on past its check, behind one read. It ends at its arena on a host that
+/// maps none, and at its environment, whose one start the case holds, on a host that maps one. The row shows
+/// that the mode went on past the check and no more: the stages behind the check have no stand-in.
 #[test]
 fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
 {
@@ -4841,8 +4846,10 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                         guest_iommu: Some(false),
                         vfio_no_iommu: Some(true),
                     },
-                    "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
-                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true) }",
+                    Some(
+                        "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                         DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true) }",
+                    ),
                 ),
                 (
                     true,
@@ -4850,17 +4857,28 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                         guest_iommu: None,
                         vfio_no_iommu: Some(false),
                     },
-                    "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
-                     DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false) }",
+                    Some(
+                        "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
+                         DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false) }",
+                    ),
+                ),
+                (
+                    true,
+                    DmaObserved {
+                        guest_iommu: Some(false),
+                        vfio_no_iommu: Some(true),
+                    },
+                    None,
                 ),
             ];
             for (allow_no_iommu, shown, line) in rows {
+                let row = format!("{shown:?} under allow_no_iommu={allow_no_iommu}");
                 let reads = std::cell::Cell::new(0);
                 let observed = || {
                     reads.set(reads.get() + 1);
                     assert!(
                         DeviceLock::acquire(&locks, BDF).is_err(),
-                        "{line}: the mode reads the posture under its device claim"
+                        "{row}: the mode reads the posture under its device claim"
                     );
                     shown
                 };
@@ -4876,30 +4894,41 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                     observed,
                     &mut out,
                 );
-                assert_eq!(
-                    ended,
-                    unprinted(line),
-                    "the mode ends with the posture's line"
-                );
-                assert_eq!(reads.get(), 1, "{line}: the mode reads the posture once");
+                match line {
+                    Some(line) => assert_eq!(
+                        ended,
+                        unprinted(line),
+                        "the mode ends with the posture's line"
+                    ),
+                    None => assert!(
+                        matches!(
+                            &ended,
+                            Err(Unjudged::Error(stage))
+                                if stage.starts_with("arena: ")
+                                    || stage.starts_with("environment: AlreadyInitialized")
+                        ),
+                        "{row}: the mode goes on past its check to its arena or its environment: {ended:?}"
+                    ),
+                }
+                assert_eq!(reads.get(), 1, "{row}: the mode reads the posture once");
                 assert_eq!(
                     exit_status(ended).0,
                     2,
-                    "{line}: the exit status of an error"
+                    "{row}: the exit status of an error"
                 );
                 assert!(
                     out.bytes.is_empty() && out.flushed.is_none(),
-                    "{line}: the mode printed {:?}",
+                    "{row}: the mode printed {:?}",
                     String::from_utf8_lossy(&out.bytes)
                 );
                 assert!(
                     calls().is_empty(),
-                    "{line}: the end precedes every native call: {:?}",
+                    "{row}: the end precedes every native call: {:?}",
                     calls()
                 );
                 assert!(
                     DeviceLock::acquire(&locks, BDF).is_ok(),
-                    "{line}: the end released the device lock"
+                    "{row}: the end released the device lock"
                 );
             }
         },
