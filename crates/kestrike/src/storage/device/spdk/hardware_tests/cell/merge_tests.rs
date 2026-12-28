@@ -2362,6 +2362,27 @@ fn an_owner_cpu_at_the_driver_s_bound_or_a_recovery_count_outside_the_set_is_ref
 }
 
 #[test]
+fn a_unit_whose_arena_or_storage_lies_off_the_node_of_its_owner_s_cpu_is_refused() {
+    let unnamed = "cell-identity or cell-record names no device or owner CPU";
+    let placed = |node: Value, arena: u64, storage: u64| json!({"owner": 0, "recovery": 1, "node": node, "arena_node": arena, "storage_node": storage});
+    for cpus in [
+        placed(json!(1), 0, 1),
+        placed(json!(1), 1, 0),
+        placed(Value::Null, 1, 1),
+    ] {
+        let refusal = form_refused("cpus", cpus.clone());
+        assert!(refusal.ends_with(unnamed), "{cpus}: {refusal}");
+    }
+    for cpus in [placed(json!(1), 1, 1), placed(Value::Null, 0, 0)] {
+        let mut pair = Pair::golden();
+        set(&mut pair, 0, "cpus", cpus.clone());
+        let (exit, record) = pair.merged(None);
+        assert_eq!(exit, 0, "{cpus}: {record}");
+        assert_eq!(record["units"][0]["cpus"], cpus);
+    }
+}
+
+#[test]
 fn a_unit_s_hugepages_outside_its_own_arena_share_and_free_count_are_refused() {
     let other = "cell-record holds hugepages of another form";
     for pages in [
@@ -3525,7 +3546,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let mut members = most.clone();
     members.as_object_mut().unwrap().remove("sha256");
     let stated = super::shape::Record::parse(members.to_string().as_bytes());
-    let pools = stated.unwrap().values().cell_pools().unwrap().unwrap();
+    let pools = stated.unwrap().values().cell_pools(0).unwrap().unwrap();
     assert_eq!(pools.charges()[0], bounds.1);
     assert_eq!(super::shape::budgeted(&pools), Ok(()));
     let mut pair = Pair::golden();
@@ -3536,7 +3557,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let mut members = recorded.clone();
     members.as_object_mut().unwrap().remove("sha256");
     let stated = super::shape::Record::parse(members.to_string().as_bytes());
-    let [_, records] = (stated.unwrap().values().cell_pools().unwrap().unwrap()).charges();
+    let [_, records] = (stated.unwrap().values().cell_pools(0).unwrap().unwrap()).charges();
     assert!(records > bounds.0, "{records}");
     let bound = format!(
         "the buffer pools' records take {records} bytes, above {}",
@@ -3598,7 +3619,7 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
         let mut members = shape.clone();
         members.as_object_mut().unwrap().remove("sha256");
         let stated = super::shape::Record::parse(members.to_string().as_bytes());
-        super::shape::budgeted(&stated.unwrap().values().cell_pools().unwrap().unwrap())
+        super::shape::budgeted(&stated.unwrap().values().cell_pools(0).unwrap().unwrap())
     };
     // `summed` uses the record size inferred at 64 slots to check `read_arrays` at other counts. The ready set
     // takes one 64-bit word per group of up to 64 slots; the waiting set takes two.

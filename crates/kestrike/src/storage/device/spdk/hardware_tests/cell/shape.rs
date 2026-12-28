@@ -111,20 +111,24 @@ impl Values {
     }
 
     #[cfg(test)]
-    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
-        self.pools_holding(self.metadata_commands)
+    pub(crate) fn pools(&self, node: u32) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.metadata_commands, node)
     }
 
-    pub(crate) fn cell_pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
-        self.pools_holding(self.maintenance())
+    pub(crate) fn cell_pools(&self, node: u32) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.maintenance(), node)
     }
 
     /// `pools_holding` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
     ///
     /// # Errors
     ///
-    /// `pools_holding` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
-    fn pools_holding(&self, maintenance: u32) -> Option<Result<ValidatedBufferConfig, String>> {
+    /// `pools_holding` returns `Some(Err(_))` if `node` lies outside a [`NodeMask`] or `BufferConfig::validate` rejects the configuration.
+    fn pools_holding(
+        &self,
+        maintenance: u32,
+        node: u32,
+    ) -> Option<Result<ValidatedBufferConfig, String>> {
         use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
         let slots = self.read_buffers()?;
         let receive = self.write_buffers.or(slots.checked_mul(2))?;
@@ -139,8 +143,9 @@ impl Values {
             pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
         ];
-        let Some(nodes) = crate::storage::placement::NodeMask::from_nodes(&[0]) else {
-            return Some(Err("arena: node 0".to_owned()));
+        let nodes = match mask_of(node) {
+            Ok(nodes) => nodes,
+            Err(refused) => return Some(Err(format!("arena: {refused}"))),
         };
         let config = BufferConfig {
             hugepage: crate::storage::os::HugepageSize::TwoMiB,
@@ -150,6 +155,10 @@ impl Values {
         let validated = config.validate();
         Some(validated.map_err(|error| format!("arena config: {error:?}")))
     }
+}
+
+pub(crate) fn mask_of(node: u32) -> Result<NodeMask, String> {
+    NodeMask::from_nodes(&[node as usize]).ok_or_else(|| format!("node {node}"))
 }
 
 pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
@@ -531,9 +540,9 @@ impl Arena {
 
     pub(crate) fn pooled(self, values: &Values) -> Option<Result<ValidatedBufferConfig, String>> {
         match self {
-            Self::Cell => values.cell_pools(),
+            Self::Cell => values.cell_pools(0),
             #[cfg(test)]
-            Self::Stand => values.pools(),
+            Self::Stand => values.pools(0),
         }
     }
 
@@ -574,7 +583,7 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
         return planned((planner, &pools), &disk, (shape, layout), &file, session);
     }
     let storage = shape.storage(false)?;
-    let arena = unbudgeted_arena(&pools, TestPlatform::heap(PAGE))?;
+    let arena = unbudgeted_arena(&pools, shape.platform())?;
     let authority = ServingAuthority::fixture_limits_under(limits, session);
     let charged = Volume::attach_charge(
         &storage,

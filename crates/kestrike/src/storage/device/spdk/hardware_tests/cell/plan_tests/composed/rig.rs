@@ -14,7 +14,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, warmed};
 use crate::storage::{
-    BufferArena, Disk, EngineBudget, PlacementConfig, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, Disk, EngineBudget, ReadEvent, ServingAuthority, Storage, Volume,
 };
 
 pub(super) trait Budgeted<'a>: CellRig<'a> {
@@ -100,14 +100,10 @@ pub(super) fn substitute(
         ..Refused::new("shape")
     };
     let planned = watermarked(shape, warm, retired_units).map_err(refused)?;
-    let placement = PlacementConfig { control_home: 0 };
-    let storage = Storage::initialize_indexed(
-        &planned.config,
-        planned.index,
-        &placement,
-        TestPlatform::heap(4096),
-    )
-    .map_err(|failure| refused(format!("storage: {:?}", failure.error)))?;
+    let placement = shape.placement();
+    let storage =
+        Storage::initialize_indexed(&planned.config, planned.index, &placement, shape.platform())
+            .map_err(|failure| refused(format!("storage: {:?}", failure.error)))?;
     storage.platform.ticks(&[Some(1)]);
     let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(storage));
     let mut kept = SUBSTITUTES.lock().unwrap_or_else(PoisonError::into_inner);

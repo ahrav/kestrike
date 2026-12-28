@@ -365,6 +365,9 @@ fn ended_with(
         "cpus": {
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),
+            "node": provenance.cpus.node(),
+            "arena_node": provenance.cpus.memory_node(),
+            "storage_node": provenance.cpus.memory_node(),
         },
         "warm": {"install_run": provenance.install_run},
         "generator": provenance.generator,
