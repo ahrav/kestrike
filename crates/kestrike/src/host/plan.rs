@@ -564,7 +564,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
             commands: 8,
             command_bytes: 1 << 20,
             window: 16,
-            copy_bytes: (batch * FRAGMENT_LEN) as usize,
+            copy_bytes: ((batch + 1) * FRAGMENT_LEN) as usize,
             publish_tries: 4,
             publish_work: 1 << 12,
         },

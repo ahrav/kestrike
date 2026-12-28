@@ -380,11 +380,13 @@ impl<'m> Lane<'m> {
             .filter(|held| raw_index(held.bytes()) >= consumed)
     }
 
-    fn let_go(&mut self, at: usize, consumed: u32, key: &ResendKey) {
-        if let Some(copied) = self.ring[at].take_if(|held| raw_index(held.bytes()) < consumed) {
-            let index = raw_index(copied.bytes()) as usize;
-            self.digests[index] = key.digest(&copied.bytes()[HEADER_LEN..]);
-        }
+    fn let_go(&mut self, at: usize, consumed: u32, key: &ResendKey) -> bool {
+        let Some(copied) = self.ring[at].take_if(|held| raw_index(held.bytes()) < consumed) else {
+            return false;
+        };
+        let index = raw_index(copied.bytes()) as usize;
+        self.digests[index] = key.digest(&copied.bytes()[HEADER_LEN..]);
+        true
     }
 }
 
@@ -1698,7 +1700,11 @@ impl<'m> PutCore<'m> {
     }
 
     #[cold]
-    fn let_copied_go<C, P: Platform>(&mut self, requests: &Requests<C, Put<'_, '_, P>>) {
+    fn retained_after_release<C, P: Platform>(
+        &mut self,
+        requests: &Requests<C, Put<'_, '_, P>>,
+        lease: &mut PacketLease<'m>,
+    ) -> bool {
         let table = requests.table();
         for slot in 0..table.high_water() {
             if let Some(id) = table.live_id(slot)
@@ -1706,10 +1712,13 @@ impl<'m> PutCore<'m> {
             {
                 let lane = &mut self.lanes[usize::from(put.lane)];
                 for at in 0..lane.ring.len() {
-                    lane.let_go(at, put.consumed, &self.key);
+                    if lane.let_go(at, put.consumed, &self.key) && lease.retain_as_data().is_ok() {
+                        return true;
+                    }
                 }
             }
         }
+        false
     }
 
     /// `data` charges the budget before each resend comparison and drops resends that exceed the remaining budget. For a fragment whose packet the lane holds, copied or not, `data` compares payload bytes. For a copied fragment whose packet the lane released, `data` compares the body's digest under the owner's resend key with the stored digest. A mismatch ends the attempt with `Status::ConflictingData`.
@@ -1763,11 +1772,9 @@ impl<'m> PutCore<'m> {
             held.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
         } else {
             lane.let_go(at, consumed, &self.key);
-            if lease.retain_as_data().is_err() {
-                self.let_copied_go(requests);
-                if lease.retain_as_data().is_err() {
-                    return false;
-                }
+            if lease.retain_as_data().is_err() && !self.retained_after_release(requests, &mut lease)
+            {
+                return false;
             }
             let Some(put) = requests.put_mut(table) else {
                 return false;
