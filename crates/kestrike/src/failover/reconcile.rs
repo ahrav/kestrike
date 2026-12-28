@@ -1352,6 +1352,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.client.read_resent(key, resends)
     }
 
+    pub(crate) fn read_all_resent<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        bytes: usize,
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        self.client.read_all_resent(keys, bytes, resends)
+    }
+
+    pub(crate) fn width(&self, bytes: usize) -> usize {
+        self.client.width(bytes)
+    }
+
     /// The reconciler supplies its cached census to `Client::read_census` as the decoding memo and replaces the cache
     /// only on success.
     pub(crate) fn read_census(&mut self, zone: Zone) -> Result<Read<Census>, StoreError> {

@@ -1031,17 +1031,12 @@ fn the_lookups_follow_the_shard_reads_in_ascending_order() {
         }
         fixture.world.log.borrow_mut().clear();
         surveyed(&mut fixture, START);
-        let mut expected = vec![
-            Key::Standbys(ZONE),
-            Key::Shard(id(1)),
-            Key::Volume(volume(1)),
-            Key::Replacement(id(1)),
-            Key::Shard(id(2)),
-            Key::Volume(volume(2)),
-            Key::Volume(spare),
-            Key::Replacement(id(2)),
-        ];
-        let shard_reads = expected.clone();
+        let census = Key::Standbys(ZONE);
+        let (first, second) = (Key::Shard(id(1)), Key::Shard(id(2)));
+        let actives = [Key::Volume(volume(1)), Key::Volume(volume(2))];
+        let receipts = [Key::Replacement(id(1)), Key::Replacement(id(2))];
+        let mut expected = vec![census, first, second, actives[0], actives[1]];
+        expected.extend([Key::Volume(spare), receipts[0], receipts[1]]);
         match erring {
             true => expected.extend([absent, early, late].map(Key::Volume)),
             false => expected.extend([absent, late].map(Key::Volume)),
@@ -1050,9 +1045,8 @@ fn the_lookups_follow_the_shard_reads_in_ascending_order() {
         if !erring {
             fixture.world.log.borrow_mut().clear();
             surveyed(&mut fixture, START + 10 * S);
-            let mut again = vec![shard_reads[0]];
-            again.extend_from_slice(&shard_reads[4..]);
-            again.extend_from_slice(&shard_reads[1..4]);
+            let mut again = vec![census, second, first, actives[1], Key::Volume(spare)];
+            again.extend([actives[0], receipts[1], receipts[0]]);
             again.extend([absent, late].map(Key::Volume));
             assert_eq!(reads(&fixture.world), again, "the second call");
         }
@@ -1854,7 +1848,7 @@ fn a_retry_at_the_instant_of_a_failed_directory_read_earns_no_credit() {
 /// created replacement, after it; meanwhile the receipt has reached `Created`.
 #[test]
 fn a_listed_issuer_whose_read_fails_keeps_its_membership_unread() {
-    for (passes, receipt_reads) in [(2, 0), (4, 1)] {
+    for (passes, receipt_reads) in [(3, 0), (7, 1)] {
         let mut fixture = roomy_fixture(6, 2);
         let mut reconciler = reconciler(&fixture.store);
         let gate = StandbyGate::qualified();

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1434,7 +1434,7 @@
     on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
     `complete.reports` does not show that the repair failed.
   - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's
-    status line behind that tick's publish, a tick makes its reads in series, and no deadline bounds a whole
+    status line behind that tick's publish, a tick makes its calls in series, and no deadline bounds a whole
     tick ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): a tick of many shards
     under slow reads prints no status line for its whole length while each read answers. This branch reads
     `status.json` by step 1's rule, on what the journal proves of the file. Where the journal of the running
@@ -1955,14 +1955,18 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
   own length. Behind those words the line holds
   the time of each source's reads on the loop's clock,
-  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`,
+  and it ends with `, store calls: <c>`
   ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): `<i>` holds the instance
   listing with the reads of the directory file and of the hosts' reports ahead of it, `<v>` the volume
-  listing, `<s>` the tick's `<k>` store reads, a read that the tick sent a second time counted once for
-  each send, and `<w>` the tick's `<n>` watermark writes in `{state_dir}`, one behind each store read that raised
-  a mark. Where the tick sent store reads a second time, the line ends with `, second sends: <r>`, their
-  count. It shows which source took the tick's time and no cause
-  of it; a line that ends at `(<t> us)` is an earlier build's and names no source. A tick that stood still
+  listing, `<s>` the tick's `<c>` store calls, which sent `<k>` reads, up to 16 a call, a read that the tick
+  sent a second time counted once for
+  each send, and `<w>` the tick's `<n>` watermark writes in `{state_dir}`, one behind each store call whose
+  reads raised
+  a mark. Where the tick sent store reads a second time, the line holds `, second sends: <r>`, their
+  count, ahead of `, store calls: <c>`. It shows which source took the tick's time and no cause
+  of it; a line that ends at `(<t> us)` is an earlier build's and names no source, and a line that ends at
+  `<n> raises` or at `second sends: <r>` is an earlier build's, which sent one read a call. A tick that stood still
   prints the overrun line beside the line on no progress.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
   publish of the tick's status files and the print of its lines took `<p>` behind the tick's reads, and the
@@ -2058,16 +2062,19 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   listings for `<v>`: where it is slow or fails as well, with no denial or throttle of the read profile,
   escalate to `{escalation_provider}`, and in every other case to `{escalation_owner}`, each with the lines
   and the CLI listing's time, as step 2's item on `failed at Exchange` goes.
-  Where `<s>` is the greatest, the store's reads took the time, and `<s>` divided by `<k>` is the mean time
-  of one store read of that tick. Escalate to `{escalation_store}` with the lines and that mean, as
+  Where `<s>` is the greatest, the store's reads took the time, and `<s>` divided by `<c>` is the mean time
+  of one store call of that tick, which sends up to 16 reads at once; on a line of an earlier build, which
+  prints no `<c>`, divide by `<k>`. Escalate to `{escalation_store}` with the lines and that mean, as
   [RB-store-degraded](RB-store-degraded.md) step 1 sends a fault of the store that its list does not name,
   and tell `{escalation_owner}`. `<k>` is the tick's own count: one read for the census, one for each shard
   whose row reads `Initial` and three for each other shard, so 3,001 for 1,000 shards with records, and the
-  added reads of [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) on top.
+  added reads of [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) on top. `<c>`
+  counts the calls that sent them, 190 for those 1,000 shards.
   Where `<w>` is the greatest, the watermark's writes took the time, and the store's table answered in
   `<s>`. Divide `<w>` by `<n>` first: the quotient is the mean time of one watermark write of that tick with
-  its sync. A tick raises a mark for
-  each shard record that changed, and the first tick behind `init` one for each shard record, so `<n>`
+  its sync. A tick makes one such write for
+  each call that read a shard record that changed, and the first tick behind `init` one for each call of
+  shard records, so `<n>`
   reads 0 on most ticks, and on that first tick `<w>` can be the greatest over a disk that answers in time.
   Where the mean is long, the disk under `{state_dir}` answers late: read `df -h {state_dir}` and
   `journalctl -k -n 100` for that disk. Escalate to `{escalation_owner}` with the lines, that mean and both

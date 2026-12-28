@@ -5077,13 +5077,11 @@ mod long_ticks {
         raise_us: u64,
         fails: u8,
         unread: bool,
-        /// The clock simulates a one-time loop pause of `idle_us` microseconds after the fourth store read: at
-        /// the first clock reading after the initial post-read clock reading that finds the watermark file unchanged.
         idle_us: u64,
-        /// The first `quick` reads of shard 3's record fail at once.
         quick: u8,
         /// `lost_us` sets the total duration of a failed read, including `read_us`; 0 selects `DEADLINE_US`.
         lost_us: u64,
+        grouped: bool,
     }
 
     pub(super) fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -5114,8 +5112,6 @@ mod long_ticks {
         extra: Rc<Cell<u64>>,
         shape: Shape,
         items: BTreeMap<String, Item>,
-        /// When `idle_us > 0`, the fourth store read sets `idle` to 1. The next clock reading sets `idle` to 2; the
-        /// following reading that finds the watermark file unchanged adds `idle_us` to `extra` and sets `idle` to 3.
         idle: Rc<Cell<u8>>,
     }
 
@@ -5125,10 +5121,10 @@ mod long_ticks {
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
             }
-            if self.reads.get() == 4 && self.shape.idle_us > 0 {
+            if self.reads.get() == 1 && self.shape.idle_us > 0 {
                 self.idle.set(1);
             }
-            if self.shape.quick > 0 && key == "shard#3" {
+            if self.shape.quick > 0 && key == "replacement#3" {
                 self.shape.quick -= 1;
                 return Err(Fault::Transport);
             }
@@ -5143,6 +5139,19 @@ mod long_ticks {
                 return Err(Fault::Transport);
             }
             Ok(self.items.get(key).cloned())
+        }
+
+        fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+            if !self.shape.grouped {
+                return keys.iter().map(|key| self.get(key)).collect();
+            }
+            self.reads.set(self.reads.get() + 1);
+            let held = |key: &String| Ok(self.items.get(key).cloned());
+            keys.iter().map(held).collect()
+        }
+
+        fn at_once(&self) -> usize {
+            64
         }
 
         fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
@@ -5465,17 +5474,40 @@ mod long_ticks {
     }
 
     #[test]
+    fn a_tick_over_1_000_shards_sends_its_3_001_reads_in_190_calls() {
+        let shape = Shape {
+            read_us: 7_000,
+            grouped: true,
+            ..Shape::default()
+        };
+        let (code, log, _) = run("long-ticks-groups", 1_000, TICK_US, shape);
+        assert_eq!(code, Some(0), "{log}");
+        for tick in 1..=LAST_TICK {
+            let raises = if tick == 1 { 63 } else { 0 };
+            let overrun = format!(
+                "tick {tick} took 1330000 us, longer than tick_us (1000000 us): instances 0 us, volumes 0 us, \
+                 store 1330000 us in 3001 reads, watermark 0 us in {raises} raises, store calls: 190\n"
+            );
+            assert!(
+                log.contains(&overrun),
+                "one call for the census and three for each of 63 groups of sixteen shards, 7 ms each, under \
+                 an exchange that admits 64 reads at once: {log}"
+            );
+        }
+    }
+
+    #[test]
     fn a_tick_that_stood_still_between_two_reads_restarts_the_error_run() {
         let base = Shape {
             read_us: READ_US,
             ..Shape::default()
         };
-        let bound_us = 2 * DEADLINE_US + TICK_US - READ_US;
+        let bound_us = 2 * DEADLINE_US + TICK_US - 2 * READ_US;
         let stood = |pause_us| Shape { pause_us, ..base };
         let lost = |fails| Shape { fails, ..base };
         let failed = ["VolumeImpaired", UNDECIDED, "Replacing", "Replacing"];
         let shapes = [
-            ("still-hour", stood(3_600_000_000), Err(3_600_400_000_u64)),
+            ("still-hour", stood(3_600_000_000), Err(3_600_800_000_u64)),
             ("still-past", stood(bound_us + 1), Err(21_000_001)),
             ("still-bound", stood(bound_us), Ok(CONTINUED)),
             ("still-deadline", lost(2), Ok(failed)),
@@ -5496,13 +5528,14 @@ mod long_ticks {
                             assert_eq!(seconds, 0, "{name}: {log}");
                             continue;
                         }
-                        1 => (8, 2, ""),
+                        1 => (8, 1, ""),
                         _ => (6, 1, "; 2 reads of this source failed in the tick"),
                     };
                     let took = sends * READ_US + u64::from(shape.fails) * (DEADLINE_US - READ_US);
                     let overrun = format!(
                         "tick 1 took {took} us, longer than tick_us ({TICK_US} us): instances 0 us, volumes 0 us, \
-                         store {took} us in {sends} reads, watermark 0 us in {raises} raises, second sends: 1\n"
+                         store {took} us in {sends} reads, watermark 0 us in {raises} raises, second sends: 1, \
+                         store calls: 5\n"
                     );
                     assert!(log.contains(&overrun), "{name}: {log}");
                     assert_eq!(seconds, 1, "{name}: {log}");
@@ -5538,7 +5571,10 @@ mod long_ticks {
         assert_eq!(code, Some(0), "{log}");
         let first = log.lines().find(|line| line.contains("tick 1 took "));
         let first = first.unwrap_or_else(|| panic!("no line of tick 1: {log}"));
-        assert!(first.ends_with(", second sends: 2"), "{log}");
+        assert!(
+            first.ends_with(", second sends: 2, store calls: 6"),
+            "{log}"
+        );
         assert_eq!(log.matches("second sends").count(), 1, "{log}");
     }
 
@@ -5687,9 +5723,9 @@ mod long_ticks {
             (
                 "overrun-watermark",
                 Shape { raise_us, ..slow },
-                [6_800_000, 2_800_000],
+                [4_800_000, 2_800_000],
                 "instances 0 us, volumes 0 us, store 2800000 us in 7 reads",
-                2 * raise_us,
+                raise_us,
             ),
             (
                 "overrun-store",
@@ -5724,12 +5760,12 @@ mod long_ticks {
             assert_eq!(code, Some(0), "{name}: {log}");
             for tick in 1..=LAST_TICK {
                 let (took_us, watermark) = match tick {
-                    1 => (took_us[0], format!("watermark {raised_us} us in 2 raises")),
+                    1 => (took_us[0], format!("watermark {raised_us} us in 1 raises")),
                     _ => (took_us[1], "watermark 0 us in 0 raises".to_owned()),
                 };
                 let overrun = format!(
                     "kestrike-reconciler: tick {tick} took {took_us} us, longer than tick_us (1000000 us): \
-                     {sources}, {watermark}\n"
+                     {sources}, {watermark}, store calls: 4\n"
                 );
                 assert!(log.contains(&overrun), "{name}: {overrun}: {log}");
             }
