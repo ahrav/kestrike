@@ -92,7 +92,8 @@ impl std::ops::DerefMut for Held {
 }
 
 fn lock(state: &Path) -> Held {
-    Held::acquire(state).unwrap()
+    use crate::bind::fixture::{once_free, would_block};
+    once_free(|| Held::acquire(state), would_block).unwrap()
 }
 
 #[test]
