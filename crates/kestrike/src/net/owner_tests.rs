@@ -44,6 +44,8 @@ pub(super) const CAPS: Caps = Caps {
     window: 4,
 };
 
+const BATCH: u32 = 8;
+
 pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     endpoint: ENDPOINT,
     caps: CAPS,
@@ -57,7 +59,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         replies: 8,
         max_wait_us: 30_000_000,
     },
-    batch: 8,
+    batch: BATCH,
     lookup_retries: 3,
     lookup_work: 1024,
     request_slots: 4,
@@ -75,7 +77,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         commands: 8,
         command_bytes: 1 << 20,
         window: 4,
-        copy_bytes: 1 << 16,
+        copy_bytes: (BATCH * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
     },
@@ -3763,6 +3765,11 @@ fn storage_outcomes_map_to_their_wire_statuses() {
             Status::DeviceError,
             false,
         ),
+        (
+            ReadRefusal::Submit(Refusal::Closed),
+            Status::OwnerUnavailable,
+            false,
+        ),
         (ReadRefusal::Layout, Status::IntegrityError, false),
         (ReadRefusal::Closed, Status::Closed, false),
         (ReadRefusal::Lost, Status::OwnerUnavailable, false),
@@ -3989,6 +3996,162 @@ fn the_hit_path_allocates_nothing_under_composed_rules() {
         Rule::new(Selector::Kind(Kind::Ack), Effect::Drop).window(2, 1),
     ];
     hit_path_allocates_nothing(Chain::new(rules, &[4], &MANIFEST).unwrap(), 2);
+}
+
+struct Counted {
+    readings: Rc<std::cell::Cell<u64>>,
+    stands: Rc<std::cell::Cell<u64>>,
+}
+
+impl crate::storage::ServingClock for Counted {
+    fn now_us(&self) -> Option<u64> {
+        let reading = self.readings.get() + 1;
+        self.readings.set(reading);
+        Some(if reading <= self.stands.get() {
+            0
+        } else {
+            u64::MAX
+        })
+    }
+}
+
+/// One owner turn of a hit: its serving-clock readings, the read commands it submitted and the datagrams it sent.
+type HitTurn = (u64, u64, u64);
+
+/// Serves a warm GET of a one-frame object and returns each owner turn from the GET's submission, with whether the GET completed.
+/// With `cut = Some(at)`, the run lasts 12 turns. At the start of turn `at` (zero-based), the clock allows one more reading of 0, then returns `u64::MAX` on every later reading.
+fn hit_turns(cut: Option<usize>) -> (Vec<HitTurn>, bool) {
+    let object = payload(1_000, 11);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let warm = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let mut turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        1_000,
+        |clients| {
+            while let Some(fragment) = clients[0].take(warm) {
+                drop(fragment);
+            }
+            clients[0].outcome(warm).is_some()
+        },
+    );
+    assert_eq!(client.outcome(warm), Some(Outcome::Complete));
+    assert!(client.retire(warm));
+    turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20,
+        |_| false,
+    );
+    assert_eq!(owner.census().active + owner.census().draining, 0);
+    let readings = Rc::new(std::cell::Cell::new(0));
+    let stands = Rc::new(std::cell::Cell::new(u64::MAX));
+    owner.set_serving_clock(Box::new(Counted {
+        readings: Rc::clone(&readings),
+        stands: Rc::clone(&stands),
+    }));
+    let id = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let mut turns = Vec::new();
+    for at in 0..12 {
+        if cut == Some(at) {
+            stands.set(readings.get() + 1);
+        }
+        let before = (
+            readings.get(),
+            owner.volume_report().reads_submitted,
+            owner.report().sent,
+        );
+        round(&mut [
+            Act::new(Actor::Link(0), &mut || nets[0].borrow_mut().advance(turn)),
+            Act::new(Actor::Client(0), &mut || {
+                let _ = client.poll(turn * 100);
+            }),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 100)),
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+        ]);
+        turn += 1;
+        turns.push((
+            readings.get() - before.0,
+            owner.volume_report().reads_submitted - before.1,
+            owner.report().sent - before.2,
+        ));
+        while let Some(fragment) = client.take(id) {
+            drop(fragment);
+        }
+        let census = owner.census();
+        if cut.is_none() && client.outcome(id).is_some() && census.active + census.draining == 0 {
+            break;
+        }
+    }
+    (turns, client.outcome(id) == Some(Outcome::Complete))
+}
+
+#[test]
+fn a_lone_hit_of_one_frame_reads_the_serving_clock_for_each_deadline_pass_and_each_effect() {
+    let (turns, complete) = hit_turns(None);
+    assert!(complete, "premise: the GET completes: {turns:?}");
+    let commands: u64 = turns.iter().map(|turn| turn.1).sum();
+    let sending = turns.iter().filter(|turn| turn.2 > 0).count();
+    assert_eq!(
+        (turns.len(), commands, sending),
+        (4, 1, 2),
+        "premise: the hit takes four owner turns, one read command and two turns that send: {turns:?}"
+    );
+    assert_eq!(
+        turns.iter().map(|turn| turn.0).sum::<u64>(),
+        8,
+        "four deadline passes at the turns' heads, the read command's admission, the deadline pass ahead of its terminal and the two transport calls: {turns:?}"
+    );
+}
+
+#[test]
+fn a_window_that_ends_behind_a_turn_s_deadline_sample_lets_no_command_and_no_datagram_leave() {
+    let (whole, _) = hit_turns(None);
+    for cut in 0..whole.len() {
+        let (turns, complete) = hit_turns(Some(cut));
+        assert_eq!(
+            turns[..cut],
+            whole[..cut],
+            "cut {cut}, premise: the turns ahead of the cut are an uncut hit's"
+        );
+        assert_eq!(
+            turns[cut..]
+                .iter()
+                .fold((0, 0), |sum, turn| (sum.0 + turn.1, sum.1 + turn.2)),
+            (0, 0),
+            "cut {cut}: read commands submitted and datagrams sent from the turn whose sample alone stands: {turns:?}"
+        );
+        assert_eq!(
+            complete,
+            whole[cut..].iter().all(|turn| turn.2 == 0),
+            "cut {cut}: the GET completes where the uncut hit sent every datagram ahead of the cut"
+        );
+    }
 }
 
 fn hit_path_allocates_nothing(rules: super::rules::Chain, gets: usize) {

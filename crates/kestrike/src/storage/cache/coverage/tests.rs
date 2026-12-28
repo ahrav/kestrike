@@ -793,6 +793,47 @@ fn a_reread_of_held_entries_keeps_one_table() {
     }
 }
 
+/// A saturated page covers every version of every key on it, so absorbing a read value of that page takes zero table slots, even with the table at its 448-entry limit.
+#[test]
+fn a_page_held_saturated_reserves_nothing_for_its_read_value() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0006);
+    let mut coverage = Coverage::new(MANY, limits);
+    let saturated = CoveragePage {
+        saturated: true,
+        ..CoveragePage::default()
+    };
+    assert!(coverage.absorb(0, &saturated));
+    for n in 0..448u16 {
+        coverage.insert((key_among(&mut rng, MANY, 1 + n % 63), interval(1, 1)));
+    }
+    assert!(
+        coverage.control.len() == 64 && coverage.old.control.is_empty(),
+        "premise: 448 entries fill 64 groups to their limit, with no move in progress"
+    );
+    let (bytes, entries) = (coverage.heap_bytes(), coverage.entries());
+    let read: Vec<Entry> = (0..100)
+        .map(|_| (key_among(&mut rng, MANY, 0), interval(1, 1)))
+        .collect();
+    let page = CoveragePage {
+        entries: encode_entries(&read),
+        ..CoveragePage::default()
+    };
+    assert!(coverage.absorb(0, &page));
+    assert_eq!(
+        coverage.heap_bytes(),
+        bytes,
+        "the saturated page takes none of the value's entries, so the one table stays"
+    );
+    assert_eq!(coverage.entries(), entries);
+    for (key, _) in &read {
+        assert!(coverage.covers(key, CacheVersion(7)));
+    }
+}
+
 /// While the 1,024-group table drains, `old.slots` retains its base address and its capacity drops once, from 8,192 slots to at most 4,096.
 #[test]
 fn a_move_releases_the_draining_slots_where_they_stand() {
