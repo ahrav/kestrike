@@ -39,8 +39,9 @@ pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, less
-KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK, which it ignores: it compares whole, runs
-five phases, attaches the cases' clock and keeps the harness's bounds where KESTRIKE_CELL_SHAPE is unset. It
+KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS, KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_FILLS_IN_FLIGHT, which it
+ignores: it compares whole, runs five phases, attaches the cases' clock, fills at rates.concurrency and keeps
+the harness's bounds where KESTRIKE_CELL_SHAPE is unset. It
 refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as

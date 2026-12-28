@@ -183,6 +183,7 @@ pub(super) fn plan() -> Plan {
         refill_cap_s: 60,
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
+        fills: None,
     }
 }
 
