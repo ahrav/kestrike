@@ -2762,7 +2762,9 @@ two at most, each host in the partition that its agent's last accepted sync
 of the directory gave it (SELF-SUSPICION in
 `crates/kestrike/src/failover/detect/host.rs`). So a lost partition of any
 size recovers by itself where two partitions that can vote survive and no
-further host is down that a shard record still names. Two faults still wait
+further host is down that a shard record still names. That recovery holds
+where a successor can reach the shard's volume and shut the former owner
+out. Two faults still wait
 for a person, since three suspects in two partitions reach the threshold and
 each survivor that watches them suspects itself: a lost partition beside one
 more silent host that a record names, and three hosts lost in three
@@ -2788,10 +2790,11 @@ can move every owner of the partition, also where it has ended before the
 fence completes. For a shard on a device that one host alone reaches the
 record names no standby, so no nomination names it and silence starts no
 replacement. An observer asks at most eight hosts at a time
-(`MAX_PROBERS`), so in a zone of up to twelve hosts one host outside the
-partition that hears the owner holds a takeover off, and in a larger zone
-the DEAD answers of two partitions can end the cycle before a hearer is
-asked.
+(`MAX_PROBERS`), so one host that hears the owner holds a takeover off
+where at most eight hosts stand outside the suspect's partition beside the
+observer: four partitions of three have eight, and twelve hosts in six
+partitions of two have nine. Where more stand there, the DEAD answers of
+two partitions can end the cycle before a hearer is asked.
 
 There is a second price. An observer that has lost a whole partition no
 longer holds its nomination of an owner there that the other hosts have lost
@@ -2805,7 +2808,10 @@ cut, 6 more namings beside 1,420 at four partitions of three, 2 beside 2,550
 at four of four and 10 beside 4,917 at four of five. At sixteen hosts in four
 partitions of four, with one, two or three hosts outside the partition still
 hearing the owner, it is named in 2,854, 1,075 and 113 of 4,000 drawn runs
-against 2,818, 1,014 and 99, with no message lost.
+against 2,818, 1,014 and 99, with no message lost. With two and three
+hearers the owner is named after the change and not before in 61 and 14 of
+4,000 runs, 75 of 8,000 together, which is 6.7 percent more namings (1,188
+against 1,113).
 While hosts read two directory versions that place a host in different
 partitions, a lost partition can read as two partitions at an observer,
 which then suspects itself until every host reads one version.
