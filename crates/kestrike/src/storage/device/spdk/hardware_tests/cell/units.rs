@@ -1049,9 +1049,9 @@ fn unread(error: std::io::Error) -> String {
 }
 
 /// `none_above` refuses an entry above the last start `last` at the name of a record that only an owner of a
-/// start writes: the open, end, tenure, took and ready records, a gated owner's endings record and the pending,
-/// fence, overwrite and readback records of its recording disk. Such an entry is of a tenure that this history
-/// holds no start of.
+/// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, successor,
+/// returned and gated records and the pending, fence, overwrite and readback records of its recording disk. Such
+/// an entry is of a tenure that this history holds no start of.
 ///
 /// # Errors
 ///
@@ -1068,6 +1068,10 @@ pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
         "fence",
         "overwrite",
         "readback",
+        "instant",
+        "successor",
+        "returned",
+        "gated",
     ] {
         let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
