@@ -636,7 +636,7 @@ struct Declarations {
     functions: bool,
     /// The lines of the calls of [`WRAPPER`] whose declarations stand in `items`.
     calls: Vec<usize>,
-    /// The line and the byte range between the brackets of each definition of [`WRAPPER`] that
+    /// The line and the byte range of the bracket group of each definition of [`WRAPPER`] that
     /// `macros` leaves out.
     definitions: Vec<(usize, Range<usize>)>,
     /// The lines of each other place that names [`WRAPPER`], in a reading of the whole source.
@@ -1188,7 +1188,7 @@ struct Modules {
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
     /// The count of the definitions of [`WRAPPER`] that the reading holds, and `None` where the file
-    /// names the macro in neither such a definition nor a call that the reading takes.
+    /// names the macro outside those and the calls that the reading takes.
     defined: Option<usize>,
 }
 
@@ -1482,9 +1482,9 @@ fn wrapped(
 /// returns `Ok(None)`, or where a module name the walk examines contains `/`.
 ///
 /// A call of [`WRAPPER`] counts as the declaration it holds and as no opaque invocation where `mod.rs`
-/// holds the macro's one definition and no later file of the walk defines or otherwise names it. The walk
-/// looks for the name in no other file: a definition in one is [`Scope::stop`]'s to name. A name that
-/// one scope declares both plain and in such a call yields `None`.
+/// holds the macro's one definition, in each file of the walk ahead of the first, `mod.rs` included, that names
+/// the macro in another way. The name in a file off the walk, or in the one it ends in, is [`Scope::stop`]'s to
+/// report. A name that one scope declares both plain and in such a call yields `None`.
 ///
 /// # Errors
 ///

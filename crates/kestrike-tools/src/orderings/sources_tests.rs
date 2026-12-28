@@ -10816,7 +10816,7 @@ fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
         "#[cfg(any(test, feature = \"measure\"))]\ntest_module! { mod probe; }\n",
         "#[cfg(all(test, loom))]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\nmod inner {\n    #[cfg(unix)]\n    test_module! { mod probe; }\n}\n",
-        "#[cfg(test)]\n#[allow(dead_code)]\ntest_module! { mod probe; }\n",
+        "#[cfg(test)]\n#[allow(dead_code)]\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\ntest_module! { #[path = \"probe.rs\"] mod probe; }\n",
         "#[cfg(test)]\ntest_module! { mod probe; mod other; }\n",

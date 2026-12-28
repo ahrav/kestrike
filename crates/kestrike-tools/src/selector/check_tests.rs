@@ -10774,7 +10774,10 @@ fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
         "#[cfg(any(test, feature = \"measure\"))]\ntest_module! { mod probe; }\n",
         "#[cfg(all(test, loom))]\ntest_module! { mod probe; }\n",
         "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
-        "#[cfg(test)]\n#[allow(dead_code)]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, target_arch = \"aarch64\", target_os = \"linux\", not(miri), not(loom)))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, loom, target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
+        "#[cfg(test)]\n#[allow(dead_code)]\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\n/// A line.\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\ntest_module! { #[path = \"probe.rs\"] mod probe; }\n",
@@ -10933,5 +10936,6 @@ fn a_wrap_above_the_unit_test_of_a_tree_is_a_problem() {
         "the unit_test! of crates/kestrike/src/net/mod.rs{}",
         super::BEHIND_TEST
     );
-    assert_eq!(net_library_of(&files).0, [behind]);
+    let kept = vec!["net::probe::".to_owned()];
+    assert_eq!(net_library_of(&files), (vec![behind], kept));
 }

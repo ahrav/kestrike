@@ -2006,8 +2006,8 @@ pub(crate) fn wrapper_call<'a>(
 
 /// `wrapper_definitions` returns, for each `macro_rules!` definition of [`WRAPPER`] at any depth of
 /// `text`, the byte offset of its name and whether it is the one form: an item of the file's top level
-/// under `#[cfg(test)]` alone, with the rules [`WRAPPER_RULES`]. A second definition can shadow the
-/// first at a call, so a caller takes a call for a declaration only where the sources hold one.
+/// under `#[cfg(test)]` alone, in a file with no [`inner_gate`], with the rules [`WRAPPER_RULES`]. A second
+/// definition can shadow the first at a call, so a caller takes a call only where the sources hold one.
 pub(crate) fn wrapper_definitions(tokens: &Tokens, text: &str) -> Vec<(usize, bool)> {
     if !text.contains(WRAPPER) {
         return Vec::new();
