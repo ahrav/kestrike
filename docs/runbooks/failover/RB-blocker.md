@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 231 |
+| Revision | 233 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -478,21 +478,27 @@ with the agent, which keeps it in memory.
 
 Alarm `hold-no-holder` (slug `RB-hold-no-holder`). NO-HOLDER-HOLD: Report #1, or Report #2 of the self preempt,
 showed nobody holding the reservation beside registrants the restart admits: recorded pairs and registrations
-under ended keys. The restart issues no Register or Acquire, so every rerun refuses again, and a designated
-host's takeover refuses `Holder(Unresolved)`. The host exit parks the
-process (`Exit::Refused`, `host/recover.rs`).
+under ended keys. The restart issues no Register or Acquire, and a designated
+host's takeover refuses `Holder(Unresolved)`. Behind the refusal the same start tries to finish an interrupted first
+acquisition ([what the start tries by itself](#what-the-start-tries-by-itself)). Where a term of that attempt refuses
+on what it read, the host exit parks the
+process (`Exit::Refused`, `host/recover.rs`), and every rerun ends the same way while its reads return the same.
 
 The park publishes a parked status as it begins and again ahead of each status period (`parked` in
 `host/incarnation.rs`; `unheld_status` in `host/recover.rs` builds the status). A report of the host seals one
 entry of the shard from that status only while the agent's last receipt of it is at most `STALE_US` (3 s) old:
 `entries.phase` `parked`, `entries.ended` `refused`, `entries.role` `owner`, a null tenure, a null serving state,
 `entries.flip` false, and a recovery part of kind `restart` that reads outcome `refused`, check `unheld` and next
-`hold`. That receipt is a necessary condition of the entry. Two more causes leave the entry out of a report: a
+`hold`. Its `attempts` count reads one more than the restart's alone, since the refused attempt behind the restart
+counts too. That receipt is a necessary condition of the entry. Two more causes leave the entry out of a report: a
 later status of the volume, as a successor incarnation's `Starting` status, replaces the parked status at the
 agent, and a report holds at most 128 entries (`MAX_ENTRIES` in `failover/report.rs`; `Agent::seal` in
-`host/agent.rs`). `hold-no-holder` pages on the first report that carries that entry. The page shows that a
-restart of this host read nobody holding the reservation and parked with no device, and that the agent received
-the park's status at most 3 s before the report. It names no holder to wait for and requests nothing: no flip,
+`host/agent.rs`). `hold-no-holder` pages on the first report that carries that entry. It pages as well on the entry of
+a start that ends for a rerun, and then no park stands. Read `entries.phase` and `entries.ended` ahead of steps U1 and
+U2: `parked` with `refused` is the park, and `starting` with `rerun` is a start that the next one follows by itself
+([what the start tries by itself](#what-the-start-tries-by-itself)), on which neither step is due. On a park the page
+shows that a restart of this host read nobody holding the reservation and parked with no device, and that the agent
+received the park's status at most 3 s before the report. It names no holder to wait for and requests nothing: no flip,
 no takeover and no replacement follows from it. The page fires under another shard's name too: where the volume
 record names another shard while the shard record still names this host owner of the active volume, the park of
 a restart that refused `unheld` publishes the same status, with its entry, and that status ages as above. Read
@@ -518,7 +524,7 @@ ends another way, read that host's exit and the shard record. Read the shard rec
 
 The entry carries a null tenure, so it joins no shard of the zone and adds no class and no blocker to the shard's
 row: the row keeps the state its record gives, and reads class `silent` where that state fixes no other class and
-the owner's host is not read lost (step 1). No code ends the hold. The park ends on a stop request, on a role read
+the owner's host is not read lost (step 1). No code ends a hold that parked. The park ends on a stop request, on a role read
 that returns a standby, an unnamed or the fresh role, on a role read that fails on a withdrawn store client, or on
 a role read that unwinds; a read of the restart role or of a retired role keeps it (`wait` and `wait_with` in
 `host/serve.rs`). The process's next start refuses again while its Report reads the same. The volume stays active
@@ -529,32 +535,57 @@ On the kernel's driver a controller reset, a reboot, and a stop and start of the
 in this state; on the cache's own driver the detach of the volume's last attachment was, while a hard reboot of the
 guest, a kill and new start of the owner's process, a detach beside another attached host and, in four runs on one
 volume, a stop and start of the instance left the holder's row standing
-([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The service has no exit from this state,
-by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](../../DECISIONS.md#recovery)).
-The first acquisition's window produces the park too, with no device event: a process stopped between its bump and
-its Acquire leaves the shard record at `E = 1` and nobody holding, so the host's next start runs the restart, which
-refuses `unheld` and parks, and the service has no exit from that park either, by the same decision, as from the
-others. A process that ends while it settles a lost reply of its first bump writes no marker and no retirement
-request. Where the records then name this host owner at `E = 1` and nobody holds, its next start parks here too; where
-another incarnation of this host made that bump and holds the reservation, that start does not read `unheld`. A stop
-request alone ends no process there: the settlement reads none, so a start that is asked to stop inside it can still
-get its bump acknowledged, take the reservation and activate before it reads the request.
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). A shard that served has no exit from this
+state in the service, by decision
+([the entry of 2026-12-25 on a restart that finds nobody holding](../../DECISIONS.md#recovery)).
 
-A first acquisition leaves this hold too. A fresh acquisition whose process ends between its acknowledged bump
-and its Acquire leaves the shard record naming the host owner at `E = 1` with nobody holding, its own pair
-registered or not, and each later start's restart refuses `unheld` and parks as above (the crash cases of
-`failover/fresh_tests.rs`). The host of a spare that a flip made active has the same window. `E = 1` there shows that a
-bump committed and not whose: this start's, or that of another incarnation of the host.
+### What the start tries by itself
 
-The code holds a sequence that would finish such a first acquisition by itself (`Fresh::resume`), and no build that
-runs on a host calls it, so take no wait for it as a step. What is known of it comes from cases over stand-ins: a
-store in memory, a reservation table in memory and a simulated disk. No case read a real table or a real volume, and
-none shows what a volume does with a write that it accepted from an owner that ended.
-In a build that calls it, a start whose resume gets no answer from a read of its admission, of the attachment
-listing, of a store record or of page 0, ends for a rerun, and `hold-no-holder` pages again at each such end, as the
-case's five starts did behind backoffs of 1, 2, 4, 8 and 8 status periods, so read repeated pages of one shard as one
-state; the entry of that end reads `entries.phase` `starting` and `entries.ended` `rerun`, where a park's reads
-`parked` and `refused`.
+A first acquisition can end between its bump and its Acquire with no device event. The shard record then names the
+host owner at `E = 1` with nobody holding, its own pair registered or not. The host of a spare that a flip made active
+has the same window, and so has a process that ends while it settles a lost reply of its first bump. A stop request
+alone ends no process there: the settlement reads none, so a start that is asked to stop inside it can still get its
+bump acknowledged, take the reservation and activate before it reads the request. `E = 1` with nobody holding shows
+that a bump committed and not whose: this start's, or that of another incarnation of the host.
+
+The host's next start finishes such an acquisition in the same run (`Fresh::resume` in `failover/fresh_resume.rs`):
+it bumps `E` once more, registers, acquires and opens the volume cold. It does so only where the shard record names no
+checkpoint and no suffix, page 0 of the shard's coverage holds no fence of the record's generation, the volume record
+and the attachment listing name this host's one attachment and nothing else, and no refusal marker stands on the host.
+No step of this section is due for it: the owner's entry reads kind `fresh`, and then `serving`.
+
+Ahead of its bump the attempt makes its admission's reads: the two store records, the attachment listing, the host-local
+record, page 0 and a Report of its own. Where one of these reads gets no answer, or that Report shows a holder, the start
+ends for a rerun with no bump by the attempt; the restart ahead of it may have made its own. `hold-no-holder` pages again
+at each such end, as a case's five starts did behind backoffs of 1, 2, 4, 8 and 8 status periods. Read repeated pages of
+one shard as one state. The entry of that end reads `entries.phase` `starting` and `entries.ended` `rerun`, where a
+park's reads `parked` and `refused`. A read that fails behind the attempt's bump ends another way: its entry reads kind
+`fresh`, and [the section on a fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) takes it.
+
+What is known of the attempt comes from cases over stand-ins: a store in memory, a reservation table in memory and a
+simulated disk. No case read a real table or a real volume, and none shows what a volume does with a write that it
+accepted from an owner that ended.
+
+### The state that waits for a person
+
+A park behind a term that refused waits for a person. One such state can come with no tenure that served and with no
+event at the device: page 0 is fenced at the record's generation, the record names no checkpoint, nobody holds, and no
+start has a tenure. No code ends it. A person reads it so:
+
+- the entry reads check `unheld` in phase `parked`, which says that nobody held at the start's Report;
+- `kestrike-record 'shard#<shard>'` prints `checkpoint: none` and an `owner:` line with this host;
+- `kestrike-record 'page#<shard>#<page>'` with 0 for the page prints a `fence:` line whose number, divided by
+  4,294,967,296, gives the record's `generation:` as its whole part and an even remainder of 2 or more.
+
+Four roads lead there: a start whose closing write was refused or got no reply, and whose registration then went; a
+start that ended between its first page fence and its closing write, and whose registration then went; a start that
+fenced page 0 and lost its closing write to a later start's bump, where that later start ended ahead of its Acquire;
+and a closing write that landed with its reply lost, behind which the later start's bump failed as well. On a fifth
+way a tenure stood: a start won its closing write with its registration gone, and its poll withdrew it. A shard that
+served, whose record names no checkpoint yet or no longer, reads the same once its registration goes. The reads do not
+tell these apart, and none of them shows that the volume is lost. Take step U1, then step U2.
+
+### What parts two owner processes of one host
 
 Three things stand between an earlier owner process of a host and the host's next start. One process holds the VFIO
 group of the device's function while it lives, stopped or not, and another process's open of that group is refused
@@ -567,7 +598,8 @@ code alone.
 
 - **Effect:** READ-ONLY
 - **Precondition:** `entries.recovery.check` reads `unheld` (a parked restart, whose entry reads
-  `entries.phase` `parked` with a null tenure; a report carries that entry only while the agent's last receipt
+  `entries.phase` `parked` and `entries.ended` `refused` with a null tenure, where `starting` with `rerun` is no park
+  and does not meet this step; a report carries that entry only while the agent's last receipt
   of the park's status is at most 3 s old, and this step's Deviation names the two further causes that leave it
   out), or the owner entry reads
   `entries.withdrawal` `unheld` with `entries.flip` false (a tenure that withdrew while serving: no recovery check
@@ -579,7 +611,9 @@ code alone.
   parked restart, read that volume's record first: `kestrike-record 'volume#<volume id>'`
   ([reading a store record](README.md#reading-a-store-record)) prints the shard it names in its `shard:` line.
   The page fires where that line names another shard than the entry's too.
-- **Action:** read `entries.registrants` and `entries.own_records` of the entry; read the reservation's
+- **Action:** for the parked restart, read the shard record and page 0 as
+  [the state that waits for a person](#the-state-that-waits-for-a-person) lists them, and keep both as printed. Read
+  `entries.registrants` and `entries.own_records` of the entry; read the reservation's
   registrants on the device: `TBD - BLOCKS EXECUTION` (no production command reads a device's reservation). That
   read is a Reservation Report and no other reservation command: a Register from another host leaves a
   registrant that the volume record does not list, and a serving owner whose poll reads one under a key that no

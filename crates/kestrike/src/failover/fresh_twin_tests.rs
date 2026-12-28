@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::*;
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::fresh::resume::{Hold, Resuming};
+use crate::failover::fresh::resume::Hold;
 use crate::failover::records::Namespace;
 use crate::storage::store::{Item, Outcome, Store, Unavailable, Write};
 
@@ -628,7 +628,6 @@ fn a_paused_first_start_that_wakes_at_any_act_of_the_resume_leaves_one_owner() {
 
 #[test]
 fn a_paused_first_start_whose_bump_landed_behind_a_lost_reply_leaves_the_shard_to_the_resume() {
-    let _switch = Resuming::set();
     for locks in [false, true] {
         let lost = Paused {
             locks,
