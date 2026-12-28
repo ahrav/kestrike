@@ -9,7 +9,7 @@ use crate::quint_family_cli::member;
 use crate::quint_starting_cli::{SILENT, declared, listing, run};
 
 #[rustfmt::skip]
-const CASES: [(&str, &str); 79] = [
+const CASES: [(&str, &str); 80] = [
     ("displaced-typecheck", "ok"),
     ("displaced-slot-across", "ok safety"),
     ("displaced-slot-across-no-end", "ok checksHold"),
@@ -36,6 +36,7 @@ const CASES: [(&str, &str); 79] = [
     ("displaced-reach-slot-within", "violation unreached"),
     ("displaced-reach-queued-block-behind-a-bad-end", "violation unreached"),
     ("displaced-reach-bound-and-roll", "violation unreached"),
+    ("displaced-reach-stop-ahead-of-the-own-suffix", "violation unreached"),
     ("displaced-reach-late-return", "violation unreached"),
     ("displaced-reach-late-return-misses", "violation unreached"),
     ("displaced-reach-payload-refused-hit", "violation unreached"),

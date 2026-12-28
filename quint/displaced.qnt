@@ -27,6 +27,7 @@
 /// A road to a start, and the switch that lets it end the earlier writes:
 /// - "restart", on the same host: DISABLE, the controller's disable in the connect, ends every write of that host.
 ///   END_SELF, the preempt of the own key, stands beside it as a switch alone. A measured shared volume broke it.
+///   The connect of a start on another road ends the older writes of its own host as well.
 /// - "takeover", on the other host: DETACH, the holder's detach with its two settled listings, ends every write of the
 ///   displaced host. END_FOREIGN, the preempt of the holder's key, ends them as well.
 /// - "attached", on the other host while the displaced one stays attached, as behind a planned transfer or where a
@@ -111,9 +112,9 @@ module displaced {
   type Load = { kept: bool, whole: bool, atTail: bool, own: bool, shut: bool, returned: bool }
   /// - `images` holds the entry set behind the last durable block and behind each later one, and `owed` those that the
   ///   next load may give.
-  /// - `omitted` holds the PUTs whose entries the tenure's load left out, by their numbers. They are `barred` from every
-  ///   later load once the tenure's own suffix or a publication of it stands in the record. Those that the load lost
-  ///   with a damaged unit of the named checkpoint are `lostRows`, which a publication alone bars.
+  /// - `omitted` holds the PUTs whose entries the tenure's load left out, by their numbers. They are `barred` from
+  ///   every later load once the tenure's own suffix or a publication of it stands in the record. Those that the load
+  ///   lost with a damaged unit of the named checkpoint are `lostRows`, which a publication alone bars.
   /// - `last` names the last write that an owner sent to each metadata place, `doubt` counts the commands of the
   ///   running tenure on it that lack a posted success, and `seenCut` is the cut of the last publication that the owner
   ///   saw settle. `gated` and `same` judge the last send by them.
@@ -563,9 +564,10 @@ module displaced {
   val writesEnd = PlaceHasNoEarlierWrite and HistoryStands and NamedSlotStands and PayloadStands
     and LoadKeepsRecords and LoadIsWhole
 
-  /// Each block, slot and payload unit is taken again behind the gates that the book reads: no command of the tenure on
-  /// the place lacks its posted success, and the old block lies below a cut that the owner saw settle, the slot is not
-  /// the named one, and no entry set that a load may give has an entry on the payload unit.
+  /// Each block, slot and payload unit is taken again behind the gates that the book reads. For a block and a slot, no
+  /// command of the tenure on the place lacks its posted success. The old block lies below a cut that the owner saw
+  /// settle, and the slot is not the named one. A payload unit is taken where no entry set of the tenure from its last
+  /// durable block on has an entry on it.
   val SecondUseIsGated = book.gated
   /// A block that goes out again holds the bytes of each attempt of it that can still land.
   val ResendHoldsTheSameBytes = book.same

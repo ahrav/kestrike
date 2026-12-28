@@ -2341,7 +2341,7 @@ when the step's test selection or the nightly pin changes.
   distinct states, `suffix-closed-safety` 625 for 35,525,540,
   `suffix-attempt-safety` 276 for 8,587,070 and the two searches behind a
   lost tenure 266 and 226,
-  the 79 cases of the family `displaced`, which took 827 case-seconds at eight
+  the 80 cases of the family `displaced`, which took 834 case-seconds at eight
   workers one case at a time on eight CPUs of that host under the same
   versions, `displaced-damaged-slot-no-end` 67 seconds for 2,147,563 distinct
   states and `displaced-cleared-no-end` 65 for 1,844,499,

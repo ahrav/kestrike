@@ -112,7 +112,8 @@ const SEARCHES: &[(&str, &str, &[Pairs])] = &[
     ("restart-by-end-self", "safety", &[ONE_ROAD, NO_TAKEOVER_END, NO_DISABLE,
         &[("END_SELF", "true"), ("ROADS", r#"Set("restart")"#)]]),
     ("takeover-by-detach", "safety", &[ONE_ROAD, NO_END_FOREIGN, &[("ROADS", r#"Set("restart", "takeover")"#)]]),
-    ("attached-by-end-foreign", "safety", &[ONE_ROAD, &[("DETACH", "false"), ("ROADS", r#"Set("restart", "attached")"#)]]),
+    ("attached-by-end-foreign", "safety", &[ONE_ROAD,
+        &[("DETACH", "false"), ("ROADS", r#"Set("restart", "attached")"#)]]),
 ];
 
 const TAKEOVER: &str = r#"starts("takeover")"#;
@@ -163,6 +164,8 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
      &[FILL_1, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1, DURABLE, PASS_2,
        &["all { not(roomFor(log.top)), disk.out == Set(), ends }", RESTART], OPENED, FILL_1_KEY_2, DURABLE],
      "owner.session == 2 and log.durable == J + 1 and log.turns"),
+    ("stop-ahead-of-the-own-suffix", &[TWO_WRITES], &[FILL_1, DURABLE, TAKEN_OVER, &["raises"], RESTARTED],
+     "store.chain.length() == 1 and store.chain[0].certified == 1 and book.load.kept and work.live != Set()"),
     ("late-return", &[LATE_RETURN, NOTHING_ENDS], &[FILL_1, TAKEN_OVER, BLOCK_LANDS, RESTARTED],
      "book.load.returned and work.live.forall(e => answer(e) == e.bytes)"),
     ("late-return-misses", &[LATE_RETURN, NOTHING_ENDS],
@@ -181,7 +184,8 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
        DURABLE],
      "owner.session == 5 and owner.start == 0 and log.durable == 1"),
     ("hole-ahead-of-a-whole-block", &[FOUR_BLOCKS, NOTHING_ENDS],
-     &[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, REMOVED_2, DURABLE, BLOCK_LANDS, RESTARTED],
+     &[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, REMOVED_2, DURABLE, BLOCK_LANDS,
+       RESTARTED],
      r#"owner.phase == "held" and NamedSlotStands"#),
     ("hole-at-the-tail", &[FOUR_BLOCKS, NOTHING_ENDS],
      &[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, BLOCK_LANDS, RESTARTED],
@@ -331,7 +335,8 @@ const MUTANTS: &[(&str, &str, Pairs, &[Recipe], forms::Mutation)] = &[
     ("own-suffix-ahead-of-the-raised-end", RECORDS, &[], &[&[FILL_1, DURABLE, TAKEN_OVER, OPENED, RESTARTED]],
      ("store.named != NO_CHECKPOINT, endStands, log.top", "store.named != NO_CHECKPOINT, log.top")),
     ("whole-block-behind-a-hole-unread", "LossIsTold", LANDS_LATER,
-     &[&[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, REMOVED_2, DURABLE, BLOCK_LANDS, RESTARTED]],
+     &[&[FILL_1, UNSEEN, DURABLE, FILL_2, DURABLE, PASS_2, REMOVED_1, DURABLE, REMOVED_2, DURABLE, BLOCK_LANDS,
+         RESTARTED]],
      ("\n      or firstHole(k).to(until(k) - 1).exists(l => good(k, l))", "")),
     ("certified-end-unread", "LossIsTold", NOTHING_ENDS,
      &[&[FILL_1, PASS_2, TAKEN_OVER, OPENED, FILL_2, DURABLE, REMOVED_1, DURABLE, CERTIFIED, BLOCK_LANDS, RESTARTED]],

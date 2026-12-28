@@ -12968,9 +12968,9 @@ the place ended in a success that the device posted.
   that was sealed ahead of the bad end still goes out, over a unit whose
   earlier write ended well. The tenure ends at its bound by its roll.
 - **The resend.** A block whose own write ended in a posted error goes out
-  again at its LSN with the same bytes, `RETRIES` times at most. No later block
-  goes out ahead of its posted success, and that success does not clear the bad
-  end. Behind an end that the driver made up, a deadline or an abort among
+  again at its LSN with the same bytes, `RETRIES` times at most. A block is one
+  command here, so its end is the end of the whole attempt. No later block goes
+  out ahead of its posted success, and that success does not clear the bad end. Behind an end that the driver made up, a deadline or an abort among
   them, the device can still take bytes from the command's buffer. The model
   lets such an attempt land torn and sends nothing again. A reservation
   conflict ends the tenure. A slot unit goes out once.
@@ -13002,7 +13002,8 @@ Each road to a start has an end of its own, and each end is a switch:
 
 A wait for the posted end of every open write can take the place of
 `END_FOREIGN` in a planned transfer. The model names that step and leaves it
-out.
+out. On each road the start's own connect ends the older writes of the starting
+host, under `DISABLE` as well.
 
 `END_SELF`, the preempt of the own key at a restart, is a switch alone: on a
 shared volume with one attached host, writes ended with a success behind that
@@ -13111,13 +13112,13 @@ publication's among them.
 | `two-writes`, `two-writes-no-end` | 3, 2, 1, 2 | A stop between the two writes of an open, a pass that offers a cut below an inherited end, an INVALIDATE, one bad end and one resend. |
 | `damaged-slot-no-end` | 3, 2, 2, 3 | A checkpoint with an entry on each unit. Restarts alone. |
 | `cleared-no-end` | 5, 1, 1, 4 | Two held starts, a clear that the store refuses or takes, and a session behind it. Restarts alone. |
-| `restart-by-disable`, `takeover-by-detach`, `attached-by-end-foreign` | 2, 3, 1, 2 | `safety` with the end of that road alone, beside `DISABLE` for the restarts. One bad end and one resend. |
+| `restart-by-disable`, `takeover-by-detach`, `attached-by-end-foreign` | 2, 3, 1, 2 | `safety` with the end of that road alone, beside `DISABLE` for the starting host's own writes. One bad end and one resend. |
 | `restart-by-end-self` | 2, 3, 1, 2 | `safety` would hold with `END_SELF` in the place of `DISABLE`. |
 
 Each `reach-` case is a run inside the bounds of a root: `turned`,
 `slot-across`, `slot-across-late-unit`, `slot-within`,
-`queued-block-behind-a-bad-end`, `bound-and-roll`, `late-return`,
-`late-return-misses`, `payload-refused-hit`, `damaged-unit-left-out`,
+`queued-block-behind-a-bad-end`, `bound-and-roll`,
+`stop-ahead-of-the-own-suffix`, `late-return`, `late-return-misses`, `payload-refused-hit`, `damaged-unit-left-out`,
 `clear-refused-then-taken`, `hole-ahead-of-a-whole-block` and
 `hole-at-the-tail`. In `bound-and-roll` a tenure meets a bad end, reaches the
 bound of its first region and rolls, and the next one takes unit 0 again.
@@ -13184,11 +13185,13 @@ unit or payload fails its check as a stale one does. The serving window's time,
 damage by a fault, the wait of a planned transfer, a third host and an entry's
 expiry are absent. No case says that an assumption of the roads' table is true.
 
-Two larger instances were searched outside the cases, each to its end:
+Three larger instances were searched outside the cases, each to its end:
 
 - `safety` over three tenures, three blocks, two PUTs and two stages, with an
   INVALIDATE, one bad end, one resend and a cut offered below an inherited end:
   3,530,057 states.
+- `safety` over three tenures, two blocks, two PUTs and three stages, with one bad
+  end, one resend and one unseen attempt: 42,772,583 states.
 - `checksHold` with no end over four tenures of restarts, two blocks, two PUTs
   and three stages, with one unseen attempt: 85,975,177 states. It holds a
   history that no root here has: a named slot's unit is damaged at one load and
