@@ -5770,8 +5770,8 @@ fn the_restart_read_costs_one_read_a_due_volume_and_one_omitted_shard_s_records_
         let read: Vec<Key> = match history {
             "recorded" | "unanswered" => [&[Key::Volume(first)], &records[..]].concat(),
             "paired" => {
-                let other = [Key::Volume(paired.unwrap())];
-                [&other, &records[..], &[Key::Volume(first)]].concat()
+                let due = [Key::Volume(paired.unwrap()), Key::Volume(first)];
+                [&due, &records[..]].concat()
             }
             "detached" | "listed" | "undecodable" => vec![Key::Volume(first)],
             other => panic!("{other}: no such row"),
@@ -6181,7 +6181,7 @@ fn a_volume_an_unanswered_survey_leaves_unread_is_read_when_its_row_states_no_la
 }
 
 #[test]
-fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at_the_next_survey() {
+fn a_receipt_written_behind_a_pass_s_read_of_its_due_volumes_starts_its_debt_at_that_survey() {
     let OneSlot {
         mut cell,
         owner,
@@ -6204,14 +6204,14 @@ fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at
         let mut other = Reconciler::new(reconciler_client(&store));
         other.record_attach(first, owner, era).unwrap();
     });
-    cell.faults.borrow_mut().before = Some((Key::Volume(first), raced));
+    cell.faults.borrow_mut().before = Some((Key::Shard(shard(1)), raced));
     cell.fixture.headroom.attachments = gauge(62);
     let (_, reads) = survey_reads(&mut cell);
     let of_shard_1 = reads.iter().filter(|key| **key == Key::Shard(shard(1)));
     assert_eq!(of_shard_1.count(), 1, "{reads:?}");
     let at = |key: Key| reads.iter().position(|read| *read == key).unwrap();
     assert!(
-        at(Key::Shard(shard(1))) < at(Key::Volume(first)),
+        at(Key::Volume(first)) < at(Key::Shard(shard(1))),
         "{reads:?}"
     );
     assert_eq!(attachers(&cell, first), [owner]);
@@ -6220,7 +6220,12 @@ fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at
         let debts = cell.zone.survey.debts.by_host(cell.now_us, max_us);
         debts.into_iter().collect::<Vec<_>>()
     };
-    assert_eq!(charged(&cell), [(owner, 0); 0]);
+    assert_eq!(
+        charged(&cell),
+        [(owner, 1)],
+        "the omitted shard's records, read behind the write, name the volume: a pass that judges the volume by \
+         its own read of the record, made ahead of the write, starts no debt"
+    );
     cell.now_us += TICK;
     let (_, reads) = survey_reads(&mut cell);
     assert!(reads.contains(&Key::Shard(shard(1))), "{reads:?}");

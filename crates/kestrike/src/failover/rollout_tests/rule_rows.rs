@@ -230,6 +230,16 @@ const SHORT: Grade = Grade::Inconclusive;
 const REFUSED: Grade = Grade::Unhealthy(Reason::RestartRefused);
 const DAMAGED: Grade = Grade::Unhealthy(Reason::LoadDamage);
 
+/// Host 3 publishes the standby entry of shard 1 with the supplied `role` in place of the generated entry.
+fn standby_in_role(world: &mut World, role: RecordedRole) {
+    world.unlisted.push(shard(1));
+    let entry = VolumeEntry {
+        role: Some(role),
+        ..standby_entry(&world.records[&shard(1)])
+    };
+    world.departed.push((host(3), entry));
+}
+
 fn grade_rows() -> Vec<(&'static str, Arrange, Grade)> {
     vec![
         ("the completed restart", |_, _| {}, FULL),
@@ -343,6 +353,25 @@ fn standby_rows() -> Vec<(&'static str, Arrange, Grade)> {
             |world, _| {
                 world.states.insert(shard(1), (enrolling(3), None));
             },
+            SHORT,
+        ),
+        (
+            "the shard reads its standby unknown",
+            |world, _| {
+                world
+                    .states
+                    .insert(shard(1), (ShardState::StandbyUnknown, None));
+            },
+            SHORT,
+        ),
+        (
+            "the standby's entry republished in the standby role",
+            |world, _| standby_in_role(world, RecordedRole::Standby),
+            FULL,
+        ),
+        (
+            "the standby's entry reads the role unrecorded",
+            |world, _| standby_in_role(world, RecordedRole::Unrecorded),
             SHORT,
         ),
         (

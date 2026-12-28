@@ -1882,3 +1882,28 @@ fn the_owner_s_drops_under_version_give_the_frames_row() {
         controls::frames_other_version()
     );
 }
+
+#[test]
+fn the_volume_s_command_errors_give_the_two_failed_rows_and_stand_at_254() {
+    use crate::failover::report::command_errors;
+    let counted = |errors: [u64; 2]| errors.map(command_errors);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed());
+    assert_eq!(rows, controls::write_failed());
+    let most = [253, 254, 255, 256, u64::MAX].map(command_errors);
+    assert_eq!(most, [253, 254, 254, 254, 254]);
+}
+
+#[test]
+fn the_cell_s_count_of_frames_of_another_link_version_gives_the_statuses_row() {
+    let cell = crate::host::link::StatusCell::default();
+    let counted = |frames: u64| {
+        (0..frames).for_each(|_| cell.count_other_version());
+        cell.take_other_version()
+    };
+    let first = counted(3);
+    assert_eq!(
+        twin([first, first + counted(1)], [first, first + counted(0)]),
+        controls::statuses_other_version()
+    );
+}

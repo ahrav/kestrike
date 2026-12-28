@@ -2292,7 +2292,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 62] = [
+const UNJUDGED: [&str; 65] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -2301,6 +2301,8 @@ const UNJUDGED: [&str; 62] = [
     "load-refused-clock",
     "retention-damage",
     "read-defect",
+    "read-failed",
+    "write-failed",
     "owner-report-stale",
     "chain-at-cap",
     "handoff-due",
@@ -2353,6 +2355,7 @@ const UNJUDGED: [&str; 62] = [
     "unit-disputed",
     "block-disputed",
     "frames-other-version",
+    "statuses-other-version",
     "first-format-held",
     "record-uncompletable",
 ];
