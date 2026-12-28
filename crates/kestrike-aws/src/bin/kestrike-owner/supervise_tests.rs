@@ -25,7 +25,8 @@ use kestrike::host::link::Incarnation;
 
 use crate::lab_tests::{lab_host, locking};
 use crate::run::tests::{
-    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, removed, swapped, words,
+    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child, removed,
+    swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own, status};
@@ -572,6 +573,7 @@ fn a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_s
 /// error, which takes them without a wait, so the supervision ends with the status of a stop that was
 /// carried out, and the pipe, read behind the word's return, holds both lines behind its fill.
 fn unread() {
+    one_case_child();
     kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let (files, state, config) = lab_host("supervise-unread", None);
     let config = config.to_str().expect("a path of text");

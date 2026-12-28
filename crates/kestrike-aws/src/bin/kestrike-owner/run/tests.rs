@@ -1969,8 +1969,13 @@ const UNANSWERED_CASE: &str = "run::tests::a_command_line_that_opens_with_no_lab
 /// environment, would enter that case's body among the others, which would then write to the replaced
 /// stream or meet the limit. The check reads the marker and the form of the process's arguments
 /// (`child::marked`), and not who started the process.
+///
+/// A child body whose first change of the process is none of those helpers calls this at its entry: `piped`
+/// and `unread` set the write signals' actions, `panicking` sets the process's panic hook, and `termed` and
+/// `guarded_stop` install the stop guard, each ahead of any helper's check or with none. Such a process is
+/// then refused with nothing of it changed.
 #[track_caller]
-fn one_case_child() {
+pub(crate) fn one_case_child() {
     assert!(
         child::marked(),
         "this helper changes the whole process and runs in a one-case child alone"
@@ -2051,6 +2056,7 @@ pub(crate) fn heard(mut said: io::PipeReader) -> String {
 /// none written. The binary's entry sets the write signals ignored ahead of the word; this child sets them
 /// as that entry does.
 fn piped() {
+    one_case_child();
     let (unread, writer) = io::pipe().expect("a pipe");
     filled(&writer);
     let (said, saying) = io::pipe().expect("a pipe");
@@ -2416,6 +2422,7 @@ fn a_panic_s_place_and_message_are_kept_as_one_line() {
 /// holds it between its cause and its last words. The kept process is a thread of the child that `hold`
 /// parks for good; the child reads its line from a pipe that stands as standard error for that write.
 fn panicking() {
+    one_case_child();
     quiet_panics();
     let contained = std::panic::catch_unwind(|| panic!("the owner's poll failed"));
     assert!(contained.is_err(), "the panic is contained");
@@ -2479,6 +2486,7 @@ impl Write for Raising {
 /// A run of a lab host in a child whose stop request is raised by the write of the run's last line, inside
 /// the run's end: the run returns its status, 1 at the assignment's read, and the line stands written.
 fn termed() {
+    one_case_child();
     let _locks = locking();
     let (files, state, config) = keyed_host("run-term");
     let (host, mut direct) = (Host::system(), Vec::new());
