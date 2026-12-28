@@ -1362,8 +1362,8 @@ mod authority_tests {
             );
             assert_eq!(
                 (sender.report.sent, readings.get() - taken),
-                (before + 1, 2),
-                "the round read the window ahead of its staging and again ahead of its call, and sent nothing"
+                (before + 1, 1),
+                "the round staged on the latest deadline sample, read the window ahead of its call, and sent nothing"
             );
             assert_eq!(
                 sender.round::<SMALL_ROUND>(&mut std::iter::once(frame)),
@@ -3989,7 +3989,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(Status::OwnerUnavailable);
         }
         self.volume
-            .admit_authority(
+            .admit_authority_at_sample(
                 crate::failover::serving::Operation::Get,
                 self.volume.serving_token(),
             )
@@ -6331,6 +6331,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
             reason: crate::storage::RefusalReason::QueueFull,
             ..
         })) => return (Status::OwnerUnavailable, true),
+        ReadRefusal::Submit(Refusal::Closed) => Status::OwnerUnavailable,
         ReadRefusal::Submit(_) => Status::DeviceError,
         ReadRefusal::Layout => Status::IntegrityError,
         ReadRefusal::Closed => Status::Closed,
@@ -6485,7 +6486,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             lineage: token.map_or(0, |t| t.lineage),
         };
         // The initial admission and loss checks govern staging. If admission fails, the round pulls the frames one round holds, settles none and ends the batch before staging.
-        let Ok(admitted) = volume.admit_authority(reply, *token) else {
+        let Ok(admitted) = volume.admit_authority_at_sample(reply, *token) else {
             *denied = Some(0);
             return (frames.take(N.min(headers.len())).count(), true);
         };
