@@ -2260,6 +2260,10 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the five suffix cases of the close of admission and the six join cases of
+  `suffixPreserve`, which took 279 and 162 case-seconds at eight workers one
+  case at a time on that host under the same versions, `suffix-closed-safety`
+  257 seconds for 18,971,868 distinct states,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,

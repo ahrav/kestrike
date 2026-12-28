@@ -188,6 +188,37 @@ const PROJECTIONS: &[Row] = &[
             ),
         ],
     },
+    Row {
+        name: "suffix-preserve",
+        module: "suffixPreserve",
+        sources: ["suffix.qnt", "preserve.qnt"],
+        reductions: &[],
+        prefix: &[],
+        step: "step",
+        bound: "18",
+        witnesses: &[
+            "witnessStaleLandingOnReusedUnit",
+            "witnessStaleLandingRecovered",
+            "witnessKeptContractReuse",
+        ],
+        mutants: &[
+            (
+                "return-under-an-outstanding-command",
+                "StaleAttemptServesNoHit",
+                "witnessKeptContractReuse",
+                &[(
+                    "val outstanding = P::st.att.exists(a => a.unit == own(u))",
+                    "val outstanding = false",
+                )],
+            ),
+            (
+                "read-asks-no-identity-and-no-checksum",
+                "StaleAttemptServesNoHit",
+                "witnessStaleLandingOnReusedUnit",
+                &[("val asks = relands", "val asks = false")],
+            ),
+        ],
+    },
 ];
 
 fn projection(row: &Row) -> Projection {
@@ -288,17 +319,23 @@ fn texts(
 ) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let joins = read("joins.qnt")?;
+    let source = |name: &str| {
+        read(name).map(|mut text| {
+            text.truncate(forms::opening_end(text.as_bytes()));
+            text
+        })
+    };
     if f.command == Command::Typecheck {
         let mut texts = vec![("joins.qnt".into(), joins)];
         for name in sources(rows) {
-            texts.push((name.into(), read(name)?));
+            texts.push((name.into(), source(name)?));
         }
         return Ok(texts);
     }
     let row = row_of(case, rows)?;
     let mut texts = Vec::new();
     for name in row.sources {
-        texts.push((name.to_owned(), read(name)?));
+        texts.push((name.to_owned(), source(name)?));
     }
     for &(file, old, new) in row.reductions {
         let Some((_, text)) = texts.iter_mut().find(|(name, _)| name == file) else {

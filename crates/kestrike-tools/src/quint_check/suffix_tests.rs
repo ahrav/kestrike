@@ -52,6 +52,12 @@ fn argv(case: &Case) -> Result<Vec<String>, Refusal> {
 
 const MODEL: &str = "quint/suffix.qnt";
 
+fn standing() -> String {
+    let mut text = source_text(&source(), "suffix.qnt");
+    text.truncate(forms::opening_end(text.as_bytes()));
+    text
+}
+
 fn recorded_model() -> String {
     let (path, id) = recorded_tests::blobs(RECORDED).unwrap().pop().unwrap();
     assert_eq!(path, MODEL);
@@ -162,8 +168,95 @@ fn each_case_s_input_texts_are_the_recorded_texts() {
 }
 
 #[test]
+fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_reads_it() {
+    let whole = source_text(&source(), "suffix.qnt");
+    let pinned = "module suffixClosed {\n  pure val BOUND = 12\n  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S\n";
+    assert_eq!(whole.matches(pinned).count(), 1);
+    let module = |extra: &str| {
+        format!("module suffixCase {{\n  import suffixClosed.* from \"./suffix\"\n{extra}}}\n")
+    };
+    let search = |invariant: &str| {
+        let head = "quint verify case.qnt --main suffixCase --server-endpoint 127.0.0.1:9999 --backend tlc \
+                    --tlc-config /evidence/tlc.json --invariant";
+        format!("{head} {invariant}")
+    };
+    let recipe = |mutant: &str| {
+        let actions = match mutant {
+            "close-read-ahead-of-the-gate-alone" => "sample close service(1) take(1) write",
+            _ => "close service(1) place(1) write",
+        };
+        let actions = format!("fill(1,1,false) seal complete evict(1) {actions}");
+        let turns = actions.split(' ').enumerate();
+        let turns = turns
+            .map(|(at, action)| format!("    all {{ Set({at}).contains(turn), {action} }},\n"));
+        format!(
+            "  action recipe = any {{\n{}  }}\n",
+            turns.collect::<String>()
+        )
+    };
+    let mut names = Vec::new();
+    for case in cases(None).unwrap() {
+        let f = case.fields();
+        let texts = if f.command == Command::Replay {
+            continue;
+        } else {
+            inputs(&case, &source()).unwrap()
+        };
+        let Some(name) = f.name.strip_prefix("suffix-closed-") else {
+            assert!(!texts[0].1.contains("module suffixClosed"), "{}", f.name);
+            continue;
+        };
+        names.push(name.to_owned());
+        assert_eq!(texts.len(), 2, "{name}");
+        assert!(f.settings.entries().is_empty(), "{name}");
+        let argv = argv(&case).unwrap().join(" ");
+        if let Some(mutant) = name.strip_prefix("mutant-") {
+            let [(old, new)] = &f.mutations[..] else {
+                panic!("{name}: one replacement")
+            };
+            assert_eq!(texts[0].1, whole.replace(old.as_str(), new), "{name}");
+            assert_eq!(argv, search("ClosedReleaseUnclaimed") + " --step recipe");
+            let text = texts[1].1.replace(", 1, false", ",1,false");
+            assert_eq!(text, module(&recipe(mutant)), "{name}");
+            assert_eq!(f.trace, Some(Integer::from(f.recipe.len() + 1)), "{name}");
+            continue;
+        }
+        assert_eq!(texts[0].1, whole, "{name}");
+        assert_eq!(texts[1].1, module(""), "{name}");
+        assert_eq!(f.depth.is_some(), name == "safety");
+        let wanted = match name {
+            "typecheck" => "quint typecheck suffix.qnt".to_owned(),
+            "safety" => search("closedSafety"),
+            _ => search("neverClosedReleaseRecovered"),
+        };
+        assert_eq!(argv, wanted, "{name}");
+    }
+    let wanted = "typecheck safety reach-neverClosedReleaseRecovered mutant-close-read-ahead-of-the-gate-alone \
+                  mutant-placement-writes-with-the-close-unread";
+    assert_eq!(names, wanted.split(' ').collect::<Vec<_>>());
+}
+
+#[test]
+fn no_value_of_the_file_s_second_module_takes_the_name_of_one_of_its_first() {
+    let whole = source_text(&source(), "suffix.qnt");
+    let (first, second) = whole.split_at(standing().len());
+    let values = |text: &str| -> std::collections::BTreeSet<String> {
+        let named = |line: &str| {
+            let line = line.strip_prefix("  ")?;
+            let line = line.strip_prefix("pure ").unwrap_or(line);
+            let name = line.strip_prefix("val ")?;
+            Some(name.split([' ', ':']).next()?.to_owned())
+        };
+        text.lines().filter_map(named).collect()
+    };
+    let (first, second) = (values(first), values(second));
+    assert!(first.contains("safety") && second.contains("closedSafety"));
+    assert_eq!(first.intersection(&second).count(), 0);
+}
+
+#[test]
 fn a_model_with_another_blob_holds_each_case_text_and_passes_over_its_digest_and_mutations() {
-    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
+    let tree = standing();
     let appended = Scratch::new("quint-suffix-appended");
     fs::write(
         appended.0.join("suffix.qnt"),
@@ -427,7 +520,7 @@ fn state_case(at: usize) -> Case {
 /// The tree's model as another blob that holds no mutation target of a `mutation` row recorded as
 /// `ok`: each of those rows refuses its mutations on this model.
 fn drifted_model() -> String {
-    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
+    let tree = standing();
     let mut drifted = format!("{tree}// another blob\n");
     for at in mutation_rows("ok") {
         for (target, _) in &state_case(at).fields().mutations {

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::host_stop::{read_bytes, read_json};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::quint_check::forms::opening_end;
 use kestrike_tools::quint_check::{DISPATCH, RUN_TABLE};
 use kestrike_tools::red_green::tree::blob_id;
 use regex::Regex;
@@ -172,7 +173,7 @@ fn check_source_blobs(blobs: &Object, root: &Path) -> Result<(), String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
         let bytes = regular(&entry)?;
-        if blob_id::<sha1::Sha1>(&bytes) != text(digest) {
+        if blob_id::<sha1::Sha1>(&bytes[..opening_end(&bytes)]) != text(digest) {
             return Err(format!("{path}: suffix source blob differs"));
         }
     }

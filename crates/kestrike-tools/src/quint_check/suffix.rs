@@ -311,6 +311,17 @@ const HANDOFF_WITNESSES: &[&str] = &[
     "witnessHandoffSuffixReplayed",
 ];
 
+const CLOSED: &str = "suffix-closed-";
+const CLOSED_PROPERTY: &str = "ClosedReleaseUnclaimed";
+const REMOVED_X: &[&str] = &[FILL_X, "seal", "complete", "evict(1)"];
+#[rustfmt::skip]
+const CLOSED_MUTANTS: &[(&str, Recipe, (&str, &str))] = &[
+    ("close-read-ahead-of-the-gate-alone", &[REMOVED_X, &["sample", "close", "service(1)", "take(1)", "write"]],
+     ("val closedUnderGate = closed", "val closedUnderGate = false")),
+    ("placement-writes-with-the-close-unread", &[REMOVED_X, &["close", "service(1)", "place(1)", "write"]],
+     (r#"val closedAtHold = claim.kind == "placed" and closed"#, "val closedAtHold = false")),
+];
+
 pub(super) const SUFFIX: Family = Family {
     constants: CONSTANTS,
     module: &Module {
@@ -482,6 +493,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     handoff_cases(&mut cases)?;
     fallback_cases(&mut cases)?;
+    closed_cases(&mut cases)?;
     let replay = CaseFields {
         command: Command::Replay,
         family: FAMILY.into(),
@@ -612,18 +624,59 @@ fn case_text(settings: &Settings, extra: &str, recipe: &[&str]) -> String {
     module("suffixCase", FAMILY, &bindings, &extra)
 }
 
+fn closed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    let named = |name: &str| forms::declaration(FAMILY, format!("{CLOSED}{name}"));
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Typecheck,
+        ..named("typecheck")
+    })?);
+    let (_, bound) = CONSTANTS[0];
+    let bound = Integer::from_digits(false, bound).expect("a bound is a count of steps");
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some("closedSafety".into()),
+        depth: Some(Depth::after(&bound)),
+        ..named("safety")
+    })?);
+    let witness = "neverClosedReleaseRecovered";
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some(witness.into()),
+        expected: Expected::Violation,
+        ..named(&format!("reach-{witness}"))
+    })?);
+    for &(name, recipe, (old, new)) in CLOSED_MUTANTS {
+        let recipe = recipe.concat();
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some(CLOSED_PROPERTY.into()),
+            expected: Expected::Violation,
+            trace: Some(Integer::from(recipe.len() + 1)),
+            recipe: recipe.into_iter().map(String::from).collect(),
+            mutations: vec![(old.into(), new.into())],
+            ..named(&format!("mutant-{name}"))
+        })?);
+    }
+    Ok(())
+}
+
+fn closed_text(extra: &str, recipe: &[&str]) -> String {
+    let recipe = grouped(Some(recipe));
+    format!("module suffixCase {{\n  import suffixClosed.* from \"./suffix\"\n{extra}{recipe}}}\n")
+}
+
 /// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let path = forms::pure_joined(source, MODEL);
-    let model =
+    let mut model =
         read(&path, close).map_err(|e| Refusal(format!("{}: {}: {e}", f.name, path.display())))?;
-    let model = forms::mutate(case, model)?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    Ok(vec![
-        (MODEL.into(), model),
-        ("case.qnt".into(), case_text(&f.settings, &f.extra, &recipe)),
-    ])
+    let text = if f.name.starts_with(CLOSED) {
+        closed_text(&f.extra, &recipe)
+    } else {
+        model.truncate(forms::opening_end(model.as_bytes()));
+        case_text(&f.settings, &f.extra, &recipe)
+    };
+    let model = forms::mutate(case, model)?;
+    Ok(vec![(MODEL.into(), model), ("case.qnt".into(), text)])
 }
 
 /// # Errors

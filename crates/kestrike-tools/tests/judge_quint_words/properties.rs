@@ -215,8 +215,11 @@ const MODELS: [(&str, &[&str]); 50] = [
             "DropCovered",
             "ExclusionCovered",
             "FloorBelowReachable",
+            "FreeHonorsHold",
             "InvalidationNotReinstated",
+            "LiveAgrees",
             "ReachableHistoryIntact",
+            "StaleAttemptServesNoHit",
             "safety",
         ],
     ),
@@ -481,6 +484,7 @@ const MODELS: [(&str, &[&str]); 50] = [
     (
         "suffix.qnt",
         &[
+            "ClosedReleaseUnclaimed",
             "ColdOpenIsEmpty",
             "DroppedNeverReturns",
             "HandoffCutIsExact",
@@ -497,6 +501,7 @@ const MODELS: [(&str, &[&str]); 50] = [
             "TransferFollowsPublish",
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
+            "closedSafety",
             "safety",
         ],
     ),

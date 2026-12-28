@@ -738,14 +738,8 @@ fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_
     assert_eq!(read, expected);
 }
 
-/// Of the cases the checkout's runner lists under a step, the reader counts two as exhaustive
-/// checks: the loss family's safety case over the root with no prefix and the join projection
-/// whose row holds no prefix and no reduction. The runner's member and the reader's expectation
-/// of it are written apart, and this case holds them to one another on the tree's own cases: a
-/// site that comes to state a whole search for another case, or a member the reader no longer
-/// takes, changes this list.
 #[test]
-fn the_tree_s_cases_under_a_step_that_count_are_the_two_whose_search_the_runner_states_whole() {
+fn the_tree_s_cases_under_a_step_that_count_are_the_three_whose_search_the_runner_states_whole() {
     use crate::quint_check::listing::listed_fields;
     let real = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let listed = listed_fields(real).expect("the tree's cases list");
@@ -760,7 +754,11 @@ fn the_tree_s_cases_under_a_step_that_count_are_the_two_whose_search_the_runner_
         .collect();
     assert_eq!(
         counted,
-        ["loss-safety-init", "join-prefix-saturation-safety"]
+        [
+            "loss-safety-init",
+            "join-prefix-saturation-safety",
+            "join-suffix-preserve-safety"
+        ]
     );
 }
 

@@ -522,3 +522,140 @@ module suffix {
   val witnessHandoffSuffixReplayed = ev == "handoffRecover" and not(damage) and excludedIds.size() >= 1
     and recovered == prior._1
 }
+
+/// The suffix model's free scheduler with a close of the tenure's admission, which is one-way: no action of the tenure
+/// opens it again. Under a closed admission slot service returns a removed entry's unit although the block that
+/// records the removal is not durable, so a crash can bring the entry back, and its bytes stand only if no later fill
+/// writes the unit. Two rules keep every later fill off it:
+/// - a claim of one extent reads the close ahead of the pool's gate (`sample`) and again under it (`take`), and holds
+///   a unit only where the second reading finds admission open;
+/// - a placement of a promised object reads no close (`place`) and can hold a returned unit, and the fill's shard hold
+///   reads the close ahead of the first write (`write`).
+/// The suffix's `fill` and `replace` stand for the fills that end while admission is open. A claim that runs in steps
+/// ends at its write or at a refusal and publishes no entry, and one runs at a time. A `take` that found admission open
+/// writes whatever the close does later: the model leaves out the shard hold's reading for a fill of one extent, so
+/// the reading under the gate alone answers for it.
+module suffixClosed {
+  pure val BOUND = 12
+  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S
+
+  /// `kind` is "none", "sampled" for a claim that read admission open and holds no unit, "taken" for one that holds
+  /// `unit`, or "placed" for a placement that holds it.
+  type Claim = { kind: str, unit: int }
+  /// A unit that slot service returned under a closed admission in tenure `session` while the block of its entry's
+  /// removal was not durable, and the entry whose bytes it held.
+  type Return = { session: int, unit: int, id: int }
+  pure val NO_CLAIM = { kind: "none", unit: 0 }
+  /// The bytes of a claim's write, which no entry's id names.
+  pure val FOREIGN = -1
+
+  /// The close and the claim are the host's memory: a host loss ends both.
+  var closed: bool
+  var claim: Claim
+  /// Ghost: the returns of the running tenure and, behind a recovery, of the tenure it recovered.
+  var returned: Set[Return]
+
+  /// The steps of a run: the suffix model's count, which the actions of this module raise as well.
+  val turn = S::turn
+
+  action keep = all { closed' = closed, claim' = claim, returned' = returned }
+  /// A step of the serving tenure that changes at most the suffix's held units and the units' bytes.
+  action own(act: str, held: Set[int], payload: int -> int): bool = all {
+    S::phase == "serving", S::turn < BOUND, S::turn' = S::turn + 1, S::ev' = act, S::held' = held,
+    S::payload' = payload, S::prior' = (S::live, S::held, S::open, S::lsnHead, S::reserved),
+    S::session' = S::session, S::live' = S::live, S::ever' = S::ever, S::nextId' = S::nextId, S::lsnHead' = S::lsnHead,
+    S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
+    S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced, S::durable' = S::durable,
+    S::certified' = S::certified, S::chain' = S::chain, S::cut' = S::cut, S::base' = S::base, S::named' = S::named,
+    S::passCut' = S::passCut, S::passBase' = S::passBase, S::liveAt' = S::liveAt, S::durableLive' = S::durableLive,
+    S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
+    S::damagedLsns' = S::damagedLsns, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
+    S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
+    S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
+  }
+
+  action init = all { S::init, closed' = false, claim' = NO_CLAIM, returned' = Set() }
+  action close = all {
+    not(closed), own("close", S::held, S::payload), closed' = true, claim' = claim, returned' = returned,
+  }
+  /// Slot service under a closed admission returns a unit that waits for the block of its entry's removal.
+  action service(u: int): bool = all {
+    closed, S::held.contains(u), own("service", S::held.exclude(Set(u)), S::payload), closed' = closed,
+    claim' = claim, returned' = returned.union(Set({ session: S::session, unit: u, id: S::payload.get(u) })),
+  }
+  action sample = all {
+    claim.kind == "none", not(closed), own("sample", S::held, S::payload), closed' = closed,
+    claim' = { kind: "sampled", unit: 0 }, returned' = returned,
+  }
+  action take(u: int): bool = {
+    val closedUnderGate = closed
+    all {
+      claim.kind == "sampled", not(S::owned.contains(u)),
+      own(if (closedUnderGate) "refusedTake" else "take", S::held, S::payload), closed' = closed,
+      claim' = if (closedUnderGate) NO_CLAIM else { kind: "taken", unit: u }, returned' = returned,
+    }
+  }
+  action place(u: int): bool = all {
+    claim.kind == "none", not(S::owned.contains(u)), own("place", S::held, S::payload), closed' = closed,
+    claim' = { kind: "placed", unit: u }, returned' = returned,
+  }
+  action write = {
+    val closedAtHold = claim.kind == "placed" and closed
+    all {
+      claim.unit != 0,
+      own(if (closedAtHold) "refusedHold" else "write", S::held,
+        if (closedAtHold) S::payload else S::payload.set(claim.unit, FOREIGN)),
+      closed' = closed, claim' = NO_CLAIM, returned' = returned,
+    }
+  }
+
+  /// The suffix's fills end while admission is open and leave a claim's unit alone; every other action of the suffix
+  /// runs under a closed admission too.
+  action fill(k: int, u: int, split: bool): bool = all { not(closed), u != claim.unit, S::fill(k, u, split), keep }
+  action replace(r: S::Mutation, u: int, split: bool): bool = all {
+    not(closed), u != claim.unit, S::replace(r, u, split), keep,
+  }
+  action evict(k: int): bool = { nondet r = S::live.filter(x => x.key == k).oneOf() all { S::evict(r), keep } }
+  action seal = all { S::seal, keep }
+  action land = { nondet b = S::pending.oneOf() all { S::land(b), keep } }
+  action complete = { nondet b = S::pending.oneOf() all { S::complete(b), keep } }
+  action lose = all { S::lose, closed' = false, claim' = NO_CLAIM, returned' = returned }
+  action recover = all {
+    S::recover, closed' = closed, claim' = claim, returned' = returned.filter(p => p.session == S::session),
+  }
+  action step = any {
+    nondet k = S::KEYS.oneOf()
+    nondet u = S::UNITS.oneOf()
+    nondet split = Set(true, false).oneOf()
+    any {
+      fill(k, u, split),
+      nondet r = S::live.filter(x => x.key == k).oneOf()
+      replace(r, u, split),
+    },
+    nondet k = S::KEYS.oneOf()
+    evict(k),
+    seal, land, complete,
+    all { S::certify, keep },
+    all { S::extend, keep },
+    all { S::publish, keep },
+    all { S::startPass, keep },
+    all { S::publishPass, keep },
+    nondet u = 0.to(S::J - 1).oneOf()
+    all { S::corrupt(u), keep },
+    lose, recover,
+    all { S::fallBack, keep },
+    close, sample, write,
+    nondet u = S::UNITS.oneOf()
+    any { service(u), take(u), place(u) },
+  }
+
+  /// A unit that the tenure's slot service returned under a closed admission, with the block of its entry's removal
+  /// not durable, holds that entry's bytes until the tenure ends: no later fill of the tenure writes it.
+  val ClosedReleaseUnclaimed = returned.forall(p => p.session == S::session implies S::payload.get(p.unit) == p.id)
+  val closedSafety = S::safety and ClosedReleaseUnclaimed
+
+  /// A recovery loads an entry whose unit the lost tenure returned under its closed admission.
+  val witnessClosedReleaseRecovered = S::ev == "recover"
+    and returned.exists(p => S::recovered.exists(r => r.unit == p.unit and r.id == p.id))
+  val neverClosedReleaseRecovered = not(witnessClosedReleaseRecovered)
+}

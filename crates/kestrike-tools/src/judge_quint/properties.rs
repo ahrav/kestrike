@@ -11,6 +11,7 @@ use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::fixtures::close;
 use crate::genmc::refusal::Error;
 use crate::json::{Object, Value};
+use crate::quint_check::forms::is_copy;
 use crate::quint_check::{Command, DISPATCH, Expected, join};
 use crate::text::{is_space, strip_str};
 
@@ -135,7 +136,7 @@ fn unchanged<'a>(
                 entry.insert(opened)
             }
         };
-        if held.as_ref().is_some_and(|source_text| source_text != text) {
+        if held.as_ref().is_some_and(|file| !is_copy(text, file)) {
             return Ok(false);
         }
     }

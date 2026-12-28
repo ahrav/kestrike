@@ -174,7 +174,6 @@ const TAKEN: [(&str, usize); 6] = [
     ("replace", 2),
     ("seal", 43),
 ];
-const MODEL: &[u8] = include_bytes!("../../../../quint/suffix.qnt");
 /// The model's `J`.
 const BLOCKS: u64 = 4;
 /// The model's `RESERVE`, the first tenure's reserved end.
@@ -190,6 +189,14 @@ const SPLIT_UNITS: u64 = 1 << 10;
 const FIRST_HEADER: usize = 10;
 /// The body bytes of the first part of a record that spans blocks.
 const FIRST_PART: usize = room() - FIRST_HEADER - PART_HEADER;
+
+fn first_module() -> &'static [u8] {
+    let file = include_str!("../../../../quint/suffix.qnt");
+    let close = file
+        .find("\n}\n")
+        .expect("the model closes its first module");
+    &file.as_bytes()[..close + "\n}\n".len()]
+}
 
 /// How the replay drives the log: as the table of the module doc says, or with the one departure a control makes.
 #[derive(Debug, Clone, Copy)]
@@ -887,7 +894,7 @@ impl Replay {
 /// `fixture` and what is refused, for a trace whose text, record, uncertified limit or length does not stand; else the
 /// first disagreement, behind the index of its state.
 fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> {
-    let trace = parsed(json, "suffix", MODEL)?;
+    let trace = parsed(json, "suffix", first_module())?;
     let at = |i: usize| move |error: String| format!("state {i}: {error}");
     let uncertified = trace["#meta"]["suffix"]["uncertified"].as_u64();
     let uncertified = uncertified.filter(|&limit| limit > 0);
@@ -1238,7 +1245,7 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     type Edit = fn(&mut Value);
     let tomb = run("tombLost");
     let short = altered(tomb.json, shortened);
-    assert!(parsed(&short, "suffix", MODEL).is_ok());
+    assert!(parsed(&short, "suffix", first_module()).is_ok());
     let stops_at_a_driven_action = Run {
         driven: 2,
         stop: "complete",
@@ -1320,7 +1327,7 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
 /// refusal would agree with none.
 #[test]
 fn a_record_wider_than_the_uncertified_limit_is_refused_as_one_that_never_fits() {
-    let trace = parsed(run("tombLost").json, "suffix", MODEL).unwrap();
+    let trace = parsed(run("tombLost").json, "suffix", first_module()).unwrap();
     let start = State::read(&trace, 0).unwrap();
     let mut refused = start.clone();
     refused.ev = "refusedRange".into();

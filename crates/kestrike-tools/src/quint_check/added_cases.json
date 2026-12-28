@@ -155,7 +155,12 @@
 {"family": "coverage", "name": "coverage-mutant-repeat-on-committed-timeout", "after": "coverage-mutant-repeat-from-coverage"},
 {"family": "coverage", "name": "coverage-run-repeatBesideSuccessorsFences", "after": "coverage-run-repeatRestsOnAcknowledgedWrite"},
 {"family": "coverage", "name": "coverage-mutant-repeat-without-acknowledged-write", "after": "coverage-mutant-repeat-on-committed-timeout"},
-{"family": "suffix", "name": "suffix-replay", "after": "suffix-fallback-reach-witnessColdAgain"},
+{"family": "suffix", "name": "suffix-closed-typecheck", "after": "suffix-fallback-reach-witnessColdAgain"},
+{"family": "suffix", "name": "suffix-closed-safety", "after": "suffix-closed-typecheck"},
+{"family": "suffix", "name": "suffix-closed-reach-neverClosedReleaseRecovered", "after": "suffix-closed-safety"},
+{"family": "suffix", "name": "suffix-closed-mutant-close-read-ahead-of-the-gate-alone", "after": "suffix-closed-reach-neverClosedReleaseRecovered"},
+{"family": "suffix", "name": "suffix-closed-mutant-placement-writes-with-the-close-unread", "after": "suffix-closed-mutant-close-read-ahead-of-the-gate-alone"},
+{"family": "suffix", "name": "suffix-replay", "after": "suffix-closed-mutant-placement-writes-with-the-close-unread"},
 {"family": "coverage", "name": "coverage-run-repeatRestsOnSuccessorsFenceWrite", "after": "coverage-run-repeatBesideSuccessorsFences"},
 {"family": "coverage", "name": "coverage-mutant-repeat-before-fenced", "after": "coverage-mutant-repeat-without-acknowledged-write"},
 {"family": "tenure", "name": "tenure-reach-witnessResumeFb", "after": "tenure-replay"},
@@ -216,6 +221,12 @@
 {"family": "detect", "name": "detect-mutant-untrusted-clock-nominates", "after": "detect-mutant-suspecting-observer-nominates"},
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
 {"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
-{"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"}
+{"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
+{"family": "join", "name": "join-suffix-preserve-safety", "after": "join-prefix-saturation-mutant-floor-at-capture"},
+{"family": "join", "name": "join-suffix-preserve-reach-witnessStaleLandingOnReusedUnit", "after": "join-suffix-preserve-safety"},
+{"family": "join", "name": "join-suffix-preserve-reach-witnessStaleLandingRecovered", "after": "join-suffix-preserve-reach-witnessStaleLandingOnReusedUnit"},
+{"family": "join", "name": "join-suffix-preserve-reach-witnessKeptContractReuse", "after": "join-suffix-preserve-reach-witnessStaleLandingRecovered"},
+{"family": "join", "name": "join-suffix-preserve-mutant-return-under-an-outstanding-command", "after": "join-suffix-preserve-reach-witnessKeptContractReuse"},
+{"family": "join", "name": "join-suffix-preserve-mutant-read-asks-no-identity-and-no-checksum", "after": "join-suffix-preserve-mutant-return-under-an-outstanding-command"}
 ]
 }
