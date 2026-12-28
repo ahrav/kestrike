@@ -121,6 +121,12 @@ pub(in crate::host) fn configured() -> Config {
     }
 }
 
+/// The attach shape of [`configured`]'s plan over the mapped device of `kind`.
+pub(crate) fn planned_shape(kind: DeviceKind) -> AttachShape {
+    let plan = Plan::of(&configured(), cpus(), Some(&mapped(kind)));
+    plan.expect("the configuration plans").shaped().shape
+}
+
 /// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
 /// warm restart's scoped workers take them where the kernel admits them.
 pub(in crate::host) fn cpus() -> CpuSet {

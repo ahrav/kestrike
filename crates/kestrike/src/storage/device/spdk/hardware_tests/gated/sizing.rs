@@ -75,7 +75,8 @@ pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let members = super::super::cell::binding::shape_of(kind);
+    let kept = AttachShape::expected(kind, CHUNK_LEN);
+    let members = super::super::cell::binding::members_of(&kept);
     let record = Record::parse(members.to_string().as_bytes())?;
     Ok(Shape {
         record: Some(record),
