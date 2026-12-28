@@ -35,12 +35,13 @@
 //!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
 //!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
 //!   run and cycle entered a tenure ([`preceded`]). The cell's owner writes its other records of a start, the
-//!   open, ready, took and end records, an armed gated owner's endings record, its recording disk's four and a
-//!   gated owner's instant, successor, returned and gated records ([`OWNED`]), only behind that start's tenure
-//!   record, so one of them that stands with no tenure record is of a tenure whose record is gone, and counts
-//!   as an entered tenure too ([`ran`]). With no record behind an earlier entered tenure, that
-//!   tenure's record is lost or was never begun, and the two are not told apart: the command is refused, and
-//!   no reading replays a record whose writer stands behind an earlier entered tenure.
+//!   open, ready, took and end records, an armed gated owner's endings record, its recording disk's four, a
+//!   gated owner's instant, successor, returned and gated records and the fixture owner's hold record
+//!   ([`OWNED`]), only behind that start's tenure record, so one of them that stands with no tenure record is
+//!   of a tenure whose record is gone, and counts as an entered tenure too ([`ran`]). With no record behind an
+//!   earlier entered tenure, that tenure's record is lost or was never begun, and the two are not told apart:
+//!   the command is refused, and no reading replays a record whose writer stands behind an earlier entered
+//!   tenure.
 //! - ONE-HOLD: An armed record ([`Writes::arm`]) holds the first write of its tenure that the record's
 //!   instant names ([`Hold::takes`]), and no other. With that write in hand the wrapper reads the write's
 //!   range through the inner driver into the write's own buffer, so the bytes the range held are known and
@@ -316,15 +317,12 @@ pub(super) fn lowest(dir: &Path, base: &Base, listed: &[u64]) -> Result<Option<u
 /// which a gated owner's recording disk writes when a command asks, behind an accepted open; the instant
 /// record, which a serving gated owner writes at its hold or at a command's ask; the successor record, which an
 /// owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the returned
-/// record of an owner whose volume another host took over, behind its tenure's return; and the gated record,
-/// which a gated owner first writes ahead of its open record. An entry at such a name counts by its presence
-/// alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same
-/// thirteen beside the tenure record.
-///
-/// The fixture owner's hold record, `cell-hold.<n>`, is written inside its tenure too and stands outside this list
-/// and the cell's three. A gated owner writes none. The fixture owner reads the cycle's hold records ahead of its
-/// entry (`arm` of `cell/holds.rs`) and is refused where one of its own start or of a later one stands.
-const OWNED: [&str; 13] = [
+/// record of an owner whose volume another host took over, behind its tenure's return; the gated record,
+/// which a gated owner first writes ahead of its open record; and the hold record, which the fixture owner alone
+/// writes, at the state of a fill that its start's words name, behind an accepted open. An entry at such a name
+/// counts by its presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an
+/// owner reads the same fourteen beside the tenure record.
+const OWNED: [&str; 14] = [
     "open",
     "ready",
     "took",
@@ -338,12 +336,14 @@ const OWNED: [&str; 13] = [
     "successor",
     "returned",
     "gated",
+    "hold",
 ];
 
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
-/// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes. The cell's
-/// owner publishes its tenure record first, under the owner lock, and each of those records behind it, so
+/// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes, a gated
+/// owner or, for the hold record, the fixture owner. The cell's owner publishes its tenure record first, under
+/// the owner lock, and each of those records behind it, so
 /// such an entry with no tenure record is what stands of a tenure whose own record is gone: the device may
 /// hold that tenure's writes as it may behind a tenure record. An entry of any kind at such a name counts,
 /// as it does for the cell's own admission of an owner.

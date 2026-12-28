@@ -147,23 +147,32 @@ fn differs(before: u64, (first, second): (Option<Form>, Option<Form>)) -> String
 
 /// A tenure over the longer shape could place an object in the extents that another start's disk writes, so each
 /// start takes the form of a start ahead of it that entered a tenure: with an accepted open, with a refused one,
-/// with none, and where the open and the tenure record are lost and one other record of its owner stands. A rule that
-/// found the earlier start by its accepted open would admit every form in all but the first of these. A start that
-/// left its form's record alone entered no tenure and binds no later start.
+/// with none, and where the open and the tenure record are lost and one other record of its owner stands, empty or
+/// ending in a cut line. A rule that found the earlier start by its accepted open would admit every form in all but
+/// the first of these. The fixture owner's hold record beside its start's tenure record and accepted open changes
+/// no answer. A start that left its form's record alone, or the staging name of a hold record beside it, entered no
+/// tenure and binds no later start.
 #[test]
 fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of_its_open() {
-    let lost = ["ready", "instant", "successor", "returned", "gated"];
+    let (empty, cut) = ("", "{\"form\":1,\"run\":\"made");
+    let kept = ["accepted", "held", "refused", "none"].map(|left| (left, empty));
+    let lost = ["ready", "instant", "successor", "returned", "gated", "hold"];
+    let lost = lost.map(|kind| [(kind, empty), (kind, cut)]);
     for first in FORMS {
-        for left in ["accepted", "refused", "none"].into_iter().chain(lost) {
+        for (left, entry) in kept.iter().chain(lost.as_flattened()) {
             let setup = owner_setup();
             let base = based(&setup.state);
             enters(&base, 1, first);
-            match left {
+            match *left {
                 "accepted" => lays(&base, "open", 1, &accepted(&base)),
+                "held" => {
+                    lays(&base, "open", 1, &accepted(&base));
+                    lays(&base, "hold", 1, entry);
+                }
                 "refused" => lays(&base, "open", 1, &open_record(&base, 1, &refusal("host"))),
                 "none" => {}
                 kind => {
-                    lays(&base, kind, 1, "");
+                    lays(&base, kind, 1, entry);
                     gone(&base, "tenure", 1);
                 }
             }
@@ -172,13 +181,14 @@ fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of
                     true => Ok(()),
                     false => Err(differs(1, (first, second))),
                 };
-                assert_eq!(admitted(&base, 2, second), expected, "{left}");
+                assert_eq!(admitted(&base, 2, second), expected, "{left} {entry:?}");
             }
         }
         let setup = owner_setup();
         let base = based(&setup.state);
         started(&base, 1, 1_000_000);
         lodged(&base, 1, first).unwrap();
+        std::fs::write(base.state.join("cell-hold.1.tmp"), cut).unwrap();
         for second in FORMS {
             assert_eq!(
                 admitted(&base, 2, second),

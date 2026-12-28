@@ -231,7 +231,8 @@ open of the code store-superseded, the first pattern stands whole in the ledger 
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
 and it left no tenure, open, ready, took, end, endings, pending, fence, overwrite, readback, instant,
-successor, returned or gated record, as a start refused at its bind does. RESULT then
+successor, returned or gated record and no hold record of the fixture owner's, as a start refused at its bind
+does. RESULT then
 reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
 fails: an accepted open of the former disk, a hit beside its refusal and a pass under StaleSession among them.
 That arm exits 2 where no pattern record stands behind a generation change. A store-superseded open with no
@@ -580,7 +581,8 @@ refuses, answers under another session than its open record's, the channel ends,
 record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned
-or gated record above the last start; the last start's start, open, tenure or ready
+or gated record or a hold record of the fixture owner's above the last start; the last start's start, open,
+tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
@@ -635,7 +637,7 @@ whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
 tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned and gated
-records, each tenure record, the open
+records and of the fixture owner's hold records, each tenure record, the open
 record of each ready, pending, fence, overwrite and readback record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
@@ -1576,8 +1578,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 ///
 /// `clean` returns an error if a visited start has no start record of its ordinal, if an entry stands at the name
 /// of a visited start's open, ready, took, end, endings, pending, fence, overwrite, readback, instant, successor,
-/// returned or gated record while its tenure record does not, or if a visited end record reads status 0 while the
-/// open record of its ordinal is refused or missing.
+/// returned or gated record or of the fixture owner's hold record while its tenure record does not, or if a
+/// visited end record reads status 0 while the open record of its ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -1590,9 +1592,10 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 /// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone. It visits each
 /// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
 /// record names: the open, ready, took and end records, a gated owner's endings, instant, successor, returned and
-/// gated records and the pending, fence, overwrite and readback records of its recording disk. Such a record with
-/// no tenure record of its start is what stands of a tenure whose own record is gone, so the search refuses it and
-/// passes no start it names, also where that record leaves its name behind the listing.
+/// gated records, the pending, fence, overwrite and readback records of its recording disk, and the fixture
+/// owner's hold record. Such a record with no tenure record of its start is what stands of a tenure whose own
+/// record is gone, so the search refuses it and passes no start it names, also where that record leaves its name
+/// behind the listing.
 ///
 /// # Errors
 ///
@@ -1626,6 +1629,7 @@ pub(super) fn named_below(dir: &Path, ordinal: u64) -> Result<Named, String> {
         "successor",
         "returned",
         "gated",
+        "hold",
         "tenure",
     ] {
         let listed = ordinals(dir, kind);
