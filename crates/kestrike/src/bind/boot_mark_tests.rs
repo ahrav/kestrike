@@ -28,7 +28,7 @@ use super::authority_tests::states;
 use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace,
 };
-use super::fixture::{not_run, run_body};
+use super::fixture::{ReplayScratch, not_run, run_body};
 use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
 use super::{BootMarkRefusal, MarkedBoot, OwnerLock};
 
@@ -974,7 +974,10 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
         DEADLINE,
         || {
             let owner = fs::metadata("/proc/self").unwrap().uid();
-            let root = crate::scratch::own_dir(&states(owner), "boot-mark-mount", 0o700);
+            // The guard removes the tree where the case returns or unwinds, as where the wait for the copy
+            // panics. It stays in this process: the copy ends through `_exit` and drops nothing.
+            let scratch = ReplayScratch::create(&states(owner), "boot-mark-mount");
+            let root = scratch.path();
             let cover = root.join("cover");
             fs::write(&cover, EARLIER).unwrap();
             for (state, entry) in COVERED {
@@ -989,10 +992,10 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
             };
             let before = standing();
             let until = Instant::now() + (DEADLINE - STOP);
-            let code = in_a_copy_by(until, || reported(&root));
+            let code = in_a_copy_by(until, || reported(root));
             let report = fs::read_to_string(root.join("report"));
             let after = standing();
-            fs::remove_dir_all(&root).unwrap();
+            fs::remove_dir_all(root).unwrap();
             match code {
                 0 => {}
                 NO_MOUNT => {
