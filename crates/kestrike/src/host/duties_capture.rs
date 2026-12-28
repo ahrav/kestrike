@@ -684,31 +684,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(false);
         }
         let storage = owner.storage();
-        let read = storage.with_suffix_counted(|log| {
-            let at = (log.head(), log.paid());
-            let bytes = (log.payload_ahead(), log.payload_left(), log.cut());
-            let room = (log.headroom(), log.turning());
-            (at, room, bytes, log.exit_reach())
-        });
-        let ((head, paid), (room, turning), (ahead, unpaid, kept), reach) = match read {
+        let read = storage.with_suffix_counted(|log| (log.paid(), Ahead::read(log)));
+        let (paid, log) = match read {
             Ok(read) => read,
             Err(CaptureError::Unavailable) => return Err(CaptureError::Unavailable),
             Err(_) => return Ok(false),
         };
-        let Some((left, short)) = room else {
+        if log.room.is_none() {
             return Ok(false);
-        };
+        }
+        let (head, reach) = (log.head, log.reach);
         let cut = self.own_cut(owner);
         if rolls {
             return Ok(cut.is_some_and(|cut| head.saturating_sub(cut) <= reach));
         }
-        let to_bound = left.saturating_add(short);
-        let behind = cut.map(|cut| head.saturating_add(to_bound).saturating_sub(cut));
-        let unpublished = self.read.is_some() && behind.is_none();
-        let bytes = match cut.is_some_and(|cut| cut >= kept) {
-            true => ahead,
-            false => unpaid,
-        };
+        let record = (self.read.is_some(), cut);
         let spare = matches!(&self.possible, Set::Here(set) if set.spare_slot());
         let margin = self.bounds.margin;
         let capture = self.counts();
@@ -774,37 +764,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     .saturating_add(asked_us)
             }
         };
-        let let_in = |(blocks, bytes, span_us): (u64, u64, u64)| {
-            let came = |since: u64| {
-                let came = pass_us.saturating_mul(u128::from(since));
-                u64::try_from(came.div_ceil(u128::from(span_us.max(1)))).unwrap_or(u64::MAX)
-            };
-            (came(blocks), came(bytes))
-        };
-        let [last, earlier] = capture.rates.map(let_in);
-        let running = let_in(running_window);
-        let blocks_in = running.0.max(last.0).max(earlier.0);
-        let bytes_in = running.1.max(last.1).max(earlier.1);
-        let lets = blocks_in.saturating_add(margin);
-        let outside = unpublished || behind.is_some_and(|behind| behind > reach);
-        let for_capacity = match turning {
-            // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
-            // once the capacity counts the cut the record names.
-            Some(floor) => {
-                let counted = cut.is_some_and(|cut| cut <= floor);
-                (unpublished || counted) && left <= lets
-            }
-            None => unpublished && short > margin,
-        };
-        let edge = reach.min(blocks_in.saturating_mul(2).saturating_add(margin));
-        let for_bound = outside && lets <= reach.saturating_mul(2) && to_bound <= edge;
-        let (seen_blocks, seen_bytes) = seen.iter().fold((0_u128, 0_u128), |sum, window| {
-            (sum.0 + u128::from(window.0), sum.1 + u128::from(window.1))
-        });
-        let bytes_first = u128::from(bytes) * seen_blocks < u128::from(to_bound) * seen_bytes;
-        let rooms = crate::storage::SuffixLog::left((u64::MAX, bytes.saturating_sub(bytes_in)));
-        let for_bytes = bytes_first && rooms <= margin;
-        if spare && (for_capacity || for_bound || for_bytes) {
+        if spare && publish_ahead_due(&log, record, margin, pass_us, seen) {
             capture.publish_due = true;
         }
         Ok(false)
@@ -1536,4 +1496,78 @@ pub(super) fn walk_turn<P: Platform>(
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
 pub(super) fn nanos(now: u64) -> u64 {
     now.saturating_mul(1_000)
+}
+
+/// One turn's readings of an open suffix log, which [`publish_ahead_due`] decides on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ahead {
+    pub(crate) head: u64,
+    pub(crate) room: Option<(u64, u64)>,
+    pub(crate) turning: Option<u64>,
+    pub(crate) payload: (u64, u64, u64),
+    pub(crate) reach: u64,
+}
+
+impl Ahead {
+    pub(crate) fn read(log: &crate::storage::SuffixLog) -> Self {
+        Self {
+            head: log.head(),
+            room: log.headroom(),
+            turning: log.turning(),
+            payload: (log.payload_ahead(), log.payload_left(), log.cut()),
+            reach: log.exit_reach(),
+        }
+    }
+}
+
+/// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity, its bound or its room of record bytes. `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks and the record bytes that entered the log over a span in microseconds.
+pub(crate) fn publish_ahead_due(
+    log: &Ahead,
+    (read, cut): (bool, Option<u64>),
+    margin: u64,
+    pass_us: u128,
+    seen: [(u64, u64, u64); 3],
+) -> bool {
+    let Some((left, short)) = log.room else {
+        return false;
+    };
+    let (head, reach, turning) = (log.head, log.reach, log.turning);
+    let (ahead, unpaid, kept) = log.payload;
+    let to_bound = left.saturating_add(short);
+    let behind = cut.map(|cut| head.saturating_add(to_bound).saturating_sub(cut));
+    let unpublished = read && behind.is_none();
+    let bytes = match cut.is_some_and(|cut| cut >= kept) {
+        true => ahead,
+        false => unpaid,
+    };
+    let let_in = |(blocks, bytes, span_us): (u64, u64, u64)| {
+        let came = |since: u64| {
+            let came = pass_us.saturating_mul(u128::from(since));
+            u64::try_from(came.div_ceil(u128::from(span_us.max(1)))).unwrap_or(u64::MAX)
+        };
+        (came(blocks), came(bytes))
+    };
+    let [running, last, earlier] = seen.map(let_in);
+    let blocks_in = running.0.max(last.0).max(earlier.0);
+    let bytes_in = running.1.max(last.1).max(earlier.1);
+    let lets = blocks_in.saturating_add(margin);
+    let outside = unpublished || behind.is_some_and(|behind| behind > reach);
+    let for_capacity = match turning {
+        // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
+        // once the capacity counts the cut the record names.
+        Some(floor) => {
+            let counted = cut.is_some_and(|cut| cut <= floor);
+            (unpublished || counted) && left <= lets
+        }
+        None => unpublished && short > margin,
+    };
+    let edge = reach.min(blocks_in.saturating_mul(2).saturating_add(margin));
+    let for_bound = outside && lets <= reach.saturating_mul(2) && to_bound <= edge;
+    let (seen_blocks, seen_bytes) = seen.iter().fold((0_u128, 0_u128), |sum, window| {
+        (sum.0 + u128::from(window.0), sum.1 + u128::from(window.1))
+    });
+    let bytes_first = u128::from(bytes) * seen_blocks < u128::from(to_bound) * seen_bytes;
+    let rooms = crate::storage::SuffixLog::left((u64::MAX, bytes.saturating_sub(bytes_in)));
+    let for_bytes = bytes_first && rooms <= margin;
+    for_capacity || for_bound || for_bytes
 }
