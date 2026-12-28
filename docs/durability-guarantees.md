@@ -524,6 +524,24 @@ rows by label and does not copy them. A refusal ahead of an acknowledgment is no
 `crates/kestrike/src/storage/recovery/suffix.rs` states "REFUSE-BEFORE-ACK: every refusal precedes any change",
 so an append or a publication that the suffix refuses was never acknowledged and leaves the membership as it was.
 
+On a shard of single reach the suffix paces the seals of a journal that turns, near the bound of its region
+(`SuffixLog::paces` and `SuffixLog::flush_due`, and the section on a tenure's end in the sizing page). An
+open block there rests one charge behind its first record at the most, the time of a capture pass over three
+quarters of the blocks one pass may take, and 50 milliseconds at the most, where it rested the age of the
+device's kind. A power cut, a crash and a host loss find in the unflushed tail what they found before, the
+acknowledged records of the open block and of the one block whose write is in flight, and the oldest of those
+records is one charge and one journal write old in place of the kind's age and one write. A fill that such a
+tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
+named, the recovery serves that earlier version, as the loss of the unflushed tail states for an acknowledged
+REPLACE. An acknowledged INVALIDATE waits on no seal and keeps its versions out. A requested stop, and each other end of a tenure whose authority serves, is no such loss:
+the teardown seals the journal's open block and, while a block is not durable, ends the tenure's mutations and waits for the writes ahead of the close (`teardown` in `crates/kestrike/src/host/serve.rs`), for half its drain bound at the most, so the next start finds each record of an acknowledged change in the journal. The wait ends early for a lost device, a withdrawn or closed authority, a poisoned owner, failed metadata and a closed log, and such an end leaves the tail a power cut leaves.
+On a simulated device, under an earlier form of the pace in which a block could
+rest to the 50 milliseconds behind a block that sealed full, the worst of 1,440 power cuts at the ring's bound
+lost 36 acknowledged refills, the oldest 15.6 ms old under a charge of 9.75 ms; under the kind's age the worst
+of 2,408 cuts lost 4, none older than 200 microseconds. The count is bounded by the records of two blocks and
+not by the rate of the changes. No GET behind one of those cuts returned a version that an acknowledged
+INVALIDATE names. No device ran for these figures, and no cut ran on the log as it stands.
+
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |
 | Damage that a recovery reader meets | By the action of the damage's row in the corruption table. | The row's label and, where the table gives the row one, its class label. The rows: the root rows, the activation rows, the `header-` rows, `unit-header`, `unit-chunk`, `unit-data-content`, `unit-count`, `unit-0-counts`, `unit-unread`, `slot-contradiction`, `slot-repeat`, `block-header`, `block-chunk`, `block-content`, `block-unread`, `suffix-damage`, `suffix-tail`, `suffix-closed`, `suffix-dropped`, `guard-refusal`, `attach-unreadable`, `attach-stale-write`, `attach-other-encoding` and `withheld-entry`. | `crates/kestrike/src/storage/recovery/mod.rs`, the corruption table's lead, states the three actions: "`recover` proceeds and loses nothing beyond what the damage destroyed", "`skip` yields nothing from the damaged unit", and "`refuse` ends the load or the attach with a typed outcome and installs nothing". |

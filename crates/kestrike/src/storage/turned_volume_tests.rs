@@ -92,7 +92,7 @@ fn filled(storage: &Storage<TestPlatform>, index: u64, bytes: usize) -> bool {
 }
 
 #[test]
-fn a_volume_of_two_unit_residents_turned_to_four_sizes_holds_its_free_units_under_four_times_the_mark_and_refuses_no_fill()
+fn a_volume_of_two_unit_residents_turned_to_four_sizes_holds_its_free_units_under_a_thirty_second_of_its_units_and_refuses_no_fill()
  {
     let storage = turned_pool();
     let low = storage.domain_report().unwrap().low_units;
@@ -124,7 +124,8 @@ fn a_volume_of_two_unit_residents_turned_to_four_sizes_holds_its_free_units_unde
         "fills behind which the mean resident is an eighth of the charge or more"
     );
     assert!(
-        most <= 4 * low && refused == [0; 4],
-        "free units reach {most} over a low-unit mark of {low}; fills refused behind {HOLD} calls, by size: {refused:?}"
+        most <= UNITS as u64 / 32 && refused == [0; 4],
+        "free units reach {most} on a volume of {UNITS} units, over a low-unit mark of {low}; fills refused behind {HOLD} \
+         calls, by size: {refused:?}"
     );
 }
