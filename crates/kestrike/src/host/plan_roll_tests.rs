@@ -642,6 +642,7 @@ fn a_judgment_that_arrived_while_the_store_was_away_admits_no_roll_and_the_roll_
     let mut first_read = None::<u64>;
     let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
         let outage = &mut |round: &mut Round<'_, '_>| {
+            round.write_journal_once();
             match away {
                 None if round.now >= away_from => {
                     (0..100_000).for_each(|_| volume.store.schedule(Arm::Unavailable));
@@ -1500,6 +1501,7 @@ fn drawn_changes(unseen: Option<u16>) -> (Exit, (u64, u64, u64)) {
     let (mut upload, mut versions, mut rest) = (None, [0_u64; KEYS as usize], 0_u64);
     let mut drawn = None::<(u64, bool)>;
     let script = &mut |round: &mut Round<'_, '_>| {
+        round.write_journal_once();
         let client = &mut round.clients[0];
         while client.take_invalidated().is_some() {}
         if client.state() != SessionState::Active {

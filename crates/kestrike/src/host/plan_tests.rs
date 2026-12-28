@@ -3837,6 +3837,9 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
         let (mut getting, mut putting) = (None::<u32>, None::<u32>);
         let (mut rest, mut held, mut cut) = (0_u64, 0_u64, None::<Volume>);
         let script = &mut |round: &mut Round<'_, '_>| {
+            if !cell.rolls {
+                round.write_journal_once();
+            }
             (rounds, clock) = (rounds + 1, clock + 1);
             open = open || matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true));
             if !open && rounds == CEILING_ROUNDS + 1_000 {
@@ -5134,6 +5137,7 @@ fn two_clients_half_a_put_apart_publish_each_put_ahead_of_the_journals_bound() {
     let (mut published, mut refused) = (0_u64, 0_u64);
     let (mut open, mut rounds) = (false, 0_u64);
     let script = &mut |round: &mut Round<'_, '_>| {
+        round.write_journal_once();
         if !open {
             open = opened(&volume);
             return;

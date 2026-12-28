@@ -1202,7 +1202,7 @@ its first region's blocks, and by its slots or its blocks where it has not.
 The tenure behind that roll takes them again. The figures below are of an
 owner whose every tenure meets such a write, and they bound what such
 writes can cost. A tenure behind such a write ends by its delta
-blocks ([How a tenure ends](#how-a-tenure-ends)), so such an owner starts once
+blocks ([How a tenure ends](#how-a-tenure-ends)), so an owner starts once
 for each region of blocks that its changes fill: 16,258 blocks at 4,096
 keys or more. The two rules multiply: `B` page writes of the pages' size
 for each region.
