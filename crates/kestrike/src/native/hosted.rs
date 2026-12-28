@@ -579,8 +579,8 @@ const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
-const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
-const UPLOAD_ATTEMPTS: u32 = 20;
+pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
+pub(crate) const UPLOAD_ATTEMPTS: u32 = 20;
 const BOOTSTRAP_RETRY_US: u64 = 5_000;
 /// The bootstrap resends of the program's client: the engine's CONFIRM
 /// repeats and two more, so an opening sends a fresh HELLO behind them.
@@ -2401,7 +2401,7 @@ fn failed_at(refused: &StartError) -> String {
         StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
             (Stage::Dataplane(stage), _) => format!("{stage:?}"),
-            // A refusal of the bring-up that belongs to none of its stages, an unreadable core, reached no stage.
+            // A refusal of the bring-up that belongs to none of its stages, an unreadable core or a DMA policy that admits no address mode, reached no stage.
             (Stage::Thread, Failure::Dataplane(_)) => "unstarted".to_owned(),
             (stage, _) => format!("{stage:?}"),
         },

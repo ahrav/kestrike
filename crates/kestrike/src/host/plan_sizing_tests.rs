@@ -3,11 +3,11 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::path::Path;
 
-use super::super::{BUDGET, GUARD_LIMIT, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
+use super::super::{BUDGET, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
-use crate::failover::records::Layout;
+use crate::failover::records::{Layout, UNIT_ENTRIES};
 use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
@@ -89,7 +89,7 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
     let past_budget = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438800 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438816 }; \
         the engine budget is `engine_bytes`";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -335,14 +335,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let large = Sizing::of(128 * GIB, many, 1024, raised).expect("the larger owner plans");
     page.states(&format!(
         "At {} keys of {} bytes on 128 GiB the engine charge is {} bytes. Under an `engine_bytes` of {} the \
-         start's allowance is {} bytes, the capture's headroom {} bytes and the sum {} bytes.",
+         start's allowance is about {} MB, the capture's headroom {} bytes and the sum about {} MB.",
         grouped(many),
         grouped(1024),
         grouped(large.engine_charge as u64),
         grouped(raised),
-        grouped(large.allowance as u64),
+        grouped(large.allowance as u64 / 1_000_000),
         grouped(large.headroom as u64),
-        grouped(large.budgets)
+        grouped(large.budgets / 1_000_000)
     ));
     assert_eq!(
         large.budgets,
@@ -371,21 +371,46 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ENGINE_BYTES)
     ));
 
-    assert_eq!(
-        GUARD_LIMIT as u64 * 8 * unit,
-        2 << 40,
-        "a bit a unit: 2 TiB"
-    );
+    let drive = 5_625_000_000_000 / unit * unit;
+    let whole = sized(drive, 1024, 253_888);
+    let payload = drive / unit - whole.layout.units;
+    let bits = (u64::from(whole.layout.entries).div_ceil(64) + payload.div_ceil(64)) * 8;
+    let recovery = planned(&configured(drive, 1024, 253_888, ENGINE_BYTES).unwrap());
+    let input = recovery.storage.volume().recovery.input_bytes as u64;
+    assert_eq!(input, bits + 2 * 262_144, "the guard and two windows");
+    page.states(&format!(
+        "A drive of {} bytes, the whole units of 5,625 GB, plans at 1,024 keys with a guard of {} bytes and \
+         an engine charge of {} bytes.",
+        grouped(drive),
+        grouped(bits),
+        grouped(whole.engine_charge as u64)
+    ));
     let plans = |units: u64| Sizing::of(units * unit, 1024, 253_888, ENGINE_BYTES).is_ok();
     let widest = largest(plans, GIB / unit, (1 << 44) / unit) * unit;
     let wider = Sizing::of(widest + unit, 1024, 253_888, ENGINE_BYTES).unwrap_err();
-    assert!(wider.refusal.contains("the warm load's guard"), "{wider}");
+    assert_eq!(wider.keys, ENGINE, "{wider}");
     page.states(&format!(
-        "holds it to {} bytes. At 1,024 keys a volume of {} bytes plans, and one of {} bytes more is \
-         refused.",
-        grouped(GUARD_LIMIT as u64),
+        "Under the absent `engine_bytes` a volume of {} bytes plans at 1,024 keys, and one of {} bytes more \
+         is refused at the engine budget.",
         grouped(widest),
         grouped(unit)
+    ));
+    let most = most_keys(drive, 1024);
+    let crowded = sized(drive, most, 1024);
+    assert!(crowded.allowance > BUDGET, "the guard lifts the allowance");
+    page.states(&format!(
+        "On that drive the absent key admits {} keys of 1,024 bytes, and the start's allowance there passes {} \
+         bytes.",
+        grouped(most),
+        grouped(BUDGET as u64)
+    ));
+    let placed = 1_u64 << 37;
+    assert!(Sizing::of(placed * unit, 1024, 253_888, 64 * GIB).is_ok());
+    let past = Sizing::of((placed + 1) * unit, 1024, 253_888, 64 * GIB).unwrap_err();
+    assert_eq!(past.keys, SIZING, "{past}");
+    page.states(&format!(
+        "The storage places at most {} units in a volume.",
+        grouped(placed)
     ));
 
     let plan = planned(&configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap());
@@ -540,10 +565,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         hdd.0.0
     ));
     page.states(&format!(
-        "The caps are the same on each device kind. On a device of the kind `hdd`, whose reads and writes \
+        "The caps are the same on each device kind. On a disk of the kind `hdd` that stands on the \
+         instance's own controller, whose reads and writes \
          share one queue, the storage holds a fill's write back while a get's read command stands at the \
          device: one held write goes for each {} such commands that end, and every held write goes once {} \
-         ms have passed since the first was held.",
+         ms have passed since the first was held. An `hdd` volume of the EBS controller, as an `st1` volume \
+         is, holds no write back: a fill's write goes beside a standing read.",
         8,
         grouped(1_000)
     ));
@@ -597,18 +624,27 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (paid, cap) = (SUFFIX_PAYLOAD_BLOCKS, suffix_payload_cap());
     let margin = SUFFIX.margin;
     page.states(&format!(
-        "the records of one tenure fill at most the room of {} blocks: {} bytes with their part headers",
+        "the records of one tenure above its last checkpoint's cut fill at most the room of {} blocks: {} bytes \
+         with their part headers",
         grouped(paid),
         grouped(cap)
     ));
     page.states(&format!(
         "A publication takes 96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at \
-         most {} publications.",
+         most {} publications above one cut.",
         grouped(cap / 96)
     ));
     page.states(&format!(
-        "The roll is due the room of {margin} blocks ahead of that bound as well, at {} bytes.",
+        "A checkpoint pass is due the room of {margin} blocks ahead of that bound, at {} bytes",
         grouped(cap - margin * delta_room() as u64)
+    ));
+    let fill = 73 + 96;
+    let lasts_ms = (margin * delta_room() as u64 * 1_000).div_ceil(95_000 * fill);
+    page.states(&format!(
+        "At 95,000 fills a second, each with its eviction, the room of {margin} blocks lasts {lasts_ms} \
+         milliseconds: by that margin alone a pass over 4,096 keys settles inside it on a simulated device and \
+         refused 1 change in 100, and the unit commands of a pass over 917,440 keys take 2.7 seconds there, so \
+         about 1 change in 12 is taken while it runs."
     ));
     page.states(&format!(
         "each {} blocks end a tenure in a restart",
@@ -645,6 +681,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          finds none at the fifth: about {warm}."
     ));
     page.states(&format!(
+        "One that opens with its capacity more than {} blocks under its last block spends a slot on the pass at \
+         its open and finds none at the fourth: about {first}.",
+        SUFFIX.margin
+    ));
+    page.states(&format!(
         "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner."
     ));
     page.states(
@@ -673,6 +714,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "the checkpoint grows with the objects that rest and the delta blocks with `keys_max`, up to {} blocks, \
          whatever the volume's bytes",
         grouped(delta)
+    ));
+    let residents = [4_096_u64, 131_072, 917_504];
+    let units = residents.map(|residents| 1 + residents.div_ceil(UNIT_ENTRIES));
+    let run = 262_144 / 4_096;
+    let commands = units.map(|units| 2 * units.div_ceil(run));
+    page.states(&format!(
+        "A pass writes one unit and one more for each {UNIT_ENTRIES} residents and reads each back, one command \
+         at a time, in commands of up to {run} units on an EBS volume: {} commands for {} residents, {} for {} \
+         and {} for {}. The recovery share of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 \
+         seconds, beside the walk of the pool's slots.",
+        grouped(commands[0]),
+        grouped(residents[0]),
+        grouped(commands[1]),
+        grouped(residents[1]),
+        grouped(commands[2]),
+        grouped(residents[2])
+    ));
+    assert_eq!(commands, [4, 100, 700]);
+    let share = 64 << 20;
+    assert_eq!(
+        units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share),
+        [0, 4, 27],
+        "tenths of a second for the units written and read back at 64 MiB a second"
+    );
+    page.states(&format!(
+        "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
+         at 4,096 keys or more, runs the pass itself",
+        grouped(delta / 2)
     ));
 
     page.states(&format!("an entry of {ENTRY_LEN} bytes (`ENTRY_LEN`"));
@@ -755,6 +824,124 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(held),
         tenths / 10,
         tenths % 10
+    ));
+    page.states(&format!(
+        "a page write costs one write unit for each started {} bytes of its item, and a page read one read unit \
+         for each started {}",
+        grouped(1024),
+        grouped(4096)
+    ));
+    page.states(&format!(
+        "An owner that ends its tenures by its slots starts about every {warm} minutes on any shard whose objects \
+         change"
+    ));
+    page.states(&format!(
+        "`B` page writes of the pages' size about every {warm} minutes."
+    ));
+    let pace = 303_u64;
+    assert!(pace >= warm * 60 && pace < warm * 60 + plan.capture.time_ceiling_ns / 1_000_000_000);
+    let starts = 86_400 / pace;
+    page.states(&format!(
+        "with the plan's {slots} slots and one change of a cached key a second, ended each tenure 302.99 s behind \
+         its open, and each start wrote every page. At that pace, {pace} s, a day holds {starts} starts."
+    ));
+    let short = slots * plan.capture.time_ceiling_ns / 1_000_000_000;
+    let tenths_more = (86_400 / short * 10 + starts / 2) / starts;
+    page.states(&format!(
+        "Runs with that pass ended a tenure that spent a slot on it 240.0 to 240.1 s behind its open. At {short} s \
+         a day holds {} starts, {}.{} times the figures below.",
+        86_400 / short,
+        tenths_more / 10,
+        tenths_more % 10
+    ));
+    let units = |pages: u16, entries: usize, unit: usize| -> u64 {
+        let item =
+            |at| page_len(entries) + beside + text(&Key::Page(Shard::new(1).unwrap(), at)).len();
+        (0..pages).map(|at| item(at).div_ceil(unit) as u64).sum()
+    };
+    let tenths = |value: u64, unit: u64| {
+        let tenths = (value * 10 + unit / 2) / unit;
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    let hundredths = |value: u64, unit: u64| {
+        let hundredths = (value * 100 + unit / 2) / unit;
+        format!("{}.{:02}", hundredths / 100, hundredths % 100)
+    };
+    let row = |pages: u16, entries: usize| {
+        let count = u64::from(pages) * entries as u64;
+        let bytes = u64::from(pages) * page_len(entries) as u64;
+        (
+            count,
+            bytes,
+            units(pages, entries, 1024),
+            units(pages, entries, 4096),
+        )
+    };
+    let (million, giga) = (1_000_000_u64, 1_000_000_000_u64);
+    let (count, bytes, writes, _) = row(430, 233);
+    page.states(&format!(
+        "430 pages of 233 entries, {} entries: {} MB and {} write units a start, {} GB and {} million write \
+         units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        hundredths(bytes * starts, giga),
+        hundredths(writes * starts, million)
+    ));
+    let (count, bytes, writes, _) = row(430, 2_326);
+    page.states(&format!(
+        "430 pages of 2,326 entries, {} entries: {} MB and {} write units a start, {} GB and {} million write \
+         units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        tenths(bytes * starts, giga),
+        tenths(writes * starts, million)
+    ));
+    let (count, bytes, writes, reads) = row(430, 6_401);
+    page.states(&format!(
+        "430 pages of 6,401 entries, {} entries: {} MB, {} write units and {} read units a start, {} GB and {} \
+         million write units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        grouped(reads),
+        tenths(bytes * starts, giga),
+        tenths(writes * starts, million)
+    ));
+    let commit = units(1, 6_401, 1024);
+    page.states(&format!(
+        "An entry of the third row costs {} write units for each day it stands. Its commit, alone in a page \
+         write, costs the {commit} units of its page once, so the starts pass the commit's price after {} days.",
+        tenths(writes * starts, count),
+        commit * count / (writes * starts)
+    ));
+    let (count, bytes, writes, _) = row(1024, 2_688);
+    page.states(&format!(
+        "1,024 pages of 2,688 entries, {} entries: {} MB and {} write units a start, {} GB and {} million write \
+         units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        tenths(bytes * starts, giga),
+        tenths(writes * starts, million)
+    ));
+    let (rate, most) = ((delta - margin + pace / 2) / pace, 86_400 / least_s);
+    assert_eq!(
+        (most + starts / 2) / starts,
+        6,
+        "{most} starts a day beside {starts}"
+    );
+    page.states(&format!(
+        "An owner that spends its delta blocks first starts more often, above {rate} blocks a second at 4,096 \
+         keys or more: up to {} times a day on single reach, six times these figures.",
+        grouped(most)
+    ));
+    page.states(&format!(
+        "wherever fewer than `B / {pace}` changes a second each take a page write: {} a second on 430 pages and \
+         {} on 1,024.",
+        tenths(430, pace),
+        tenths(1024, pace)
     ));
     page.states(&format!(
         "at most 208 bytes an entry by the sizes of those types, {} bytes at the ceiling",
@@ -883,45 +1070,53 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "in commands of the attach shape's length, {} bytes on an EBS volume and a rotating disk and {} \
-         on an NVMe device, two outstanding at the most, under a recovery share of {} MiB a second",
+         on an NVMe device, two outstanding at the most",
         grouped(long),
-        grouped(short),
-        share.bytes >> 20
+        grouped(short)
     ));
-    let burst = long + share.bytes / 64;
-    assert_eq!(burst / long, 5);
     page.states(&format!(
-        "On an EBS volume the share admits a first burst of {} bytes, five commands.",
-        grouped(burst)
+        "The plan's recovery share of {} MiB a second is its one owner's, and these reads run outside a \
+         share of one owner",
+        share.bytes >> 20
     ));
     let read = |objects: u64| {
         let units = crate::failover::records::slot_units(objects);
         let ahead = long / unit - crate::failover::records::FIRST_SLOT_UNIT;
-        let (bytes, commands) = (units * unit, 1 + (units - ahead).div_ceil(long / unit));
-        (bytes, commands, (bytes - burst) * 1_000 / share.bytes)
+        (units * unit, 1 + (units - ahead).div_ceil(long / unit))
     };
     let most = u64::from(sized(volumes[0].0, keys[0], 4096).layout.entries);
-    let ((small, few, soon), (large, many, late)) = (read(131_072), read(most));
-    assert_eq!((few, soon, many, late), (51, 175, 700, 2_712));
+    let ((small, few), (large, many)) = (read(131_072), read(most));
+    assert_eq!((few, many), (51, 700));
     page.states(&format!(
-        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, which the share admits in 0.18 \
-         s, and one of {} objects, the most a plan admits, is {} bytes in {many} commands, which it admits \
-         in 2.7 s.",
+        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, the most \
+         a plan admits, is {} bytes in {many} commands.",
         grouped(small),
         grouped(most),
         grouped(large)
     ));
-    assert_eq!(long * 1_000_000 / share.bytes, 3_906);
+    assert_eq!((many * 1_000 / 2, many * 10_000 / 2), (350_000, 3_500_000));
     page.states(&format!(
-        "One command at a time keeps up with it on a device that answers {} bytes inside 3.9 ms, and two \
-         inside 7.8 ms.",
+        "for the {many} commands 0.35 s where the device answers {} bytes in 1 ms, and 3.5 s where it takes 10 ms.",
+        grouped(long)
+    ));
+    assert_eq!(
+        (
+            large * 1_000 / share.bytes,
+            2 * long * 1_000_000 / share.bytes
+        ),
+        (2_731, 7_812)
+    );
+    page.states(&format!(
+        "a part of {} MiB a second admits the {} bytes in 2.7 s. Two commands keep up with that part on a \
+         device that answers {} bytes inside 7.8 ms",
+        share.bytes >> 20,
+        grouped(large),
         grouped(long)
     ));
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
-    assert_eq!((journal - burst) * 1_000 / share.bytes, 980);
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
-         {} bytes, two outstanding, which the recovery share below admits in 0.98 s.",
+         {} bytes, two outstanding.",
         grouped(delta),
         grouped(long)
     ));

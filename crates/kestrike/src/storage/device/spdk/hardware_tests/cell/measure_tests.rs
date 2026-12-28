@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::binding::OwnerLock;
 use super::device::io_shape;
+use super::device_tests::Substituted;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
@@ -227,8 +228,50 @@ pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
 
+pub(crate) fn shell_in(scratch: &Scratch) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = scratch.anchored().join("sh");
+    std::fs::copy("/bin/sh", &shell).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+pub(crate) fn with_shell(
+    mut whole: HashMap<String, String>,
+    scratch: &Scratch,
+) -> HashMap<String, String> {
+    let shell = shell_in(scratch).to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_TOOLS".to_owned(), shell);
+    whole
+}
+
+fn pinned_in(scratch: &Scratch) -> Tools {
+    let pinned = Tools::pinned(&shell_in(scratch));
+    pinned.unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}"))
+}
+
 pub(crate) fn sh() -> Tools {
-    Tools::pinned(Path::new("/bin/sh")).unwrap()
+    pinned_in(&Scratch::new())
+}
+
+#[test]
+fn the_shell_s_copy_and_its_pin_stay_in_the_held_directory_where_another_stands_at_its_name() {
+    let (aside, stand_in) = (Scratch::new(), Scratch::new());
+    let scratch = Scratch::under(aside.path());
+    let moved = aside.path().join("moved");
+    let mut substituted = Substituted::new(scratch.path(), &moved, stand_in.path());
+    let held = pinned_in(&scratch);
+    let copy =
+        std::fs::read(scratch.anchored().join("sh")).expect("the copy in the held directory");
+    assert_eq!(held.sha256(), sha256_of(&copy), "the pin reads the copy");
+    let recheck = || held.unchanged((&mut clock(), u64::MAX));
+    assert_eq!(recheck(), Ok(()));
+    std::fs::write(scratch.anchored().join("sh"), b"changed").unwrap();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    assert_eq!(recheck(), changed, "the pin's source is the held copy");
+    let named = std::fs::read_dir(scratch.path()).unwrap().count();
+    assert_eq!(named, 0, "the directory at the fixture's name");
+    substituted.restored().unwrap();
 }
 
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
@@ -1316,7 +1359,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                let run = |bench: &mut Bound<'_, '_>| {\n",
         "                    drop(cycle.take());\n",
         "                    let ran = gated_pooled(\n",
-        "                        bench.under(budget),\n",
+        "                        bench.under(budget).bounded(),\n",
         "                        &inputs.state,\n",
         "                        &plan,\n",
         "                        tape,\n",
@@ -1369,17 +1412,11 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
 
 fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
-    let mut candidate = variables(&state);
+    let mut candidate = super::inputs_tests::admitted(scratch);
     let at = |name: &str| scratch.path().join(name);
-    let (workload, targets) = (at("workload.json"), at("targets.json"));
-    std::fs::write(&workload, WORKLOAD).unwrap();
+    let targets = at("targets.json");
     std::fs::write(&targets, first).unwrap();
-    let given = [
-        ("WORKLOAD", &workload),
-        ("TARGETS", &targets),
-        ("TOP", &at("script")),
-    ];
-    for (name, path) in given {
+    for (name, path) in [("TARGETS", &targets), ("TOP", &at("script"))] {
         let path = path.to_str().unwrap().to_owned();
         candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
     }
@@ -4665,6 +4702,47 @@ fn the_input_check_reads_the_two_words_beside_the_class_characterization_alone()
     }
 }
 
+/// A record states the member `serving` it is handed and holds none otherwise. A run that the rig's look cut states the cut's word, starts no judge and prints no figure.
+#[test]
+fn the_record_states_serving_where_it_is_handed_and_a_run_the_look_cut_gives_no_figure() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    let run = (&inputs, "made");
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let fixture = cell_ended(
+        run,
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(fixture.record.get("serving"), None);
+    let serving = serde_json::json!({
+        "clock": "boottime",
+        "period_us": 100_000,
+        "deadline_us": 1_000_000,
+        "reports": {"sent": 12, "ended": 11, "given_up": 1},
+        "answer_us": {"p99": 930, "max": 262_000},
+        "start_gap_us_max": 100_400,
+    });
+    let served = || Attached {
+        serving: Some(serving.clone()),
+        ..Attached::scripted()
+    };
+    let stated = cell_ended(run, Ok(&ran), released(), judge, provenance(), served());
+    assert_eq!(stated.record["serving"], serving);
+    for word in ["read-step window-closed", "read-step serving-withdrawn"] {
+        ran.cut = Some(Cut::new(word));
+        let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+        let cut = cell_ended(run, Ok(&ran), released(), unstarted, provenance(), served());
+        assert_eq!((cut.exit, cut.measures.len()), (1, 0), "{word}");
+        assert_eq!(cut.record["cut"], word);
+        assert_eq!(cut.record["serving"], serving, "{word}");
+    }
+}
+
 #[test]
 fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let scratch = Scratch::new();
@@ -4689,6 +4767,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         notes: Vec::new(),
         compare: "edges",
         end: super::phases::End::Saturation,
+        serving: None,
     };
     let short = super::phases_tests::short();
     let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);

@@ -332,6 +332,7 @@ struct Shape {
     window: Option<(usize, u64)>,
     closing: bool,
     periodic: bool,
+    ahead: bool,
 }
 
 impl Shape {
@@ -352,6 +353,7 @@ const PLAIN: Shape = Shape {
     window: None,
     closing: false,
     periodic: false,
+    ahead: false,
 };
 
 const GROWN: Shape = Shape {
@@ -536,6 +538,7 @@ struct Run<'r> {
 
 thread_local! {
     static POOL: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static AHEAD: Cell<u32> = const { Cell::new(0) };
 }
 
 fn pooled<R>(run: impl FnOnce() -> R) -> (R, (u64, u64)) {
@@ -628,7 +631,7 @@ fn tenure_or_cut(
             if let Some(flush_ns) = shape.flush_ns {
                 duties.bounds.limits.flush_ns = flush_ns;
             }
-            duties.period_only = shape.periodic;
+            (duties.period_only, duties.margin_only) = (shape.periodic, !shape.ahead);
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
                 duties
                     .capture
@@ -748,7 +751,16 @@ fn tenure_or_cut(
                     if dead.get() {
                         return None;
                     }
+                    let owed = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
+                        (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due)
+                    };
+                    let room = storage.with_suffix(|log| log.headroom()).ok().flatten();
+                    let within = room.is_none_or(|(left, _)| left <= duties.bounds.margin);
+                    let owed_before = owed(&duties) || within || owner.replacing();
                     let exit = duties.turn(owner, now);
+                    if !owed_before && owed(&duties) {
+                        AHEAD.set(AHEAD.get() + 1);
+                    }
                     let exit = match (PLANTED.get(), cut) {
                         (Some(Planted::Ends(ahead)), Some((offset, _)))
                             if span.get().1 + ahead == span.get().0 + offset =>
@@ -3006,6 +3018,17 @@ fn chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger() {
             let swept = crate::host::serve::tests::inline(|| chain(seed, 8, shape, 40, Base::Warm));
             unmarked("chain", &swept);
         }
+    }
+    for ahead in [false, true] {
+        let shape = Shape { ahead, ..PLAIN };
+        AHEAD.set(0);
+        let swept = crate::host::serve::tests::inline(|| chain(1, 8, shape, 40, Base::Warm));
+        unmarked("chain", &swept);
+        assert_eq!(
+            AHEAD.get() > 0,
+            ahead,
+            "the turns of seed 1 on which a publication came due with more than the margin left to the capacity"
+        );
     }
 }
 
