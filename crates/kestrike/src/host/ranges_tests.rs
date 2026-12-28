@@ -176,7 +176,7 @@ fn a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range
 fn a_failed_read_refuses_the_first_start_and_the_next_start_reads_again() {
     let plan = ranged(LAST);
     let own = volume(LAST, VolumeState::Active);
-    let store = stored(&[own.clone()]);
+    let store = stored(std::slice::from_ref(&own));
     let mut reader = client(&store);
     store.schedule(Arm::Unavailable);
     let refused = first_start(&plan, &mut reader, Role::Fresh, &own).unwrap_err();
