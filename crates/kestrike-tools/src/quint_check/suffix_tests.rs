@@ -775,7 +775,8 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
 }
 
 /// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
-/// the case's constants: the run whose limit binds, one of the other limit, and the one that drives no step.
+/// the case's constants: the run whose limit binds, one of the other limit, the one that drives no step, and the one
+/// that stops ahead of a step of an action the replay drives.
 #[test]
 fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
     let (member, stated) = DISPATCH.stated(&replay()).unwrap();
@@ -784,12 +785,16 @@ fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
     for (trace, own) in [
         (
             "uncertifiedCap",
-            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#,
+            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 9}"#,
         ),
-        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 3}"#),
+        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 6}"#),
         (
             "handoffResumeAdmitsFill",
             r#"{"BOUND": 3, "UNCERTIFIED": 4, "driven": 0}"#,
+        ),
+        (
+            "frontierBehindHole",
+            r#"{"BOUND": 11, "UNCERTIFIED": 4, "driven": 8}"#,
         ),
     ] {
         assert_eq!(crate::json::line_sorted(stated.get(trace).unwrap()), own);
@@ -816,19 +821,43 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
     bound(&replay(), ("tombLost", FAMILY, super::MODEL));
 }
 
-/// The actions of the committed trace `name`, as Quint recorded them behind the initial state.
-fn taken(name: &str) -> Vec<String> {
-    let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
-    let trace = crate::json::parse(&written).unwrap();
-    let states = array(object(&trace).get("states").unwrap());
-    let action = |state: &Value| text(object(state).get("mbt::actionTaken").unwrap()).to_owned();
-    states[1..].iter().map(action).collect()
+fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
+    object(value).get(name).unwrap()
 }
 
-/// The declared counts of driven steps are those the committed traces give, 130 of their 369 steps: a declaration
+/// The leading steps of the committed trace `name` that take an action of `own`, as Quint recorded it, and no `land`
+/// of a pending block with another ahead of it.
+fn leading(name: &str, own: &[&str]) -> usize {
+    let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
+    let trace = crate::json::parse(&written).unwrap();
+    let lsn = |block: &Value| -> i64 {
+        let lsn = text(member(member(block, "lsn"), "#bigint"));
+        lsn.parse().unwrap()
+    };
+    let driven = |states: &&[Value]| {
+        let action = text(member(&states[1], "mbt::actionTaken"));
+        own.contains(&action)
+            && (action != "land" || {
+                let pending = member(&states[0], "suffixCase::suffix::pending");
+                let pending = array(member(pending, "#set"));
+                let pick = member(member(&states[1], "mbt::nondetPicks"), "b");
+                let block = member(pick, "value");
+                assert!(
+                    pending.contains(block),
+                    "{name}: a land of no pending block"
+                );
+                pending.iter().map(lsn).min() == Some(lsn(block))
+            })
+    };
+    let states = array(member(&trace, "states"));
+    states.windows(2).take_while(driven).count()
+}
+
+/// The declared counts of driven steps are those the committed traces give, 221 of their 369 steps: a declaration
 /// whose driven count departs from its trace's leading steps of the replay's own actions, by one or by more, fails
-/// here under the trace's name. The judge takes the replay's report of those 130 steps and no report of another
-/// count.
+/// here under the trace's name. A `land` behind the front pending block is no such step. The judge takes the replay's
+/// report of those 221 steps and no report of another count: of one step more, of every recorded step, or of the 130
+/// that the log's own actions give.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
@@ -836,17 +865,27 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
     let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
     let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
     assert_eq!(steps.len(), declared.traces().len());
-    let own = ["complete", "evict", "fill", "land", "replace", "seal"];
-    let left_out = |action: &String| !own.contains(&action.as_str());
+    let own = [
+        "certify",
+        "complete",
+        "evict",
+        "extend",
+        "fill",
+        "land",
+        "publish",
+        "publishPass",
+        "replace",
+        "seal",
+        "startPass",
+    ];
     for (trace, driven) in declared.traces().iter().zip(&steps) {
-        let taken = taken(trace.name());
-        let leading = taken.iter().position(left_out).unwrap_or(taken.len());
+        let leading = leading(trace.name(), &own);
         assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
-    assert_eq!(Integer::sum(&steps), Some(Integer::from(130usize)));
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(221usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(130, true), (131, false), (369, false)] {
+    for (actions, held) in [(221, true), (222, false), (369, false), (130, false)] {
         let log = format!(
             "core replay: traces=30 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );

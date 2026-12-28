@@ -659,6 +659,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
     #[cfg(test)]
     pass_visits: (u64, u64),
+    /// `staged_digests` marks the DATA frames the send batches pulled, one bit for each fragment index below 64: `.0` for a frame that carried a body digest and `.1` for a frame that carried none.
+    #[cfg(test)]
+    staged_digests: (u64, u64),
     /// The read-response pool's count of last-reference returns at the last reap.
     reaped_at: u64,
     regrant: bool,
@@ -1828,6 +1831,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             run_wait_woke: false,
             #[cfg(test)]
             pass_visits: (0, 0),
+            #[cfg(test)]
+            staged_digests: (0, 0),
             reaped_at,
             regrant: true,
             wanting: vec![0; (slots as usize).div_ceil(64)].into_boxed_slice(),
@@ -2154,6 +2159,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn pass_visits(&self) -> (u64, u64) {
         self.pass_visits
+    }
+
+    /// `staged_digests()` returns the fragment-index marks of the DATA frames the send batches pulled: `.0` for frames that carried a body digest and `.1` for frames that carried none.
+    #[cfg(test)]
+    pub(crate) fn staged_digests(&self) -> (u64, u64) {
+        self.staged_digests
     }
 
     /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap.
@@ -4794,8 +4805,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             report: &mut self.report,
             denied: None,
         };
+        #[cfg(test)]
+        let staged = &mut self.staged_digests;
         self.serve
             .poll(&mut self.requests, now_us, budget, |frames| {
+                #[cfg(test)]
+                let frames = &mut frames.inspect(|frame| {
+                    let index = frame.header.offset / u64::from(super::geometry::FRAGMENT_LEN);
+                    if frame.header.kind == Kind::Data && index < u64::from(u64::BITS) {
+                        match frame.digest {
+                            Some(_) => staged.0 |= 1 << index,
+                            None => staged.1 |= 1 << index,
+                        }
+                    }
+                });
                 sender.send(frames)
             });
         // A session a frame's sequence spent is gone; nothing it carried can complete, so its peer's requests retire with it.
@@ -5059,6 +5082,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         self.volume.unit_share_holds(units)
+    }
+
+    pub(crate) fn unit_share_span(&self, units: u64) -> u64 {
+        self.volume.unit_share_span(units)
+    }
+
+    pub(crate) fn release_unit_turn(&mut self) {
+        self.volume.release_unit_turn();
     }
 
     pub(crate) fn stage_unit_run(
