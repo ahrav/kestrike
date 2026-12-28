@@ -1674,7 +1674,7 @@ fn format_slip(named: Option<(u32, u32)>, arguments: &Arguments) -> Option<Slip>
     let others = arguments.others_named();
     let holds = match named {
         Some((format, build)) => MappingsError::formats(format, build),
-        None => "holds no format= line of the format this build writes".to_owned(),
+        None => "holds no format= line of a format this build reads".to_owned(),
     };
     let asked = (release, arguments.others.is_empty());
     let cause = match asked {
@@ -5311,7 +5311,7 @@ mod tests {
             (
                 &BindError::Mappings(MappingsError::Version),
                 "kestrike-bind: Mappings(Version)",
-                "holds no format= line of the format this build writes",
+                "holds no format= line of a format this build reads",
             ),
             (
                 &other,
@@ -5416,7 +5416,7 @@ mod tests {
         assert_slip(
             &own,
             first,
-            &["the record /run/kb/mappings holds no format= line of the format this build writes"],
+            &["the record /run/kb/mappings holds no format= line of a format this build reads"],
             &["leave each record in place", escalate, unnamed],
         );
         let either = bind_lines(&version(), &release_request(&others), None);
@@ -5425,7 +5425,7 @@ mod tests {
             first,
             &[
                 "the record /run/kb/mappings, or the mappings record of an --other-state-dir \
-                 (/run/b, /run/c), holds no format= line of the format this build writes",
+                 (/run/b, /run/c), holds no format= line of a format this build reads",
             ],
             &["leave each record in place", escalate, unnamed],
         );
@@ -5852,7 +5852,7 @@ mod tests {
                 Some(format) => format!(
                     "holds mappings format {format} in its format= line, and this build reads formats 4 to 5 and writes format 4"
                 ),
-                None => "holds no format= line of the format this build writes".to_owned(),
+                None => "holds no format= line of a format this build reads".to_owned(),
             };
             let present = format!("kestrike-bind: cause: the record {record} {holds}");
             match stated {
