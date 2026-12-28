@@ -49,7 +49,7 @@ storage's memory against. A configuration that omits it plans under
 it costs the owner's host.
 
 ```sh
-kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817612 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1834944 --object-bytes 20000
 ```
 
 The command builds the plan of the three values and opens no device. Its
@@ -89,18 +89,21 @@ percent of the units or more at every publication behind the fill.
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 426,561 | 170,617 | 50,173 | 13,530 |
-| 16 GiB | 1,831,821 | 1,831,821 | 799,823 | 235,233 | 63,467 |
-| 20 GiB | 1,830,647 | 1,830,647 | 1,009,562 | 296,921 | 80,112 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 975,486 | 263,217 |
-| 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,220 |
-| 1 TiB | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 |
+| 16 GiB | 1,834,944 | 1,834,944 | 799,762 | 235,215 | 63,462 |
+| 20 GiB | 1,834,944 | 1,834,944 | 1,009,478 | 296,896 | 80,106 |
+| 64 GiB | 1,834,944 | 1,834,944 | 1,834,944 | 975,387 | 263,190 |
+| 256 GiB | 1,834,944 | 1,834,944 | 1,834,944 | 1,834,944 | 1,062,106 |
+| 1 TiB | 1,627,460 | 1,627,460 | 1,627,460 | 1,627,460 | 1,627,460 |
 
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
-  million, and a lower one on a larger volume.** The storage's memory, with
+  million, and no higher one on a larger volume.** The storage's memory, with
   its index, is charged to the engine budget, which is 268,435,456 bytes
   where the configuration omits the key. The charge grows
-  with the keys and with the volume's units, so a larger volume leaves room
-  for fewer keys.
+  with the keys and with the volume's units. Up to 256 GiB the count is
+  1,834,944: with its 64 spare slots the layout's entries are 1,835,008,
+  which 262,144 base buckets of the index hold at half their pairs, and one
+  entry more doubles the base buckets, which the budget does not hold. On
+  1 TiB the volume's units leave room for fewer keys.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
@@ -154,7 +157,7 @@ from the layout's entries, `keys_max` and 64 more:
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+2,963,713,296 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is 7,693,265,528 bytes, the capture's headroom 3,880,034,268 bytes
 and the sum 15,868,267,092 bytes.
 
@@ -201,8 +204,10 @@ each takes:
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. A larger owner's three budgets are larger, and so
-  is the start budget of a volume whose guard lifts a warm start's charges
-  past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
+  is the start budget of a sizing whose keys or whose volume's guard lift a
+  warm start's charges past that size: at 1,834,944 keys on 64 GiB the
+  start's allowance is 1,074,987,111 bytes and the three budgets sum to
+  2,417,164,391 ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
@@ -604,15 +609,15 @@ steps for both.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,612
-of them, so the workload takes 111 owners with every slot full and no room
-for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
-each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,512 objects, under 4 percent of the workload.
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,834,944
+of them, so the workload takes 109 owners with every slot full and no room
+for skew. That is 109 volumes of 64 GiB and 218 processes with a standby for
+each shard, on 22 hosts or more at a `host_roles_max` of 10. 4 volumes of
+1 TiB rest 6,509,840 objects, under 4 percent of the workload.
 
-- **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
-  with one host lost takes 24. A host of 10 roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
+- **Hosts.** 22 hosts leave 2 roles free. To keep a standby for each shard
+  with one host lost takes 23. A host of 10 roles takes 11 network
+  interfaces, 11 CPUs, 10 volume attachments, 24,171,643,910 bytes of memory
   and 190 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
@@ -620,14 +625,14 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
   No document states what an owner needs.
-- **Clients.** At most 222 client processes read the zone, 2 for each
-  owner. A host that reads every owner runs 111 client processes, with 111
-  network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
+- **Clients.** At most 218 client processes read the zone, 2 for each
+  owner. A host that reads every owner runs 109 client processes, with 109
+  network interfaces and 109 polling CPUs, and no more than 2 hosts do. A
   service of more hosts routes each key to a process of its owner.
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
-  the first standbys of 111 shards take at least 7 such windows.
+  the first standbys of 109 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,612 objects takes at least 111 tenures, and 112 where each rolls
+  1,834,944 objects takes at least 112 tenures, and 113 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each

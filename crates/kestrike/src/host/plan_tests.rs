@@ -884,7 +884,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     assert!(planned(&wide_volume(1 << 30)).is_ok());
-    let (keys, words) = refusal(&wide_volume(1 << 36));
+    let (keys, words) = refusal(&wide_volume(1 << 40));
     assert_eq!(keys, super::ENGINE);
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
@@ -5535,6 +5535,30 @@ fn a_full_shard_of_each_sizing_passes_a_chain_in_under_one_placement_in_a_millio
     }
 }
 
+#[test]
+fn each_sizing_reserves_1_3_times_the_keys_a_full_shard_expects_past_a_held_base_bucket() {
+    use crate::index::tail_above;
+    // Each reserve is worked by hand: `ceil(slots / 14)` at or below 14,336 slots and `ceil(slots / 56)` above.
+    let rows = [
+        (1_984_u64, 2_048_usize, 512_usize, 147_usize),
+        (14_272, 14_336, 2_048, 1_024),
+        (14_273, 14_337, 4_096, 257),
+        (28_608, 28_672, 4_096, 512),
+        (458_688, 458_752, 65_536, 8_192),
+        (1_834_944, 1_835_008, 262_144, 32_768),
+    ];
+    for (keys, slots, base, reserve) in rows {
+        let (_, plan) = of_keys(keys);
+        let shard = plan.index.shards()[0];
+        let shape = (shard.visible, shard.base, shard.overflow);
+        assert_eq!(shape, (slots, base, reserve), "{keys} keys");
+        // A key is placed past its base bucket only where fourteen of the shard's other keys hold that bucket's
+        // pairs, and each overflow bucket a shard links holds one such key at the least.
+        let past = slots as f64 * tail_above(slots as u64 - 1, base as u64, 13);
+        assert!(1.3 * past <= reserve as f64, "{keys} keys: {past}");
+    }
+}
+
 fn chained(plan: &Plan, pair: (u64, u64), count: usize) -> Vec<[u8; 32]> {
     let hasher = KeyHasher::with_key_pair(pair.0, pair.1);
     let bucket = |key: &[u8; 32]| {
@@ -5816,9 +5840,9 @@ const KIB: u64 = 1 << 10;
 const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
 const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
-    (4 * KIB, 1_533_878),
-    (64 * KIB, 1_533_878),
-    (super::OBJECT_LIMIT, 1_533_878),
+    (4 * KIB, 1_627_460),
+    (64 * KIB, 1_627_460),
+    (super::OBJECT_LIMIT, 1_627_460),
 ];
 const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [7; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
@@ -5897,7 +5921,7 @@ fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_thr
             Err(_) => refused = middle,
         }
     }
-    assert!((4..1_533_878).contains(&admitted), "{admitted}");
+    assert!((4..1_627_460).contains(&admitted), "{admitted}");
     let past = keyed(DRIVE, admitted + 1, ENGINE_BYTES).expect_err("one key more");
     assert_eq!(past.keys, super::ENGINE);
     let asked = (past.refusal.strip_prefix(ENGINE))
@@ -5971,7 +5995,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
     let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
     assert_eq!(past.keys, named);
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971600 }; the \
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 290602256 }; the \
         engine budget is `engine_bytes`; ";
     assert!(past.refusal.starts_with(asked), "{}", past.refusal);
     let lifted =
@@ -5979,13 +6003,13 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     assert_eq!(most.budgets(), 2_415_919_104);
-    let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
-    assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
-    assert_eq!(plan.budgets(), 303_971_600 + (2 << 30));
-    let under = keyed(1_835_008, 303_971_599).expect_err("one byte under the charge");
+    let plan = keyed(1_835_008, 290_602_256).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 290_602_256);
+    assert_eq!(plan.budgets(), 290_602_256 + (2 << 30));
+    let under = keyed(1_835_008, 290_602_255).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
-        "storage: EngineBudgetExceeded { limit: 303971599, used: 0, requested: 303971600 }; ";
+        "storage: EngineBudgetExceeded { limit: 290602255, used: 0, requested: 290602256 }; ";
     assert!(under.refusal.starts_with(limit), "{}", under.refusal);
     let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
     assert_eq!(
@@ -5997,21 +6021,30 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
 }
 
 #[test]
-fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_absent_key_and_follow_the_entries_past_it()
+fn the_start_s_allowance_stands_at_one_gib_or_at_a_warm_start_s_charges_and_the_capture_s_headroom_follows_the_entries()
  {
+    // The last member tells whether a warm start of the volume's most keys charges more than the start's
+    // budget of 1 GiB, as it does on 1 TiB, whose guard and entries both stand in those charges.
     let present = [
-        (1 << 30, KIB, 1_834_944),
-        (8 << 30, KIB, 1_834_172),
-        (TIB, 4 * KIB, 1_533_878),
-        (TIB, super::OBJECT_LIMIT, 1_533_878),
+        (1 << 30, KIB, 1_834_944, false),
+        (8 << 30, KIB, 1_834_944, false),
+        (TIB, 4 * KIB, 1_627_460, true),
+        (TIB, super::OBJECT_LIMIT, 1_627_460, true),
     ];
-    for (volume, object, keys) in present {
+    for (volume, object, keys, lifted) in present {
         let plan = sized(volume, object, keys).expect("the sizing plans");
         let past = sized(volume, object, keys + 1).expect_err("one key more");
         assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
+        let allowance = plan.allowance();
         assert_eq!(
-            (plan.allowance(), plan.headroom(), plan.budgets()),
-            (1 << 30, 1 << 30, 2_415_919_104),
+            allowance > 1 << 30,
+            lifted,
+            "{volume} {object}: {allowance}"
+        );
+        assert!(lifted || allowance == 1 << 30, "{volume} {object}");
+        assert_eq!(
+            (plan.headroom(), plan.budgets()),
+            (1 << 30, (5 << 28) + allowance as u64),
             "{volume} {object}"
         );
     }
@@ -6190,7 +6223,8 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
     };
     let grown = 73 << 20;
     let rows = [
-        (8_u64 << 30, 1_834_172, ENGINE_BYTES, false),
+        (8_u64 << 30, 1_834_944, ENGINE_BYTES, false),
+        (TIB, 1_627_460, ENGINE_BYTES, true),
         (64 << 30, 8_000_000, 2 << 30, true),
     ];
     for (bytes, keys, engine, past) in rows {
@@ -6224,8 +6258,8 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
  {
     let largest = [
         (1 << 30, KIB, 1_834_944),
-        (TIB, 4 * KIB, 1_533_878),
-        (TIB, super::OBJECT_LIMIT, 1_533_878),
+        (TIB, 4 * KIB, 1_627_460),
+        (TIB, super::OBJECT_LIMIT, 1_627_460),
     ];
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);

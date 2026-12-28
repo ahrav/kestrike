@@ -87,9 +87,9 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 
 #[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
-    let past_budget = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
+    let past_budget = Sizing::of(20 * GIB, 1_834_945, 20_000, ENGINE_BYTES).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438800 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 291265808 }; \
         the engine budget is `engine_bytes`";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -274,11 +274,29 @@ fn the_sizing_page_states_the_plan_s_figures() {
         }
     }
     let keys: Vec<u64> = volumes.iter().map(|(_, counts)| counts[0]).collect();
-    assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small > large));
+    assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small >= large));
     page.states(
-        "Under the absent `engine_bytes` the plan admits a `keys_max` under two million, and a lower one on a \
-         larger volume.",
+        "Under the absent `engine_bytes` the plan admits a `keys_max` under two million, and no higher one on \
+         a larger volume.",
     );
+    // The first rows share one count: the index's base buckets double one entry past it, a step the budget
+    // does not hold on those volumes.
+    let level = keys.iter().take_while(|count| **count == keys[0]).count();
+    let (widest, _) = volumes[level - 1];
+    assert!(level > 1 && level < volumes.len(), "{keys:?}");
+    let entries = u64::from(sized(widest, keys[0], 4096).layout.entries);
+    let plan = planned(&configured(widest, keys[0], 4096, ENGINE_BYTES).unwrap());
+    let base = plan.index.shards()[0].base as u64;
+    assert_eq!(entries, 7 * base, "the base buckets at half their pairs");
+    page.states(&format!(
+        "Up to {} GiB the count is {}: with its 64 spare slots the layout's entries are {}, which {} base \
+         buckets of the index hold at half their pairs, and one entry more doubles the base buckets, which \
+         the budget does not hold.",
+        widest / GIB,
+        grouped(keys[0]),
+        grouped(entries),
+        grouped(base)
+    ));
     let column = objects.iter().position(|object| *object == 20_000).unwrap() + 1;
     let binding = |units: bool| {
         let rows = volumes
@@ -460,6 +478,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "bound a role's charges at {} bytes together",
         grouped((example.engine_budget + 2 * BUDGET) as u64)
+    ));
+    // A warm start of the example's keys charges more than the start budget, so its allowance is those charges.
+    assert!(example.allowance > BUDGET && example.headroom == BUDGET);
+    assert_eq!(
+        example.budgets,
+        (example.engine_budget + example.allowance + example.headroom) as u64
+    );
+    page.states(&format!(
+        "at {} keys on 64 GiB the start's allowance is {} bytes and the three budgets sum to {}",
+        grouped(most_keys(64 * GIB, 20_000)),
+        grouped(example.allowance as u64),
+        grouped(example.budgets)
     ));
     page.states(&format!(
         "an arena of {} bytes, {} pages of 2 MiB at a `registrant_max` of {registrants}",
@@ -854,7 +884,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {spared}.",
         hosts * max - roles
     ));
-    let role = (example.engine_budget + 2 * BUDGET) as u64;
+    let role = example.budgets;
     page.states(&format!(
         "A host of {max} roles takes {} network interfaces, {} CPUs, {max} volume attachments, {} bytes \
          of memory and {} hugepages of 2 MiB",

@@ -648,6 +648,33 @@ fn links(limit: usize) -> usize {
     }
 }
 
+/// `limit` counts visible entries per shard. The return value is the index's overflow ratio: a shard holds
+/// `ceil(limit * r / (14 * t))` overflow buckets for the ratio `r / t`.
+///
+/// A key or a pending pair is placed in an overflow bucket only where the fourteen pairs of its base bucket are
+/// held at its placement, a replacement keeps its incumbent's pair, and a removal that clears an overflow bucket's
+/// last held pair returns the bucket to the free stack. So a shard links no more overflow buckets than it holds
+/// keys and pending pairs that were placed past a held base bucket. Under the sizing model of [`links`] a key
+/// finds the pairs of its base bucket held with probability at most `P(Bin(N - 1, 1 / B) >= 14)`, whatever the
+/// order of the publications and removals ahead of it: at most `0.0129` at a base load of one half, the greatest
+/// the index's load admits, so a full shard holds at most `0.0129 * N` such keys in expectation.
+///
+/// Above [`ONE_LINK`] entries the ratio is a quarter, `ceil(N / 56)` buckets, which is at least 1.38 times that
+/// expectation. At or below it the ratio is one, `ceil(N / 14)` buckets, 1,024 at the most: in a shard that
+/// small the count of such keys varies by a larger part of its mean, and a quarter would save 768 buckets at the
+/// most.
+fn overflow(limit: usize) -> Ratio {
+    let denominator = if limit.saturating_mul(SHARDS) > ONE_LINK {
+        4
+    } else {
+        1
+    };
+    Ratio {
+        numerator: 1,
+        denominator,
+    }
+}
+
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
@@ -661,10 +688,7 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
             numerator: 1,
             denominator: 2,
         },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
+        overflow: overflow(room),
         depth: links(room),
         batch_max: 4,
         fills: &fills,
