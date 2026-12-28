@@ -493,13 +493,17 @@ fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
 }
 
 /// REFUSED-BY-BOOT over two entries at aside names: a stale entry beside one of the running boot refuses the
-/// start in the name of the entry that holds the running boot's id, whichever of the two the directory lists
-/// first. Both entries stand through the two runs, by their inodes, and only their bytes change places, so
-/// the directory lists them in one order and one of the runs meets the stale entry first. Each run reaches
-/// no step and leaves both entries as they stood. An admission that judges the first listed entry alone, or
-/// that admits at the first stale one, fails the run whose stale entry lists first.
+/// start in the name of the entry that holds the running boot's id, whichever of the two the admission opens
+/// first. Both entries stand through the two runs, by their inodes, and only their bytes change places. The
+/// case takes the order of the two from the admission's own opens and from no listing of its own: it counts
+/// the opens of each run, which are the listing's and, for each entry judged, a pin and a reopen. One run
+/// makes three, so the running boot's entry was the first it judged and the only one; the other makes five,
+/// so it judged the stale entry ahead of the running boot's. Each run reaches no step and leaves both entries
+/// as they stood. An admission that judges the first listed entry alone, or that admits at the first stale
+/// one, fails the run that makes five opens.
 #[test]
 fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_lists_first() {
+    use super::held_directory::CALLS;
     let state = State::new();
     let names = asides();
     let paths = names.each_ref().map(|name| state.dir.join(name));
@@ -507,11 +511,14 @@ fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_
         fs::write(path, EARLIER).unwrap();
     }
     let stood = paths.each_ref().map(|path| inode(path));
+    let mut opens = Vec::new();
     for (running, stale) in [(0, 1), (1, 0)] {
         fs::write(&paths[running], BOOT).unwrap();
         fs::write(&paths[stale], EARLIER).unwrap();
         let before = state.entries();
+        let ahead = CALLS.get();
         let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        opens.push(CALLS.get() - ahead);
         let row = format!("the running boot's id at {}", names[running]);
         assert_eq!(
             said(answer),
@@ -523,6 +530,12 @@ fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_
         let stand = paths.each_ref().map(|path| inode(path));
         assert_eq!(stand, stood, "{row}: the two entries stand");
     }
+    opens.sort_unstable();
+    assert_eq!(
+        opens,
+        [3, 5],
+        "one run judges the running boot's entry alone, and the other judges the stale entry ahead of it"
+    );
 }
 
 /// REFUSED-BY-BOOT across the admission's two reads: the listing stands ahead of the look at the mark's name,
@@ -1168,9 +1181,11 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
 /// synced unlink, and leaves no entry. Where another writer's file holds the name at the lift, with the same
 /// bytes, the lift refuses as `Displaced` and that file stands; where the name links nothing the lift ends
 /// behind a directory sync; and where an entry stands at the process's name the lift refuses at its rename
-/// and both entries stand. The boot's next admission judges that entry ahead of the mark and refuses in its
-/// name, for the bytes of no id it holds. A lift that tells its mark by the bytes at the name fails it, and
-/// so does an admission that judges the mark's name first.
+/// and both entries stand. Both then refuse the boot's next admission, the mark by the running boot's id and
+/// the entry at the process's name by the bytes of no id it holds, and the admission tells the entry's
+/// refusal, in the entry's name. The case shows which of the two refusals is told, and nothing of the order
+/// of the admission's reads. A lift that tells its mark by the bytes at the name fails it, and so does an
+/// admission that answers for the mark's name where an entry at an aside name refuses too.
 #[test]
 fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
     let state = State::new();
@@ -1356,8 +1371,10 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// - Another writer's mark reaches the name behind the removal's look and a third writer's entry takes the
 ///   name ahead of the return. The return replaces nothing and refuses as `return: AlreadyExists`: the third
 ///   writer's entry stands at the mark's name, and the other writer's file at the process's name by its inode.
-///   The boot's next admission judges the entry at the process's name ahead of the third writer's and
-///   refuses in its name, as a mark of the running boot, with both entries as they stood.
+///   Both refuse the boot's next admission, and the refusal it tells is the one of the entry at the process's
+///   name, in that name, as a mark of the running boot, and not the one of the third writer's bytes of no id
+///   at the mark's name; both entries stand as they stood. The case shows which of the two refusals is told,
+///   and nothing of the order of the admission's reads.
 /// - The look at the process's name fails over another writer's mark. The mark is renamed back, the directory
 ///   is synced and the look's error is the refusal.
 /// - The unlink fails. The removal's own file stays at the process's name, and the unlink's error is the
@@ -1371,9 +1388,9 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///
 /// A return by a rename that replaces, an unlink behind a failed look, an `ok` over a failed unlink or a
 /// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
-/// return each fail it. So do an admission that judges the mark's name ahead of an entry at a process's
-/// name, which answers for the third writer's bytes of no id, and one that reads the mark's name alone, which
-/// admits beside the lift's file.
+/// return each fail it. So do an admission that answers for the mark's name where an entry at a process's
+/// name refuses too, which tells the third writer's bytes of no id, and one that reads the mark's name alone,
+/// which admits beside the lift's file.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
