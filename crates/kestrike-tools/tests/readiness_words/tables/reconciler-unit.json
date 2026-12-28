@@ -280,6 +280,75 @@
    ]
   },
   {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "out": [
+    "Hosts run without the reconciler",
+    "their restarts, takeovers and serving read the store and their own device",
+    "a takeover is decided by the shard record's compare-and-swap"
+   ]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "starts": "## What the code does - An owner whose attach entry on its shard's active volume is live serves without the reconciler, and its restart on its own host reads the store and its own device. A takeover needs the zone loop.",
+   "in": [
+    "The named standby refuses `unfenced`, ahead of its first write, until the volume's record holds the loop's mark of the lost owner and each other host of the record but the standby reads marked or gone (TAKEOVER-FENCE in `failover/takeover.rs`).",
+    "The loop alone writes a mark, behind its own detach of that host. While the unit is stopped, a standby takes over only where those marks already stand.",
+    "Every other shard of a lost host stays unserved, and its clients read the origin, until its owner serves again on its own host or a later run of the loop has fenced that owner, which takes that run at least the time that the item on a restart of the loop below states.",
+    "The shard of an owner whose attach entry the loop ended ahead of the stop waits for the same mark, also while that owner's host is up.",
+    "A stopped unit raises two tickets, `status-late` and then `status-absent`. Each fires once for the silence and names the zone and no shard. `fence-overdue` and `shard-unserved` count in a running loop and stay quiet.",
+    "On this tree the reconciler takes no step of the fence, so no standby takes a shard over whether the unit runs or not, and a stopped reconciler changes no ownership."
+   ],
+   "order": ["takes that run at least the time that the item on a restart of the loop below states", "A restart of the loop delays a takeover and loses none"]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "ends": "Every end of this step that leaves the unit of an actuating service stopped: name the stopped unit in the escalation, and say that no lost host's shard is taken over until a run of the loop has fenced its owner."
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"row": "Revision"}],
+   "equals": "75"
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-shard-unserved.md",
+   "region": [{"section": "## What the code does"}, {"before": "### Step 1: Name the shards"}],
+   "in": [
+    "The clocks live in the loop's memory, and a loop that restarts counts from zero. While no loop runs, no clock counts and this page cannot fire: `status-late` and `status-absent` are then the zone's rows, and [RB-control-plane](RB-control-plane.md#what-the-code-does) says what a lost host's shards wait for. For a shard that was down at the stop,"
+   ]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/takeover.rs",
+   "region": [{"after": "fn fenced(&self, volume: &VolumeRecord)"}, {"before": "\n    }\n"}],
+   "in": ["volume.fenced_beside(self.restart.holder.host)", "(volume.deposed(self.target.owner)).filter(|_| set.is_ok())"]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/takeover.rs",
+   "region": [],
+   "in": ["let mark = mark.ok_or_else(|| before(Check::Unfenced))?;"]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [{"member": ["rows", {"id": "status-late"}, "severity"]}],
+   "equals": "ticket"
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [{"member": ["rows", {"id": "status-absent"}, "severity"]}],
+   "equals": "ticket"
+  },
+  {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
    "region": [{"after": "\n[Service]\n"}, {"before": "\n[Install]\n"}],
