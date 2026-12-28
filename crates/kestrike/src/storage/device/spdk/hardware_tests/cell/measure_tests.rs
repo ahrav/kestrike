@@ -136,7 +136,9 @@ fn the_cases_that_expect_a_variable_s_refusal_run_the_input_check_on_the_low_cpu
 pub(crate) fn of_this_thread(pair: &super::owner::Cpus) -> bool {
     let mask = CpuSet::current().unwrap();
     let owner = pair.owner();
-    mask.contains(owner as usize) && cpus_of(Ok(mask), Ok(owner)).as_ref() == Ok(pair)
+    let node = super::binding::node_of(owner);
+    let read = cpus_of(Ok(mask), Ok(owner)).map(|read| read.on(node));
+    mask.contains(owner as usize) && read.as_ref() == Ok(pair)
 }
 
 #[test]
@@ -937,7 +939,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     assert_eq!(
         record["cpus"],
-        serde_json::json!({"owner": 5, "recovery": 3})
+        serde_json::json!({"owner": 5, "recovery": 3, "node": null, "arena_node": 0, "storage_node": 0})
     );
     assert_eq!(record["warm"], serde_json::json!({"install_run": 1 << 20}));
     let source = include_str!("measure.rs");
@@ -2242,7 +2244,9 @@ fn the_input_check_reads_the_affinity_ahead_of_its_first_variable_and_plans_on_t
         let owner = read.cpus.owner();
         let held = usize::try_from(owner).unwrap();
         assert!(mask.contains(held), "{owner} {mask:?}");
-        assert_eq!(cpus_of(Ok(mask), Ok(owner)), Ok(read.cpus));
+        let placed = super::binding::node_of(owner);
+        let pair = cpus_of(Ok(mask), Ok(owner)).map(|pair| pair.on(placed));
+        assert_eq!(pair, Ok(read.cpus));
         assert_eq!(read.plan.shape.cpus, Some(read.cpus));
         for warm in [false, true] {
             let (_, config, _) = read.plan.shape.plan(warm).unwrap();
@@ -2422,7 +2426,8 @@ fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_re
         "    let set = CpuSet::current();",
         "    let cpu = unsafe { libc::sched_getcpu() };",
         "    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());",
-        "    cpus_of(set, cpu)",
+        "    let pair = cpus_of(set, cpu)?;",
+        "    Ok(pair.on(super::binding::node_of(pair.owner)))",
     ];
     assert_eq!(code.collect::<Vec<_>>(), read);
 }
@@ -2440,7 +2445,7 @@ fn the_usage_text_states_the_cpu_policy_with_the_refusal_s_word_and_the_record_s
         ..provenance()
     };
     let end = ended((&inputs, "made"), unbound, released(), judge, own);
-    let pair = serde_json::json!({"owner": 9, "recovery": 1});
+    let pair = serde_json::json!({"owner": 9, "recovery": 1, "node": null, "arena_node": 0, "storage_node": 0});
     let record = end.record.as_object().unwrap();
     let keys: Vec<&String> = (record.iter())
         .filter(|(_, value)| **value == pair)
@@ -3977,7 +3982,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"arena_node":0,"node":null,"owner":5,"recovery":3,"storage_node":0}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
@@ -4246,7 +4251,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_5866_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4340,6 +4345,9 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         (r#""pool_bytes":18446744073709551615"#, 1),
         (r#""concurrency":4294967295"#, 1),
         (r#""label":"committed""#, 3),
+        (r#""arena_node":0"#, 1),
+        (r#""node":null"#, 1),
+        (r#""storage_node":0"#, 1),
     ];
     let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
     assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
@@ -4351,7 +4359,7 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         + caused.len()
         + objects.len()
         + 2;
-    assert!((1596..=1598).contains(&added), "{added}");
+    assert!((1640..=1642).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");

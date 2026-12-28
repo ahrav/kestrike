@@ -2211,6 +2211,14 @@ pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
     None
 }
 
+pub(crate) fn node_of(_processor: u32) -> Option<u32> {
+    None
+}
+
+pub(crate) fn platform_on(_node: Option<u32>) -> TestPlatform {
+    TestPlatform::heap(4096)
+}
+
 pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {
     super::super::TICK
 }
