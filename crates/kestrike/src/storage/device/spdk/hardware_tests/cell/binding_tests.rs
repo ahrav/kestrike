@@ -3296,7 +3296,7 @@ const REPLACEMENTS: [(&str, &str, &str); 76] = [
             "        _recovery: &crate::storage::RecoveryLimits,\n",
             "        _sized: (usize, usize),\n",
             "        _buffer_bytes: u32,\n",
-            "    ) -> Result<crate::storage::HostShare, String> {\n",
+            "    ) -> Result<Option<crate::storage::HostShare>, String> {\n",
             "        Err(\"journal: the start form opens none\".to_owned())\n",
             "    }\n",
             "\n",

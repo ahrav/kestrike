@@ -253,9 +253,12 @@ impl Journal {
         recovery: &crate::storage::RecoveryLimits,
         (slots, payload): (usize, usize),
         buffer_bytes: u32,
-    ) -> Result<crate::storage::HostShare, String> {
+    ) -> Result<Option<crate::storage::HostShare>, String> {
+        if buffer_bytes == 0 {
+            return Ok(None);
+        }
         crate::host::plan::recovery(recovery.cpus, slots, payload, buffer_bytes)
-            .map(|limits| limits.io)
+            .map(|limits| Some(limits.io))
     }
 
     pub(crate) fn planned(layout: Layout, storage: &Storage<TestPlatform>) -> Option<Planned> {

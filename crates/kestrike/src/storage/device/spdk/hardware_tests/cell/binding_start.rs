@@ -2363,7 +2363,7 @@ impl Journal {
         _recovery: &crate::storage::RecoveryLimits,
         _sized: (usize, usize),
         _buffer_bytes: u32,
-    ) -> Result<crate::storage::HostShare, String> {
+    ) -> Result<Option<crate::storage::HostShare>, String> {
         Err("journal: the start form opens none".to_owned())
     }
 

@@ -400,7 +400,11 @@ KESTRIKE_CELL_CLOCK=scripted, since under the scripted clock no block ages and t
 Under closed the measured owner acknowledges a fill with no suffix log open. A shipped owner writes a block of
 its journal for its fills, so no fill figure and no mixed figure of a closed run is a shipped owner's.
 Under plan the volume's layout holds the plan's four checkpoint slots and its journal region, four blocks a key
-between 256 and 16384, and the volume's recovery I/O share is the plan's. Each cold tenure opens its journal
+between 256 and 16384, and the volume's recovery I/O share is the plan's. A record holds at most 253952 bytes,
+one extent, since a warm load installs no object of more. One tenure's journal holds 4087460 record bytes,
+which is 42577 fills of new keys at 96 bytes a record: a load of more ends with the cut journal-full. A
+workload's durations.restart_span_s is at least twice the time that the plan's share takes to read a checkpoint
+of the population, 41 objects a unit of 4096 bytes, rounded up to a second. Each cold tenure opens its journal
 behind its open and ahead of its first request: one capture pass over its membership, its checkpoint published
 to a store in memory, and the product's opening of the suffix under the plan's bounds. In the refill the
 opening stands inside the timed span. A fill is acknowledged once the journal admitted its record. Behind each

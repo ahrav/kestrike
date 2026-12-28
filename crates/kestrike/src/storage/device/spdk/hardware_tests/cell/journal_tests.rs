@@ -772,7 +772,9 @@ fn a_small_room_fills_ahead_of_a_large_region_and_a_small_region_ahead_of_the_ro
     assert_eq!(ended.as_deref(), Some("journal-full: room"));
     assert_eq!((region, bound - start), (16_387, 16_387));
     assert!(head + 8 < bound, "the head {head} stands below the region's end {bound}");
-    assert!((40_000..46_000).contains(&acked), "{acked} fills at the room");
+    let record = crate::storage::recovery::delta::PART_HEADER as u64 + 72 + 8;
+    let room = crate::storage::suffix_payload_cap() / record;
+    assert_eq!((record, room, acked), (96, 42_577, 42_577), "the fills at the room");
 
     let (acked, ended, (head, bound, start), region) = filled_to_the_end(64, 1);
     assert_eq!(ended.as_deref(), Some("journal-full: region"));
@@ -1062,5 +1064,39 @@ fn a_resumed_journal_whose_capacity_stands_below_its_region_ends_by_capacity() {
     assert!(head + 8 < bound, "the head {head} stands below the region's end {bound}");
     assert_eq!(journal.counts().refusals.capacity, 1, "{:?}", journal.counts());
     stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_journaled_shape_takes_records_of_one_extent_and_a_zero_buffer_reaches_the_pools_refusal() {
+    let extent = crate::storage::EXTENT_PAYLOAD as usize;
+    let sized = |body: usize, journaled: bool| {
+        let shape = Shape {
+            classes: vec![Class { metadata: 64, body }],
+            keys: 24,
+            ..planned_shape(24)
+        };
+        match journaled {
+            true => shape,
+            false => Shape {
+                record: None,
+                ..shape
+            },
+        }
+    };
+    assert!(sized(extent - 64, true).plan(false).is_ok());
+    let refused = sized(extent - 63, true).plan(false).expect_err("a record above one extent");
+    assert!(refused.starts_with("classes: a record of 253953 bytes"), "{refused}");
+    assert!(sized(extent - 63, false).plan(false).is_ok(), "a closed shape takes two extents");
+
+    let text = br#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":0,"table_depth":8,"metadata_commands":1}"#;
+    let record = super::shape::Record::parse(text).expect("the record's members read");
+    let shape = Shape {
+        record: Some(super::shape::Record::journaled(Some(record), 2)),
+        ..planned_shape(24)
+    };
+    let planned = shape.plan(false);
+    assert!(planned.is_ok(), "{:?}", planned.err());
+    let pools = shape.cell_pools().expect_err("the pools refuse a buffer of no byte");
+    assert!(pools.contains("ZeroBufferLen"), "{pools}");
 }
 }
