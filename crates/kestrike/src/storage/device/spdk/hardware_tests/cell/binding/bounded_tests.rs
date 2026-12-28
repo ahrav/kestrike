@@ -70,7 +70,7 @@ fn drawn(bounded: bool) -> (ServingAuthority, ReservationLimits) {
     (authority, limits.expect("limits"))
 }
 
-fn served<'s, 'a>(
+fn attached<'s, 'a>(
     (storage, arena): Fixture<'s, 'a>,
     (authority, limits): (ServingAuthority, ReservationLimits),
 ) -> (Owned<'s, 'a>, SimControl, Control) {
@@ -89,7 +89,15 @@ fn served<'s, 'a>(
         TICK,
         &mut budget,
     );
-    let mut volume = attached.map_err(|(error, _)| error).expect("attach");
+    let volume = attached.map_err(|(error, _)| error).expect("attach");
+    (volume, control, registry)
+}
+
+fn served<'s, 'a>(
+    fixture: Fixture<'s, 'a>,
+    drawn: (ServingAuthority, ReservationLimits),
+) -> (Owned<'s, 'a>, SimControl, Control) {
+    let (mut volume, control, registry) = attached(fixture, drawn);
     let turn = |volume: &mut Owned<'s, 'a>| {
         ticks(volume, &control, 1);
         assert_eq!(window_ended(volume), None);
@@ -228,6 +236,31 @@ fn reports_withheld_until_the_window_has_ended_read_window_closed_at_its_end() {
     };
     assert_eq!(closed, Some(WINDOW_CLOSED));
     assert_eq!(owner.volume.authority_state(), State::Serving);
+}
+
+/// A volume that passed its gate and was never formatted stays `Recovering`. With every answer withheld, the look reads `window-closed` at the first reading at or past the end of the window the gate's Report opened, and `None` under it.
+#[test]
+fn a_recovering_owner_whose_window_ends_reads_window_closed_at_its_end() {
+    let fixture = (&gate_fixture::storage(), &gate_fixture::arena());
+    let (mut volume, control, registry) = attached(fixture, drawn(true));
+    while volume.serving_window().1.is_none() {
+        ticks(&mut volume, &control, 1);
+    }
+    registry.borrow_mut().budget = Some(0);
+    let end = volume.serving_window().1.expect("an open window");
+    let time = Rc::new(Cell::new(volume.serving_now()));
+    volume.set_serving_clock(Box::new(ServingTime(Rc::clone(&time))));
+    let closed = loop {
+        time.set(time.get() + PERIOD_US);
+        ticks(&mut volume, &control, 1);
+        assert_eq!(volume.authority_state(), State::Recovering);
+        let ended = window_ended(&mut volume);
+        if time.get() >= end {
+            break ended;
+        }
+        assert_eq!(ended, None, "at {} under {end}", time.get());
+    };
+    assert_eq!(closed, Some(WINDOW_CLOSED));
 }
 
 /// A Report that shows another host as holder withdraws the owner, and the look reads `serving-withdrawn` within three periods.
