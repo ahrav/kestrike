@@ -509,10 +509,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Whether the volume joins payload segments into runs: `write_join` is nonzero.
-    pub(crate) fn writes_apart(&self) -> bool {
-        self.table.writes_apart()
-    }
-
     pub(crate) fn joins_writes(&self) -> bool {
         self.write_join > 0
     }
@@ -608,23 +604,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, offset_units, true, None, None)
+        self.write_segment(set, buffer, offset_units, true, None)
     }
 
-    pub(crate) fn write_page(
-        &mut self,
-        set: WriteSet,
-        buffer: Buffer<'a>,
-        units: u32,
-    ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, 0, true, None, Some(units))
-    }
-
+    /// A full run returns `Err(piece)` with `piece` unchanged, even when `pad` is true. When the run has room and `pad` is true, `lend` returns `Err(piece)` if [`NicHold::pad_back`] fails.
     pub(crate) fn lend(
         &mut self,
         set: WriteSet,
         run: usize,
-        piece: NicHold<'a>,
+        mut piece: NicHold<'a>,
+        pad: bool,
     ) -> Result<(), NicHold<'a>> {
         if self.writes.get(set.slot, set.generation).is_none() {
             return Err(piece);
@@ -638,11 +627,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(piece);
         };
         let run = &mut self.lending.pairs[pair].runs[run];
-        if run.len() == run.capacity() {
+        if run.len() == run.capacity() || (pad && !piece.pad_back()) {
             return Err(piece);
         }
         run.push(piece);
         Ok(())
+    }
+
+    /// `front` returns `true` when the first piece of `set`'s first run accepts `header` into its front pad and extends to cover it. A missing pair or empty first run yields `false`.
+    pub(crate) fn front(&mut self, set: WriteSet, header: &[u8]) -> bool {
+        (self.lending.pair(set))
+            .and_then(|pair| self.lending.pairs[pair].runs[0].first_mut())
+            .is_some_and(|piece| piece.put_front(header))
     }
 
     pub(crate) fn unlend(&mut self, set: WriteSet, run: usize, buffer: &mut Buffer<'a>, at: usize) {
@@ -689,7 +685,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::Unaligned));
         };
         let listed = (pair, run, head, tail);
-        self.write_segment(set, buffer, offset_units, true, Some(listed), None)
+        self.write_segment(set, buffer, offset_units, true, Some(listed))
     }
 
     pub(crate) fn write_empty_record(
@@ -697,7 +693,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         set: WriteSet,
         buffer: Buffer<'a>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, 0, false, None, None)
+        self.write_segment(set, buffer, 0, false, None)
     }
 
     fn write_segment(
@@ -707,7 +703,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         offset_units: u32,
         ordered: bool,
         listed: Option<(usize, usize, u32, std::ops::Range<u32>)>,
-        page: Option<u32>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
         let mut room = if self.write_join == 0 {
@@ -811,10 +806,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
         let max = self.write_max as usize;
         let room = max - (offset_units as usize * IO_UNIT) % max;
-        let len = match page {
-            Some(units) => remaining.min(units as usize * IO_UNIT),
-            None => remaining.min(room),
-        } as u32;
+        let len = remaining.min(room) as u32;
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
@@ -840,7 +832,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         self.table.write_lane(Some((set.slot, set.generation)));
         let (result, listed) = match listed {
-            None if page.is_some() => (self.table.submit_write_apart(buffer, range), false),
             None => (self.table.submit_write(buffer, range), false),
             Some((pair, run, head, tail)) => {
                 let holds = &mut self.lending.pairs[pair].runs[run];
