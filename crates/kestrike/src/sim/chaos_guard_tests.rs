@@ -897,6 +897,17 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
                         let candidates = vec![format!("{dir}.rs"), format!("{dir}/mod.rs")];
                         Ok((label, dir, candidates))
                     }
+                    // The outermost inline module stands inside a brace. The
+                    // compiler leaves the owned directory where the brace is a
+                    // block and keeps it where a macro passes the tokens on.
+                    ModulePath::Literal(_)
+                        if owned != parent(file)
+                            && inline.first().is_some_and(|&(_, at)| at > 0) =>
+                    {
+                        Err(format!(
+                            "{file}: {label} names a `path` below an inline module inside a brace, which the walk does not place"
+                        ))
+                    }
                     ModulePath::Literal(path) => {
                         let base = if inline.is_empty() {
                             parent(file).to_owned()
