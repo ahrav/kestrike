@@ -1123,7 +1123,7 @@
   "zones.blockers.placement": "shards by the survey blocker of the tick, one per shard at most: placement",
   "zones.blockers.quorum-unreachable": "shards by the survey blocker of the tick, one per shard at most: quorum-unreachable",
   "zones.blockers.recorded-holder-hold": "shards by the survey blocker of the tick, one per shard at most: recorded-holder-hold",
-  "zones.blockers.replacement-exhausted": "shards by the survey blocker of the tick, one per shard at most: replacement-exhausted",
+  "zones.blockers.replacement-exhausted": "shards by the survey blocker of the tick, one per shard at most: replacement-exhausted, and beside them each shard the last status counted here whose active volume this status counts lost and whose survey state reads other than `Replacing`, `ReplacementHeld` and `RetirementRequested` of `failover/zone_loop/status.rs` and, on a tick whose own judgement reads that volume lost and on which the fresh report of the shard record's owner holds an entry that reads serving for the shard at the record's tenure, other than `Protected`, a shard that counts here and under the blocker of its own row",
   "zones.blockers.restart-held": "shards by the survey blocker of the tick, one per shard at most: restart-held",
   "zones.blockers.retirement-requested": "shards by the survey blocker of the tick, one per shard at most: retirement-requested",
   "zones.blockers.self-suspect": "shards by the survey blocker of the tick, one per shard at most: self-suspect",

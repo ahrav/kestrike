@@ -645,7 +645,7 @@ pub(crate) fn assert_exited_children_wait() {
 
 /// The first call selects the fixture root; later calls reuse that path.
 #[cfg(test)]
-pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
+pub(crate) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
         .clone()

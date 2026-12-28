@@ -1004,6 +1004,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         SUFFIX.limits.uncertified,
         SUFFIX.limits.uncertified
     ));
+    page.states(
+        "With store steps asked 32 blocks ahead of each bound, in place of the plan's 128, one run of that \
+         store offered 32,400 records at a block each third round and had 535 refused.",
+    );
     page.states(&format!(
         "Where the device answers a block's write in 500 microseconds the ages of one nanosecond and of \
          {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
@@ -1439,6 +1443,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "The coverage of {max} owners adds at most {} bytes where each shard's pages stand at the create's \
          ceiling.",
         grouped(max * 208 * ceiling)
+    ));
+    let (tenure, kb, most) = (303, ITEM_LIMIT as u64 / 1_024, ceiling / full);
+    page.states(&format!(
+        "an owner whose objects change restarts once a tenure of {tenure} s"
+    ));
+    page.states(&format!(
+        "At the create's ceiling, {most} pages of {kb} KB, a start asks {} write units, so the starts of \
+         {owners} such owners ask the table {} write units a second.",
+        grouped(most * kb),
+        grouped((owners * most * kb + tenure / 2) / tenure)
     ));
     page.states(&format!(
         "from 100 to 256,000 and at most 1,000 for each GiB (`crates/kestrike-aws/src/ec2/actions.rs`), \

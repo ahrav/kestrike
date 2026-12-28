@@ -470,7 +470,7 @@ fn replay_through(
         end,
     };
     let (live, report, _, _) = patch(
-        write,
+        (write, 1),
         (Crc32c::detect(), super::delta_tests::shard(), SESSION),
         (&prefix, &super::delta_replay_tests::limits()),
         0,

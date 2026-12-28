@@ -499,7 +499,10 @@ the device posted:
   percent at 47,500 and 30 percent at 95,000, and the NVMe plan's bounds
   refused none at any of the four. At an age of 100 microseconds the bounds
   of 64 blocks refused 65 to 67 percent at 25,000 fills a second and more,
-  and the NVMe plan's bounds 3 percent at 47,500 and at 95,000. With the
+  and the NVMe plan's bounds 3 percent at 47,500 and at 95,000. With store
+  steps asked 32 blocks ahead of each bound, in place of the plan's 128,
+  one run of that store offered 32,400 records at a block each third round
+  and had 535 refused. With the
   store holding each request 20 milliseconds the NVMe plan's bounds refused
   28 to 39 percent at the four paces and the bounds of 64 blocks 70 to 79
   percent. Where the device answers a block's write in 500 microseconds the
@@ -756,7 +759,10 @@ sixteen times the 409,600 bytes of the store's item: as many pages as
 those bytes hold, sixteen at the least. That is two store round trips for
 each such call, so 32 round trips for 1,024 pages where a call carries 64,
 and up to 30 s on a table sized by
-[the store guide's rule](agents/reconciler.md#store-reads).
+[the store guide's rule](agents/reconciler.md#store-reads) for one start.
+Where starts share what the table admits, a fence goes on for as long as
+it fences a page inside each 30 s, to 600 s, and its host reads healthy
+for that time.
 
 ## Invalidated keys
 
@@ -1021,5 +1027,10 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   about two thirds as many PUTs as its blocks; with objects of two
   lifetimes, down to about half.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
-  gives the reads that each shard adds to a tick of the reconciler. No
-  document states a figure for the table's writes.
+  gives the reads that each shard adds to a tick of the reconciler, and
+  the rent of a zone's starts. Each owner's restart writes every page of
+  its shard, and an owner whose objects change restarts once a tenure of
+  303 s ([How a tenure ends](#how-a-tenure-ends)). At the create's
+  ceiling, 430 pages of 400 KB, a start asks 172,000 write units, so the
+  starts of 111 such owners ask the table 63,010 write units a second.
+  The owners' page writes in service come on top.

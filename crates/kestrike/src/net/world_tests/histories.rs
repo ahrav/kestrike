@@ -31,7 +31,9 @@ use super::super::observe::{Failure, Registry};
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
 use super::super::upload::{SupplyRefused, UploadOutcome};
+use super::bundle::Site;
 use super::narrate::rules::{PREFIX_MISREAD, cataloged};
+use super::replay::FailureIdentity;
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
 mod cancelled_first;
@@ -5414,7 +5416,14 @@ impl History {
                 witness.len() < crate::sim::trace::PAYLOAD - 3
                     && super::bundle::unsuccessful_rule(loaded).as_deref() == Some(witness)
             }
-            Expect::Pass | Expect::Violation(..) => true,
+            Expect::Violation(obligation, rule) => {
+                let declared = Failure::Violation(obligation, cataloged(rule));
+                let recorded = super::replay::violated(loaded);
+                [Site::Run, Site::Settled]
+                    .into_iter()
+                    .any(|site| recorded == Some(FailureIdentity::of_failure(&declared, site)))
+            }
+            Expect::Pass => true,
         };
         if (outcome, loaded.violation) == declared && witnessed {
             return Ok(());
@@ -8120,6 +8129,44 @@ mod tests {
         let history = super::scenarios().find(|h| h.name == name).expect(name);
         assert_eq!(history.expect, Expect::Pass);
         assert!(history.ends_as_declared(&loaded).is_err());
+    }
+
+    #[test]
+    fn a_rule_that_shares_the_declared_rule_s_recorded_bytes_ends_as_no_declaration() {
+        use super::super::super::observe::Failure;
+        use super::super::bundle::{IDENTITY, Site, failure_code, identity_event};
+        const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+        const UNSERVED: &str =
+            "a retained entry outside every damage set was never served after host loss";
+        let name = "h1-get-stale";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        let Expect::Violation(obligation, _) = history.expect else {
+            panic!("{name} declares a violation");
+        };
+        let (_, mut loaded) = recorded(name, manifest(name).root);
+        assert_eq!(history.ends_as_declared(&loaded), Ok(()));
+        let lost = Failure::Violation(obligation, rule!(LOST));
+        assert_eq!(
+            failure_code(&lost),
+            failure_code(&Failure::Violation(obligation, rule!(UNSERVED))),
+            "premise: the two rules share the bytes a violation record keeps"
+        );
+        loaded.violation = Some(failure_code(&lost));
+        let identity = loaded
+            .events
+            .iter_mut()
+            .rev()
+            .find(|event| event.kind == IDENTITY)
+            .expect("the recorded identity");
+        let site = identity.payload[4];
+        identity.payload = identity_event(&lost, Site::Run).payload;
+        identity.payload[4] = site;
+        let declared = |rule| super::History {
+            expect: Expect::Violation(obligation, rule),
+            ..*history
+        };
+        assert_eq!(declared(LOST).ends_as_declared(&loaded), Ok(()));
+        assert!(declared(UNSERVED).ends_as_declared(&loaded).is_err());
     }
 
     #[test]
