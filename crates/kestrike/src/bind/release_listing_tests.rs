@@ -76,14 +76,12 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
         let bind_writes = binder.kernel.writes.borrow().len();
         // The bind's own starts stand in the record ahead of the release's.
         let bind_starts = binder.kernel.starts.borrow().len();
-        (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(line.to_owned()));
+        // One reply for the refused release's read; the control reads the fixture's own line.
+        (binder.kernel.queued.borrow_mut())
+            .insert(VERSION.to_owned(), [Some(line.to_owned())].into());
         let below = release(&fixture, &binder);
         let driver_writes = binder.kernel.writes.borrow().len() - bind_writes;
         let started = binder.kernel.starts.borrow()[bind_starts..].to_vec();
-        (binder.kernel.outputs.borrow_mut()).insert(
-            VERSION.to_owned(),
-            Some(fake_links::VERSION_LINE.to_owned()),
-        );
         binder.kernel.runs.borrow_mut().clear();
         let at = release(&fixture, &binder);
         drop(binder);
