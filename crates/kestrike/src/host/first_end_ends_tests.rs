@@ -9,7 +9,6 @@ use super::resume::{Behind, fence_of, first_start_ending, resumed_start, resumed
 use super::*;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::fresh::Check;
-use crate::failover::fresh::resume::Resuming;
 use crate::failover::fresh::tests::twin::{Life, Seam};
 use crate::failover::records::{CoveragePage, ShardRecord, VolumeId};
 use crate::failover::report::{
@@ -84,7 +83,6 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
     let clock = Driving::new(&control, start.faults);
     let issued = commands(&volume.registry).len();
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
-    let _resuming = Resuming::set();
     let last_page = Key::Page(shard(), 1);
     let store = hooked(
         &volume.store,
@@ -279,7 +277,6 @@ fn starts_whose_resume_never_reads_the_listing_or_page_0_page_for_nobody_holding
             store.schedule(Arm::Unavailable);
             plane.attachments(volume)
         }));
-        let resuming = Resuming::set();
         for (start, periods) in (2..).zip(BACKOFF_PERIODS) {
             let ran = later_start_on((link, run(start)), &volume, &mut listing, Vec::new());
             assert_eq!(
@@ -291,7 +288,6 @@ fn starts_whose_resume_never_reads_the_listing_or_page_0_page_for_nobody_holding
             assert_eq!((ran.open, ran.sent), (refused, vec!["report"]));
             (0..periods).for_each(|_| (turn.borrow_mut())());
         }
-        drop(resuming);
         let mut pages = firings(&turns);
         pages.retain(|(row, ..)| row == "hold-no-holder");
         let at_each_end = [2, 4, 7, 12, 21].map(|at| ("hold-no-holder".to_owned(), "page", at));
@@ -456,7 +452,6 @@ fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed
 fn a_resume_s_retirement_request_parks_on_a_status_as_a_first_acquisition_s_does() {
     let faults = || behind_the_look([Some(Fault::Status(FAILING))]);
     let resumed = first_start_ending(Behind::Bump, 2);
-    let _resuming = Resuming::set();
     let ran = later_start_by(&resumed, &mut fresh_tests::plane(), faults());
     let bumped = Target::of(&fresh_tests::shard_now(&resumed.store));
     assert_eq!((ran.exit, bumped.attempts), (Exit::Retire(bumped), 2));
@@ -486,7 +481,6 @@ fn a_second_attachment_that_writes_while_nobody_holds_parks_the_start_with_no_wr
     let own = fresh_tests::holder().volume;
     let second = crate::failover::sim::FOREIGN.to_owned();
     listed.listed.get_mut(&own).unwrap().push(second);
-    let _resuming = Resuming::set();
     let ran = later_start_by(&volume, &mut listed, Vec::new());
     let unheld = restart::Check::Unheld;
     assert_eq!(ran.exit, Exit::Refused(Refusal::Restart(unheld.clone())));
@@ -817,14 +811,10 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                     volume.registry.borrow_mut().entries.clear();
                     volume.registry.borrow_mut().rtype = 0;
                 }
-                let shut = later_start(&volume);
+                let next = later_start(&volume);
                 if cleared {
-                    let resuming = Resuming::set();
-                    let next = later_start(&volume);
-                    drop(resuming);
                     let unheld = Exit::Refused(Refusal::Restart(restart::Check::Unheld));
-                    assert_eq!((&shut.exit, &next.exit), (&unheld, &unheld), "{name}");
-                    assert_eq!((shut.sent, next.sent), (vec!["report"], vec!["report"]));
+                    assert_eq!((next.exit, next.sent), (unheld, vec!["report"]), "{name}");
                     assert_eq!(
                         fresh_tests::shard_now(&volume.store).attempts,
                         first,
@@ -833,8 +823,8 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                     continue;
                 }
                 let serving = Exit::Fault("the later start served".to_owned());
-                assert_eq!(shut.exit, serving, "{name}");
-                assert_eq!(shut.sent[..3], ["report", "preempt", "report"], "{name}");
+                assert_eq!(next.exit, serving, "{name}");
+                assert_eq!(next.sent[..3], ["report", "preempt", "report"], "{name}");
                 assert_eq!(
                     fresh_tests::shard_now(&volume.store).attempts,
                     first + 1,
