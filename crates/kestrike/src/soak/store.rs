@@ -2686,7 +2686,7 @@ fn unguarded(
                     "the entry that the displaced name {displaced:?} of the watermark resolves to"
                 );
                 return Err(held_back(&named).unwrap_or_else(|| format!(
-                    "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
+                    "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, and only where the watermark is the file the store's owner last wrote and holds every mark that owner raised, rename that entry to an unused name on the store's file system, outside the store directory and in a place this reset does not empty, sync the store directory and the directory of the new name, and run the reset again; where that is not shown, keep both files"
                 )));
             }
             let (names, listed) = stored;

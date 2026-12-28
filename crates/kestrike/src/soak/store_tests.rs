@@ -8045,7 +8045,11 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     use crate::storage::store::OWNER_ERRNO;
 
     let displaced = "the displaced name \"watermark.displaced\" of its watermark";
-    let out = "move that entry out of the store directory, to a place this reset does not empty,";
+    let out = "with no owner started over the store, and only where the watermark is the file the store's \
+               owner last wrote and holds every mark that owner raised, rename that entry to an unused name \
+               on the store's file system, outside the store directory and in a place this reset does not \
+               empty, sync the store directory and the directory of the new name, and run the reset again; \
+               where that is not shown, keep both files";
     let converted = include_bytes!("../storage/store/fixtures/watermark-v3.marks").to_vec();
     let own = converted.clone();
     let interrupted = move |state: &Path, store: &Path| {
@@ -8058,6 +8062,13 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     };
     let aside = state("reset-plan-displaced-aside");
     let saved = aside.join("watermark.displaced");
+    // The line's step: a rename on the store's file system, and a sync of both directories.
+    let renamed = |planted: &Path| {
+        fs::rename(planted, &saved).unwrap();
+        for directory in [planted.parent().unwrap(), &aside] {
+            fs::File::open(directory).unwrap().sync_all().unwrap();
+        }
+    };
     plan_refused_then(
         "reset-plan-displaced",
         &interrupted,
@@ -8066,12 +8077,12 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
             "the displaced name \"watermark.displaced\" holds an entry",
             true,
         ),
-        |planted| fs::rename(planted, &saved).unwrap(),
+        renamed,
     );
     assert_eq!(
         fs::read(&saved).ok().as_ref(),
         Some(&converted),
-        "the entry moved out of the store directory, behind the reset"
+        "the entry renamed out of the store directory, behind the reset"
     );
     remove(&aside);
     let (state, mut lock) = shardless("reset-plan-displaced-step");
@@ -8079,12 +8090,15 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     let (ended, _) = reset_stopped_behind_its_first_removal(&mut lock);
     drop(lock);
     remove(&state);
-    assert!(
+    let ended = ended.unwrap_err();
+    assert!(ended.contains(displaced), "{ended}");
+    assert_eq!(
         ended
-            .as_ref()
-            .is_err_and(|line| line.contains(displaced) && line.contains(out)),
-        "beside a watermark the open converts, the line tells the entry's move out of the store directory: \
-         {ended:?}"
+            .split_once("so nothing is removed: ")
+            .map(|(_, step)| step),
+        Some(out),
+        "the step behind the refusal: the condition, the entry's rename on the store's file system and \
+         the sync of both directories"
     );
     let (state, mut lock) = shardless("reset-plan-displaced-unconverted");
     let store = state.join(STORE_DIR);
@@ -8170,7 +8184,9 @@ fn a_reset_over_a_store_with_no_watermark_keeps_a_marked_log_at_the_displaced_na
     assert!(
         line.contains("the displaced name \"watermark.displaced\" of its watermark")
             && line.contains(
-                "move that entry out of the store directory, to a place this reset does not empty,"
+                "rename that entry to an unused name on the store's file system, outside the store \
+                 directory and in a place this reset does not empty, sync the store directory and the \
+                 directory of the new name,"
             ),
         "{line}"
     );
