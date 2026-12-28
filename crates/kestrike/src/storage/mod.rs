@@ -1198,6 +1198,8 @@ pub use device::{
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use expire::{REGIONS as DEADLINE_REGIONS, region_slots as deadline_region_slots};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use extent::{
     ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError, RawPartition,

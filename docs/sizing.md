@@ -42,6 +42,21 @@ of free slots follow from it. Maintenance evicts down to the lesser of
 and a PUT takes one while the slot of the object it evicts waits for the
 journal's block.
 
+An object whose life has ended keeps its slot and its units while the
+volume has room, and no read is served from it. An owner short of free
+units or of free slots takes those objects first: it evicts a living object
+by its policy only once its sweep has covered every slot, since the
+shortage began and since the last ended object it met, without meeting one.
+The sweep keeps the least deadline of each of 256 regions of the slots,
+7,168 slots a region on a plan with the most keys, and covers a region
+whose least deadline lies ahead of the clock in one visit. So an owner none
+of whose objects has ended evicts behind 256 visits or fewer, and an ended
+object costs the walk of its region, at five steps of the maintenance
+allowance a slot. Size `keys_max` for the objects that live at once: the
+ended ones need no room beside them. The 64 free slots carry the new keys
+that arrive while the sweep walks to an ended object, and a PUT that finds
+no free slot ends `StoragePressure`.
+
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
 268,435,456 bytes, and the table below is for that value.
