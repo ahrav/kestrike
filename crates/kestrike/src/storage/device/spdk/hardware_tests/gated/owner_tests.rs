@@ -639,15 +639,29 @@ fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
     assert!(readings.get() > 0, "{tenured:?}");
 }
 
+struct Ahead(BootClock, Rc<Cell<u64>>);
+
+impl ServingClock for Ahead {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.now_us()?.saturating_add(self.1.get()))
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
 /// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
 #[test]
-fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_clock_alone() {
+fn a_fill_whose_turns_outlast_the_report_s_deadline_is_acknowledged_under_both_clocks_inside_its_window()
+ {
     use super::super::cell::channel::Replied;
     use super::ops::{Link, Plant};
     use super::ops_tests::{fill, replied, served};
     let floor = super::owner::DEADLINE_FLOOR_US;
     let stall = Duration::from_micros(floor + floor / 2);
-    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>| {
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>,
+                  leap: Option<Rc<Cell<u64>>>| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -658,6 +672,9 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
         let link: Link = Box::new(move |(request, ended), _| {
             if request.is_some() && ended.is_none() {
                 std::thread::sleep(stall);
+                if let Some(ahead) = &leap {
+                    ahead.set(super::owner::WINDOW_US + floor);
+                }
             }
         });
         let run = Run {
@@ -675,10 +692,15 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
         let seen = seen.borrow().clone();
         (replied(&replies), seen, tenured)
     };
-    let (paced, seen, tenured) = filled(&Paced::open);
+    let (paced, seen, tenured) = filled(&Paced::open, None);
     assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
-    let (boot, seen, tenured) = filled(&boot_clock);
-    assert_eq!(boot, [Replied::Error], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock, None);
+    assert_eq!(boot, [Replied::Acked], "{seen:?} {tenured:?}");
+    let ahead = Rc::new(Cell::new(0));
+    let leaping =
+        || -> Box<dyn ServingClock> { Box::new(Ahead(BootClock::default(), Rc::clone(&ahead))) };
+    let (past, seen, tenured) = filled(&leaping, Some(Rc::clone(&ahead)));
+    assert_eq!(past, [Replied::Error], "{seen:?} {tenured:?}");
 }
 
 #[test]
