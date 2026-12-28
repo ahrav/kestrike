@@ -285,15 +285,16 @@ leaves the finished point or climbs in a record of exit 1, and a later one chang
 record nor the exit. An empty record is that of a command that was killed or could not write it.
 The command refuses a shape for which fio's data buffers would take more than half of the memory
 that is available. That is an estimate of the buffers and no promise against an end by the kernel.
-The record names each processor with the device queue that the kernel gives it, the entries of a
-queue and the most bytes that one device command carries. A drive that gives a processor several
-queues, as for reads and writes apart or for polling, is refused. N queues run on the first N
-processors of the list. device_in_flight is a bound worked out from these and no reading: at most so
-many of asked_in_flight are at the device, since a queue holds one command fewer than its entries
-and each request takes as many commands as the smallest size asked needs. The rest waits in the
-kernel, but for neighbouring writes that it merges into one command. load_ahead_s is 12 s for each
-rung of the same climb right ahead of this one that asked for as much in flight or more, back to the
-first that asked for less, and this one's warm-up; a point has its warm-up alone.
+It refuses one too for which the kernel has too few events of asynchronous I/O left, and a point of
+more jobs than fio runs. The record names each processor with the device queue that the kernel gives
+it, the entries of a queue and the most bytes that one device command carries. A drive that gives a
+processor several queues, as for reads and writes apart or for polling, is refused. N queues run on
+the first N processors of the list. device_in_flight is a bound worked out from these and no
+reading: at most so many of asked_in_flight are at the device, since a queue holds one command fewer
+than its entries and each request takes as many commands as the smallest size asked needs. The rest
+waits in the kernel, but for neighbouring writes that it merges into one command. load_ahead_s is 12
+s for each rung of the same climb right ahead of this one that asked for as much in flight or more,
+back to the first that asked for less, and this one's warm-up; a point has its warm-up alone.
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.
 requests and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the
 longest queue, and the rates are their quotient. processor_percent is one queue's mean share of its
@@ -314,14 +315,14 @@ pub(super) fn usage(word: Word) -> &'static str {
             " --drive PATH=SERIAL --condition fresh|preconditioned|sustained
                          --cpus LIST --limit-s N --fio PATH --record FILE [--span BYTES]
                          [--workload FILE]",
-            "Drives one raw disk to the plateau of each load and size, and records each plateau with the
-drive's condition and what bound it. The loads are random reads, sequential writes and a mix of 95
-percent random reads and 5 percent sequential writes. The sizes are the powers of two from 4 KiB
-to 1 MiB. With --workload each load has one climb more, of size \"workload\": the object sizes of
-that workload file, drawn as measure-raw's standing job file splits them. Its rungs give payload
-bytes a second beside the drive's, an estimate by the mix asked. fio draws a size again where it does
-not fit ahead of the end of a queue's part, so a part too short to keep such draws near 1 in 100 is
-refused.",
+            "Drives one raw disk to the plateau of each load and size, and records each plateau with the drive's
+condition and what bound it. The loads are random reads, sequential writes and a mix of 95 percent
+random reads and 5 percent sequential writes. The sizes are the powers of two from 4 KiB to 1 MiB.
+With --workload each load has one climb more, of size \"workload\": requests of that workload file's
+object sizes, rounded and split as measure-raw's standing job file has them. Its rungs give payload
+bytes a second beside the drive's, an estimate by the mix asked. fio draws a size again where it
+does not fit ahead of the end of a queue's part, so a part too short to keep such draws near 1 in
+100 is refused.",
             "  sustained       those passes, then random 4 KiB overwrites of the span in runs of 75 s, back to
                   back, on four queues of depth 32, or on two or one where the drive has fewer than
                   four processors. They go on for 1,800 s of runs or more and until the last five

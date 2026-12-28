@@ -137,6 +137,8 @@ impl Cell {
             "MemTotal: 9 kB\nMemAvailable:   16777216 kB\n",
         );
         cell.write("sys/devices/system/cpu/online", "0-3\n");
+        cell.write("proc/sys/fs/aio-max-nr", "65536\n");
+        cell.write("proc/sys/fs/aio-nr", "0\n");
         cell.write("release", "fio-3.32\n");
         cell.write("proc/self/status", "Name:\tmade\nCpus_allowed_list:\t0-3\n");
         cell.write("proc/self/exe", "the tools");
@@ -251,7 +253,7 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 26] = [
+    let cases: [(Edit, &str); 27] = [
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
@@ -287,6 +289,10 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
         (
             |cell| fs::remove_dir_all(cell.at("sys/dev/block/259:0/mq")).expect("the queues"),
             "its queues do not read",
+        ),
+        (
+            |cell| cell.write("proc/sys/fs/aio-nr", "65533\n"),
+            "takes 4 events of the kernel's asynchronous I/O, and 3 are left",
         ),
         (
             |cell| cell.write("proc/meminfo", "MemAvailable: 31 kB\n"),

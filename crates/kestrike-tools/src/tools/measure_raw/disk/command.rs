@@ -31,6 +31,7 @@ use crate::tools::measure_judge;
 const SECTOR_BYTES: u64 = 512;
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 const FIO_JOBS_MAX: u64 = 4_096;
+const IMAGE_MAX_BYTES: u64 = 1 << 30;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
@@ -247,6 +248,7 @@ impl Command<'_> {
             _ => (0, 0),
         };
         self.buffers(requests, queues)?;
+        self.events(jobs * requests.1)?;
         if self.asked.condition != Condition::AsFound {
             self.buffers(PASS, 1)?;
         }
@@ -267,6 +269,21 @@ impl Command<'_> {
             true => Err(format!(
                 "fio's buffers take {asked} bytes at depth {depth} on {queues} queues of each \
                  drive, above {half}, half of the memory that is available"
+            )),
+            false => Ok(()),
+        }
+    }
+
+    fn events(&self, asked: u64) -> Result<(), String> {
+        let count = |name: &str| {
+            let text = self.host.line(&format!("proc/sys/fs/{name}"))?;
+            let read = text.parse::<u64>();
+            read.map_err(|_| format!("the kernel's {name} reads {text:?}, which is no count"))
+        };
+        let left = count("aio-max-nr")?.saturating_sub(count("aio-nr")?);
+        match asked > left {
+            true => Err(format!(
+                "fio takes {asked} events of the kernel's asynchronous I/O, and {left} are left"
             )),
             false => Ok(()),
         }
@@ -952,7 +969,8 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
         asked,
         end.ok_or("the clock cannot hold --limit-s")?,
     )?;
-    let image = fs::read(host.root.join("proc/self/exe")).map(|image| sha256::hex(&image));
+    let image = input::file(&host.root.join("proc/self/exe"), IMAGE_MAX_BYTES);
+    let image = image.map(|image| sha256::hex(&image));
     let image = image.map_err(|error| format!("the tools' program does not read: {error}"))?;
     let boot = hardware_host::boot_id(&host.root.join("proc/sys/kernel/random/boot_id"));
     let boot = boot.as_ref().and_then(|boot| boot.to_str());
