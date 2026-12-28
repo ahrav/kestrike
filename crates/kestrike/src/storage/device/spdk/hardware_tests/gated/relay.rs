@@ -4,10 +4,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::cell::cap::Capped;
+use super::cut::ring::{Kind, Ring, now_ns};
 use crate::storage::{
-    AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
-    LossLatch, LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
-    SingleReach, SubmitRefusal,
+    AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk,
+    DmaRange, Fenced, LossLatch, LossWord, QuiesceStatus, ReportError, ReservationCommand,
+    ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
@@ -17,17 +18,30 @@ pub(crate) struct Sampled<D> {
     /// A configured `tap` receives every reservation report, including reports the inner driver rejects.
     tap: Option<Tap>,
     unwound: Rc<Cell<bool>>,
+    /// Polls reuse the buffer so the armed cut's ring can observe completions before the caller receives them.
+    ring: Option<(Rc<Ring>, Vec<Completion>)>,
+    hold: Option<Rc<super::cut::Hold>>,
 }
 
 pub(crate) type Tap = Rc<dyn Fn(&[u8])>;
 
 impl<D: Disk> Sampled<D> {
     pub(super) fn new(disk: D) -> Self {
+        let armed = super::cut::armed_here();
         Self {
             disk,
             lost: Rc::new(Cell::new(false)),
             tap: None,
             unwound: Rc::new(Cell::new(false)),
+            ring: (armed.as_ref().and_then(|armed| armed.ring.clone()))
+                .map(|ring| (ring, Vec::with_capacity(256))),
+            hold: armed.and_then(|armed| armed.hold),
+        }
+    }
+
+    fn counted(&self, token: CommandToken, kind: Kind, submitted: &Result<(), SubmitRefusal>) {
+        if let (Some((ring, _)), Ok(())) = (&self.ring, submitted) {
+            ring.submitted(token.raw(), kind);
         }
     }
 
@@ -55,6 +69,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_read(token, device, memory) };
+        self.counted(token, Kind::Read, &submitted);
         self.sample();
         submitted
     }
@@ -67,6 +82,9 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_write(token, device, memory) };
+        let kind =
+            (self.ring.as_ref()).map_or(Kind::Write, |(ring, _)| ring.write_at(device.start()));
+        self.counted(token, kind, &submitted);
         self.sample();
         submitted
     }
@@ -92,15 +110,32 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        if let (ReservationCommand::PreemptLineage(_), Some(hold)) = (&command, &self.hold) {
+            hold.park();
+        }
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
+        self.counted(token, Kind::Reservation, &submitted);
         self.sample();
         submitted
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.disk.pick_completions(sink);
+        let Some((ring, mut picked)) = self.ring.take() else {
+            self.disk.pick_completions(sink);
+            self.sample();
+            return;
+        };
+        picked.clear();
+        (self.disk).pick_completions(&mut CompletionSink::new(&mut picked, sink.remaining()));
+        let at_ns = now_ns();
         self.sample();
+        ring.looked(at_ns, &picked, self.lost.get());
+        // The inner sink took at most `sink.remaining()` completions, so each push lands.
+        for completion in picked.drain(..) {
+            let _ = sink.push(completion);
+        }
+        self.ring = Some((ring, picked));
     }
 
     fn drained(&self) -> bool {

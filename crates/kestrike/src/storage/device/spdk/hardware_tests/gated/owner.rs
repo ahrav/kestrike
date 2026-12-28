@@ -1755,16 +1755,17 @@ pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> O
     let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
+    let share = |count: u32| count / super::cut::peers();
     let mut config = crate::net::owner_tests::OWNER;
-    (config.request_slots, config.peer_requests) = (slots, slots);
-    (config.get_reserve, config.peer_get_reserve) = (backed, backed);
-    (config.caps.slots, config.serve.slots) = (slots, slots);
+    (config.request_slots, config.peer_requests) = (slots, share(slots));
+    (config.get_reserve, config.peer_get_reserve) = (backed, share(backed));
+    (config.caps.slots, config.serve.slots) = (share(slots), slots);
     config.serve.replies = config.serve.replies.max(slots);
     (
         config.put.puts,
         config.put.peer_puts,
         config.put.run_waiters,
-    ) = (puts, puts, puts);
+    ) = (puts, share(puts), puts);
     config
 }
 
@@ -1814,6 +1815,7 @@ where
     .map_err(|error| bounded(&error))?;
     let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
         .map_err(Ending::named("sizing-pattern"))?;
+    super::cut::laid(sized.layout.units.saturating_mul(IO_UNIT as u64));
     if crate::storage::contain(gated.ticks_ns)
         .unwrap_or(None)
         .is_none()
@@ -1872,7 +1874,8 @@ where
     let memory = Memory::new().map_err(Ending::named("wire"))?;
     let pool = memory.pool().map_err(Ending::named("wire"))?;
     let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
-    let principals = &crate::net::owner_tests::PRINCIPALS[..1];
+    let carried = super::cut::carried(owner_end).map_err(Ending::named("wire"))?;
+    let principals = &crate::net::owner_tests::PRINCIPALS[..carried.peers()];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
@@ -2025,11 +2028,11 @@ where
         config,
         keys: Keys {
             principals,
-            entries: &entries[..1],
+            entries: &entries[..principals.len()],
             epoch: 1,
             put: principals,
         },
-        transport: owner_end,
+        transport: carried,
         receive: &receive,
     };
     let link = Rc::new(crate::host::link::Link::default());
@@ -2361,6 +2364,7 @@ where
         let gates = (&gate, StandbyGate::qualified());
         let starts = (vet, lane, opened);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+        let open_writes = super::cut::armed_here().and_then(|armed| armed.open_writes);
         let incarnated = incarnate(
             gates,
             incarnation,
@@ -2368,6 +2372,9 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                if let Some(most) = open_writes {
+                    owner.bound_open_writes(most);
+                }
                 if let Some(status) = link.status.take() {
                     latest.set(Some(status));
                     let _ = state.send(status);

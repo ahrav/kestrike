@@ -636,10 +636,11 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
-    let shape = sizing::kinded(shape)?;
     let base = &exercise.base;
+    let (shape, puts) = super::cut::shaped(&base.state, sizing::kinded(shape)?)?;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
+        .map(|width| puts.unwrap_or(width))
         .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
@@ -934,8 +935,14 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
-    let kinded = match sizing::kinded(shape.clone()) {
-        Ok(kinded) => kinded,
+    let _cut = match super::cut::armed_in(&exercise.base.state, ordinal) {
+        Ok(cut) => cut,
+        Err(why) => return usage(&why),
+    };
+    let state = &exercise.base.state;
+    let kinded = sizing::kinded(shape.clone()).and_then(|kinded| super::cut::shaped(state, kinded));
+    let kinded = match kinded {
+        Ok((kinded, _)) => kinded,
         Err(why) => return usage(&why),
     };
     let shape = &kinded;
@@ -2101,6 +2108,18 @@ fn mark() {
 #[ignore = "needs a cell: root, a state directory in which mark left the boundary record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SUCCESSOR_SESSION of the gated guide's takeover section; the exercise's step probe runs it on the former owner's host behind the successor's open"]
 fn probe() {
     commands::run(super::boundary::probe_command);
+}
+
+#[test]
+#[ignore = "needs a gated owner that serves under a cell-cut record, reached over UDP, and the KESTRIKE_CELL_CUT_* variables of the gated guide's cut section"]
+fn cut_client() {
+    commands::run(super::cut::commands::client_command);
+}
+
+#[test]
+#[ignore = "needs the client's two logs, the former owner's ring and the next owner's open record of one cut, named by the KESTRIKE_CELL_CUT_* variables of the gated guide's cut section"]
+fn cut_check() {
+    commands::run(super::cut::commands::check_command);
 }
 
 #[test]
