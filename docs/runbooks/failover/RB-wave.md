@@ -465,8 +465,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   slot, so the versions that its build reads bound what the slot holds; a slot that the owner's own tenure
   captured holds a version that its build writes, which the comparison above covers. This hold clears with
   the owner's next checkpoint: a serving owner whose record names another tenure's checkpoint starts a capture
-  pass at the 60 s time ceiling of its capture policy at the latest, once it is ready (`CAPTURE_CEILING_NS` in
-  `host/plan.rs`, `checkpoint_current` in `host/duties_capture.rs`). Where a refused host's shard record still
+  pass at the 60 s time ceiling of its capture policy at the latest, once it is ready (`CAPTURE_CEILING_NS` and
+  `checkpoint_current` of the owner's capture duties). Where a refused host's shard record still
   names another session on its `checkpoint:` line once the row `checkpoint-stale` or `publication-stuck` of
   [RB-route-recovery](RB-route-recovery.md) fires for that shard, follow that row. A handoff stands outside the rule: its
   owner withdraws only behind a checkpoint that its own drain publishes.
