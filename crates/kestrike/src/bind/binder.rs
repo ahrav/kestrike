@@ -2207,8 +2207,7 @@ impl<K: Kernel> Binder<K> {
                     .ok()?
                     .into_iter()
                     .filter(|netdev| {
-                        self.host.netdev_function(netdev).as_deref()
-                            == Some(binding.eni.bdf.as_str())
+                        (self.host).netdev_carries_on(netdev, binding.eni.mac, &binding.eni.bdf)
                     })
                     .collect();
                 <[String; 1]>::try_from(found).ok().map(|[one]| one)
@@ -2900,8 +2899,10 @@ impl<K: Kernel> Binder<K> {
         let mut on_vfio = Vec::new();
         let mut left = false;
         for &(bdf, original, _, ids) in devices {
-            let state = self.state(bdf);
-            let driver_ok = self.host.driver_link(bdf).is_some_and(|driver| {
+            // Reusing `link` keeps `driver_ok`, `on_vfio`, and the ENI MAC check consistent if the driver
+            // changes during release.
+            let link = self.host.driver_link(bdf);
+            let driver_ok = link.as_ref().is_some_and(|driver| {
                 matches!(driver.as_deref(), None | Some(VFIO)) || driver.as_ref() == Some(original)
             });
             if !self.host.pci_id(bdf).is_some_and(|id| ids.contains(&id)) || !driver_ok {
@@ -2910,14 +2911,15 @@ impl<K: Kernel> Binder<K> {
                     left = true;
                     continue;
                 }
-                return Err(BindError::NotRecorded(state));
+                return Err(BindError::NotRecorded(self.state(bdf)));
             }
-            if state.driver.as_deref() == Some(VFIO) {
+            let driver = link.flatten();
+            if driver.as_deref() == Some(VFIO) {
                 on_vfio.push(bdf);
             }
             let eni = (mappings.eni.as_ref()).filter(|binding| &binding.eni.bdf == bdf);
             if let Some(binding) = eni
-                && state.driver.as_ref() == Some(original)
+                && driver.as_ref() == Some(original)
             {
                 self.returned_netdev(binding)?;
             }

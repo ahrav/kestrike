@@ -7791,6 +7791,26 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     );
 }
 
+/// The state directory starts empty. With either `nfs` or `unreadable_type`, `release_found` returns the owner
+/// lock's `PermissionDenied` and the directory stays empty.
+#[test]
+fn a_release_of_a_vacant_directory_on_a_refused_file_system_answers_the_lock_s_refusal() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    for reader in [nfs as super::binder::TypeReader, unreadable_type] {
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        let found = binder.release_found(&[]).0;
+        super::binder::STAND_IN_TYPE.set(None);
+        let denied = io::ErrorKind::PermissionDenied;
+        assert!(
+            matches!(&found, Err(BindError::Lock(error)) if error.kind() == denied),
+            "{found:?}"
+        );
+    }
+    let entries = fs::read_dir(fixture.state_dir()).unwrap().count();
+    assert_eq!(entries, 0, "the entries behind both refusals");
+}
+
 /// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the
 /// kernel's driver, so a release clears the record with no bind ahead of it. The lines stand in the reverse of
 /// the writer's order, so these bytes are not the ones the decoded record encodes to.

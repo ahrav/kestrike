@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
@@ -19,8 +20,9 @@ use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed};
 use super::fixture::{
     BDF, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
-    group_of, listened,
+    group_of, listened, make_fifo, release as reader_of,
 };
+use super::held_directory::HeldDirectory;
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
@@ -750,6 +752,102 @@ fn a_release_writes_nothing_where_another_interface_stands_on_ena_at_the_recorde
         "the same release over the interface of the recorded MAC"
     );
     assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+}
+
+/// Opening the `driver_override` FIFO for writing blocks until a reader opens it, so a reader controls when the
+/// writer can restore the `driver` link. `release` answers `NotRecorded` for the ENI and leaves the driver
+/// files, the command log and `Owner::A`'s record unchanged.
+#[test]
+fn a_release_writes_nothing_where_the_first_read_of_the_recorded_eni_s_driver_fails_under_another_mac()
+ {
+    use std::io::Write;
+    let world = World::with_eni();
+    world.interface_on_ena(OTHER_MAC);
+    let function = world.fixture.host.pci(ENI_BDF);
+    let (driver, recorded) = (function.join("driver"), function.join("driver_override"));
+    let ena = fs::read_link(&driver).unwrap();
+    fs::remove_file(&driver).unwrap();
+    fs::write(&driver, "").unwrap();
+    let unread = world.fixture.host.driver_link(ENI_BDF);
+    assert_eq!(unread, None, "premise: the entry reads as no link");
+    make_fifo(&recorded);
+    let before = world.bytes(Owner::A);
+    let outcome = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let sink = fs::OpenOptions::new().write(true).open(&recorded);
+            fs::remove_file(&driver).unwrap();
+            symlink(&ena, &driver).unwrap();
+            fs::remove_file(&recorded).unwrap();
+            fs::write(&recorded, "(null)\n").unwrap();
+            drop(sink.map(|mut sink| sink.write_all(b"(null)\n")));
+        });
+        let outcome = world.release(Owner::A, true);
+        let _reader = reader_of(&recorded);
+        writer.join().unwrap();
+        outcome
+    });
+    assert_eq!(
+        world.driver(ENI_BDF).as_deref(),
+        Some("ena"),
+        "premise: a read behind the first names `ena`"
+    );
+    kept(
+        &world,
+        &before,
+        &outcome,
+        ENI_BDF,
+        "a first driver read that fails",
+    );
+    world.refuses(Op::Release(Owner::A), true, "Network");
+}
+
+/// The name [`ENI_NETDEV`] passes from an interface of the recorded MAC on [`Z`] to the interface of
+/// [`OTHER_MAC`] at the recorded address when the release ends its second listing of `class/net`. `release`
+/// answers `Network` and preserves `Owner::A`'s record byte for byte.
+#[test]
+fn a_release_writes_nothing_where_the_listed_name_passes_to_another_mac_at_the_recorded_address() {
+    exact_child::run(
+        "bind::attachment_change_tests::a_release_writes_nothing_where_the_listed_name_passes_to_another_mac_at_the_recorded_address",
+        CHILD_DEADLINE,
+        a_name_passed_behind_its_listing_keeps_the_record,
+    );
+}
+
+fn a_name_passed_behind_its_listing_keeps_the_record() {
+    const ASIDE: &str = "eth7";
+    let world = World::with_eni();
+    world.interface_on_ena(OTHER_MAC);
+    world.fixture.netdev(ASIDE, Z, ENI_MAC, 0x1003);
+    let net = fs::canonicalize(world.fixture.host.sys.join("class/net")).unwrap();
+    let class = HeldDirectory::open(&net).unwrap();
+    let pass = || {
+        class
+            .exchange(OsStr::new(ENI_NETDEV), OsStr::new(ASIDE))
+            .unwrap();
+    };
+    pass();
+    let before = world.bytes(Owner::A);
+    let mut reads = 0;
+    let outcome = listened(
+        &reporting(&[libc::SYS_getdents64]),
+        || world.release(Owner::A, true),
+        |call| {
+            if opened_on(call).as_deref() == Some(net.as_path()) {
+                reads += 1;
+                if reads == 4 {
+                    pass();
+                }
+            }
+            None
+        },
+    );
+    assert!(outcome.refused("Network"), "{outcome:?}");
+    assert!(world.bytes(Owner::A) == before, "the record's bytes");
+    assert_eq!(
+        reads, 200,
+        "premise: each of the release's 50 lookups listed the class twice, in two reads a listing, so the \
+         first lookup read the recorded MAC under the name in both listings before the name passed"
+    );
 }
 
 /// The ENI's network device becomes visible in `class/net` after `release` binds the ENI to `ena`. `release`
